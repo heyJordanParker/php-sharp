@@ -380,6 +380,8 @@ struct Used<'program> {
     declared: usize,
     /// What each field of the object that holds a class's static properties starts as, for that object's class.
     statics: Option<Vec<i64>>,
+    /// Each static property that starts as other than such a word, and its first value.
+    first_values: Vec<(usize, mir::Expression)>,
     properties: Vec<Rc<Field<'program>>>,
     /// Each method it takes from a class it extends that a call by name runs.
     inherited: Vec<(Vec<u8>, mir::FunctionId)>,
@@ -1386,7 +1388,13 @@ impl<'program> Front<'program> {
         }
         let place = self.used.len();
         // A property may hold an object of its own class.
-        self.used.push(Used { declared, properties: Vec::new(), statics: None, inherited: Vec::new() });
+        self.used.push(Used {
+            declared,
+            properties: Vec::new(),
+            statics: None,
+            first_values: Vec::new(),
+            inherited: Vec::new(),
+        });
         let outer = self.enter((declared, declared));
         let properties = self.properties(declared);
         self.enter(outer);
@@ -1427,14 +1435,15 @@ impl<'program> Front<'program> {
                 };
                 let name = name.strip_prefix(b"$").unwrap_or(name);
                 // The word the field starts as. A value of any type starts as zero, which is null.
-                let start = match (default, kind.0) {
-                    (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => 0,
-                    (Some(Expression::Literal(Literal::False(_))), Type::Bool) => 0,
-                    (Some(Expression::Literal(Literal::True(_))), Type::Bool) => 1,
+                let (start, first) = match (default, kind.0) {
+                    (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => (0, None),
+                    (Some(Expression::Literal(Literal::False(_))), Type::Bool) => (0, None),
+                    (Some(Expression::Literal(Literal::True(_))), Type::Bool) => (1, None),
                     (Some(Expression::Literal(Literal::Integer(integer))), Type::Int) => {
-                        integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default()
+                        (integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default(), None)
                     }
-                    _ => return self.refuse(member, "A static property that starts as other than a number or null"),
+                    (Some(default), _) => (0, Some(self.value_as(&mut Body::default(), default, kind, UNTOLD)?)),
+                    (None, _) => return self.refuse(member, "A static property with no first value"),
                 };
                 let field = Rc::new(Field {
                     name,
@@ -1447,15 +1456,24 @@ impl<'program> Front<'program> {
                     written: Vec::new(),
                     classes: Vec::new(),
                 });
-                fields.push((start, field));
+                fields.push((start, field, first));
             }
         }
         self.enter(outer);
         // The fields that start as something come first, since the rest of a case starts as zero.
-        fields.sort_by_key(|(start, _)| *start == 0);
-        let starts = fields.iter().map(|(start, _)| *start).take_while(|start| *start != 0).collect();
-        let properties = fields.into_iter().map(|(_, field)| field).collect();
-        self.used.push(Used { declared, properties, statics: Some(starts), inherited: Vec::new() });
+        fields.sort_by_key(|(start, ..)| *start == 0);
+        let starts = fields.iter().map(|(start, ..)| *start).take_while(|start| *start != 0).collect();
+        let mut properties = Vec::new();
+        let mut first_values = Vec::new();
+        for (index, (_, field, first)) in fields.into_iter().enumerate() {
+            first_values.extend(first.map(|value| (index, value)));
+            properties.push(field);
+        }
+        if !first_values.is_empty() {
+            properties.push(scope::started(declared_by));
+        }
+        let statics = Some(starts);
+        self.used.push(Used { declared, properties, statics, first_values, inherited: Vec::new() });
 
         Ok(mir::ClassId(self.used.len() - 1))
     }
@@ -1746,6 +1764,9 @@ impl<'program> Front<'program> {
         self.scoped = false;
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
+        }
+        if name == scope::STATICS {
+            return self.statics_start(class);
         }
         if let Some(site) = name.strip_prefix(NEW) {
             return self.new_object(class, name, site);
@@ -2475,7 +2496,7 @@ impl<'program> Front<'program> {
                     return self.refuse(access, "A property PHP lets no other class reach");
                 }
 
-                return Ok((mir::Expression::Statics(id), id, index, property));
+                return Ok((self.statics(held, id), id, index, property));
             }
         }
 
@@ -2805,9 +2826,9 @@ impl<'program> Front<'program> {
                 let value = match (operator, value) {
                     (None, Some(value)) => self.value_as(body, value, property.kind, &told)?,
                     (Some(operator), value) => {
-                        if !matches!(object, mir::Expression::Local(_) | mir::Expression::Statics(_))
-                            || body.unset.contains(&index)
-                        {
+                        let again =
+                            matches!(access, Access::StaticProperty(_)) || matches!(object, mir::Expression::Local(_));
+                        if !again || body.unset.contains(&index) {
                             return self.refuse(expression, "This write to a property");
                         }
                         let read = self.field_read(body, object.clone(), class, index, &property)?;

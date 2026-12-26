@@ -4967,3 +4967,54 @@ echo Swap::run(4);
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_static_properties_start_as_their_first_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Registry
+{
+    private const DEFAULTS = ['b' => 2];
+    private static array $seen = [];
+    private static array $known = self::DEFAULTS;
+    protected static string $name = 'ada';
+    private static int|false $last = false;
+    private static $rate = 1.5;
+
+    public static function add(string $word): string
+    {
+        self::$seen[] = $word;
+        self::$known[$word] = count(self::$seen);
+        $before = self::$last === false ? 'none' : (string) self::$last;
+        self::$last = count(self::$seen);
+        self::$name .= '!';
+
+        return self::$name . ' ' . $before . ' ' . count(self::$known) . ' ' . self::$known['b'] . ' ' . self::$rate;
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::add('x') . ';' . self::add('y');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Registry.php", source)], b"Registry", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "ada! none 2 2 1.5;ada!! 1 3 2 1.5\n");
+
+    Ok(())
+}
