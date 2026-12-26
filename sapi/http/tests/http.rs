@@ -867,7 +867,7 @@ fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
             || server.get("/", &[]),
             |reply| reply.status != 200 || reply.body.starts_with(&format!("{save} ")),
         );
-        assert_eq!(served.status, 200, "save {save}: {}", served.body);
+        assert_eq!(served.status, 200, "save {save}: {}", server.stderr.lock().expect("the stderr buffer"));
         assert!(served.body.starts_with(&format!("{save} ")), "save {save}: {}", served.body);
         let process = served.body.split(' ').nth(1).expect("the process").to_owned();
         if !processes.contains(&process) {
