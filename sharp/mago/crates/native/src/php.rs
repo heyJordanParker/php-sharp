@@ -84,8 +84,8 @@ pub(crate) mod operators;
 mod parameters;
 mod reference;
 mod scope;
-mod set_hook;
 mod script;
+mod set_hook;
 mod switch;
 mod unset;
 

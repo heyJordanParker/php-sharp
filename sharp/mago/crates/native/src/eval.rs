@@ -191,8 +191,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         caught,
         later,
         later_functions,
-    } =
-        script;
+    } = script;
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables, shared)?;
