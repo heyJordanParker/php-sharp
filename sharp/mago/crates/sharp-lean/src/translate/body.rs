@@ -3225,12 +3225,24 @@ fn statements(choice: &Choice) -> Vec<String> {
             lines
         }
         Choice::Match(matched, alternatives) => match alternatives.split_first() {
-            Some(((_, branch), [])) => statements(branch),
-            Some(((pattern, branch), rest)) => statements(&Choice::If(
-                smt::is(matched, pattern),
-                Box::new(branch.clone()),
-                Box::new(Choice::Match(matched.clone(), rest.to_vec())),
-            )),
+            Some(((pattern, branch), rest)) => {
+                let (name, pattern) = match pattern.split_once('@') {
+                    Some((name, pattern)) => (Some(name), pattern),
+                    None => (None, pattern.as_str()),
+                };
+                let branch = match name {
+                    Some(name) => Choice::Let(name.to_owned(), matched.clone(), Box::new(branch.clone())),
+                    None => branch.clone(),
+                };
+                if rest.is_empty() {
+                    return statements(&branch);
+                }
+                statements(&Choice::If(
+                    smt::is(matched, pattern),
+                    Box::new(branch),
+                    Box::new(Choice::Match(matched.clone(), rest.to_vec())),
+                ))
+            }
             None => vec![smt::THROW.to_owned()],
         },
         Choice::Let(name, value, branch) => {

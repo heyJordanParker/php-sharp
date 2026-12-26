@@ -18,6 +18,11 @@ const PRELUDE: &str = "(set-logic ALL)
 (define-fun int.sub ((x Int) (y Int)) (Res Int) (int.ofInt (- x y)))
 (define-fun int.mul ((x Int) (y Int)) (Res Int) (int.ofInt (* x y)))
 (define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
+(define-fun int.quot ((x Int) (y Int)) Int (ite (>= x 0) (div x y) (- (div (- x) y))))
+(define-fun int.div ((x Int) (y Int)) (Res Int)
+  (ite (= y 0) (as thrown (Res Int)) (int.ofInt (int.quot x y))))
+(define-fun int.mod ((x Int) (y Int)) (Res Int)
+  (ite (= y 0) (as thrown (Res Int)) (ok (ite (>= x 0) (mod x y) (- (mod (- x) y))))))
 ";
 
 pub(crate) fn int(value: i64) -> String {
@@ -41,7 +46,7 @@ pub(crate) fn list(elements: &[String], sort: &str) -> String {
 
 pub(crate) fn is(term: &str, pattern: &str) -> String {
     let case = pattern.trim_start_matches('(').split([' ', ')']).next().unwrap_or_default();
-    format!("(= {term} {case})")
+    if pattern.starts_with('(') { format!("((_ is {case}) {term})") } else { format!("(= {term} {case})") }
 }
 
 pub(crate) fn r#let(name: &str, value: &str) -> String {
