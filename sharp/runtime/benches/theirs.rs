@@ -308,6 +308,49 @@ fn converters() {
     });
 }
 
+fn named_cases() {
+    let parents: IndexMap<&str, &str> = [("benchchild", "benchbase"), ("benchshape", "")].into_iter().collect();
+    case("filter_var", "short", None, || email_address::EmailAddress::is_valid(black_box("user@example.com")));
+    case("microtime", "short", None, || {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs_f64())
+    });
+    case("is_a", "short", None, || parents.get(black_box("benchchild")));
+    case("is_subclass_of", "short", None, || parents.get(black_box("benchchild")));
+    case("interface_exists", "short", None, || parents.contains_key(black_box("benchshape")));
+    case("class_implements", "short", None, || {
+        parents.get(black_box("benchchild")).map(|parent| vec![parent.to_string()])
+    });
+    case("is_iterable", "short", None, || black_box(&Some([1])).is_some());
+    case("ob_get_level", "short", None, || black_box(0i64));
+    case("ctype_alpha", "short", None, || black_box("Sharp").bytes().all(|byte| byte.is_ascii_alphabetic()));
+    case("ctype_upper", "short", None, || black_box("SHARP").bytes().all(|byte| byte.is_ascii_uppercase()));
+    case("ctype_xdigit", "short", None, || black_box("c0ffee").bytes().all(|byte| byte.is_ascii_hexdigit()));
+    case("ctype_space", "short", None, || black_box(" \t\n").bytes().all(|byte| byte.is_ascii_whitespace()));
+    case("lcfirst", "short", None, || {
+        let mut text = black_box("Hello").to_owned();
+        text[..1].make_ascii_lowercase();
+        text
+    });
+    case("stripcslashes", "short", None, || black_box("a\\tb\\n").replace("\\t", "\t").replace("\\n", "\n"));
+    case("ip2long", "short", None, || black_box("192.168.10.1").parse::<std::net::Ipv4Addr>().map(u32::from));
+    case("inet_ntop", "short", None, || std::net::Ipv4Addr::from(black_box([192, 168, 10, 1])).to_string());
+    case("count_chars", "short", None, || {
+        let mut held = [false; 256];
+        for byte in black_box("Hello, PHP# world!").bytes() {
+            held[usize::from(byte)] = true;
+        }
+        (0..=255u8).filter(|&byte| held[usize::from(byte)]).collect::<Vec<u8>>()
+    });
+    case("strtotime", "short", None, || {
+        chrono::NaiveDateTime::parse_from_str(black_box("2027-01-01 00:00:00"), "%Y-%m-%d %H:%M:%S")
+    });
+    case("posix_geteuid", "short", None, || {
+        // SAFETY: the call takes nothing.
+        unsafe { libc::geteuid() }
+    });
+    case("array_first", "short", None, || black_box(&[1i64]).first().copied());
+}
+
 fn text_cases() {
     let record = "name,\"Hello, PHP#\",42".to_owned();
     let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
@@ -395,6 +438,7 @@ fn main() {
     date_cases();
     json_cases();
     converters();
+    named_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
     let commas = "abcdefgh,".repeat(1000);
