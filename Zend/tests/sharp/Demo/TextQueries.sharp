@@ -28,7 +28,10 @@ public class TextQueries
 
     public static string replaced(string text, string old, string @new, int? limit) => text.replace(old, @new, limit);
 
-    public static string replacedAll(string text, string old, string @new) => text.replace(old, @new);
+    public static string replacedAll(string text, string old, string @new)
+    {
+        return text.replace(old, @new);
+    }
 
     public static string character(int codePoint) => codePoint.toCharacter();
 
