@@ -1509,7 +1509,9 @@ impl<'program> Front<'program> {
                 };
                 let name = name.strip_prefix(b"$").unwrap_or(name);
                 // The word the field starts as. A value of any type starts as zero, which is null.
+                let typed = property.hint.as_ref().filter(|_| default.is_none());
                 let (start, first) = match (default, kind.0) {
+                    (None, Type::Mixed) if typed.is_some() => (0, Some(unset::unwritten())),
                     (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => (0, None),
                     (Some(Expression::Literal(Literal::False(_))), Type::Bool) => (0, None),
                     (Some(Expression::Literal(Literal::True(_))), Type::Bool) => (1, None),
@@ -1522,7 +1524,8 @@ impl<'program> Front<'program> {
                         (0, None)
                     }
                     (Some(default), _) => (0, Some(self.value_as(&mut Body::default(), default, kind, UNTOLD)?)),
-                    (None, _) => return self.refuse(member, "A static property with no first value"),
+                    // Its place starts as null, which a read of it finds before the first write.
+                    (None, _) => (0, None),
                 };
                 let field = Rc::new(Field {
                     name,
@@ -1532,7 +1535,7 @@ impl<'program> Front<'program> {
                     private: !public,
                     declared_by,
                     check: None,
-                    written: Vec::new(),
+                    written: typed.map(type_written).unwrap_or_default(),
                     classes: Vec::new(),
                 });
                 fields.push((start, field, first));

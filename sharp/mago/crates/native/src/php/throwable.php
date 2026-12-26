@@ -164,4 +164,9 @@ final class SharpUninitialized
     {
         throw new Error('Typed property ' . $property . ' must not be accessed before initialization');
     }
+
+    public static function ofStatic(string $property): void
+    {
+        throw new Error('Typed static property ' . $property . ' must not be accessed before initialization');
+    }
 }
