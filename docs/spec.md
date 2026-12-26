@@ -7057,6 +7057,17 @@ typeof(Counted).name();            // "App.Orders.Counted"
 
 <!-- example declared-types -->
 ```csharp
+// app/Field.sharp
+namespace App;
+
+[Attribute]
+public class Field
+{
+}
+```
+
+<!-- example declared-types -->
+```csharp
 // app/Shelf/Product.sharp
 namespace App.Shelf;
 
