@@ -211,7 +211,7 @@ fn test_method_visibility_public() {
     let implicit = get_fingerprint(b"<?php class A { function foo() {} }");
     let explicit = get_fingerprint(b"<?php class A { public function foo() {} }");
 
-    assert_eq!(implicit, explicit, "Implicit public should equal explicit");
+    assert_ne!(implicit, explicit, "PHP# reads no modifier as narrower than public, so writing it is a change");
 }
 
 #[test]
