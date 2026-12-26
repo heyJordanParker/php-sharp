@@ -133,10 +133,13 @@ struct Writer<'program> {
     /// The open `try`s, each with the `finally` leaving it runs, and how many are open around each loop.
     guards: Vec<Vec<Statement>>,
     around: Vec<usize>,
-    /// Each label's name, its place and how many `try`s are open around it.
-    labels: Vec<(Vec<u8>, u32, usize)>,
-    /// The jump of each `goto`, the label it names and how many `try`s are open around it.
-    gotos: Vec<(usize, Vec<u8>, usize)>,
+    /// The open loops, each by the number it took as it opened.
+    within: Vec<u32>,
+    opened: u32,
+    /// Each label's name, its place, and the `try`s and loops open around it.
+    labels: Vec<(Vec<u8>, u32, usize, Vec<u32>)>,
+    /// The jump of each `goto`, the label it names, and the `try`s and loops open around it.
+    gotos: Vec<(usize, Vec<u8>, usize, Vec<u32>)>,
 }
 
 fn code(
@@ -159,6 +162,8 @@ fn code(
         loops: Vec::new(),
         guards: Vec::new(),
         around: Vec::new(),
+        within: Vec::new(),
+        opened: 0,
         labels: Vec::new(),
         gotos: Vec::new(),
     };
@@ -571,11 +576,15 @@ impl Writer<'_> {
 
     /// Gives each `goto` the place of its label.
     fn go_to(&mut self) -> Result<(), String> {
-        for (jump, name, open) in std::mem::take(&mut self.gotos) {
-            let Some(&(_, place, held)) = self.labels.iter().find(|label| label.0 == name) else {
+        for (jump, name, open, within) in std::mem::take(&mut self.gotos) {
+            let Some((_, place, held, around)) = self.labels.iter().find(|label| label.0 == name) else {
                 return Err(format!("'goto' to undefined label '{}'", String::from_utf8_lossy(&name)));
             };
-            if held != open {
+            let place = *place;
+            if !within.starts_with(around) {
+                return Err("'goto' into loop or switch statement is disallowed".to_owned());
+            }
+            if *held != open {
                 return Err("A `goto` into or out of a `try` is not interpreted yet".to_owned());
             }
             self.land(&[jump], place);
@@ -704,10 +713,15 @@ impl Writer<'_> {
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
             }
-            Statement::Label(name) => self.labels.push((name.clone(), self.here(), self.guards.len())),
+            Statement::Label(name) => {
+                if self.labels.iter().any(|label| label.0 == *name) {
+                    return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
+                }
+                self.labels.push((name.clone(), self.here(), self.guards.len(), self.within.clone()));
+            }
             Statement::Goto(name) => {
                 let jump = self.jump(Instruction::Jump { to: 0 });
-                self.gotos.push((jump, name.clone(), self.guards.len()));
+                self.gotos.push((jump, name.clone(), self.guards.len(), self.within.clone()));
             }
             Statement::Line(site) => {
                 let file = self.text(site.file.as_bytes());
@@ -782,9 +796,12 @@ impl Writer<'_> {
                 let top = self.here();
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
+                self.opened += 1;
+                self.within.push(self.opened);
                 self.statements(body)?;
                 let (breaks, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
+                self.within.pop();
                 self.land(&continues, self.here());
                 self.statements(step)?;
                 if let Some(enter) = enter {
@@ -837,9 +854,12 @@ impl Writer<'_> {
                 let done = self.jump(Instruction::Next { array, position, key, value, site, to: 0 });
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
+                self.opened += 1;
+                self.within.push(self.opened);
                 self.statements(body)?;
                 let (mut out, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
+                self.within.pop();
                 self.land(&continues, self.here());
                 self.instructions.push(Instruction::Jump { to: top });
                 out.push(done);
