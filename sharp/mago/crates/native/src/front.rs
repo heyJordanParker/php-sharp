@@ -7601,7 +7601,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     // A function that gives `false` in place of an array on PHP's engine gives a `List` that is never it.
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if matches!(binary.rhs, Expression::Literal(Literal::False(_)))
-                            && matches!(self.type_of(body, binary.lhs)?, Type::List(_)) =>
+                            && matches!(&lhs, mir::Expression::Local(held)
+                                if matches!(body.locals.get(held.0), Some(Type::List(_)))) =>
                     {
                         let differs = matches!(operator, BinaryOperator::NotEqual(_));
 
