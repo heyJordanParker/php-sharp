@@ -51,7 +51,16 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let cases = program.classes.iter().map(cases).collect();
     let methods = methods.collect();
 
-    Ok(Written { functions, declared: Vec::new(), methods, cases, texts, caught: Vec::new(), scopes })
+    Ok(Written {
+        functions,
+        declared: Vec::new(),
+        later: OnceCell::new(),
+        methods,
+        cases,
+        texts,
+        caught: Vec::new(),
+        scopes,
+    })
 }
 
 /// What each field of each case starts as. A field the case gives no value, as each of a class's statics, starts as zero
@@ -371,6 +380,7 @@ impl Writer<'_> {
                 | "sharp_property_unset"
                 | "sharp_to_array"
                 | "sharp_std_class_new"
+                | "sharp_declare"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
@@ -1303,6 +1313,7 @@ impl Writer<'_> {
                 | "sharp_property_unset"
                 | "sharp_to_array"
                 | "sharp_std_class_new"
+                | "sharp_declare"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
@@ -1329,6 +1340,7 @@ impl Writer<'_> {
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
                     "sharp_std_class_new" => By::StdClass,
+                    "sharp_declare" => By::Declare,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
@@ -1345,6 +1357,7 @@ impl Writer<'_> {
                     | By::Remove
                     | By::ToArray
                     | By::StdClass
+                    | By::Declare
                     | By::Unpack
                     | By::Iterable
                     | By::Unset
