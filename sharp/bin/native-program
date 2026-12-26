@@ -6708,6 +6708,16 @@ namespace App;
 
 internal class Line
 {
+    private static int issued = 0;
+
+    public static int next()
+    {
+        Line.issued += 1;
+        return Line.issued;
+    }
+
+    public static int take(int number = Line.next()) => number;
+
     public Line(public int number { get; }) {}
 
     public static bool operator ==(Line a, Line b) => a.number == b.number;
@@ -6759,6 +6769,7 @@ public class Commands
         const has = allowed.contains;
         allowed.add(5);
         const kept = [1, 2, 5].filter(allowed.contains);
+        this.console.writeLine(`${Line.take()} ${Line.take(10)} ${Line.take()}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
         this.console.writeLine(`${Int.fromBytes((-2).toBytes())} ${Int.fromBytes(258.toBytes(ByteOrder.Little), ByteOrder.Little)}`);
         const read = Int.parse("-007f", 16).unwrap();
@@ -6781,6 +6792,7 @@ pair nine none
 true false 2 2
 3 pie 1
 3 5 9 2 3
+1 10 2
 false true 2 5
 -2 258
 -127 0
