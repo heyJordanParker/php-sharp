@@ -60,7 +60,6 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
-use scope::Declares;
 
 mod anonymous;
 mod assign;
@@ -155,6 +154,7 @@ pub fn lower(
         newlines,
         used: Vec::new(),
         called: Vec::new(),
+        bound: 0,
         script: false,
         widened: HashSet::default(),
         later: Vec::new(),
@@ -185,7 +185,7 @@ pub fn lower(
     let Some(class) = front.class_named(class).or_else(by_last) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
-    front.called.push((class, method.to_vec()));
+    front.called.push((class, method.to_vec(), class));
     front.program(Vec::new())
 }
 
@@ -442,7 +442,10 @@ struct Front<'program> {
     newlines: Vec<Vec<usize>>,
     used: Vec<Used<'program>>,
     /// The classes and methods the functions call, in the order their ids are taken.
-    called: Vec<(usize, Vec<u8>)>,
+    /// Each method written: the class that declares it, its name, and the class `static` names in it.
+    called: Vec<(usize, Vec<u8>, usize)>,
+    /// The class `static` names in the function being written.
+    bound: usize,
     first: usize,
     /// The methods the functions call by the object's class, each with the class or interface that declares it first, in
     /// the order their slots are taken.
@@ -548,6 +551,60 @@ fn reads_this(node: Node<'_, '_>) -> bool {
     node.visit_children(&mut |child| reads |= reads_this(child));
 
     reads
+}
+
+/// Whether the method declares that it returns `static`.
+fn returns_static(method: &Method<'_>) -> bool {
+    matches!(method.return_type_hint.as_ref().map(|hint| &hint.hint), Some(Hint::Static(_)))
+}
+
+/// Whether the code says `static`, or asks which class it was called on.
+fn names_static(node: Node<'_, '_>) -> bool {
+    let mut names = match node {
+        Node::Expression(Expression::Static(_)) => true,
+        Node::FunctionCall(call) => matches!(
+            call.function,
+            Expression::Identifier(name) if name.value().ends_with(b"get_called_class")
+        ),
+        _ => false,
+    };
+    node.visit_children(&mut |child| names = names || names_static(child));
+
+    names
+}
+
+/// How a call passes on the class `static` names.
+enum Passed {
+    Own,
+    Parent,
+    This,
+}
+
+/// Each method the code calls by `self::`, `parent::` or on `$this`.
+fn passed_on<'arena>(node: Node<'_, 'arena>, found: &mut Vec<(Passed, &'arena [u8])>) {
+    match node {
+        Node::StaticMethodCall(call) => {
+            let by = match call.class {
+                Expression::Self_(_) => Some(Passed::Own),
+                Expression::Parent(_) => Some(Passed::Parent),
+                _ => None,
+            };
+            if let Some(by) = by
+                && let ClassLikeMemberSelector::Identifier(name) = &call.method
+            {
+                found.push((by, name.value));
+            }
+        }
+        Node::MethodCall(call) => {
+            if matches!(call.object, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
+                && let ClassLikeMemberSelector::Identifier(name) = &call.method
+            {
+                found.push((Passed::This, name.value));
+            }
+        }
+        _ => {}
+    }
+    node.visit_children(&mut |child| passed_on(child, found));
 }
 
 /// Whether other code may get hold of `$this`: it is used as anything but the object of a property's name.
@@ -736,12 +793,20 @@ impl<'program> Front<'program> {
         mut functions: Vec<mir::Function>,
     ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
         let (tables, mut signatures) = loop {
-            while let Some((class, name)) = self.called.get(functions.len()).cloned() {
+            while let Some((class, name, bound)) = self.called.get(functions.len()).cloned() {
                 // A closure's function was written where the call that takes it was.
                 let written = self.closures.remove(&functions.len());
                 let function = match written {
                     Some(function) => function,
-                    None => self.retyped(class, &name)?,
+                    None => {
+                        self.bound = bound;
+                        let mut function = self.retyped(class, &name)?;
+                        if bound != class {
+                            function.name = self.bound_name(class, &name, bound);
+                        }
+
+                        function
+                    }
                 };
                 functions.push(function);
             }
@@ -862,9 +927,9 @@ impl<'program> Front<'program> {
     /// Each method function written for the class or one above it that not every code may call.
     fn restricted(&self, declared: usize) -> Vec<(mir::FunctionId, u8)> {
         let classes = self.closure(declared);
-        let written = self.called.iter().enumerate().filter(|(_, (class, _))| classes.contains(class));
+        let written = self.called.iter().enumerate().filter(|(_, (class, ..))| classes.contains(class));
         written
-            .filter_map(|(place, (class, name))| {
+            .filter_map(|(place, (class, name, _))| {
                 let modifiers = &self.find_method(*class, name)?.modifiers;
                 let visibility = modifiers.iter().find_map(|modifier| match modifier {
                     Modifier::Private(_) => Some(2),
@@ -893,8 +958,8 @@ impl<'program> Front<'program> {
                 .called
                 .iter()
                 .enumerate()
-                .filter(|(_, (class, _))| classes.contains(class))
-                .map(|(place, (class, name))| (mir::FunctionId(self.first + place), *class, name.clone()))
+                .filter(|(_, (class, ..))| classes.contains(class))
+                .map(|(place, (class, name, _))| (mir::FunctionId(self.first + place), *class, name.clone()))
                 .collect();
             let mut taken = Vec::new();
             for (function, class, name) in written {
@@ -990,7 +1055,7 @@ impl<'program> Front<'program> {
         }
         // Text may name any method of a class the program only calls statically, so that class holds them too.
         if self.runs_text {
-            let called = self.called.iter().map(|(class, _)| *class);
+            let called = self.called.iter().map(|(class, ..)| *class);
             // A function outside a class is written in no class.
             let called: Vec<usize> = called.filter(|class| !self.classes[*class].name.is_empty()).collect();
             for class in called {
@@ -1080,10 +1145,17 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// The class `static` names: the one this method is written for, or the one being read where that is no class of
+    /// its own, as a default another class's call reads is.
+    fn class_named_by_static(&self) -> usize {
+        if self.closure(self.bound).contains(&self.class) { self.bound } else { self.class }
+    }
+
     /// The class of an expression that names one, as `new` and `::` do.
     fn class_of_name(&self, node: &Expression<'_>) -> Result<usize, Unsupported> {
         match node {
-            Expression::Self_(_) | Expression::Static(_) => Ok(self.class),
+            Expression::Self_(_) => Ok(self.class),
+            Expression::Static(_) => Ok(self.class_named_by_static()),
             Expression::Identifier(name) => match self.class_at(name) {
                 Some(class) => Ok(class),
                 None => self.refuse(node, "A class that no file declares"),
@@ -1199,7 +1271,7 @@ impl<'program> Front<'program> {
         let named = |at: usize| self.classes[at].full.to_vec();
         let name = match binary.rhs {
             Expression::Self_(_) => Some(named(self.text)),
-            Expression::Static(_) => Some(named(self.class)),
+            Expression::Static(_) => Some(named(self.class_of_name(binary.rhs)?)),
             Expression::Identifier(identifier) => {
                 let unit = self.classes[self.text].unit;
                 let name = full_name(&self.names[unit], identifier);
@@ -1374,7 +1446,7 @@ impl<'program> Front<'program> {
                     return Err(self.unsupported("A method an object's class does not have"));
                 };
                 self.same_signature(declaring, held, &name)?;
-                table.push(Some(self.function_of(held, &name)));
+                table.push(Some(self.function_bound(held, &name, class)));
             }
             tables.push(table);
         }
@@ -1665,9 +1737,6 @@ impl<'program> Front<'program> {
         let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
             return self.refuse(expression, "A computed constant");
         };
-        if matches!(access.class, Expression::Static(_)) && self.redeclared_below(Declares::Constant(name.value)) {
-            return self.refuse(expression, "`static` in a class that another extends");
-        }
         if let Expression::Identifier(named) = access.class
             && self.class_at(named).is_none()
             && let Some(unit) = self.classes.get(self.text).and_then(|class| self.names.get(class.unit))
@@ -1876,14 +1945,66 @@ impl<'program> Front<'program> {
 
     /// The function's id, the same for each call of one method.
     fn function_of(&mut self, class: usize, name: &[u8]) -> mir::FunctionId {
-        let place =
-            self.called.iter().position(|(called, method)| *called == class && method.eq_ignore_ascii_case(name));
+        self.function_bound(class, name, class)
+    }
+
+    /// The method's function where `static` names `bound`. A method is written once more for each class below it
+    /// that it is called on, where what it does depends on which that is.
+    fn function_bound(&mut self, class: usize, name: &[u8], bound: usize) -> mir::FunctionId {
+        let bound = if bound != class && self.uses_static(class, name, &mut Vec::new()) { bound } else { class };
+        let place = self
+            .called
+            .iter()
+            .position(|(called, method, held)| *called == class && *held == bound && method.eq_ignore_ascii_case(name));
         let place = place.unwrap_or_else(|| {
-            self.called.push((class, name.to_vec()));
+            self.called.push((class, name.to_vec(), bound));
             self.called.len() - 1
         });
 
         mir::FunctionId(self.first + place)
+    }
+
+    /// The name of a method written for a class below the one that declares it: that class's own where it takes the
+    /// method from there, and one no code calls where it declares its own.
+    fn bound_name(&self, class: usize, name: &[u8], bound: usize) -> Vec<u8> {
+        let mut full = [self.classes[bound].full, b"::", name].concat();
+        if self.method_of(bound, name).is_some_and(|(held, _)| held != class) {
+            full.extend_from_slice(b"\0");
+            full.extend_from_slice(self.classes[class].full);
+        }
+
+        full
+    }
+
+    /// Whether what the method does depends on the class it is called on: it says `static`, asks for the called
+    /// class, or passes it on by `self::`, `parent::` or a private method of `$this`.
+    fn uses_static(&self, class: usize, name: &[u8], seen: &mut Vec<(usize, Vec<u8>)>) -> bool {
+        let Some(method) = self.find_method(class, name) else {
+            return false;
+        };
+        if seen.iter().any(|(held, called)| *held == class && called.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        seen.push((class, name.to_vec()));
+        let node = Node::Method(method);
+        if names_static(node) || returns_static(method) || scope::runs_text(node) {
+            return true;
+        }
+        let mut passed = Vec::new();
+        passed_on(node, &mut passed);
+
+        passed.into_iter().any(|(by, called)| {
+            let target = match by {
+                Passed::Own | Passed::This => Some(class),
+                Passed::Parent => self.parent_of(class).ok().flatten(),
+            };
+            let Some((held, method)) = target.and_then(|target| self.method_of(target, called)) else {
+                return false;
+            };
+            let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
+
+            (!matches!(by, Passed::This) || private) && self.uses_static(held, called, seen)
+        })
     }
 
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
@@ -2075,7 +2196,7 @@ impl<'program> Front<'program> {
             }
         }
         if let Some((held, _)) = constructor {
-            let call = mir::Expression::Call(self.function_of(held, CONSTRUCTOR), arguments);
+            let call = mir::Expression::Call(self.function_bound(held, CONSTRUCTOR, class), arguments);
             statements.push(mir::Statement::Evaluate(call));
         }
         // The header's message is what the program prints for an exception nothing catches.
@@ -2587,8 +2708,11 @@ impl<'program> Front<'program> {
                 self.signature(held, method).ok()?.1?.1
             }
             mir::Expression::Call(function, _) => {
-                let (class, name) = self.called.get(function.0.checked_sub(self.first)?)?.clone();
+                let (class, name, bound) = self.called.get(function.0.checked_sub(self.first)?)?.clone();
                 let (held, method) = self.method_of(class, &name)?;
+                if returns_static(method) {
+                    return Some(bound);
+                }
 
                 self.signature(held, method).ok()?.1?.1
             }
@@ -2635,9 +2759,6 @@ impl<'program> Front<'program> {
             return self.refuse(access, "A computed property");
         };
         let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
-        if matches!(access.class, Expression::Static(_)) && self.redeclared_below(Declares::Property(name)) {
-            return self.refuse(access, "`static` in a class that another extends");
-        }
         let class = self.class_of_name(access.class)?;
         // A class shares the static properties of the class it extends, unless it declares them again.
         for held in self.closure(class) {
@@ -3484,10 +3605,6 @@ impl<'program> Front<'program> {
                             None => return self.refuse(expression, "`parent` in a class with none"),
                         }
                     }
-                    // PHP's `static` is the class the method was called on, which a class below changes.
-                    Expression::Static(_) if !self.one_method_below(&call.method) => {
-                        return self.refuse(expression, "`static` in a class that another extends");
-                    }
                     named => match written {
                         Some(written) => written,
                         None => self.class_of_name(named)?,
@@ -3566,10 +3683,20 @@ impl<'program> Front<'program> {
             Some(_) => self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?,
             None => self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?,
         };
+        // `self::`, `parent::`, `static::` and `$this` pass on the class `static` names, and a call by a class's name or
+        // on another object starts from that class.
+        let forwards = match expression {
+            Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
+            _ => matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+        };
         let by_object = receiver.is_some()
             && !above
             && !is_private(method)
-            && (self.is_interface(held) || method.is_abstract() || self.overridden(class, called));
+            && (self.is_interface(held)
+                || method.is_abstract()
+                || self.overridden(class, called)
+                // An object of a class below runs the method written for its own class.
+                || (self.extended(class) && self.uses_static(held, called, &mut Vec::new())));
         // A method called on `$this` while a property is unset must not read `$this`, or it could read that property.
         let constructs = above && called.eq_ignore_ascii_case(CONSTRUCTOR);
         // A parent constructor that keeps `$this` to itself reaches only the parent's properties, which it sets.
@@ -3600,7 +3727,10 @@ impl<'program> Front<'program> {
             let count = self.used[set.0].properties.len();
             body.unset.retain(|index| *index >= count);
         }
-        let function = self.function_of(held, called);
+        let bound = if forwards { self.class_named_by_static() } else { class };
+        let function = self.function_bound(held, called, bound);
+        // A `static` return is of the class the method was called on.
+        let returns = if returns_static(method) { Some((Type::Object, Some(bound))) } else { returns };
 
         Ok((Self::written_back(body, from, mir::Expression::Call(function, arguments)), returns))
     }
@@ -3744,9 +3874,6 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         new: &Instantiation<'_>,
     ) -> Result<Value, Unsupported> {
-        if matches!(new.class, Expression::Static(_)) && self.extended(self.class) {
-            return self.refuse(expression, "`static` in a class that another extends");
-        }
         if let Some(made) = self.built_in_new(body, new)? {
             return Ok(made);
         }
