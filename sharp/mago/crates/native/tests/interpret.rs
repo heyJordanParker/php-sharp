@@ -5203,3 +5203,17 @@ fn a_text_finds_a_property_by_a_name_it_computes() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+#[test]
+fn a_text_starts_a_static_property_as_any_constant_value() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-static-starts.php");
+    let text = "<?php class C { const B = 'b'; public static $text = 'a' . self::B; public static array $list = [1, 2]; \
+        public static float $half = 0.5; public static string $typed = self::B; public static function add() { \
+        return count(self::$list); } } echo C::$text, C::$half, C::$typed, C::add(), C::$list[1];";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "ab0.5b22");
+
+    Ok(())
+}
