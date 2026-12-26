@@ -7214,6 +7214,20 @@ internal interface Weighed
     static bool operator ==(Weighed a, Weighed b) => a.grams == b.grams;
 }
 SHARP
+cat > app/Words.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Interop.Import;
+
+internal static class Words
+{
+    [Import("levenshtein")]
+    internal static int distance(string from, string to);
+
+    [Import("array_unique")]
+    internal static List<string> unique(List<string> items);
+}
+SHARP
 cat > app/Parcel.sharp <<'SHARP'
 namespace App;
 
@@ -7299,6 +7313,7 @@ public class Commands
         this.console.writeLine(`${anyPair is int|[int, string]} ${anyTriple is int|[int, string]} ${anyRead != null ? anyRead[1] : "none"}`);
         Valued price = new Parcel(500);
         this.console.writeLine(`${price == new Parcel(500)} ${price != new Parcel(500)} ${price == new Parcel(7)}`);
+        this.console.writeLine(`${Words.distance("cart", "carts")} ${String.join(",", Words.unique(["a", "b", "a"]))}`);
         Weighed weight = new Parcel(500);
         this.console.writeLine(`${weight == new Parcel(500, 900)}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
@@ -7327,6 +7342,7 @@ true false 2 2
 true true true
 true false a
 true false false
+1 a,b
 false
 false true 2 5
 -2 258
