@@ -154,6 +154,7 @@ impl Front<'_> {
                 text: 0,
                 public: false,
                 private: true,
+                writers: 0,
                 declared_by: CLOSURE,
                 check: None,
                 written: Vec::new(),

@@ -54,7 +54,10 @@ pub fn to_object(value: &Mixed) -> Mixed {
 }
 
 /// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
-#[must_use]
+///
+/// # Panics
+///
+/// Panics where the property was never written, and no loaded class is PHP's `Error`.
 pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], line: impl Fn() -> i64) -> Mixed {
     let warn = |message: String| names::calling_at(file, line(), b"", b"", || names::warn(&message));
     let Mixed::Object(held) = object else {
@@ -62,7 +65,16 @@ pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], li
         return Mixed::Null;
     };
 
-    find(held, name, kept).unwrap_or_else(|| {
+    let found = find(held, name, kept);
+    if matches!(found, Some(Mixed::Null))
+        && let Some(declared_by) = names::never_written(held, name)
+    {
+        let class = String::from_utf8_lossy(&declared_by);
+        let message = format!("Typed property {class}::${} must not be accessed before initialization", shown(name));
+        assert!(names::raise(b"error", &message), "{message}");
+    }
+
+    found.unwrap_or_else(|| {
         let class = names::class_of(object, b"");
         // The warning can run the program's handler, which may drop the object.
         let _held = held.clone();
@@ -280,6 +292,33 @@ pub unsafe extern "C" fn sharp_property_set(
     // SAFETY: as above.
     let value = borrowed(unsafe { &*value });
     set_property(&object, &name, Mixed::clone(&value));
+
+    names::Words::default()
+}
+
+/// `$object->name = $value` as compiled code writes it, which says what class it stands in.
+///
+/// # Safety
+///
+/// `object` and `value` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_property_write(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    value: *const Slot,
+    from: ManuallyDrop<Text>,
+) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let object = borrowed(unsafe { &*object });
+    // SAFETY: as above.
+    let value = Mixed::clone(&borrowed(unsafe { &*value }));
+    let value = match &*object {
+        Mixed::Object(held) => names::write_field(held, &name, value, &from),
+        _ => Some(value),
+    };
+    if let Some(value) = value {
+        set_property(&object, &name, value);
+    }
 
     names::Words::default()
 }
