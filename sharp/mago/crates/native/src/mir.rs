@@ -530,6 +530,20 @@ pub enum Expression {
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
+    /// Pauses the running call until the time sharp/runtime's clock reads has come.
+    Wait(Box<Expression>),
+    /// Pauses the running call until some call can go on. Gives `true`.
+    Pause,
+    /// Marks the `Async` as running, and throws `InvalidOperationException` for one that has run. Gives `true`.
+    Begin(Box<Expression>),
+    /// Runs a begun `Async` to its next pause, and gives whether it is at its end.
+    Poll(Box<Expression>),
+    /// Whether an `Async` at its end threw.
+    Failed(Box<Expression>),
+    /// The value of the type an `Async` at its end gave, or none. Throws what it threw.
+    Taken(Box<Expression>, Option<Type>),
+    /// Stops a paused `Async` where it stands, which runs its `finally` blocks. Gives `true`.
+    Cancel(Box<Expression>),
     /// Whether the paused body the local holds stands at a value.
     Valid(Local),
     /// The value of the type the paused body the local holds stands at.
