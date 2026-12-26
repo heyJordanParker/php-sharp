@@ -22,10 +22,10 @@ const NAMED: usize = 3;
 const CODE_TOPICS: &[(&str, &str)] = &[
     ("ambiguous-inherited-member", "interface-default-bodies"),
     ("ambiguous-object-property-access", "map-keys-names-and-object"),
-    ("async-escapes-finally", "time-limits-parallel-and-synchronized"),
+    ("async-escapes-finally", "time-limits"),
     ("async-needs-await", "async"),
     ("async-not-awaited", "async"),
-    ("async-shared-state", "time-limits-parallel-and-synchronized"),
+    ("async-shared-state", "async-parallel-and-synchronized"),
     ("await-of-value", "async"),
     ("await-outside-async", "async"),
     ("const-local-change", "parameters-never-change"),
