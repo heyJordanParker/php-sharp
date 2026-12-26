@@ -1642,6 +1642,10 @@ impl Tables {
                 if !implemented.contains(interface) && !inheritance::is_a(&templates, &template.key, &interface.class) {
                     continue;
                 }
+                // An interface's `==` is called as what it is, so no class fills a slot with it.
+                if name == EQUALITY {
+                    continue;
+                }
                 let found = inheritance::implementation(&templates, &signatures, &instance, name);
                 if let Some(owner) = enum_of(&templates, &instance)
                     && templates
