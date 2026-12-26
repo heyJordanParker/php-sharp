@@ -2736,6 +2736,11 @@ impl<'program> Front<'program> {
                     loose = true;
                     boxed(Type::Object, object)
                 }
+                // An object of a class found while the program runs is walked as what it then is.
+                (made, Type::Mixed) if matches!(each.expression, Expression::Instantiation(_)) => {
+                    loose = true;
+                    made
+                }
                 value => self.coerced(each.expression, value, Type::Array, UNTOLD)?,
             }
         };
