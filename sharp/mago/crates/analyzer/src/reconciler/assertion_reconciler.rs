@@ -166,6 +166,15 @@ pub(crate) fn refine_atomic_with_union(
         return existing_var_type.clone();
     }
 
+    // A value that passes a test of a function type its union names has that type, so it is called with that type's
+    // parameters. The comparison below would keep each member a function of the tested type can also be passed as.
+    if context.dialect.is_sharp()
+        && matches!(new_type, TAtomic::Callable(_))
+        && existing_var_type.types.contains(new_type)
+    {
+        return TUnion::from_atomic(new_type.clone());
+    }
+
     if let TAtomic::Array(TArray::Keyed(TKeyedArray {
         known_items: Some(known_items),
         non_empty: new_type_non_empty,

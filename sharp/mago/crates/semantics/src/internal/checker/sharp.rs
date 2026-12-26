@@ -70,6 +70,7 @@ use mago_syntax::cst::ForBody;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::Function;
 use mago_syntax::cst::FunctionCall;
+use mago_syntax::cst::FunctionHint;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::GenericHint;
@@ -6095,10 +6096,14 @@ fn intersection_members<'ast, 'arena>(
 }
 
 /// Whether `first` and `second` write one type, as the engine compares them in a `.sharp` file: a class by its full
-/// name as written, spec section 24, so `Box | BOX` names two classes, and a generic type by its name and each type
-/// argument.
+/// name as written, spec section 24, so `Box | BOX` names two classes, a generic type by its name and each type
+/// argument, a function type by its result, parameters and `uses`, a tuple by its elements in order, and a union or an
+/// intersection by its members in any order. Every kind of type is named, so a new one does not compile until it is
+/// decided.
 fn is_same_type(first: &Hint, second: &Hint, context: &Context<'_, '_, '_>) -> bool {
     match (first, second) {
+        (Hint::Parenthesized(first), _) => is_same_type(first.hint, second, context),
+        (_, Hint::Parenthesized(second)) => is_same_type(first, second.hint, context),
         (Hint::Identifier(first), Hint::Identifier(second)) => context.names.get(first) == context.names.get(second),
         (Hint::Generic(first), Hint::Generic(second)) => {
             let (first_name, second_name) = (
@@ -6115,8 +6120,87 @@ fn is_same_type(first: &Hint, second: &Hint, context: &Context<'_, '_, '_>) -> b
                     .zip(second_arguments.iter())
                     .all(|(first, second)| is_same_type(first, second, context))
         }
-        _ => std::mem::discriminant(first) == std::mem::discriminant(second),
+        (Hint::Function(first), Hint::Function(second)) => {
+            is_same_type(first.return_type, second.return_type, context)
+                && first.parameters.len() == second.parameters.len()
+                && first
+                    .parameters
+                    .iter()
+                    .zip(second.parameters.iter())
+                    .all(|(first, second)| is_same_type(first, second, context))
+                && used_effects(first) == used_effects(second)
+        }
+        (Hint::Tuple(first), Hint::Tuple(second)) => {
+            first.elements.len() == second.elements.len()
+                && first
+                    .elements
+                    .iter()
+                    .zip(second.elements.iter())
+                    .all(|(first, second)| is_same_type(&first.hint, &second.hint, context))
+        }
+        (Hint::Union(first), Hint::Union(second)) => {
+            let (mut first_members, mut second_members) = (Vec::new(), Vec::new());
+            union_members(first, &mut first_members);
+            union_members(second, &mut second_members);
+
+            are_same_types(&first_members, &second_members, context)
+        }
+        (Hint::Intersection(first), Hint::Intersection(second)) => {
+            let (mut first_members, mut second_members) = (Vec::new(), Vec::new());
+            intersection_members(first, &mut first_members);
+            intersection_members(second, &mut second_members);
+
+            are_same_types(&first_members, &second_members, context)
+        }
+        (Hint::Nullable(first), Hint::Nullable(second)) => is_same_type(first.hint, second.hint, context),
+        (Hint::Readonly(first), Hint::Readonly(second)) => is_same_type(first.hint, second.hint, context),
+        (Hint::KeyOf(first), Hint::KeyOf(second)) => is_same_type(first.hint, second.hint, context),
+        (
+            Hint::Identifier(_)
+            | Hint::Generic(_)
+            | Hint::Function(_)
+            | Hint::Tuple(_)
+            | Hint::Union(_)
+            | Hint::Intersection(_)
+            | Hint::Nullable(_)
+            | Hint::Readonly(_)
+            | Hint::KeyOf(_),
+            _,
+        ) => false,
+        (
+            Hint::Null(_)
+            | Hint::True(_)
+            | Hint::False(_)
+            | Hint::Array(_)
+            | Hint::Callable(_)
+            | Hint::Static(_)
+            | Hint::Self_(_)
+            | Hint::Parent(_)
+            | Hint::Void(_)
+            | Hint::Never(_)
+            | Hint::Float(_)
+            | Hint::Bool(_)
+            | Hint::Integer(_)
+            | Hint::String(_)
+            | Hint::Object(_)
+            | Hint::Mixed(_)
+            | Hint::Iterable(_),
+            _,
+        ) => std::mem::discriminant(first) == std::mem::discriminant(second),
     }
+}
+
+/// The effects a function type `uses`, in one order.
+fn used_effects<'arena>(function: &FunctionHint<'arena>) -> Vec<&'arena [u8]> {
+    let mut names: Vec<_> = function.uses.iter().flat_map(|uses| uses.names.iter().map(|name| name.value)).collect();
+    names.sort_unstable();
+    names
+}
+
+/// Whether two unions or intersections join the same members, in any order.
+fn are_same_types(first: &[&Hint], second: &[&Hint], context: &Context<'_, '_, '_>) -> bool {
+    first.len() == second.len()
+        && first.iter().all(|first| second.iter().any(|second| is_same_type(first, second, context)))
 }
 
 /// Whether the slice has a binary operator. Every operator is named, so a new one does not compile until it is

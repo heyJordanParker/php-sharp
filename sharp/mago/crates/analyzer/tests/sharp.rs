@@ -30117,3 +30117,12 @@ fn a_method_a_value_lacks_is_refused_when_a_loop_writes_its_result_back() {
         assert!(!found.is_empty() && found.iter().all(|issue| issue.ends_with(refusal)), "{body}\n{found:#?}");
     }
 }
+
+/// Spec section 14.1: a value tested against one of two function types of its union has that type, so it is called
+/// with that type's parameters.
+#[test]
+fn a_value_tested_against_one_function_type_of_a_union_has_that_type() {
+    let report = "namespace App;\n\npublic class Report\n{\n    public int none(Function<int(int)>|Function<int()> work) => work is Function<int()> plain ? plain() : 2;\n\n    public int one(Function<int(int)>|Function<int()> work) => work is Function<int(int)> single ? single(1) : 2;\n\n    public int pair([int, int]|[string, string] pair) => pair is [int, int] ? 1 : 2;\n}\n";
+
+    assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
+}
