@@ -1885,3 +1885,24 @@ pub fn stripcslashes(text: &[u8]) -> Vec<u8> {
 
     written
 }
+
+/// PHP's `utf8_encode`: each byte of ISO-8859-1 in UTF-8.
+#[must_use]
+pub fn utf8_encode(text: &[u8]) -> Vec<u8> {
+    text.iter().map(|&byte| char::from(byte)).collect::<String>().into_bytes()
+}
+
+/// PHP's `utf8_decode`: UTF-8 in ISO-8859-1, `?` for what it can't hold.
+#[must_use]
+pub fn utf8_decode(text: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let (character, next) =
+            if text[at].is_ascii() { (Some(u32::from(text[at])), at + 1) } else { crate::html::utf8_char(text, at) };
+        decoded.push(character.and_then(|character| u8::try_from(character).ok()).unwrap_or(b'?'));
+        at = next;
+    }
+
+    decoded
+}
