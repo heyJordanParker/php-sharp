@@ -1,9 +1,0 @@
-namespace Sharp;
-
-public final class AttributeData
-{
-    internal AttributeData(
-        public Class<Object> type { get; },
-        public List<Any?> arguments { get; },
-    ) {}
-}
