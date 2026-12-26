@@ -426,8 +426,15 @@ impl Stream {
         if self.at == self.buffer.len() {
             self.fill();
         }
+        let mut read = self.take(length);
+        // PHP reads on in a file until it has the length asked, and gives what a pipe has.
+        if read.len() < length && self.file.metadata().is_ok_and(|held| held.is_file()) {
+            while read.len() < length && self.fill() > 0 {
+                read.extend(self.take(length - read.len()));
+            }
+        }
 
-        self.take(length)
+        read
     }
 
     /// PHP's `stream_get_contents`: the rest of the stream.
