@@ -3412,7 +3412,6 @@ fn compiled_unless_overtaken(
                 .chain(
                     database
                         .files()
-                        .filter(|file| file.is_project)
                         .map(|file| source_path(&root, &file))
                         .filter(|path| path.starts_with(&compiled_folder)),
                 )

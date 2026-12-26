@@ -31,7 +31,7 @@ pub(crate) fn files_outside_the_shape(
 ) -> Vec<(Issue, Vec<ShapeFix>)> {
     let mut outside: Vec<_> = database
         .files()
-        .filter(|file| file.is_project)
+        .filter(|file| file.is_application)
         .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
         .filter(|(name, _)| !["app/", "tests/", "vendor/", ".sharp/"].iter().any(|folder| name.starts_with(folder)))
         .collect();
