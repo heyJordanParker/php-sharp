@@ -399,8 +399,8 @@ internal class AnalyzerProtocol
         }
         reader.finish();
         Map<int, List<CodebaseScanFile>> filesByHook = [:];
-        for (const [hook, matched] of matches.groupBy(match => match[0])) {
-            filesByHook[hook] = matched.map(match => match[1]);
+        for (const [hook, matched] of matches.groupBy(found => found[0])) {
+            filesByHook[hook] = matched.map(found => found[1]);
         }
 
         return [firstBatch, lastBatch, activeHooks, filesByHook];
