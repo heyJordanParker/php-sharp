@@ -9,7 +9,7 @@
 >
 > we want EXTREME performance here.
 
-- The database tells the app which row changed, and only a list that the row belongs to runs again.
+- The database tells the app which row changed, and only a list that the row belonged to or belongs to runs again.
 
 > Just update the proposal so it's clean, fast & tracks from first principles
 
@@ -49,7 +49,7 @@ A screen that is always right needs no reload, and the database does no work for
 
 ## Solution
 
-`toLiveList()` gives the list, and gives it again after each change to one of its rows. The database's own change stream says which row changed, so it doesn't matter who changed it.
+`toLiveList()` gives the list, and gives it again after each change to one of its rows. The database's own change stream gives each changed row as it was and as it is, so it doesn't matter who changed it.
 
 ## User's perspective
 
@@ -77,11 +77,11 @@ UX.md: none, because the User meets code only.
 ## Architecture
 
 ```text
-the database's change stream      every committed row, whoever wrote it
+the database's change stream      each committed row, as it was and as it is, whoever wrote it
    | one connection for each server process
    v
-the open lists of that table      each keeps its condition and the keys it shows
-   | the new row meets the condition, or its key is shown
+the open lists of that table      found by the values their conditions compare
+   | the row met the condition before the change, or meets it now
    v
 that query, once                  for every open list with the same query and values
    | its answer differs from the last
@@ -89,38 +89,49 @@ that query, once                  for every open list with the same query and va
 one JSON value, written once      the same bytes to every connection
 ```
 
-- **The database is the only place that sees every change,** so the server listens there. PostgreSQL sends logical replication, MySQL its binary log. In SQLite, the app's own connections report each row, and `PRAGMA data_version` tells of another program's commit, after which every open list runs again.
-- **Changes that come while a query runs** lead to one more run, never to a queue.
-- **No change is missed.** The stream starts before the list's first query. After a lost connection, every open list runs again.
-- **A dead server leaves nothing behind.** Its replication slot is temporary, so PostgreSQL drops it with the connection.
+### Which list runs again
+
+**A list runs again when a changed row met its condition before the change, or meets it after.** This is Convex's rule: a query runs again when a write falls in what it read.
+
+- **A later page** is covered. When order 3 is paid, it met "open" before, so the list of open orders 51 to 100 runs again, and so does the first page.
 - **A condition on a related table, or a list with `include`,** runs again after a change to any table it reads.
-- **`sharp migrations add` writes the PostgreSQL publication,** with the tables that live lists read. `sharp database update` stops with the setting's name when the stream is off, so no visitor meets it.
+- **What the database compares in its own way counts as met.** The server compares numbers, times, booleans, enum cases and bytewise text itself. It doesn't compare a regex, an order of text, or text under a collation such as MySQL's default, where "ada" equals "Ada". The rest of the condition still decides, such as the company. So a list can run once too often, and never too seldom.
+- **A delete that cascades:** MySQL 8.4 doesn't write the deleted children to its log. So a delete in a table runs each open list of the tables that cascade from it, on MySQL alone. PostgreSQL and SQLite report each deleted child.
 
-Measured on PostgreSQL 18 and MySQL 8.4, on a Linux machine with 32 processors that other work shared:
+### How a changed row finds its lists
 
-```text
-32 clients update rows, a second           as today 4,139 to 4,787
-  with the change stream and one reader             4,397 to 4,888
-  with a trigger that sends NOTIFY                    281 to   283
-from an update to the server that listens  PostgreSQL 3.8 ms, MySQL 6.8 ms, median
-10,000 open lists, a Rust server on tokio  a small request 0.04 to 0.06 ms, as with none
-  one change reaches all of them           9 to 12 ms
-  memory of the server                     1.1 KB each
-```
+Lists that differ only in their values share one query. The server looks up the row's own values: by hash for `==`, and by each prefix of the text for `startsWith`. Every other comparison is tried for each list that is left. A row that belongs to no list costs one lookup.
 
-So a trigger with `NOTIFY` is refused: PostgreSQL commits such transactions one at a time.
+### Where the changes come from
+
+- **PostgreSQL** sends logical replication, and **MySQL** its binary log.
+- **SQLite** has no stream, so a trigger on each table that a live list reads adds the old and the new row to the table `_changes`. The operating system tells the server that the file was written, so nothing asks on a timer.
+- **No change is missed.** After a lost connection, every open list runs once.
+
+`changes.md` has how each database is set up and read.
+
+### What it costs
+
+- **Finding a changed row's lists takes 1 to 2 µs,** with 10,000 or 100,000 different lists open. A search for a text anywhere is tried for each list, 62 µs for 10,000.
+- **One thread read up to 73,000 changes a second,** more than PostgreSQL wrote with each commit on disk. At 4,500 changes and 4,400 queries a second, the server used 24% of one processor.
+- **A new list is there 6 to 10 ms after the commit** at the median.
+- **PostgreSQL's processor time for an update stays the same.** SQLite's goes from 7 to 15 µs.
+
+**The limit:** every server process reads every change of those tables, so a second server adds room for open lists and none for changes.
+
+`measured.md` has each run.
 
 The five questions:
 
-1. Entity Framework Core, with the deviation under `### Precedent`.
+1. Entity Framework Core for the calls, and Convex for what a live list does, as `### Precedent` says.
 2. It holds for the whole Module.
-3. One fact: which row changed. The database holds it.
+3. One fact: a changed row, before and after. The database holds it.
 4. No. `Sharp.Data` has no connection that listens, so it gets one for each server process.
 5. Yes: `toList` for one answer, `toLiveList` for each.
 
 ```diff title="docs/decisions/118-the-database-tells-what-changed.md"
-+A live list reads the database's own change stream, because only the database sees every change: another server's, another program's, and SQL written by hand. The app needs that stream turned on once.
-+Rejected: a query on a timer, which costs a query for each open list and is late by its interval. The app's own saves as the source, which miss every other writer. A trigger with `NOTIFY`, which took PostgreSQL from 4,787 updates a second to 283.
++A live list reads the database's own change stream, because only the database sees every change: another server's, another program's, and SQL written by hand. The app needs that stream turned on once. A list runs again when a changed row met its condition before the change or meets it after, and a comparison only the database can make counts as met.
++Rejected: a query on a timer, which costs a query for each open list and is late by its interval. The app's own saves as the source, which miss every other writer. A trigger with `NOTIFY`, which took PostgreSQL from 4,787 updates a second to 283. The keys a list shows in place of the old row, which leave a later page wrong.
 ```
 
 
@@ -159,7 +170,10 @@ The five questions:
 
 Entity Framework Core 10, as today.
 
-- Deviation: `toLiveList` stands beside `toList`. .NET tells an app that a query's answer changed with `SqlDependency`, for SQL Server alone. It reads PostgreSQL's change stream with Npgsql's `LogicalReplicationConnection` <- one call for the three databases.
+- Deviation: `toLiveList` stands beside `toList`, and behaves as a Convex query does <- .NET tells an app that a query's answer changed only for SQL Server, with `SqlDependency`. Convex keeps what each open query read, and runs it again when a write falls in that.
+- Deviation from Convex: the server learns of a write from the database's change stream, and keeps the query's condition in place of index ranges <- Convex is its own database, and every write passes through it. Here other programs write too.
+
+Meteor, which reads MongoDB's log the same way, compares a changed row with the keys a list shows. So it refuses `skip` there, and this copies Convex instead.
 
 ### API
 
@@ -177,6 +191,7 @@ Entity Framework Core 10, as today.
 ### Depends on
 
 - The database drivers.
+- Open connections that hold no processor, for a server with more open lists than processors. It is a task of its own, and `toLiveList` works in a program without it.
 
 ## sharp, `sharp/mago`
 
@@ -312,7 +327,10 @@ Decisions: none on this. Designs: `one-method-answers-every-client` sends a live
 
 ## Verification
 
-- A live list gives its new value after a change by the app, by `psql`, by `executeUpdate` and by a second server, on PostgreSQL, MySQL and SQLite. A change to a row that is in none of the open lists runs no query, by the database's own log. 300 equal lists run one.
+- A live list gives its new value after a change by the app, by `psql`, by `executeUpdate` and by a second server, on PostgreSQL, MySQL and SQLite. A change to a row that is in none of the open lists runs none of their queries, by the database's own log. 300 equal lists run one.
+- The second page of open orders is right after an order of the first page is paid. On MySQL, a list of orders is right after their customer is deleted, and a search for "ada" shows a new order of "Ada".
+- On SQLite with no writes, a server with 1,000 open lists reads the file zero times in 10 seconds.
+- With 10,000 different open lists, a server keeps up with 4,000 changes a second on under half a processor.
 - With the change stream read, 32 clients update at least 95% as many rows a second as without it, on PostgreSQL and MySQL.
 - A server that is killed leaves no replication slot behind.
 - `sharp database update` on a database without the stream stops, and names the setting.
@@ -324,3 +342,4 @@ Decisions: none on this. Designs: `one-method-answers-every-client` sends a live
 ## Revisions
 
 - 1: the first.
+- 2: a list runs again by the row before and after its change, SQLite needs no timer, the matching is measured, and Convex is the Precedent.
