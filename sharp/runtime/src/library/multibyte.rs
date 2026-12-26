@@ -196,6 +196,20 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
             _ => Err(unlisted()),
         }
     }),
+    (
+        "mb_encode_mimeheader(string $string, ?string $charset=, ?string $transfer_encoding=, string $newline=, \
+         int $indent=)",
+        |a| {
+            let charset = given(a, 1).map(bytes);
+            let transfer = given(a, 2).map_or_else(Vec::new, bytes);
+            let linefeed = a.get(3).map_or_else(|| b"\r\n".to_vec(), bytes);
+            let indent = a.get(4).map_or(0, int);
+            let header =
+                mbstring::mb_encode_mimeheader(&bytes(at(a, 0)), charset.as_deref(), &transfer, &linefeed, indent);
+
+            header.map(written).map_err(thrown)
+        },
+    ),
     ("mb_decode_mimeheader(string $string)", |a| Ok(written(mbstring::mb_decode_mimeheader(&bytes(at(a, 0)))))),
     ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
         let Some(substitute) = given(a, 0) else {
