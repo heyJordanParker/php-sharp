@@ -1406,6 +1406,47 @@ fn a_body_edit_that_keeps_every_effect_summary_solves_no_effects_and_decodes_no_
     assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
 }
 
+/// An edit in a later run that only moves lines, as a line added to a body above an error does, moves every position
+/// the stored solve holds, so that run solves no effects and refuses the getter at the lines a clean compile of the edit
+/// refuses it at.
+#[test]
+fn an_edit_that_moves_lines_solves_no_effects_and_refuses_at_the_moved_lines() {
+    let cart = |idle: &str| {
+        format!(
+            "namespace App;\n\npublic class Cart\n{{\n    public Cart(private Order order, private Meter meter) {{ }}\n\n    public int idle()\n    {{\n{idle}        const add = (int left) => left + 1;\n\n        return add(1);\n    }}\n\n    public int total => this.order.price(this.meter);\n\n    public void each(List<int> prices)\n    {{\n        let sum = 0;\n        prices.map((int price) => this.order.price(this.meter) + price + sum);\n    }}\n}}\n"
+        )
+    };
+    let files = |idle: &str| {
+        let cart = cart(idle);
+
+        project(&[("app/Meter.sharp", METER), ("app/Order.sharp", METERED_ORDER), ("app/Cart.sharp", cart.as_str())])
+    };
+    let states =
+        [files(""), files("        const one = 1;\n"), files("        const one = 1;\n        const two = 2;\n")];
+    let refused = |compiled: &std::collections::BTreeMap<String, Compilation>| match compiled.get("app/Cart.sharp") {
+        Some(Compilation::Refused(errors)) => format!("{errors:#?}"),
+        other => panic!("the getter's file is refused: {other:?}"),
+    };
+    let mut earlier = analyzed(&states[0]);
+    refused(&compile(&mut earlier, empty_stamp));
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+
+    // The second move starts from the solve the first one moved, which the run before it stored.
+    for edited in [&states[1], &states[2]] {
+        let mut later = restored(&earlier, &objects, edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let compiled = compile(&mut later, empty_stamp);
+
+        let work = later.work();
+        assert_eq!((work.solves, work.summaries_read), (0, 0), "solves, then summaries read");
+        let clean = compile(&mut analyzed(edited), empty_stamp);
+        assert_eq!(refused(&compiled), refused(&clean));
+        assert_eq!(bodies(&compiled), bodies(&clean));
+        earlier = later;
+    }
+}
+
 /// Spec section 6.1: an edit in a later run that gives a getter an effect changes its file's effect summaries, so
 /// that run solves the effects again and refuses the getter as a clean compile of the edit does.
 #[test]
