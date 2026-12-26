@@ -178,6 +178,7 @@ pub fn lower(
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
+        unserializes: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -494,6 +495,8 @@ struct Front<'program> {
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
     raises: bool,
+    /// Whether the program calls `unserialize`, which makes and fills an object of any class it declares.
+    unserializes: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The property whose hook is being written.
@@ -885,7 +888,18 @@ impl<'program> Front<'program> {
                     let written = if self.may_be_unset(property) { property.written.clone() } else { Vec::new() };
                     let (name, declared_by) = (property.name.to_vec(), property.declared_by.to_vec());
 
-                    mir::Property { name, visibility, declared_by, written }
+                    let takes = match (self.storage(property), property.kind.1) {
+                        (Type::Object, Some(class)) => self.classes[class].full.to_vec(),
+                        _ => Vec::new(),
+                    };
+                    // A typed property with no default holds nothing until something writes it.
+                    let state = match (property.written.is_empty() || property.default.is_some(), &written) {
+                        (true, _) => 0,
+                        (false, held) if !held.is_empty() => 1,
+                        (false, _) => 2,
+                    };
+
+                    mir::Property { name, visibility, declared_by, written, takes, state }
                 });
                 let properties = properties.collect();
 
@@ -1049,7 +1063,8 @@ impl<'program> Front<'program> {
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
-        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
+        let asked = self.computed || self.runs_text || self.raises || self.unserializes;
+        if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
         }
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
@@ -1070,8 +1085,12 @@ impl<'program> Front<'program> {
                 self.function_of(declared, NEW);
             }
         }
-        // A class of the program's own may be made with no constructor run, where each property may stand so.
-        if self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
+        // A class of the program's own may be made with no constructor run, and `unserialize` calls what restores it.
+        if self.unserializes {
+            let restorers: [&[u8]; 4] = [b"__unserialize", b"__wakeup", b"__serialize", b"__sleep"];
+            self.named.extend(restorers.map(<[u8]>::to_vec));
+        }
+        if self.unserializes || self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
             for declared in 0..self.classes.len() {
                 let Some(node) = self.classes[declared].class.filter(|_| self.classes[declared].file != BUILT_IN)
                 else {
@@ -1080,14 +1099,9 @@ impl<'program> Front<'program> {
                 if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
                 }
-                let id = self.use_class(declared)?;
-                let safe = self.used[id.0].properties.iter().all(|property| {
-                    property.default.is_some() || property.starts_null() || self.may_be_unset(property)
-                });
-                if safe {
-                    self.made.insert(declared);
-                    self.function_of(declared, BARE);
-                }
+                self.use_class(declared)?;
+                self.made.insert(declared);
+                self.function_of(declared, BARE);
             }
         }
         // Text may name any method of a class the program only calls statically, so that class holds them too.

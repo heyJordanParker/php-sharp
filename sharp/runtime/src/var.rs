@@ -875,7 +875,7 @@ impl<'text> Reader<'text> {
         }
     }
 
-    /// The object of a date class that starts at `start`. Objects of any other class are not read yet.
+    /// The object that starts at `start`, of a date class or of one the program compiled.
     fn object(&mut self, start: usize) -> Result<Mixed, Refused> {
         self.at = start + 2;
         let length = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
@@ -884,12 +884,12 @@ impl<'text> Reader<'text> {
         let class = &self.text[self.at..end];
         self.at = end;
         self.expect(b"\":").ok_or(Refused::At(start))?;
-        if !date_time::properties_of(class) {
-            return Err(Refused::Object);
-        }
         let Mixed::Array(data) = self.array(start)? else {
             return Err(Refused::At(start));
         };
+        if !date_time::properties_of(class) {
+            return names::restored(class, &data).ok_or(Refused::Object);
+        }
 
         date_time::restored(class, &data).ok_or(Refused::Object)?.map_err(Refused::Invalid)
     }

@@ -94,6 +94,10 @@ pub struct Property {
     pub declared_by: Vec<u8>,
     /// The type it writes, where it may hold nothing, and empty for any other.
     pub written: Vec<u8>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
 }
 
 /// A class as its objects are laid out: one slot for each field.

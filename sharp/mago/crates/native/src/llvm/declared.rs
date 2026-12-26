@@ -238,6 +238,26 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
         .collect()
 }
 
+/// What writes a property of a class, the value given as one of any type, for the property at the place.
+pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
+    let held = program.classes.get(class)?;
+    let kind = *held.fields.get(at)?;
+    let value = Box::new(Expression::Local(Local(1)));
+    let value = if kind == Type::Mixed { value } else { Box::new(Expression::Cast(kind, value)) };
+    let object = Box::new(Expression::Local(Local(0)));
+    let set = Expression::SetField(object, ClassId(class), at, value);
+
+    Some(Function {
+        yields: None,
+        name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+        parameters: 2,
+        locals: vec![Type::Object, Type::Mixed],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        body: vec![Statement::Evaluate(set), Statement::Return(Some(Expression::Null(Type::Mixed)))],
+    })
+}
+
 /// The wrapper's function, before its body is written.
 pub(super) fn declared<'context>(
     context: &'context Context,

@@ -510,7 +510,9 @@ impl<'program> Front<'program> {
         let property = |name: &[u8]| {
             let declared_by = self.classes[declared].full.to_vec();
 
-            mir::Property { name: name.to_vec(), visibility: 0, declared_by, written: Vec::new() }
+            let (written, takes) = (Vec::new(), Vec::new());
+
+            mir::Property { name: name.to_vec(), visibility: 0, declared_by, written, takes, state: 0 }
         };
         let mut fields = vec![mir::Type::Text];
         let mut properties = vec![property(b"name")];
