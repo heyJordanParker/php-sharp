@@ -173,6 +173,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             returns: Type::List(Element::Counted),
             missing: false,
         }),
+        b"jsonDecode" => Some(Builtin {
+            symbol: "sharp_json_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
         b"compare" => Some(Builtin {
             symbol: "sharp_compare",
             parameters: &[Type::Mixed, Type::Mixed],
