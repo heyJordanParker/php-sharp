@@ -156,3 +156,9 @@ final class SharpUninitialized
         throw new Error('Typed property ' . $property . ' must not be accessed before initialization');
     }
 }
+
+class DateException extends Exception {}
+
+class DateMalformedStringException extends DateException {}
+
+class DateInvalidTimeZoneException extends DateException {}

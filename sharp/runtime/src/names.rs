@@ -16,6 +16,7 @@ use crate::class_constants::CLASS_CONSTANTS;
 use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
+use crate::classes::date_time;
 use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
@@ -315,6 +316,12 @@ unsafe extern "C" fn constant_value(context: *const c_void, _: *const Words, _: 
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
+    for class in [&date_time::CLASS, &date_time::IMMUTABLE_CLASS] {
+        names.declare_built_in(class);
+        let above = names.listed(&[b"DateTimeInterface".to_vec()]);
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    names.declare_built_in(&date_time::ZONE_CLASS);
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
