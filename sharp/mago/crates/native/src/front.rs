@@ -7422,9 +7422,6 @@ impl<'program, 'check> Front<'program, 'check> {
             // A class value is its class's name as PHP writes it. A class with type arguments, and a type that is no
             // class, have another text.
             Expression::TypeOf(type_of) => self.type_of_value(body, expression, type_of)?,
-            Expression::Is(test) if self.tests_exception(body, test.value, test.pattern) => {
-                self.exception_test(body, test.value, test.pattern)?
-            }
             Expression::Is(test) => {
                 if let Some(tested) = self.thrown_test(body, test.value, test.pattern)? {
                     return Ok(tested);
@@ -8040,6 +8037,16 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(Some(mir::Expression::Then(Box::new(assigned), Box::new(test))))
     }
 
+    /// Whether the pattern tests for a class by its name.
+    fn tests_class(&self, pattern: &Pattern<'_>) -> bool {
+        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields: None, properties: None, .. }) = pattern
+        else {
+            return false;
+        };
+
+        self.checked.names().resolve(name).is_some()
+    }
+
     /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
     fn present(
         &self,
@@ -8103,46 +8110,6 @@ impl<'program, 'check> Front<'program, 'check> {
             } else if let Some(scope) = body.scopes.last_mut() {
                 scope.insert(name, held);
             }
-        }
-
-        Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
-    }
-
-    /// Whether `value is T`, or `value is T name`, tests an exception for an exception class.
-    fn tests_exception(&self, body: &Body<'_>, value: &Expression<'_>, pattern: &Pattern<'_>) -> bool {
-        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields: None, properties: None, .. }) = pattern
-        else {
-            return false;
-        };
-        let tested = Instance { class: self.checked.names().get(name).to_ascii_lowercase(), arguments: Vec::new() };
-
-        Self::is_exception(body.tables, &tested)
-            && self.class_of(body, value).is_some_and(|instance| Self::is_exception(body.tables, &instance))
-    }
-
-    /// Whether `value` holds an exception of the class `pattern` names, or of one that extends it, which `name` then
-    /// holds.
-    fn exception_test(
-        &self,
-        body: &mut Body<'_>,
-        value: &Expression<'_>,
-        pattern: &Pattern<'_>,
-    ) -> Result<mir::Expression, Unsupported> {
-        let Pattern::Type(TypePattern { hint, variable, .. }) = pattern else {
-            return self.refuse(value, "This `is`");
-        };
-        let held = body.temporary(Type::Object);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
-        let read = || Box::new(mir::Expression::Local(held));
-        let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(read())));
-        let tags = self.caught(body.tables, hint)?;
-        if !tags.is_empty() {
-            found = mir::Expression::And(Box::new(found), Box::new(mir::Expression::ExceptionIs(read(), tags)));
-        }
-        if let Some(variable) = variable
-            && let Some(scope) = body.scopes.last_mut()
-        {
-            scope.insert(variable.value.to_vec(), held);
         }
 
         Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))

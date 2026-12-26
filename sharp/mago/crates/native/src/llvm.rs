@@ -2665,25 +2665,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.store(slot, cause)?;
                 exception
             }
-            Expression::ExceptionIs(exception, tags) => {
-                let exception = self.value(exception)?;
-                let integer = self.context.i64_type();
-                let slot = self.builder.build_struct_gep(
-                    self.exception.object,
-                    exception.into_pointer_value(),
-                    ExceptionLayout::KIND,
-                    "",
-                )?;
-                let kind = self.builder.build_load(integer, slot, "")?.into_int_value();
-                let mut found = self.context.bool_type().const_zero();
-                for tag in tags {
-                    let tag = integer.const_int(*tag, false);
-                    let same = self.builder.build_int_compare(IntPredicate::EQ, kind, tag, "")?;
-                    found = self.builder.build_or(found, same, "")?;
-                }
-                self.release(exception)?;
-                found.into()
-            }
             Expression::ExceptionPrevious(exception) => {
                 let exception = self.value(exception)?;
                 let slot = self.previous_slot(exception.into_pointer_value())?;
