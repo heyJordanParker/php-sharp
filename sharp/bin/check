@@ -56,15 +56,41 @@ fi
 # the 51 oldest runs scored at most 1.153.
 CI_COST_CPU_BAR=1.18
 
+# Prints page $1 of master's history, newest first: the hashes of its 100 commits and of their parents.
+ci_cost_history_page() {
+  (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$1" \
+    --jq '[.[] | .sha, .parents[].sha]')
+}
+
+# Writes to $1/runs the newest 25 of the push runs in the $1/runs-* files whose commit master holds. A land carries any
+# number of commits, so it reads master's history, 10 pages at once, until it has 25 or the history ends.
+ci_cost_landed_runs() {
+  local first=1 page pid pids
+  while true; do
+    pids=()
+    for page in $(seq "$first" $((first + 9))); do
+      ci_cost_history_page "$page" > "$1/held-$page" &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do
+      wait "$pid"
+    done
+    jq -s add "$1"/held-* > "$1/held"
+    jq -s add "$1"/runs-* \
+      | jq --slurpfile held "$1/held" \
+        '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
+        > "$1/runs"
+    first=$((first + 10))
+    if [[ $(jq length "$1/runs") -ge 25 || $(jq length "$1/held-$((first - 1))") -eq 0 ]]; then
+      return
+    fi
+  done
+}
+
 ci_cost() {
   local workflow fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
   workflow="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/workflows/sharp.yml" --jq .id)"
-  for page in 1 2 3; do
-    (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$page" \
-      --jq '[.[] | .sha, .parents[].sha]' > "$fetched/held-$page") &
-    pids+=($!)
-  done
   for page in 1 2; do
     (cd "$root" && sharp/bin/network gh api \
       "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&status=success&per_page=100&page=$page" \
@@ -75,11 +101,7 @@ ci_cost() {
     wait "$pid"
   done
   pids=()
-  jq -s add "$fetched"/held-* > "$fetched/held"
-  jq -s add "$fetched"/runs-* \
-    | jq --slurpfile held "$fetched/held" \
-      '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
-      > "$fetched/runs"
+  ci_cost_landed_runs "$fetched"
   if [[ $(jq length "$fetched/runs") -lt 25 ]]; then
     echo "sharp/bin/check ci-cost --landed needs 25 landed runs and master holds $(jq length "$fetched/runs")." >&2
     rm -r "$fetched"
@@ -1629,6 +1651,27 @@ ci_cost_landed_rise_names_commits() {
   done < "$folder/commits"
   rm -r "$folder"
 }
+# The 25th newest landed run can sit any number of commits back: here 120 commits a land, so 2,881 commits, with a push
+# run whose commit never reached master before each.
+ci_cost_landed_finds_lands_far_back() {
+  local folder status=0
+  folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
+  jq -n '[range(30) | {id: ., head_sha: "dropped-\(.)", check_suite_node_id: "s"},
+    {id: ., head_sha: "commit-\(. * 120)", check_suite_node_id: "s"}]' > "$folder/runs-1"
+  (
+    ci_cost_history_page() {
+      jq -n --argjson page "$1" '[range(($page - 1) * 100; $page * 100) | select(. < 3600) | "commit-\(.)"]'
+    }
+    ci_cost_landed_runs "$folder"
+    [[ $(jq -c '[length, .[0].sha, .[24].sha]' "$folder/runs") == '[25,"commit-0","commit-2880"]' ]]
+  ) || status=1
+  if ((status)); then
+    echo "sharp/bin/check ci-cost --landed did not take the 25 newest landed runs, 120 commits apart:" >&2
+    cat "$folder/runs" >&2
+  fi
+  rm -r "$folder"
+  return "$status"
+}
 # A package is built once per key, so the CPU of a `package build` notice is no cost of the run that builds it, and the
 # newest 5 saved runs, each with a 20,000 CPU-s package build in the first job's usage notice, still pass (#2199).
 ci_cost_landed_leaves_out_package_builds() {
@@ -2039,6 +2082,7 @@ gate_workflows() {
   step declared_test_parts
   step build_once
   step artifact_names
+  step ci_cost_landed_finds_lands_far_back
   step ci_cost_landed_history_passes
   step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
