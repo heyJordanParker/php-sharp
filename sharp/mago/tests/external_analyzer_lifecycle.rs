@@ -552,6 +552,44 @@ final class SpinningFile implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme/spinning', 'Spinning', '1.0.0', analyzerPlugins: [new SpinningFile()])))->run();
 "#;
 
+const HOST_WHOSE_AFTER_FILE_HOOK_THROWS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class ThrowingFile implements Plugin, AfterFileAnalysisHook
+{
+    public PluginDefinition $definition { get
+    {
+        return new PluginDefinition('throwing-file', 'Throwing file', 'Throws.');
+    } }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public array $requirements { get
+    {
+        return [];
+    } }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        throw new \RuntimeException('thrown on purpose');
+    }
+}
+
+(new Worker(new Extension('acme/throwing', 'Throwing', '1.0.0', analyzerPlugins: [new ThrowingFile()])))->run();
+"#;
+
 /// An extension host whose after-file hook parses texts through the codebase: a text no file holds, and each analyzed
 /// file's own text under its own name, which it compares with the file's analyzed source.
 const HOST_PARSING_TEXTS: &str = r#"<?php
@@ -699,6 +737,32 @@ fn an_after_file_hook_that_computes_forever_fails_at_its_deadline_of_cpu_time() 
     assert_eq!(
         error.to_string(),
         "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` made no progress for 500 ms of CPU time in the hooks of src/Route.php, in the hook `SpinningFile`"
+    );
+}
+
+/// A hook that throws is named in the error by its class and the file it ran on, as one stopped at its deadline is.
+#[test]
+fn a_hook_that_throws_is_named_with_its_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
+    let registry = deadline_registry(HOST_WHOSE_AFTER_FILE_HOOK_THROWS, temporary.path(), UNREACHED_BACKSTOP);
+    let database = deadline_database();
+    let service = AnalysisService::new(
+        database.read_only(),
+        CodebaseMetadata::new(),
+        SymbolReferences::new(),
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+
+    let error = service.oneshot(FileId::new(b"src/Route.php")).expect_err("the after-file hook should fail");
+
+    assert_eq!(
+        error.to_string(),
+        "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` failed the request: The worker of `acme/throwing` can't read mago's request: Analyzer lifecycle hook `ThrowingFile` in `throwing-file` failed on src/Route.php: thrown on purpose"
     );
 }
 
