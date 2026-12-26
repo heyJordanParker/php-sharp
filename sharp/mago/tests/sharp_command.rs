@@ -693,8 +693,8 @@ fn guide_prints_a_topic_and_names_the_nearest_of_an_unknown_one() {
     let page = run(directory.path(), "guide", &["async"]);
     let unknown = run(directory.path(), "guide", &["asinc"]);
 
-    assert!(String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with("async  A method")));
-    assert!(String::from_utf8_lossy(&page.stdout).starts_with("# `async`\n\n**A method that waits"));
+    assert!(String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with("async  Mark a method")));
+    assert!(String::from_utf8_lossy(&page.stdout).starts_with("# `async`\n\nMark a method"));
     assert_eq!(unknown.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&unknown.stderr), "No topic `asinc`. The nearest are: async.\n");
 }
