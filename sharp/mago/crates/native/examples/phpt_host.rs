@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let (classes, mut functions) = mago_native::php::lower(&[("Host.php", SOURCE)], b"Host", b"run", 1)?;
     functions.insert(0, main);
-    let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let object = written.with_extension("o");
     mago_native::llvm::write_object(&program, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();

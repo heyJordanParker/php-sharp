@@ -73,9 +73,8 @@ impl NativeCommand {
         compile_library(&mut database, self.tests);
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
-        let sources = |file: &File| {
-            is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host
-        };
+        let sources =
+            |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
         let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
@@ -97,10 +96,11 @@ impl NativeCommand {
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
         let program = loop {
-            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings, self.tests) {
-                Ok(tables) => tables,
-                Err(message) => return Ok(refuse(&message)),
-            };
+            let tables =
+                match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings, self.tests) {
+                    Ok(tables) => tables,
+                    Err(message) => return Ok(refuse(&message)),
+                };
             let mut functions = Vec::new();
             let mut found = used.clone();
             for file in
