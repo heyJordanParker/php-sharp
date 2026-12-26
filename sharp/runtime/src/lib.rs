@@ -78,6 +78,7 @@ pub mod string;
 pub mod syslog;
 pub mod tests;
 pub mod throw;
+pub mod trace;
 pub mod url;
 pub mod value;
 pub mod var;
