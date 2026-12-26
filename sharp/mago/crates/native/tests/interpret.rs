@@ -7699,3 +7699,40 @@ class Leaving
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_error_exception_takes_a_severity_and_a_place() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$e = new ErrorException('a', 1, E_WARNING, 'abc.php', 12);
+echo $e->getMessage(), $e->getCode(), ':', $e->getSeverity(), ':', $e->getFile(), ':', $e->getLine(), ';';
+$e = new ErrorException('b', 0, E_ERROR, 'abc.php');
+echo $e->getMessage(), $e->getSeverity(), ':', $e->getLine(), ';';
+$e = new ErrorException();
+echo $e->getSeverity(), ':', basename($e->getFile()), ':', $e->getLine(), \"\\n\";
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a1:2:abc.php:12;b1:0;1:view.php:6\n0\n");
+
+    Ok(())
+}
