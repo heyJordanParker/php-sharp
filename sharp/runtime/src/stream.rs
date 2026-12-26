@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::resource::Resource;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -33,6 +34,8 @@ pub struct Stream {
     ended: bool,
     /// Whether the last read of a socket waited as long as it may.
     timed_out: bool,
+    /// The context it was opened with, where one was given.
+    pub(crate) context: Option<Resource>,
     /// The bytes one read asks for.
     chunk: usize,
     /// Whether it writes where `echo` does, so what `echo` holds goes first.
@@ -251,6 +254,7 @@ impl Stream {
             at: 0,
             ended: false,
             timed_out: false,
+            context: None,
             chunk: CHUNK,
             echoed: false,
             entries,

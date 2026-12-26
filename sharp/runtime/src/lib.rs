@@ -20,6 +20,7 @@ pub mod clock;
 pub mod compiled;
 pub mod console;
 pub mod constants;
+pub mod context;
 pub mod csv;
 pub mod ctype;
 pub mod cycles;
