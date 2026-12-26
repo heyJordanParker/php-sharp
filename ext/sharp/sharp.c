@@ -9502,7 +9502,12 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	if (!sharp_runs_in(sharp_reflection_caller(execute_data), "Sharp\\Data\\")) {
+	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
+	/* An entity's row function, which the build writes, writes a property another class declares. No class declares a
+	 * method with this name, since PHP# keeps the names that start with `__`. */
+	if (!sharp_runs_in(caller, "Sharp\\Data\\")
+		&& !(caller && caller->func->common.function_name
+			&& zend_string_equals_literal(caller->func->common.function_name, "__sharpRow"))) {
 		sharp_throw_invalid_operation("`fill` is for the code of Sharp.Data alone.");
 		RETURN_THROWS();
 	}
