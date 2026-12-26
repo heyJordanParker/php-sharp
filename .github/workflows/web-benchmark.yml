@@ -1,0 +1,40 @@
+name: Web benchmark
+# Prints what a release's web requests and command-line programs cost beside the servers and the Rust programs they are
+# judged against, as benchmark/web.sh explains, and keeps the table as the release's web-benchmark.md.
+on:
+  # release.yml's COMPOSER dispatches it on master once a release's Composer packages have their tags, which the
+  # benchmark's projects require.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release to measure, as 0.24.194"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  WEB:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Measure the release's image
+        run: |
+          set -o pipefail
+          benchmark/web.sh "ghcr.io/heyjordanparker/php-sharp:$VERSION" | tee "$RUNNER_TEMP/web-benchmark.md"
+          cat "$RUNNER_TEMP/web-benchmark.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the table with the release
+        run: sharp/bin/network gh release upload "v$VERSION" "$RUNNER_TEMP/web-benchmark.md" --clobber

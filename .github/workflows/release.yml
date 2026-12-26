@@ -803,7 +803,7 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency: composer-${{ github.ref }}
     permissions:
-      actions: read
+      actions: write
       contents: write
     env:
       VERSION: ${{ needs.RELEASE.outputs.version }}
@@ -954,6 +954,13 @@ jobs:
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit --message "The SHA-256 of every sharp $VERSION release asset and its version"
           git push origin "HEAD:refs/tags/v$VERSION"
+      # The release's table of web requests and command-line programs, which the job there keeps with the release.
+      - name: Dispatch the release's web benchmark
+        if: env.VERSION
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run web-benchmark.yml --ref master -f "version=$VERSION"
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

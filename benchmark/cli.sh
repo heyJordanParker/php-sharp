@@ -200,19 +200,19 @@ words_file >"$work/words.txt"
 for program in "${programs[@]}"; do
     # The project is copied into each container and never mounted, since a docker host in a VM may not share the folder.
     docker create --name "$run" -w /app "rust:$rust-slim-trixie" cargo build --quiet --release --locked --target-dir /target >/dev/null
-    docker cp -q "$here/cli/$program/rust/." "$run:/app"
+    docker cp "$here/cli/$program/rust/." "$run:/app"
     docker start -a "$run" >&2
-    docker cp -q "$run:/target/release/$program" "$work/$program-twin"
+    docker cp "$run:/target/release/$program" "$work/$program-twin"
     docker rm "$run" >/dev/null
 
     docker create --name "$run" -w /app --env COMPOSER_ALLOW_SUPERUSER=1 "$image-dev" sh -c "
         /usr/local/libexec/sharp/php-http run /tmp/composer.php /usr/local/libexec/sharp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version &&
         sharp build" >/dev/null
-    docker cp -q "$here/../sharp/mago/src/commands/composer.php" "$run:/tmp/composer.php"
-    docker cp -q "$here/cli/$program/composer.json" "$run:/app"
-    docker cp -q "$here/cli/$program/app" "$run:/app"
+    docker cp "$here/../sharp/mago/src/commands/composer.php" "$run:/tmp/composer.php"
+    docker cp "$here/cli/$program/composer.json" "$run:/app"
+    docker cp "$here/cli/$program/app" "$run:/app"
     docker start -a "$run" >&2
-    docker cp -q "$run:/app/." "$work/$program"
+    docker cp "$run:/app/." "$work/$program"
     docker rm "$run" >/dev/null
 
     arguments=()
@@ -220,10 +220,10 @@ for program in "${programs[@]}"; do
         arguments=(/words.txt)
     fi
     docker create --name "$run" "$run-measure" bash /cli.sh measure /usr/local/libexec/sharp/php-http /app /twin "${arguments[@]}" >/dev/null
-    docker cp -q "$here/cli.sh" "$run:/cli.sh"
-    docker cp -q "$work/words.txt" "$run:/words.txt"
-    docker cp -q "$work/$program-twin" "$run:/twin"
-    docker cp -q "$work/$program/." "$run:/app"
+    docker cp "$here/cli.sh" "$run:/cli.sh"
+    docker cp "$work/words.txt" "$run:/words.txt"
+    docker cp "$work/$program-twin" "$run:/twin"
+    docker cp "$work/$program/." "$run:/app"
     line=$(timeout 280 docker start -a "$run")
     docker rm "$run" >/dev/null
     echo "cli $image $program $line"
