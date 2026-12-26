@@ -97,6 +97,8 @@ pub(crate) struct Builder {
     data: HashMap<Ptr, Data>,
     constructors: HashMap<String, Constructor>,
     globals: HashMap<String, Global>,
+    /// The function of each method of a cycle, declared before the methods that call it.
+    tied: HashMap<String, Ptr>,
     bound: Vec<(String, Ptr)>,
     /// The constants each open scope declares, whose values show how a law fails.
     scopes: Vec<Vec<(String, Ptr)>>,
@@ -155,6 +157,7 @@ impl Builder {
                 data: HashMap::new(),
                 constructors: HashMap::new(),
                 globals: HashMap::new(),
+                tied: HashMap::new(),
                 bound: Vec::new(),
                 scopes: vec![Vec::new()],
                 open: HashSet::new(),
@@ -834,18 +837,20 @@ impl Builder {
                 let names = names.filter_map(|row| row.items()?.first()?.name().map(str::to_owned)).collect();
                 self.written.insert(name.to_owned(), (names, items[4].clone()));
             }
+            "declare-fun-rec" => {
+                let mark = self.bound.len();
+                let parameters = self.bind(&items[2])?;
+                self.bound.truncate(mark);
+                let function = self.recursive(name, &parameters, &items[3])?;
+                self.tied.insert(name.to_owned(), function);
+            }
             "define-fun-rec" => {
                 let mark = self.bound.len();
                 let mut parameters = self.bind(&items[2])?;
-                let domain: Vec<Ptr> = parameters.iter().map(|parameter| self.sort_of(*parameter)).collect();
-                let range = self.sort(&items[3], &HashMap::new())?;
-                let symbol = match self.full {
-                    0 => self.kept(name),
-                    full => self.kept(&format!("{name}!full{full}")),
+                let function = match self.tied.get(name) {
+                    Some(function) => *function,
+                    None => self.recursive(name, &parameters, &items[3])?,
                 };
-                // SAFETY: sorts of this context.
-                let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
-                self.globals.insert(name.to_owned(), Global::Function(function));
                 let body = self.term(&items[4]);
                 self.bound.truncate(mark);
                 let body = body?;
@@ -861,6 +866,21 @@ impl Builder {
         }
 
         Ok(())
+    }
+
+    /// The function of a recursive method, which its own body and each method of its cycle call.
+    fn recursive(&mut self, name: &str, parameters: &[Ptr], range: &Term) -> Result<Ptr, String> {
+        let domain: Vec<Ptr> = parameters.iter().map(|parameter| self.sort_of(*parameter)).collect();
+        let range = self.sort(range, &HashMap::new())?;
+        let symbol = match self.full {
+            0 => self.kept(name),
+            full => self.kept(&format!("{name}!full{full}")),
+        };
+        // SAFETY: sorts of this context.
+        let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
+        self.globals.insert(name.to_owned(), Global::Function(function));
+
+        Ok(function)
     }
 
     /// Holds each list of `term` to `length` elements at most: itself, or a field of the one case its datatype has.

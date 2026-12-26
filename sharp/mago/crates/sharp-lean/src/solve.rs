@@ -167,6 +167,7 @@ fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, Str
         declared.extend(term::parse(&declarations.made[key].text)?);
     }
     let cases = term::parse(&cases)?;
+    let declared = tied(declared);
 
     let mut defined: HashSet<&str> = HashSet::new();
     let mut named: HashSet<&str> = HashSet::new();
@@ -200,6 +201,79 @@ fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, Str
     commands.extend(cases);
 
     Ok(commands)
+}
+
+/// `declared` with each cycle of methods that call each other as Z3 takes one: every method of it declared first, then
+/// each defined, where the last of them stood.
+fn tied(declared: Vec<Term>) -> Vec<Term> {
+    let methods: HashMap<&str, usize> = declared
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| matches!(command.head(), Some("define-fun" | "define-fun-rec")))
+        .filter_map(|(at, command)| Some((command.declares()?, at)))
+        .collect();
+    let calls: HashMap<usize, Vec<usize>> = methods
+        .values()
+        .map(|&at| {
+            let mut named = HashSet::new();
+            declared[at].atoms(&mut named);
+            (at, named.iter().filter_map(|name| methods.get(name)).copied().filter(|&called| called != at).collect())
+        })
+        .collect();
+    let reaches = |from: usize, to: usize| {
+        let (mut seen, mut stack) = (HashSet::new(), calls[&from].clone());
+        while let Some(next) = stack.pop() {
+            if next == to {
+                return true;
+            }
+            if seen.insert(next) {
+                stack.extend(&calls[&next]);
+            }
+        }
+        false
+    };
+    let mut at: Vec<usize> = methods.values().copied().collect();
+    at.sort_unstable();
+    let mut cycles: Vec<Vec<usize>> = Vec::new();
+    for &method in &at {
+        if cycles.iter().any(|cycle| cycle.contains(&method)) {
+            continue;
+        }
+        let cycle: Vec<usize> = at
+            .iter()
+            .copied()
+            .filter(|&other| other != method && reaches(method, other) && reaches(other, method))
+            .collect();
+        if !cycle.is_empty() {
+            cycles.push(std::iter::once(method).chain(cycle).collect());
+        }
+    }
+    if cycles.is_empty() {
+        return declared;
+    }
+
+    let held: HashSet<usize> = cycles.iter().flatten().copied().collect();
+    let mut tied = Vec::with_capacity(declared.len() + held.len());
+    for (at, command) in declared.iter().enumerate() {
+        if let Some(cycle) = cycles.iter().find(|cycle| cycle.iter().max() == Some(&at)) {
+            let items = cycle.iter().filter_map(|&method| declared[method].items());
+            for items in items.clone() {
+                let mut declare = items[1..4].to_vec();
+                declare.insert(0, Term::atom("declare-fun-rec"));
+                tied.push(Term::list(declare));
+            }
+            for items in items {
+                let mut define = items.to_vec();
+                define[0] = Term::atom("define-fun-rec");
+                tied.push(Term::list(define));
+            }
+        }
+        if !held.contains(&at) {
+            tied.push(command.clone());
+        }
+    }
+
+    tied
 }
 
 /// Each name `text` writes between bars.
@@ -426,6 +500,10 @@ pub(crate) fn check<'translation>(
             };
             issues.push((*translation, issue.with_note(note)));
         }
+    }
+    // A named build has no .sharp/ yet.
+    if let Some(folder) = record.parent() {
+        std::fs::create_dir_all(folder)?;
     }
     std::fs::write(record, serde_json::to_vec(&proofs).map_err(io::Error::other)?)?;
 
