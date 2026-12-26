@@ -3,6 +3,7 @@
 
 #![allow(unsafe_code)]
 
+mod ask;
 mod build;
 mod term;
 
@@ -25,65 +26,15 @@ use sha2::Sha256;
 use crate::smt;
 use crate::translate::Law;
 use crate::translate::Translation;
+use ask::BUILD_STEPS;
+use ask::Ended;
+use ask::Parts;
+use ask::SAVE_STEPS;
+use ask::Solved;
+use ask::Took;
+use ask::setting;
+use ask::spent;
 use term::Term;
-
-/// The processor seconds this thread spent, so far.
-fn spent() -> f64 {
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: the clock writes one `timespec`.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
-
-    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
-}
-
-fn setting(name: &str, otherwise: u32) -> u32 {
-    std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(otherwise)
-}
-
-#[derive(Default, Clone, Copy)]
-struct Parts {
-    assemble: f64,
-    unfold: f64,
-    context: f64,
-    build: f64,
-    solve: f64,
-    confirm: f64,
-}
-
-/// The processor seconds one case took: its first check, the short lists, the full check, and confirming its values.
-#[derive(Debug, Default, Clone, Copy)]
-struct Took {
-    first: f64,
-    short: f64,
-    full: f64,
-    confirm: f64,
-}
-
-impl Took {
-    fn all(self) -> f64 {
-        self.first + self.short + self.full + self.confirm
-    }
-}
-
-/// How one law ended.
-#[derive(Debug, Clone)]
-enum Ended {
-    Proven,
-    /// The values of a case's names that break it, where they are confirmed.
-    Broken(Option<String>),
-    Unknown(String),
-}
-
-struct Solved {
-    parts: Parts,
-    laws: Vec<Ended>,
-    slowest: Took,
-    wall: f64,
-    processor: f64,
-    cases: usize,
-    /// Whether each law took more steps than a save's first check gets.
-    long: Vec<bool>,
-}
 
 /// A declaration: the names it uses, its commands, and the digest of them.
 struct Held {
@@ -243,238 +194,30 @@ fn barred(text: &str) -> Vec<String> {
     text.split('|').skip(1).step_by(2).map(str::to_owned).collect()
 }
 
-/// Puts each claim in the place of its denial, so a law proven then is one the solver takes though it is false.
-fn turn(commands: &mut [Term]) {
-    for at in 0..commands.len() {
-        if commands[at].head() != Some("check-sat") {
-            continue;
-        }
-        for back in (0..at).rev() {
-            if commands[back].head() == Some("push") {
-                break;
-            }
-            let claim = match commands[back].items() {
-                Some([assert, denial]) if assert.name() == Some("assert") => match denial.items() {
-                    Some([not, claim]) if not.name() == Some("not") => claim.clone(),
-                    _ => continue,
-                },
-                _ => continue,
-            };
-            commands[back] = Term::list(vec![Term::atom("assert"), claim]);
-            break;
-        }
-    }
-}
-
-/// The commands of each case of `commands`, between its `push` and its `check-sat`.
-fn cases_of(commands: &[Term]) -> Vec<&[Term]> {
-    let mut opened = 0;
-    let mut found = Vec::new();
-    for (at, command) in commands.iter().enumerate() {
-        match command.head() {
-            Some("push") => opened = at,
-            Some("check-sat") => found.push(&commands[opened + 1..at]),
-            _ => {}
-        }
-    }
-
-    found
-}
-
-/// The commands of `commands` but those of the scopes it closed again.
-fn open_at(commands: &[Term]) -> Vec<&Term> {
-    let mut kept = Vec::new();
-    let mut opened = Vec::new();
-    for command in commands {
-        match command.head() {
-            Some("push") => opened.push(kept.len()),
-            Some("pop") => {
-                kept.truncate(opened.pop().unwrap_or(0));
-                continue;
-            }
-            Some("check-sat") => continue,
-            _ => {}
-        }
-        kept.push(command);
-    }
-
-    kept
-}
-
-/// The steps of the first check on a first build, and of the last check.
-const BUILD_STEPS: u32 = 600_000;
-/// The steps of the first check on a save.
-const SAVE_STEPS: u32 = 25_000;
-
 /// Asks a job's laws, each with its cases, of one solver of `context`.
 fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
-    let (wall, started) = (Instant::now(), spent());
-    let mut parts = Parts::default();
-    let mut written = assemble(declarations, job)?;
+    let started = spent();
+    let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
-    if std::env::var_os("SHARP_Z3_TURNED").is_some() {
-        turn(&mut written);
-    }
-    parts.assemble += spent() - started;
-
-    let before = spent();
-    let commands = term::unfold(written.clone());
-    let definitions: Vec<Term> = written
-        .iter()
-        .filter(|command| matches!(command.head(), Some("define-fun" | "define-fun-rec")))
-        .cloned()
-        .collect();
-    let written_cases = cases_of(&written);
-    // A value found where a method is written out only a few calls deep is checked against the whole method.
-    let shallow = commands.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
-    parts.unfold += spent() - before;
-
-    let before = spent();
-    let mut own = shared.is_none().then(build::Context::new);
-    let context = shared.or(own.as_ref()).ok_or("no context")?;
-    let mut builder = build::Builder::new(context);
-    // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
-    let save = u64::from(setting("SHARP_Z3_FIRST", SAVE_STEPS));
-    let firsts: Vec<u32> = counts.iter().zip(&job.firsts).flat_map(|(count, first)| vec![*first; *count]).collect();
-    let mut long = Vec::new();
-    let short = setting("SHARP_Z3_SHORT", 2_000_000);
-    let most = setting("SHARP_Z3_RLIMIT", BUILD_STEPS);
-    parts.context += spent() - before;
-
-    let mut answers: Vec<(build::Answer, Option<String>, Took)> = Vec::new();
-    let mut opened = 0;
-    let mut rounds = Took::default();
-    let mut steps = Vec::new();
-    let mut second = 0;
-    for (at, command) in commands.iter().enumerate() {
-        let before = spent();
-        if command.head() == Some("push") {
-            opened = at;
-        }
-        if command.head() == Some("check-sat") {
-            let mut took = Took::default();
-            let clock = spent();
-            builder.limit(firsts.get(answers.len()).copied().unwrap_or(BUILD_STEPS));
-            let counted = builder.steps();
-            let mut answer = builder.check();
-            let used = builder.steps() - counted;
-            steps.push(used);
-            long.push(used > save || matches!(answer, build::Answer::Unknown(_)));
-            took.first = spent() - clock;
-            if matches!(answer, build::Answer::Unknown(_)) {
-                let case = &commands[opened + 1..at];
-                let clock = spent();
-                second += 1;
-                builder.limit(short);
-                for length in [1, 2, 3] {
-                    if let build::Answer::Broken(values) = builder.check_within(case, length)? {
-                        answer = build::Answer::Broken(values);
-                        break;
-                    }
-                }
-                took.short = spent() - clock;
-                if matches!(answer, build::Answer::Unknown(_)) {
-                    let clock = spent();
-                    // A solver that has seen the short lists counts other steps, so the last round asks a new one.
-                    drop(builder);
-                    if shared.is_none() {
-                        own = Some(build::Context::new());
-                    }
-                    builder = build::Builder::new(shared.or(own.as_ref()).ok_or("no context")?);
-                    for command in open_at(&commands[..at]) {
-                        builder.command(command)?;
-                    }
-                    builder.limit(most);
-                    answer = builder.check();
-                    took.full = spent() - clock;
-                }
-            }
-            parts.solve += spent() - before;
-            let mut shown = None;
-            if let build::Answer::Broken(values) = &answer {
-                let before = spent();
-                let confirmed = match written_cases.get(answers.len()) {
-                    Some(case) if shallow && !values.is_empty() => {
-                        builder.limit(short);
-                        builder.confirm(&definitions, case)?
-                    }
-                    _ => true,
-                };
-                shown = confirmed.then(|| values.clone());
-                took.confirm = spent() - before;
-                parts.confirm += spent() - before;
-            }
-            rounds.first += took.first;
-            rounds.short += took.short;
-            rounds.full += took.full;
-            rounds.confirm += took.confirm;
-            answers.push((answer, shown, took));
-        } else {
-            builder.command(command)?;
-            parts.build += spent() - before;
-        }
-    }
-
-    let mut slowest = Took::default();
-    for (_, _, took) in &answers {
-        if took.all() > slowest.all() {
-            slowest = *took;
-        }
-    }
-    let mut next = answers.into_iter();
-    let ended: Vec<Ended> = counts
-        .iter()
-        .map(|count| {
-            if *count == 0 {
-                return Ended::Unknown("no case to ask".to_owned());
-            }
-            let mut ended = Ended::Proven;
-            for (answer, shown, _) in next.by_ref().take(*count) {
-                ended = match (ended, answer) {
-                    (ended, build::Answer::Proven) => ended,
-                    (Ended::Broken(Some(values)), _) => Ended::Broken(Some(values)),
-                    (_, build::Answer::Broken(_)) => Ended::Broken(shown),
-                    (ended @ Ended::Broken(_), _) => ended,
-                    (_, build::Answer::Unknown(why)) => Ended::Unknown(why),
-                };
-            }
-            ended
-        })
-        .collect();
-    let mut took_long = long.into_iter();
-    let long = counts.iter().map(|count| took_long.by_ref().take(*count).fold(false, |any, one| any | one)).collect();
-
-    let before = spent();
-    drop(builder);
-    drop(own);
-    term::forget();
-    parts.context += spent() - before;
-
-    let cases = counts.iter().sum();
-    if std::env::var_os("SHARP_Z3_JOBS").is_some() {
-        let broken = ended.iter().filter(|ended| matches!(ended, Ended::Broken(_))).count();
-        let proven = ended.iter().filter(|ended| matches!(ended, Ended::Proven)).count();
-        eprintln!(
-            "Z3 job processor {:.4} first {:.4} short {:.4} full {:.4} confirm {:.4} second {second} proven {proven} \
-             broken {broken} steps {}",
-            spent() - started,
-            rounds.first,
-            rounds.short,
-            rounds.full,
-            rounds.confirm,
-            steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
+    if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
+        let name = format!("{:03}-{:03}.smt2", job.file, job.laws.first().copied().unwrap_or_default());
+        let list = |of: &[String]| of.join(",");
+        let mut text = format!(
+            "; {} {}\n",
+            list(&counts.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            list(&job.firsts.iter().map(ToString::to_string).collect::<Vec<_>>())
         );
+        for command in &written {
+            text.push_str(&format!("{command}\n"));
+        }
+        std::fs::write(std::path::Path::new(&folder).join(name), text).map_err(|why| why.to_string())?;
     }
+    let assembled = spent() - started;
+    let mut solved = ask::ask(written, &counts, &job.firsts, shared)?;
+    solved.parts.assemble += assembled;
+    solved.processor += assembled;
 
-    Ok(Solved {
-        parts,
-        long,
-        laws: ended,
-        slowest,
-        wall: wall.elapsed().as_secs_f64(),
-        processor: spent() - started,
-        cases,
-    })
+    Ok(solved)
 }
 
 /// Proves each law of `asked`, and returns the issue of each one that is not proven. A law whose question is the one

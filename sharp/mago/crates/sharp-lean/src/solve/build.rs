@@ -980,6 +980,9 @@ impl Builder {
             let params = Z3_mk_params(self.c);
             Z3_params_inc_ref(self.c, params);
             Z3_params_set_uint(self.c, params, Z3_mk_string_symbol(self.c, c"rlimit".as_ptr()), steps);
+            if let Some(seed) = std::env::var("SHARP_Z3_SEED").ok().and_then(|seed| seed.parse().ok()) {
+                Z3_params_set_uint(self.c, params, Z3_mk_string_symbol(self.c, c"random_seed".as_ptr()), seed);
+            }
             Z3_solver_set_params(self.c, self.solver, params);
             Z3_params_dec_ref(self.c, params);
         }
