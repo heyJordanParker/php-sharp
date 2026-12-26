@@ -35,6 +35,7 @@ pub mod handlers;
 pub mod hash;
 pub mod html;
 pub mod iconv;
+pub mod icu;
 pub mod ini;
 pub mod ini_file;
 pub mod json;

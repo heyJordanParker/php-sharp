@@ -124,6 +124,38 @@ fn main() {
     hashes();
     dates();
     transliterations();
+    icu();
+}
+
+/// ICU, for the functions PHP answers from it. The runtime holds no more than a weak function that says there is none.
+/// The archive that takes its place is linked into a program that names one of them, and into the tests where the
+/// system has ICU, which `sharp_icu` says.
+fn icu() {
+    println!("cargo::rerun-if-changed=intl/icu.c");
+    println!("cargo::rustc-check-cfg=cfg(sharp_icu)");
+    cc::Build::new().file("src/engine/icu_none.c").compile("sharp_icu_none");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let mut shim = cc::Build::new();
+    shim.file("intl/icu.c").cargo_metadata(false).warnings(false);
+    let Ok(out) = std::env::var("OUT_DIR") else {
+        return;
+    };
+    // A system with no ICU headers builds the runtime without it.
+    if shim.try_compile("sharp_intl").is_err() {
+        return;
+    }
+    println!("cargo::rustc-cfg=sharp_icu");
+    for argument in [
+        "-Wl,--whole-archive".to_owned(),
+        format!("{out}/libsharp_intl.a"),
+        "-Wl,--no-whole-archive".to_owned(),
+        "-licui18n".to_owned(),
+        "-licuuc".to_owned(),
+    ] {
+        println!("cargo::rustc-link-arg-tests={argument}");
+    }
 }
 
 /// The rules of CLDR's src/iconv/Latin-ASCII.xml that write one character as others, for src/iconv.rs.
