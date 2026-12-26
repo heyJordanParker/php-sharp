@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/land-push <land branch>: pushes the commit of a land branch whose run passed to master, then prints each
+# count that run's SPEED and request bench found risen, and the command that files them as one thread. A rise holds no
+# push.
+if (($# != 1)); then
+  echo "usage: sharp/bin/land-push <land branch>" >&2
+  exit 2
+fi
+branch=$1
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+run=$(sharp/bin/network gh run list --workflow sharp.yml --branch "$branch" --status success --limit 1 \
+  --json databaseId --jq '.[0].databaseId // empty')
+if [[ -z $run ]]; then
+  echo "No run of $branch passed, so nothing is pushed." >&2
+  exit 1
+fi
+counted=$(mktemp -d)
+trap 'rm -rf "$counted"' EXIT
+sharp/bin/network gh run download "$run" --name speed --dir "$counted/speed"
+sharp/bin/network gh run download "$run" --name speed-request --dir "$counted/request"
+rises=$(jq -r '.rises[] | "- " + .' "$counted/speed/speed.json" "$counted/request/request.json")
+
+sharp/bin/network git fetch --quiet --no-tags origin master "$branch"
+base=$(git rev-parse --short=11 origin/master)
+sharp/bin/network git push origin "origin/$branch:master"
+[[ -n $rises ]] || exit 0
+
+head=$(git rev-parse --short=11 "origin/$branch")
+count=$(wc -l <<< "$rises" | tr -d ' ')
+cat <<END
+This push raised $count counts past their bars. File them as one thread:
+
+cmod board tasks create php-sharp "\$(cat <<'THREAD'
+SPEED counted $count rises in $base..$head
+
+Source: run $run of $branch.
+Problem: these counts rose past their bars.
+$rises
+Module: what $base..$head changed.
+Capability: none.
+User: a PHP# developer, who waits on what each count measures.
+Done when: each count is back under its bar, or the orchestrator accepts its rise with the reason.
+THREAD
+)" --label stage=triage --label priority=medium
+END
