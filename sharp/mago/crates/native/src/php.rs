@@ -75,6 +75,7 @@ mod expressions;
 mod extended;
 mod free;
 mod generator;
+mod guarded;
 mod hooks;
 mod included;
 mod interpolation;
@@ -128,6 +129,7 @@ pub fn lower(
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
     let mut traced = false;
+    let mut places = Vec::new();
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -138,6 +140,7 @@ pub fn lower(
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
@@ -149,6 +152,7 @@ pub fn lower(
         }
     }
 
+    let late = guarded::expand(&arena, &read, &mut classes, &places);
     extended::adopt(&mut classes);
     let mut front = Front {
         file: "",
@@ -189,6 +193,8 @@ pub fn lower(
         lambdas: Vec::new(),
         free,
         writing_hook: None,
+        late,
+        compiled_at: HashMap::default(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -196,6 +202,10 @@ pub fn lower(
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec(), class));
+    // Each declaration of a late name can be the one that runs, and each is found by its name.
+    if !front.late.is_empty() {
+        (front.runs_text, front.raises, front.reflects) = (true, true, true);
+    }
     front.program(Vec::new())
 }
 
@@ -520,6 +530,10 @@ struct Front<'program> {
     lambdas: Vec<lambda::Lambda>,
     /// The functions the files declare outside a class.
     free: Vec<free::Free<'program>>,
+    /// The names, in lower case, that stand for a class only once a statement ran.
+    late: HashSet<Vec<u8>>,
+    /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
+    compiled_at: HashMap<u32, u64>,
 }
 
 /// The locals of the function being written.
@@ -1934,7 +1948,7 @@ impl<'program> Front<'program> {
             named => self.class_of_name(named)?,
         };
         if name.value.eq_ignore_ascii_case(b"class") {
-            return Ok((mir::Expression::Text(self.classes[class].full.to_vec()), Type::Text));
+            return Ok((mir::Expression::Text(guarded::shown(self.classes[class].full).to_vec()), Type::Text));
         }
         let case = self.cases_of(class).iter().position(|case| case.item.name().value == name.value);
         if let Some(index) = case {
