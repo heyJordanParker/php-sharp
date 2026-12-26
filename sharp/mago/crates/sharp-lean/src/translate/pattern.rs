@@ -120,12 +120,11 @@ impl Body<'_, '_> {
         } else if pattern.fields.is_none()
             && let Some((_, constructor)) = self.implementer(&pattern.hint, atomic)
         {
-            let value = format!("({constructor}.value {held})");
-            (Some(format!("({constructor} _)")), value)
+            (Some(format!("({constructor} _)")), held)
         } else if let Some((interface, case)) = self.case(&pattern.hint, atomic) {
             let value = match &interface {
                 Some(constructor) => format!("({constructor}.value {held})"),
-                None => held,
+                None => held.clone(),
             };
             self.fields(pattern, &case, &value, &mut parts)?;
             let tested = format!("({case} ..)");
@@ -133,7 +132,7 @@ impl Body<'_, '_> {
                 Some(constructor) => format!("({constructor} {tested})"),
                 None => tested,
             };
-            (Some(tested), value)
+            (Some(tested), held)
         } else {
             return self.untested(pattern, atomic);
         };
