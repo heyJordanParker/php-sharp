@@ -314,6 +314,32 @@ extern "C" fn where_it_is(mut isolate: v8::UnsafeRawIsolatePtr, kept: *mut std::
     std::process::exit(3);
 }
 
+/// The page's modules, from what was recorded.
+struct Modules(Arc<Mirror>);
+
+impl deno_core::ModuleLoader for Modules {
+    fn resolve(&self, specifier: &str, referrer: &str, _: deno_core::ResolutionKind) -> deno_core::ModuleResolveResponse {
+        deno_core::resolve_import(specifier, referrer).map_err(deno_error::JsErrorBox::from_err)
+    }
+
+    fn load(
+        &self,
+        specifier: &deno_core::ModuleSpecifier,
+        _: Option<&deno_core::ModuleLoadReferrer>,
+        _: deno_core::ModuleLoadOptions,
+    ) -> deno_core::ModuleLoadResponse {
+        deno_core::ModuleLoadResponse::Sync(match self.0.read(specifier.as_str()) {
+            Some(bytes) => Ok(deno_core::ModuleSource::new(
+                deno_core::ModuleType::JavaScript,
+                deno_core::ModuleSourceCode::String(String::from_utf8_lossy(&bytes).into_owned().into()),
+                specifier,
+                None,
+            )),
+            None => Err(deno_error::JsErrorBox::generic(format!("not recorded: {specifier}"))),
+        })
+    }
+}
+
 async fn open(mirror: &Arc<Mirror>, snapshot: &'static [u8], fonts: &parley::FontContext) -> Result<String, String> {
     let source = String::from_utf8_lossy(&mirror.read(&mirror.url).ok_or("no page")?).into_owned();
     let mut doc = HtmlDocument::from_html(&source, DocumentConfig {
@@ -330,7 +356,7 @@ async fn open(mirror: &Arc<Mirror>, snapshot: &'static [u8], fonts: &parley::Fon
     let mut runtime = JsRuntime::new(RuntimeOptions {
         startup_snapshot: Some(snapshot),
         extensions: extensions(),
-        module_loader: Some(Rc::new(deno_core::NoopModuleLoader)),
+        module_loader: Some(Rc::new(Modules(mirror.clone()))),
         ..Default::default()
     });
     if let Ok(seconds) = std::env::var("HANG") {

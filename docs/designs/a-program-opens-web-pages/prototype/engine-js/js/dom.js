@@ -86,6 +86,9 @@ class Node extends EventTarget {
   removeChild(child) { op_set(5, child._i, "", "", 0); return child; }
   replaceChild(child, old) { this.insertBefore(child, old); this.removeChild(old); return old; }
   contains(other) { while (other) { if (other === this) return true; other = other.parentNode; } return false; }
+  isEqualNode(other) {
+    return !!other && this.nodeType === other.nodeType && (this.nodeType === 1 ? this.outerHTML === other.outerHTML : this.textContent === other.textContent);
+  }
   compareDocumentPosition(other) {
     if (other === this) return 0;
     if (this.contains(other)) return 20;
@@ -232,6 +235,7 @@ class Element extends Node {
   attachShadow() { const root = this.ownerDocument.createDocumentFragment(); root.host = this; return this.shadowRoot = root; }
   get attributes() { return attributes(this); }
   get classList() { return this._classes ??= new DOMTokenList(this, "class"); }
+  get relList() { return this._relations ??= Object.assign(new DOMTokenList(this, "rel"), { supports: (token) => ["stylesheet", "preload", "modulepreload", "prefetch"].includes(token) }); }
   get className() { return this.getAttribute("class") ?? ""; }
   set className(value) { this.setAttribute("class", value); }
   get id() { return this.getAttribute("id") ?? ""; }
@@ -332,6 +336,13 @@ define("HTMLImageElement", {
   get naturalWidth() { return this._loaded ? 1 : 0; },
   get naturalHeight() { return this._loaded ? 1 : 0; },
 });
+// The URL parts of a link, which the standards give by a mixin and not by [Reflect]
+for (const type of ["HTMLAnchorElement", "HTMLAreaElement"]) {
+  const parsed = (element) => { const v = element.getAttribute("href"); return v === null ? null : new url.URL(v, location.href); };
+  const part = (name) => [name, { get() { return parsed(this)?.[name] ?? ""; }, configurable: true }];
+  Object.defineProperties(classFor(type).prototype, Object.fromEntries(["protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"].map(part)));
+  Object.defineProperty(classFor(type).prototype, "href", { get() { return parsed(this)?.href ?? ""; }, set(v) { this.setAttribute("href", v); }, configurable: true });
+}
 define("HTMLScriptElement", {
   get text() { return this.textContent; }, set text(v) { this.textContent = v; },
   get src() { const v = this.getAttribute("src"); return v === null ? "" : new url.URL(v, location.href).href; }, set src(v) { this.setAttribute("src", v); },
@@ -427,8 +438,8 @@ class MediaQueryList extends EventTarget {
 
 // Each reports what it observes once, as laid out now. Later changes are not reported.
 const observer = (entry) => class {
-  constructor(callback) { this.callback = callback; this.pending = new Set(); }
-  observe(target) { this.pending.add(target); setTimer(() => { if (this.pending.delete(target)) this.callback([entry(target)], this); }, 16); }
+  constructor(callback, options) { this.callback = callback; const [t = 0, r = t, b = t, l = r] = String(options?.rootMargin ?? "0").trim().split(/\s+/).map(parseFloat); this.margin = { t, r, b, l }; this.pending = new Set(); }
+  observe(target) { this.pending.add(target); setTimer(() => { if (this.pending.delete(target)) this.callback([entry(target, this.margin)], this); }, 16); }
   unobserve(target) { this.pending.delete(target); }
   disconnect() { this.pending.clear(); }
   takeRecords() { return []; }
@@ -437,7 +448,10 @@ const ResizeObserver = observer((target) => {
   const box = rect(target), size = [{ inlineSize: box.width, blockSize: box.height }];
   return { target, contentRect: box, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
 });
-const IntersectionObserver = observer((target) => ({ target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: rect(target), intersectionRect: rect(target), rootBounds: null, time: performance.performance.now() }));
+const IntersectionObserver = observer((target, margin) => {
+  const box = rect(target), seen = box.bottom >= -margin.t && box.top <= 720 + margin.b && box.right >= -margin.l && box.left <= 1280 + margin.r;
+  return { target, isIntersecting: seen, intersectionRatio: seen ? 1 : 0, boundingClientRect: box, intersectionRect: box, rootBounds: null, time: performance.performance.now() };
+});
 class MutationObserver { observe() {} disconnect() {} takeRecords() { return []; } }
 function Image(width, height) {
   const image = document.createElement("img");
@@ -450,7 +464,7 @@ function report(error) {
   op_page_log(`uncaught ${error?.stack ?? error}`);
 }
 
-function run(script) {
+async function run(script) {
   if (started.has(script)) return;
   started.add(script);
   const type = (script.getAttribute("type") ?? "").toLowerCase();
@@ -458,6 +472,10 @@ function run(script) {
   if (script.hasAttribute("nomodule")) return;
   const from = script.getAttribute("src");
   const address = from === null ? location.href : new url.URL(from, location.href).href;
+  if (type === "module" && from !== null) {
+    try { await import(address); script.dispatchEvent(new Event("load")); } catch (error) { report(error); script.dispatchEvent(new Event("error")); }
+    return;
+  }
   const code = from === null ? script.textContent : op_source(address);
   if (code === null) {
     op_page_log(`not recorded: ${address}`);
@@ -477,13 +495,13 @@ async function open() {
   const scripts = [...document.scripts];
   const later = (s) => s.hasAttribute("src") && (s.hasAttribute("defer") || s.hasAttribute("async") || s.getAttribute("type") === "module");
   document.readyState = "loading";
-  for (const script of scripts.filter((s) => !later(s))) { run(script); await turn(); }
-  for (const script of scripts.filter((s) => later(s) && !s.hasAttribute("async"))) { run(script); await turn(); }
+  for (const script of scripts.filter((s) => !later(s))) { await run(script); await turn(); }
+  for (const script of scripts.filter((s) => later(s) && !s.hasAttribute("async"))) { await run(script); await turn(); }
   document.readyState = "interactive";
   document.dispatchEvent(new Event("readystatechange"));
   document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
   globalThis.dispatchEvent(new Event("DOMContentLoaded"));
-  for (const script of scripts.filter((s) => later(s) && s.hasAttribute("async"))) { run(script); await turn(); }
+  for (const script of scripts.filter((s) => later(s) && s.hasAttribute("async"))) { await run(script); await turn(); }
   document.readyState = "complete";
   document.dispatchEvent(new Event("readystatechange"));
   globalThis.dispatchEvent(new Event("load"));
@@ -507,6 +525,21 @@ function dump() {
   walk(document.body, 0);
   return out.join("\n");
 }
+
+// Deno's measure knows marks only, and a page may name a navigation timing such as navigationStart.
+const measure = performance.Performance.prototype.measure;
+performance.Performance.prototype.measure = function (name, start, ...rest) {
+  if (typeof start === "string" && /Start$|End$|^dom|^response/.test(start) && !this.getEntriesByName(start, "mark").length) return measure.call(this, name);
+  return measure.call(this, name, start, ...rest);
+};
+
+// Answers from what was recorded, with the parts of a Response that pages read. deno_fetch is not wired in.
+function fetch(input) {
+  const address = new url.URL(input.url ?? input, location.href).href, body = op_source(address);
+  if (body === null) return Promise.reject(new TypeError(`not recorded: ${address}`));
+  return Promise.resolve({ ok: true, status: 200, url: address, headers: new Map(), text: async () => body, json: async () => JSON.parse(body), clone() { return this; } });
+}
+class SVGAnimatedString {}
 
 globalThis.__dump = dump;
 globalThis.__start = (scripts = true) => {
@@ -546,7 +579,7 @@ globalThis.__start = (scripts = true) => {
     scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, scrollTo: () => {}, scroll: () => {}, scrollBy: () => {},
     screen: { width: 1280, height: 720, availWidth: 1280, availHeight: 720 },
     matchMedia: (query) => new MediaQueryList(query),
-    Image, ResizeObserver, IntersectionObserver, MutationObserver,
+    Image, ResizeObserver, IntersectionObserver, MutationObserver, fetch, SVGAnimatedString,
     getComputedStyle: (element) => style(element),
     getSelection: () => null,
     reportError: report,
