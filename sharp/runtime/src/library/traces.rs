@@ -1,6 +1,9 @@
 //! The rows of the calls a program is in.
 
+use std::mem::ManuallyDrop;
+
 use super::Function;
+use super::bytes;
 use super::given;
 use super::int;
 use crate::mixed::Array;
@@ -31,8 +34,47 @@ pub extern "C" fn sharp_debug_backtrace(options: i64, limit: i64) -> Array {
     })
 }
 
+/// The calls a new exception of PHP's is made in, which `__sharpSite` asks as `new` runs it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_trace() -> Array {
+    // Its first two frames are of this function and of `__sharpSite`, which no trace of PHP's lists.
+    let frames = frames("getTrace", IGNORE_ARGS, 0).unwrap_or_default().into_iter().skip(2);
+
+    listed(frames)
+}
+
+/// PHP's `getTraceAsString` of what [`sharp_trace`] gave.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_trace_text(trace: ManuallyDrop<Array>) -> Text {
+    let mut written = Vec::new();
+    let mut count = 0;
+    for (_, frame) in trace.iter() {
+        let Mixed::Array(frame) = frame else {
+            continue;
+        };
+        let part = |key: &[u8]| frame.get(&Key::Text(Text::new(key.to_vec()))).map(|held| bytes(&held));
+        written.extend(format!("#{count} ").into_bytes());
+        written.extend(part(b"file").unwrap_or_default());
+        written.push(b'(');
+        written.extend(part(b"line").unwrap_or_default());
+        written.extend(b"): ");
+        written.extend(part(b"class").unwrap_or_default());
+        written.extend(part(b"type").unwrap_or_default());
+        written.extend(part(b"function").unwrap_or_default());
+        written.extend(b"()\n");
+        count += 1;
+    }
+    written.extend(format!("#{count} {{main}}").into_bytes());
+
+    Text::new(written)
+}
+
 fn backtrace(options: i64, limit: i64) -> Result<Array, (&'static [u8], String)> {
-    let listed = frames("debug_backtrace", options, limit)?.into_iter().map(|frame| {
+    Ok(listed(frames("debug_backtrace", options, limit)?.into_iter()))
+}
+
+fn listed(frames: impl Iterator<Item = Frame>) -> Array {
+    let listed = frames.map(|frame| {
         let mut held = Array::new();
         let mut set = |key: &[u8], value: Mixed| held.insert(Key::Text(Text::new(key.to_vec())), value);
         set(b"file", text(frame.file));
@@ -46,7 +88,7 @@ fn backtrace(options: i64, limit: i64) -> Result<Array, (&'static [u8], String)>
         Mixed::Array(held)
     });
 
-    Ok(Array::list(listed))
+    Array::list(listed)
 }
 
 struct Frame {
