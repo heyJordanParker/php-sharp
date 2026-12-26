@@ -1098,7 +1098,7 @@ impl<'program> Front<'program> {
                 let called =
                     self.runs_text || self.computed || (!private && self.named.contains(&name.to_ascii_lowercase()));
                 if !abstracted && called {
-                    let function = self.function_of(held, name);
+                    let function = self.function_bound(held, name, declared);
                     let inherited = &mut self.used[place].inherited;
                     if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
                         inherited.push((name.to_vec(), function));
@@ -3890,6 +3890,22 @@ impl<'program> Front<'program> {
         }
         let class = self.class_of_name(new.class)?;
         if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+            // A method written for the abstract class is only reached through an object of a class below, and PHP
+            // stops the call that names the abstract class itself.
+            if matches!(new.class, Expression::Static(_)) && self.script {
+                let name = [self.classes[class].full];
+
+                return self.named_call(body, "sharp_new", &name, &[]);
+            }
+            if matches!(new.class, Expression::Static(_)) {
+                let message = [b"Cannot instantiate abstract class ".as_slice(), self.classes[class].full].concat();
+                let message = Box::new(mir::Expression::Text(message));
+                let error = Box::new(mir::Expression::Exception(mir::Exception::Error, message));
+
+                let thrown = mir::Expression::Throw(error, Type::Mixed);
+
+                return Ok((self.instance(class, thrown, UNTOLD)?, Type::Object));
+            }
             return self.refuse(expression, "An object of an abstract class");
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());

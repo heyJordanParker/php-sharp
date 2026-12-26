@@ -3320,7 +3320,12 @@ fn a_compiled_package_names_the_class_it_is_called_on_by_static() -> Result<(), 
     let source = b"<?php
 namespace App;
 
-class Model
+abstract class Record
+{
+    public static function fresh(): static { return new static(); }
+    public function again(): static { return static::fresh(); }
+}
+class Model extends Record
 {
     public const KIND = 'model';
     protected static $count = 0;
@@ -3347,6 +3352,7 @@ class Admin extends User
 }
 final class Statics
 {
+    private static function held(mixed $record): string { return $record->again()->who(); }
     public static function run(int $turns): string
     {
         $seen = Model::make()->who() . ' ' . User::make()->who() . ' ' . Admin::make()->who() . '|';
@@ -3355,6 +3361,8 @@ final class Statics
         $seen .= User::kind() . ',' . Model::kind() . ',' . Admin::table() . '|';
         $seen .= $u->describe() . ' ' . $a->describe() . ' ' . $m->describe() . '|';
         $seen .= $u->copy()->who() . $u->copy()->name . '|' . $u->is($a) . $a->is($u) . $m->is($u);
+
+        $seen .= '|' . User::fresh()->who() . self::held($m);
 
         return $seen;
     }
@@ -3372,7 +3380,7 @@ final class Statics
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "App\\Model App\\User App\\Admin|App\\Adminx App\\Userbob App\\Model|user App\\User,model App\\Model,people|App\\User:people:user App\\Admin:people:admin App\\Model:models:model|App\\Userbob2|yny\n"
+        "App\\Model App\\User App\\Admin|App\\Adminx App\\Userbob App\\Model|user App\\User,model App\\Model,people|App\\User:people:user App\\Admin:people:admin App\\Model:models:model|App\\Userbob2|yny|App\\UserApp\\Model\n"
     );
 
     Ok(())
@@ -3380,7 +3388,8 @@ final class Statics
 
 /// The line PHP 8.5 prints for the same code.
 #[test]
-fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>>
+{
     let day = br"<?php
 namespace App\Days;
 
