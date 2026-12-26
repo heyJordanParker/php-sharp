@@ -10272,6 +10272,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         | b"fold"
                         | b"toCsv"
                         | b"toBytes"
+                        | b"parallel"
                 )
         })
     }

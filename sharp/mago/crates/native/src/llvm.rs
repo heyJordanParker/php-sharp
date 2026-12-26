@@ -2948,6 +2948,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
                 return self.result(call.try_as_basic_value().basic());
             }
+            Expression::Parallel(id, arguments, count) => self.parallel(*id, arguments, count)?,
             Expression::Throw(exception, kind) => {
                 let thrown = self.value(exception)?.into_pointer_value();
                 self.raise(thrown)?;
@@ -3809,6 +3810,84 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let call = self.builder.build_indirect_call(signature, method, &values, "")?;
 
         self.result(call.try_as_basic_value().basic())
+    }
+
+    /// What [`Expression::Parallel`] gives. Each thread calls the function with its own holders of the values, which
+    /// `context` holds while the run lasts.
+    fn parallel(
+        &mut self,
+        id: mir::FunctionId,
+        arguments: &'body [Expression],
+        count: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        let count = self.value(count)?;
+        let types: Vec<BasicTypeEnum<'context>> = values.iter().map(BasicValueEnum::get_type).collect();
+        let held = self.context.struct_type(&types, false);
+
+        let entry = self.function.get_first_basic_block().ok_or(Failure::new("a function has no entry"))?;
+        let allocator = self.context.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => allocator.position_before(&first),
+            None => allocator.position_at_end(entry),
+        }
+        let context = allocator.build_alloca(held, "")?;
+        for (index, value) in values.iter().enumerate() {
+            let slot = self.builder.build_struct_gep(held, context, u32::try_from(index)?, "")?;
+            self.builder.build_store(slot, *value)?;
+        }
+
+        let signature = pointer.fn_type(&[pointer.into(), integer.into()], false);
+        let item = self.module.add_function("parallel.item", signature, Some(Linkage::Internal));
+        let after = self.builder.get_insert_block().ok_or(Failure::new("a call stands in no block"))?;
+        self.builder.position_at_end(self.context.append_basic_block(item, "entry"));
+        let given = item.get_nth_param(0).ok_or(Failure::new("a run takes no values"))?.into_pointer_value();
+        let index = item.get_nth_param(1).ok_or(Failure::new("a run takes no index"))?;
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::new();
+        for (place, kind) in types.iter().enumerate() {
+            let slot = self.builder.build_struct_gep(held, given, u32::try_from(place)?, "")?;
+            let value = self.builder.build_load(*kind, slot, "")?;
+            self.retain(value)?;
+            passed.push(value.into());
+        }
+        passed.push(index.into());
+        let call = self.builder.build_call(self.functions[id.0], &passed, "")?;
+        let pair = call.try_as_basic_value().basic().ok_or(Failure::new("a function gives no result"))?;
+        let pair = pair.into_struct_value();
+        let part = self.builder.build_extract_value(pair, 0, "")?;
+        let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+        let throws = self.context.append_basic_block(item, "throws");
+        let gives = self.context.append_basic_block(item, "gives");
+        let fine = self.builder.build_is_null(thrown, "")?;
+        self.builder.build_conditional_branch(fine, gives, throws)?;
+        self.builder.position_at_end(throws);
+        let raise = self.module.get_function("sharp_raise").unwrap_or_else(|| {
+            let signature = self.context.void_type().fn_type(&[pointer.into()], false);
+            self.module.add_function("sharp_raise", signature, None)
+        });
+        self.builder.build_call(raise, &[thrown.into()], "")?;
+        self.builder.build_return(Some(&pointer.const_null()))?;
+        self.builder.position_at_end(gives);
+        self.builder.build_return(Some(&part))?;
+        self.builder.position_at_end(after);
+
+        let run = self.module.get_function("sharp_parallel").unwrap_or_else(|| {
+            let signature = pointer.fn_type(&[integer.into(), pointer.into(), pointer.into()], false);
+            self.module.add_function("sharp_parallel", signature, None)
+        });
+        let item = item.as_global_value().as_pointer_value();
+        let parts = self.called(run, &[count.into(), item.into(), context.into()])?;
+        // The values are held until here, so a throw releases them.
+        self.crossed()?;
+        let kept = self.kept.split_off(mark);
+        for value in kept {
+            self.release(value)?;
+        }
+
+        Ok(parts)
     }
 
     /// The object, the slot of its field, and the field's type.

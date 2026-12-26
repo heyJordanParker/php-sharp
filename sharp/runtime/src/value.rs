@@ -253,6 +253,15 @@ impl Reference {
         Self(object)
     }
 
+    /// The holder of `object` that the caller gives.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live, and nothing else takes the holder.
+    pub(crate) unsafe fn given(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
     pub(crate) fn new<T>(body: T) -> Self
     where
         T: Body,

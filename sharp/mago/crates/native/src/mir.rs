@@ -512,6 +512,9 @@ pub enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
+    /// Calls the function with the values and each index below the count, on every core, and gives the `List` of the
+    /// `List`s the calls gave, in the indexes' order.
+    Parallel(FunctionId, Vec<Expression>, Box<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.

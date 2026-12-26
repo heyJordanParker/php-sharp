@@ -3,8 +3,10 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -15,6 +17,9 @@ use crate::names::Words;
 use crate::throw::sharp_raise;
 use crate::throw::sharp_thrown;
 use crate::throw::throwing;
+use crate::value::Header;
+use crate::value::List;
+use crate::value::Reference;
 use crate::value::handles_here;
 
 /// How long the caller runs items itself before it starts threads, which a short list never pays for.
@@ -47,26 +52,38 @@ pub(crate) fn numbers() -> Option<*mut c_void> {
     Some(NUMBERS.get()).filter(|list| !list.is_null())
 }
 
-/// Calls `run` with `context` and each index below `count`, on every core. An item that throws raises its exception
-/// with `sharp_raise`, and the caller takes the first item's with `sharp_thrown`.
+/// Calls `run` with `context` and each index below `count`, on every core, and gives the `List` of what the calls
+/// gave, in the indexes' order. A call that throws raises its exception with `sharp_raise` and gives null, and then the
+/// run gives null and leaves the first index's exception for `sharp_thrown`.
 ///
 /// # Safety
 ///
-/// `run` can be called with `context` on several threads at once, and no call changes what another reads.
+/// `run` can be called with `context` on several threads at once, and no call changes what another reads. Each call
+/// gives the holder of a counted object, or null when it throws.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_parallel(
     count: usize,
-    run: unsafe extern "C" fn(*const c_void, usize),
+    run: unsafe extern "C" fn(*const c_void, usize) -> *mut Header,
     context: *const c_void,
-) {
+) -> Option<List<Reference>> {
     let context = context.expose_provenance();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let item = |index| {
+    let parts: Vec<AtomicPtr<Header>> = (0..count).map(|_| AtomicPtr::default()).collect();
+    let item = |index: usize| {
         // SAFETY: the caller's contract above.
-        unsafe { run(std::ptr::with_exposed_provenance(context), index) };
+        let given = unsafe { run(std::ptr::with_exposed_provenance(context), index) };
+        parts[index].store(given, Ordering::Release);
     };
     // SAFETY: the caller's contract above.
     unsafe { each(count, cores, ALONE, &item) };
+    let given: Vec<Reference> = parts
+        .into_iter()
+        .filter_map(|part| NonNull::new(part.into_inner()))
+        // SAFETY: the call gave the holder, which nothing else takes.
+        .map(|part| unsafe { Reference::given(part) })
+        .collect();
+
+    (!throwing()).then(|| List::new(given))
 }
 
 /// Calls `run` with each index below `count`, on up to `threads` threads, once the caller alone ran for `alone`.

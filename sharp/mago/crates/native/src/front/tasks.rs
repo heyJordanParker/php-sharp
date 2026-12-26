@@ -13,6 +13,7 @@ use super::Body;
 use super::Concrete;
 use super::Front;
 use super::Unsupported;
+use super::function_of;
 use super::tuple_type;
 use crate::mir;
 use crate::mir::Type;
@@ -63,8 +64,97 @@ impl Front<'_, '_> {
         Ok(Some(match (name, taken.as_slice()) {
             (b"suspend", [request]) => self.slept(body, expression, request)?,
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
+            (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
+            (b"parallelFilter", [items, predicate]) => self.on_every_core(body, expression, items, predicate, true)?,
             _ => return Ok(None),
         }))
+    }
+
+    /// `List.parallel().map(transform)`, or `filter` when `keeps`. The items are run in slices, at most 256 of them,
+    /// each on the core that takes it, and the slices' results are then joined in order.
+    fn on_every_core(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        items: &Expression<'_>,
+        function: &Expression<'_>,
+        keeps: bool,
+    ) -> Result<mir::Expression, Unsupported> {
+        let element = self.element_of(body, items)?;
+        let list = self.type_of(body, items)?;
+        let kind = self.type_of(body, function)?;
+        let result = self.type_of(body, expression)?;
+        let (Type::List(_), Type::List(made)) = (list, result) else {
+            return self.refuse(expression, "`parallel()` over these values");
+        };
+        let made_type = match (keeps, function_of(kind)) {
+            (true, _) => element,
+            (false, Some((_, Some(returns)))) => returns,
+            _ => return self.refuse(expression, "`parallel().map` of a function of this type"),
+        };
+        let given = if keeps { Type::Bool } else { made_type };
+        let parts = Type::List(result.element());
+
+        let (all, call, size, index) = (0, 1, 2, 3);
+        let (part, at, end, item) = (4, 5, 6, 7);
+        let int = mir::Expression::Int;
+        let arithmetic = |operator, left, right| compare(operator, left, right);
+        let applied = mir::Expression::Invoke(0, Some(given), vec![read(call), read(item)]);
+        let append = |value| mir::Statement::Append(mir::Place::Local(mir::Local(part)), value);
+        let taken = if keeps { when(applied, vec![append(read(item))]) } else { append(applied) };
+        let limit = arithmetic(mir::Binary::Add, read(at), read(size));
+        let count = mir::Expression::Count(Box::new(read(all)));
+        let slice = vec![
+            set(part, mir::Expression::List(made, Vec::new())),
+            set(at, arithmetic(mir::Binary::Multiply, read(index), read(size))),
+            set(end, limit),
+            when(compare(mir::Binary::Greater, read(end), count.clone()), vec![set(end, count.clone())]),
+            mir::Statement::Loop {
+                condition: compare(mir::Binary::Less, read(at), read(end)),
+                body: vec![set(item, mir::Expression::Index(Box::new(read(all)), Box::new(read(at)), element)), taken],
+                step: vec![set(at, arithmetic(mir::Binary::Add, read(at), int(1)))],
+                test_first: true,
+            },
+            mir::Statement::Return(Some(read(part))),
+        ];
+        let locals = vec![list, kind, Type::Int, Type::Int, result, Type::Int, Type::Int, element];
+        let slice = body.tables.written("slice", 4, locals, result, slice);
+
+        // At most 256 slices, so a list of few items has one for each.
+        let (all, call, size, total, made_parts) = (0, 1, 2, 3, 4);
+        let (from, at, one, joined) = (5, 6, 7, 8);
+        let count = mir::Expression::Count(Box::new(read(all)));
+        let size_of = arithmetic(mir::Binary::Divide, arithmetic(mir::Binary::Add, count.clone(), int(256)), int(256));
+        let rounded = arithmetic(mir::Binary::Add, count, arithmetic(mir::Binary::Subtract, read(size), int(1)));
+        let slices = arithmetic(mir::Binary::Divide, rounded, read(size));
+        let run = mir::Expression::Parallel(slice, vec![read(all), read(call), read(size)], Box::new(read(total)));
+        let held = mir::Expression::Count(Box::new(read(one)));
+        let inner = mir::Expression::Index(Box::new(read(one)), Box::new(read(at)), made_type);
+        let [start, turns] = each(at, held, vec![mir::Statement::Append(mir::Place::Local(mir::Local(joined)), inner)]);
+        let [first, outer] = each(
+            from,
+            mir::Expression::Count(Box::new(read(made_parts))),
+            vec![
+                set(one, mir::Expression::Index(Box::new(read(made_parts)), Box::new(read(from)), result)),
+                start,
+                turns,
+            ],
+        );
+        let whole = vec![
+            set(size, size_of),
+            set(total, slices),
+            set(made_parts, run),
+            set(joined, mir::Expression::List(made, Vec::new())),
+            first,
+            outer,
+            mir::Statement::Return(Some(read(joined))),
+        ];
+        let locals = vec![list, kind, Type::Int, Type::Int, parts, Type::Int, Type::Int, result, result];
+        let whole = body.tables.written("parallel", 2, locals, result, whole);
+        let items = self.expression(body, items)?;
+        let function = self.expression_as(body, function, Some(kind))?;
+
+        Ok(mir::Expression::Call(whole, vec![items, function]))
     }
 
     /// A request to sleep, `sleep\n{milliseconds}`, the one kind of request a native program makes.
