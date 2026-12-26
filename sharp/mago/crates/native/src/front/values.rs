@@ -24,6 +24,17 @@ use crate::mir::Type;
 
 const READ: &str = "read";
 const WRITE: &str = "write";
+const FILL: &str = "fill";
+const PROPERTY: &str = "readProperty";
+
+/// What an access to a property by its class and name does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    Fill,
+    Property,
+}
 
 /// The locals of the two functions: the parameters of `Internal.read`, and the value `Internal.write` adds.
 const RECEIVER: mir::Local = mir::Local(0);
@@ -53,7 +64,7 @@ impl<'program> Front<'program, '_> {
         }
         let function = match body.tables.reflection(READ) {
             Some(function) => function,
-            None => self.access_function(body.tables, false),
+            None => self.access_function(body.tables, Access::Read),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -73,7 +84,7 @@ impl<'program> Front<'program, '_> {
         values.push(self.expression_as(body, value, Some(Type::Mixed))?);
         let function = match body.tables.reflection(WRITE) {
             Some(function) => function,
-            None => self.access_function(body.tables, true),
+            None => self.access_function(body.tables, Access::Write),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -257,7 +268,47 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Throw(error, Type::Bool))
     }
 
-    fn access_function(&self, tables: &Tables, writes: bool) -> mir::FunctionId {
+    /// What `Internal.readProperty(receiver, class, name)` gives: the property's value, past its visibility.
+    pub(super) fn property_read(
+        &self,
+        body: &mut Body<'_>,
+        read: [&Expression<'program>; 3],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut values = Vec::new();
+        for value in read {
+            values.push(self.expression(body, value)?);
+        }
+        let function = match body.tables.reflection(PROPERTY) {
+            Some(function) => function,
+            None => self.access_function(body.tables, Access::Property),
+        };
+
+        Ok(mir::Expression::Call(function, values))
+    }
+
+    /// What `Internal.fill(receiver, class, name, value)` does: the write of the property's storage, past its
+    /// visibility, as a row fills an entity after `new`.
+    pub(super) fn value_filled(
+        &self,
+        body: &mut Body<'_>,
+        read: [&Expression<'program>; 4],
+    ) -> Result<mir::Expression, Unsupported> {
+        let [receiver, class, name, value] = read;
+        let mut values = Vec::new();
+        for read in [receiver, class, name] {
+            values.push(self.expression(body, read)?);
+        }
+        values.push(self.expression_as(body, value, Some(Type::Mixed))?);
+        let function = match body.tables.reflection(FILL) {
+            Some(function) => function,
+            None => self.access_function(body.tables, Access::Fill),
+        };
+
+        Ok(mir::Expression::Call(function, values))
+    }
+
+    fn access_function(&self, tables: &Tables, access: Access) -> mir::FunctionId {
+        let writes = matches!(access, Access::Write | Access::Fill);
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let unread = || {
             let what = if writes { "`set`" } else { "`get`" };
@@ -280,9 +331,10 @@ impl<'program> Front<'program, '_> {
                     let reached = Reached { member, declaring, class };
                     let kind = member.written.as_ref()?.with(&arguments)?;
                     if writes {
-                        self.member_write(tables, &reached, &kind, false)
+                        self.member_write(tables, &reached, &kind, access == Access::Fill)
                     } else {
-                        self.member_read(tables, &reached, &kind, false)
+                        let runs = member.accessors.is_some_and(|[gets, _]| gets);
+                        self.member_read(tables, &reached, &kind, access == Access::Property && !runs)
                     }
                 });
 
@@ -295,7 +347,12 @@ impl<'program> Front<'program, '_> {
         if writes {
             locals.push(Type::Mixed);
         }
-        let what = if writes { WRITE } else { READ };
+        let what = match access {
+            Access::Read => READ,
+            Access::Write => WRITE,
+            Access::Fill => FILL,
+            Access::Property => PROPERTY,
+        };
 
         tables.reflecting(what, locals.len(), locals, gives, found)
     }
