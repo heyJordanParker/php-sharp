@@ -927,7 +927,8 @@ pub fn bindings(
     codebase: &CodebaseMetadata,
     tests: bool,
 ) -> Result<Vec<Bound>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
+    let front =
+        Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
