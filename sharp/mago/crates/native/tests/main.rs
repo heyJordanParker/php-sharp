@@ -352,7 +352,10 @@ class Pair
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair\n");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair\n"
+    );
 
     Ok(())
 }

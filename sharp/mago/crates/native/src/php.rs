@@ -69,6 +69,7 @@ mod constant;
 mod extended;
 mod free;
 mod generator;
+mod hooks;
 mod included;
 mod interpolation;
 mod lambda;
@@ -159,6 +160,7 @@ pub fn lower(
         caught: Vec::new(),
         lambdas: Vec::new(),
         free,
+        writing_hook: None,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -444,6 +446,8 @@ struct Front<'program> {
     raises: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
+    /// The property whose hook is being written.
+    writing_hook: Option<&'program [u8]>,
     /// The classes each `catch` of a script names, which its types count.
     caught: Vec<Vec<u8>>,
     /// The closures a script writes.
@@ -709,6 +713,10 @@ impl<'program> Front<'program> {
                 break (tables, signatures);
             }
         };
+        let mut held = self.used.iter().flat_map(|used| &used.properties);
+        if (self.runs_text || self.reflects) && held.any(|property| self.hooked(property).is_some()) {
+            return Err(self.unsupported("A property with hooks in a program that writes properties by name"));
+        }
         let mut classes: Vec<mir::Class> = self
             .used
             .iter()
@@ -1699,7 +1707,32 @@ impl<'program> Front<'program> {
                         }));
                     }
                 }
-                ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
+                ClassLikeMember::Property(Property::Hooked(property)) => {
+                    if !self.takes_hooks(declared, property) {
+                        return self.refuse(member, "A property with hooks");
+                    }
+                    let kind = self.kind(member, property.hint.as_ref())?;
+                    let (name, default) = match &property.item {
+                        PropertyItem::Abstract(item) => (item.variable.name, None),
+                        PropertyItem::Concrete(item) => (item.variable.name, Some(item.value)),
+                    };
+                    let check = self.check_of(property.hint.as_ref());
+                    let classes = match check {
+                        Some(_) => self.script_classes(property.hint.as_ref())?,
+                        None => Vec::new(),
+                    };
+                    properties.push(Rc::new(Field {
+                        name: name.strip_prefix(b"$").unwrap_or(name),
+                        kind,
+                        default,
+                        public: public(property.modifiers.as_slice()),
+                        private: private(property.modifiers.as_slice()),
+                        declared_by,
+                        check,
+                        written: property.hint.as_ref().map_or_else(Vec::new, type_written),
+                        classes,
+                    }));
+                }
                 ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(CONSTRUCTOR) => {
                     for parameter in method.parameter_list.parameters.iter() {
                         if parameter.modifiers.iter().next().is_none() {
@@ -1765,6 +1798,9 @@ impl<'program> Front<'program> {
         self.scoped = false;
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
+        }
+        if name.starts_with(hooks::SET) {
+            return self.hook_function(class, name);
         }
         if name == scope::STATICS {
             return self.statics_start(class);
@@ -2522,6 +2558,9 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
+                if self.hooked(&property).is_some() {
+                    return self.refuse(array, "A write into an array that a property with hooks holds");
+                }
                 if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
                     return self.refuse(array, "A write into what may not be an array");
                 }
@@ -2848,9 +2887,8 @@ impl<'program> Front<'program> {
                 if let mir::Expression::Checked(.., classes) = &mut value {
                     classes.clone_from(&property.classes);
                 }
-                let value = Box::new(self.stored(&property, value));
 
-                Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
+                Ok(self.property_written(object, class, index, &property, value))
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
         }

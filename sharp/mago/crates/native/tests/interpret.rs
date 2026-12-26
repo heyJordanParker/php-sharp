@@ -5201,3 +5201,55 @@ echo Tally::run(4);
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_write_of_a_property_with_a_set_hook_calls_the_hook() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Bag
+{
+    public int $writes = 0;
+
+    public string $name = 'none' {
+        set {
+            $this->writes += 1;
+            $this->name = $value . '!';
+        }
+    }
+
+    public int $size = 0 {
+        set(int $given) => $given * 2;
+    }
+
+    public static function run(int $turns): string
+    {
+        $bag = new Bag();
+        $said = $bag->name . $bag->writes;
+        $bag->name = 'ada';
+        $bag->name .= '?';
+        $bag->size = 4;
+
+        return $said . ' ' . $bag->name . ' ' . $bag->writes . ' ' . $bag->size;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "none0 ada!?! 2 8\n");
+
+    Ok(())
+}
