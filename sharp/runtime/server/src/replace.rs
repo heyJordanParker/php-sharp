@@ -69,15 +69,17 @@ pub(crate) fn inherited() -> Inherited {
 
 /// Moves the server to a new process of itself on `listener`. A worker asks its first process for one. A server with no
 /// first process starts one, and once it listens, retires: it then becomes the first process, with [`become_supervisor`].
-pub(crate) async fn move_to_successor(listener: &TcpListener, supervised: bool) {
+pub(crate) async fn move_to_successor(listener: &TcpListener, supervised: bool) -> bool {
     if supervised {
         // SAFETY: getppid names the first process, which takes SIGUSR2.
         unsafe { libc::kill(libc::getppid(), libc::SIGUSR2) };
-        return;
+        return true;
     }
-    if let Err(error) = start_successor(listener).await {
+    let started = start_successor(listener).await;
+    if let Err(error) = &started {
         eprintln!("php-http: a new server process didn't start, so this one serves on: {error}");
     }
+    started.is_ok()
 }
 
 async fn start_successor(listener: &TcpListener) -> std::io::Result<()> {
