@@ -402,6 +402,11 @@ impl Lean {
             .chain(searched(proving().copied()).flat_map(|used| program.reached(used)))
             .collect();
         let modules = program.modules(&proved, &reached);
+        if let Some(out) = std::env::var_os("SHARP_LEAN_OUT") {
+            for module in &modules {
+                std::fs::write(Path::new(&out).join(format!("{}.lean", module.name)), &module.text)?;
+            }
+        }
         wrote += writing.elapsed();
         tracing::debug!(
             "Wrote the Lean package of {} generated modules in {:.2} s.",
@@ -869,6 +874,19 @@ impl Proofs<'_> {
                 }
             })
             .collect();
+
+        if let Some(out) = std::env::var_os("SHARP_LEAN_OUT") {
+            for theorem in theorems.iter().filter(|theorem| theorem.judged) {
+                let written = format!(
+                    "{}\n=====\n{}\n=====\n{}",
+                    modules.join("\n"),
+                    theorem.text,
+                    theorem.steps.unwrap_or_default()
+                );
+                let name = theorem.statement.replace(['/', ' '], "_");
+                let _ = std::fs::write(Path::new(&out).join(format!("{name}.theorem")), written);
+            }
+        }
 
         (judgments, Check { modules, theorems })
     }
