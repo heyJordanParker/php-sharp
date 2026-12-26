@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use mago_analyzer::plugin::PluginRegistry;
-use mago_analyzer::reach::Reach;
 use mago_analyzer::reach::ReferenceGraph;
 use mago_analyzer::reach::walk_tests;
 use mago_analyzer::settings::Settings;
+use mago_codex::symbol::SymbolIdentifier;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::file::File;
@@ -19,18 +20,18 @@ use mago_word::word;
 
 /// What the test `App\Tests::run` reaches in the PHP# file `code` of the namespace `App`, with the bindings
 /// `bindings` in its base module.
-fn reached(code: &str, bindings: &str) -> Reach {
+fn reached(code: &str, bindings: &str) -> HashSet<SymbolIdentifier> {
     walked(code, bindings).0
 }
 
 /// What [`reached`] gives, with the hash of it.
-fn walked(code: &str, bindings: &str) -> (Reach, u64) {
+fn walked(code: &str, bindings: &str) -> (HashSet<SymbolIdentifier>, u64) {
     let service = analyzed(code, bindings);
     let graph = ReferenceGraph::new(service.codebase(), service.symbol_references());
     let reach = graph.reach(word("App\\Tests"), word("run"));
     let fingerprint = graph.fingerprint(&reach);
 
-    (reach, fingerprint)
+    (graph.symbols(&reach).collect(), fingerprint)
 }
 
 fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
@@ -70,8 +71,8 @@ fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
     service
 }
 
-fn reaches(reach: &Reach, class: &str, method: &str) -> bool {
-    reach.symbols.contains(&(word(class), word(method)))
+fn reaches(reach: &HashSet<SymbolIdentifier>, class: &str, method: &str) -> bool {
+    reach.contains(&(word(class), word(method)))
 }
 
 const SENDERS: &str = "public interface Sender\n{\n    int send();\n}\n\npublic class FakeSender : Sender\n{\n    public int send() => 1;\n}\n\npublic class RealSender : Sender\n{\n    public int send() => 2;\n}\n\n";
