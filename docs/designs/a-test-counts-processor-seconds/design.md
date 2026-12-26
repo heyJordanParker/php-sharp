@@ -67,12 +67,12 @@ A step is an `Activity`, as in .NET. PHP# counts its work and its waits, and pri
 
 ## Ways
 
-[ways.md](ways.md) holds three. Two were made by agents that saw no other. All three chose .NET's `Activity` as the step.
+[ways.md](ways.md) holds three, and the five questions. Two were made by agents that saw no other. All three chose .NET's `Activity` as the step.
 
 ## User's perspective
 
-- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL in it, also in a container.
-- **They can't** see that for a server that doesn't tell its own work, such as another company's API. Its line ends with `by the clock`, and there a test can still pass its limit because that server was busy.
+- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL of their own in it, installed or in a container.
+- **They can't** see that for a server that doesn't tell its own work, such as another company's API, or a database whose login may not ask. [counts.md](counts.md) lists the rights. Its line ends with `by the clock`, and there a test can still pass its limit because that server was busy.
 - **Stays:** the test limit and its option, exit codes, and `Clock` for real time.
 - **They give up** the clock time in `sharp test`.
 
@@ -142,21 +142,13 @@ UX.md: "Run the tests", "Have an endless test stopped", "Run every test", "Build
 ```
 
 - **Work** is what the processors did for a step, over its threads and the programs it started.
-- **Waits** are the time in which nothing of it could run. Time in line for a busy core counts nowhere.
+- **Waits** are the time in which the slowest core had nothing it could run. Time in line for a busy core counts nowhere.
 - **Time** is the slowest core's work plus its waits: what the step takes on an idle computer.
 - **Cores** are named by the task or the step. `sharp test` and `sharp build` are meant for 8, what the smallest Mac has, and a task's `cores` changes that.
-- **The slowest core** is worked out, so it is the same on every computer. Each test's own work and waits are measured, and the tests are dealt in turn over the 8, in the order of their names. The run itself uses every core that is free.
+- **The slowest core** is worked out, so it is the same on every computer. Each test's own work and waits are measured, and the tests are dealt in turn over the 8, in the order of their names. A build deals its files the same way. The run itself uses every core that is free.
 - **Steps side by side on one core** share a wait evenly, so the columns still add up.
 
 [counts.md](counts.md) says how each kind of step is counted, and what it showed on busy computers.
-
-The five questions:
-
-1. Yes: .NET's `Activity` for a step. The table is `clang -ftime-report`'s.
-2. Yes, for every command and program.
-3. The system knows a thread's work and its time in line. The developer knows a step's name and limit. The rest is worked out.
-4. Yes. The runtime's own loop already sees each wait end.
-5. Yes: `startActivity`.
 
 No decision is added.
 
@@ -356,8 +348,9 @@ Each beside four busy programs on every core, and alone:
 - `slowest core` plus `waits` is `time` on every line, and stays within 10% of the run alone where cores aren't shared by two threads.
 - A step that works 1 second shows no wait. One that sleeps 2 shows 2.
 - Three steps side by side, each with 0.5 seconds of work and 1 of sleep, add up to their parent.
-- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 17.3 seconds of waits, within 10%. The same on MySQL.
-- A test whose query works 1 second in a database in a container on a Mac prints that second as work, and passes a limit of 2.
+- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 2.2 seconds of waits, within 10%, because 27 of them fall to each core. The same on MySQL.
+- A started program with 4 threads of 2 seconds side by side, and 1 second alone after them, prints 9 of work and 3 for its slowest core, within 10%.
+- A test whose query works 1 second prints that second as work, and passes a limit of 2. This holds on a Mac for PostgreSQL and MySQL, installed and in a container.
 - A single wait of 3 ms in a run of 8 threads is right within 0.5 ms.
 - One run of the same tests names the same `slowest core` within 10% on a computer with 12 cores and one with 32.
 - A web app prints no table for 1,000 requests, and one when it stops.
@@ -373,5 +366,5 @@ Each beside four busy programs on every core, and alone:
 ## Revisions
 
 - 1 to 7: `sharp test` alone, with work and waits as sentences.
-- 8 and 9: the table the language owner approved, for every command and for a program's own steps.
-- 10: a step names its cores. A database tells its own work and waits. Each wait is noted as it ends, so a single one is right too. A web app prints when it stops.
+- 8 to 10: the table the language owner approved, for every command and for a program's own steps.
+- 11: `waits` are those of the slowest core, which is counted for a started program and a build too.

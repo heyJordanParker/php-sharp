@@ -1,5 +1,7 @@
 # How each step is counted
 
+**`all cores`** is the sum of the work of everything in the step. **`slowest core`** and **`waits`** are those of one core, the one with the most work plus waits, so together they are the time.
+
 A step's **work** is the processor time its thread used. Its **waits** start when a call has to wait, and end when what it waited for is there. The time from then until a core is free counts nowhere.
 
 ## Who knows when a wait ends
@@ -31,16 +33,21 @@ work 0.5, sleep 1         2.13  0.50   1.00
 
 ## A database's own numbers
 
-The connection asks for them before the step and after it, wherever the server runs. Both were in containers on Linux, beside 96 to 192 busy programs on 32 cores:
+**A server on this computer, installed:** the system's own count for the process that answers the connection, PostgreSQL's `pg_backend_pid()`. On a Mac at a load of 140, half a second of a server's work took 10.60 on the clock and counted 0.50 of work and 0.00 of waits. Its sleep of 1 counted 1.00 of waits. The server has to run as the same user, as Homebrew starts it.
+
+**Anywhere else, such as in a container,** the connection asks the server before the step and after it. Both were in containers on Linux, beside 96 to 192 busy programs on 32 cores:
 
 - **PostgreSQL:** `pg_read_file('/proc/self/schedstat', 0, 100)` gives its work and its time in line, in 0.2 to 0.6 ms. A query of 680 ms on the clock had worked 677 ms and stood in line for 3. `pg_sleep(1)` counted 0.5 ms of work. The login needs the role `pg_read_server_files`.
 - **MySQL:** `performance_schema` gives each query's `CPU_TIME`, and each wait of the connection. A query of 3.29 s had worked 3.26 and waited 0.00. `sleep(1)` had worked 0 and waited 1.00.
 
-What neither names is time in line. A login that may not read them gets the clock, and the line says so.
+  MySQL answers all connections from one process, so it is asked this way when it is installed on a Mac too. It keeps these numbers only once they are switched on, in `setup_consumers` and `setup_instruments`. `sharp test` switches them on in the server it tests on, and nothing else does. The login needs `SELECT` and `UPDATE` on `performance_schema`, which `root` of the official image has.
+
+What neither names is time in line. Where a right is missing, the clock counts. The line says `by the clock`, and names the `GRANT` that ends it.
 
 ## The rest
 
-- **A started program:** the system's count for it and all it started. A PHP# program hands its own steps back. For another one, `sharp` looks 40 times a second whether it can run, as [looks.md](looks.md) tries.
+- **A started program:** the system's count for it and all it started. A PHP# program hands its own steps back. For another one, `sharp` looks 40 times a second at how many of its threads can run, at most the step's cores. The work since the last look, divided by that number, is the slowest core's. When none can run, it is a wait. Four threads of 2 seconds side by side and 1 second alone counted 3.10 beside 80 busy programs, where 20.12 passed on the clock and 3.0 is right. [looks.md](looks.md) has the trials.
+- **A build:** each file is measured alone, and dealt over the 8 cores as tests are. What only one thread can do adds to the slowest core whole.
 - **Steps side by side on one thread:** each wait is shared evenly by the steps that wait then. Three steps with 0.5 seconds of work each added up to 1.50 of work and 0.27 of waits, where the thread had worked 1.50.
 - **Work in another service, such as Docker's image build:** the step reads that service's own count, and gives it to `addWork`.
 
