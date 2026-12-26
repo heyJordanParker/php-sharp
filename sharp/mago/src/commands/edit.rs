@@ -53,7 +53,7 @@ impl Project {
         let folder = configuration.source.workspace.join(unit::COMPILED_FOLDER);
         let lock = mago_database::lock::exclusive(&folder.join(WRITE_LOCK))?;
         let orchestrator = whole_workspace(configuration, color_choice, false)?;
-        let mut server = restored_server(configuration, &orchestrator, None)?;
+        let (mut server, _) = restored_server(configuration, &orchestrator, None)?;
         server.keep_restored_analysis();
         let issues = server.analyze_changed()?.issues;
 
