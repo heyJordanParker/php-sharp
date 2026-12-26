@@ -200,6 +200,13 @@ impl Front<'_> {
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         let statement = match target {
+            Expression::Variable(Variable::Direct(variable)) if body.shared.contains_key(variable.name) => {
+                body.set.insert(variable.name.to_vec());
+                let holder = body.shared.get(variable.name).map(|holder| mir::Expression::Local(*holder));
+                let given = holder.into_iter().chain([value]).collect();
+
+                mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
+            }
             Expression::Variable(Variable::Direct(variable)) if !is_this(target) => {
                 mir::Statement::Set(self.store(body, target, variable.name, (Type::Mixed, None))?, value)
             }
