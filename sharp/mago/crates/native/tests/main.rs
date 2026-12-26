@@ -3584,3 +3584,51 @@ class Reads
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_calls_a_method_by_a_name_it_makes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Printer
+{
+    public function print(string $kind): string
+    {
+        $name = 'p' . $kind;
+
+        return $this->$name(2) . $this->{'p' . 'Diff'}(3);
+    }
+
+    private function pSum(int $n): string
+    {
+        return 's' . $n;
+    }
+
+    private function pDiff(int $n): string
+    {
+        return 'd' . $n;
+    }
+}
+
+class Printers
+{
+    public static function run(int $turns): string
+    {
+        $printer = new Printer();
+
+        return $printer->print('Sum') . $printer->print('Diff');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Printers.php", &source[..])], b"Printers", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "s2d3d2d3\n");
+
+    Ok(())
+}
