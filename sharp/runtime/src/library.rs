@@ -1415,11 +1415,14 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(dates::DATES)
-        .chain(if crate::icu::linked().is_some() { intl::INTL } else { &[] })
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
-    reading.chain(writing)
+    // Last, so every other row keeps its number whether or not the program links ICU.
+    let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
+    let linked = linked.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+
+    reading.chain(writing).chain(linked)
 }
 
 /// Every function's row: those that only read their arguments, then those that write one.
