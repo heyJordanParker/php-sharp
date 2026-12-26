@@ -1636,7 +1636,7 @@ fn wide_project_of(files: &[(&str, &str)]) -> Database<'static> {
             Cow::Owned(contents.as_bytes().to_vec()),
         );
         file.is_standard_library = name.starts_with("vendor/heyjordanparker/php-sharp-composer/");
-        file.is_project = !file.is_standard_library;
+        file.is_application = !file.is_standard_library;
         database.add(file);
     }
 
@@ -1746,7 +1746,7 @@ fn stored_of_other_packages(codebase: &CodebaseMetadata) -> Vec<(String, Shared<
     codebase
         .class_like_rows()
         .iter()
-        .filter(|(_, row)| !codebase.is_project_file(row.file_id))
+        .filter(|(_, row)| !codebase.is_application_file(row.file_id))
         .filter_map(|(key, row)| Some((row.original_name, codebase.class_likes.get(key)?)))
         .filter(|(_, class_like)| !class_like.is_decoded())
         .map(|(name, class_like)| (String::from_utf8_lossy(name.as_bytes()).into_owned(), Shared::clone(class_like)))
