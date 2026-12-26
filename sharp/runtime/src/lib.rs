@@ -14,6 +14,7 @@ pub mod bcmath;
 pub mod budget;
 pub mod builtin;
 pub mod child;
+mod class_constants;
 pub mod class_value;
 pub mod classes;
 pub mod clock;

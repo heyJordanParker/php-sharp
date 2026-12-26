@@ -5342,3 +5342,19 @@ echo $heap->extract(), ' ', $heap->top(), ' ', $heap->count();
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_reads_the_constants_of_php_s_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Bag extends ArrayIterator { static function read() { return self::STD_PROP_LIST + parent::ARRAY_AS_PROPS; } }
+echo ReflectionClass::IS_FINAL, ' ', ReflectionProperty::IS_PRIVATE, ' ', ArrayObject::ARRAY_AS_PROPS, ' ';
+echo constant('SplStack::IT_MODE_LIFO'), ' ', Bag::read(), ' ', Bag::ARRAY_AS_PROPS;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "32 4 2 2 3 2");
+
+    Ok(())
+}
