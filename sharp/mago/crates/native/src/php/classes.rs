@@ -26,6 +26,14 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 /// The value of a constant of a built-in class sharp/runtime writes.
 pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
+    if class.eq_ignore_ascii_case(b"RecursiveIteratorIterator") {
+        return match constant {
+            b"LEAVES_ONLY" => Some(0),
+            b"SELF_FIRST" => Some(1),
+            b"CHILD_FIRST" => Some(2),
+            _ => None,
+        };
+    }
     if class.eq_ignore_ascii_case(b"SplPriorityQueue") {
         return match constant {
             b"EXTR_DATA" => Some(1),
@@ -62,6 +70,8 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"IteratorIterator",
         b"LimitIterator",
         b"NoRewindIterator",
+        b"RecursiveArrayIterator",
+        b"RecursiveIteratorIterator",
         b"ReflectionClass",
         b"ReflectionFunction",
         b"ReflectionMethod",
