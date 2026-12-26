@@ -276,7 +276,7 @@ impl Front<'_, '_> {
         let held = match &below {
             None => {
                 let reader = self
-                    .reader(tables, &read, false)
+                    .reader(tables, &read, false, b"")
                     .map_err(|construct| self.unsupported(expression.span().start.offset, construct))?;
 
                 reading(reader)
@@ -284,7 +284,7 @@ impl Front<'_, '_> {
             Some(classes) => {
                 let mut arms = Vec::new();
                 for (class_text, instance) in classes {
-                    let reader = self.reader(tables, &Concrete::Object(instance.clone()), false);
+                    let reader = self.reader(tables, &Concrete::Object(instance.clone()), false, b"");
                     let named = String::from_utf8_lossy(class_text);
                     let arm = reader.map_or_else(|_| not_compiled(&named, Type::Object), &reading);
                     arms.push((class_text.clone(), arm));
@@ -349,12 +349,20 @@ impl Front<'_, '_> {
         Some(Errors { class: info.id, build: build.id, fields })
     }
 
-    /// The reader of the type, or of its `T?` when `nullable`, or what it holds that is not compiled.
-    fn reader(&self, tables: &Tables, read: &Concrete, nullable: bool) -> Result<mir::FunctionId, &'static str> {
+    /// The reader of the type, or of its `T?` when `nullable`, or what it holds that is not compiled. A `Secret` it
+    /// reads outside a class's field is encrypted for the field `sealed` names.
+    fn reader(
+        &self,
+        tables: &Tables,
+        read: &Concrete,
+        nullable: bool,
+        sealed: &[u8],
+    ) -> Result<mir::FunctionId, &'static str> {
         if let Concrete::Nullable(held) = read {
-            return self.reader(tables, held, true);
+            return self.reader(tables, held, true, sealed);
         }
-        let name = format!("read {read:?} {nullable}");
+        let mut name = format!("read {read:?} {nullable} ");
+        name.extend(sealed.iter().map(|&byte| char::from(byte)));
         if let Some(function) = tables.reflection(&name) {
             return Ok(function);
         }
@@ -364,7 +372,7 @@ impl Front<'_, '_> {
         let kind = if nullable { read.kind().maybe() } else { read.kind() };
         let parameters = vec![Type::Mixed, Type::Text, Type::Object, Type::Object];
         let mut written = Written { locals: parameters, body: Vec::new() };
-        let done = self.read_into(tables, read, nullable, &mut written);
+        let done = self.read_into(tables, read, nullable, sealed, &mut written);
         if done.is_err() {
             written.body = vec![give(not_compiled("this type", kind))];
         }
@@ -378,6 +386,7 @@ impl Front<'_, '_> {
         tables: &Tables,
         read: &Concrete,
         nullable: bool,
+        sealed: &[u8],
         written: &mut Written,
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this type";
@@ -418,11 +427,13 @@ impl Front<'_, '_> {
                 written.body.push(errors.merge(WALK, local(found), local(PATH)));
                 written.body.push(give(nothing(kind)));
             }
-            Concrete::List(element) => self.read_elements(tables, errors, element, None, &expected, written)?,
+            Concrete::List(element) => self.read_elements(tables, errors, element, None, sealed, &expected, written)?,
             Concrete::Map(key, value) if key.kind() == Type::Text => {
-                self.read_elements(tables, errors, value, Some(read.kind()), &expected, written)?;
+                self.read_elements(tables, errors, value, Some(read.kind()), sealed, &expected, written)?;
             }
-            Concrete::Object(instance) => self.read_object(tables, errors, instance, nullable, &expected, written)?,
+            Concrete::Object(instance) => {
+                self.read_object(tables, errors, instance, nullable, sealed, &expected, written)?;
+            }
             _ => return Err(UNREAD),
         }
 
@@ -436,10 +447,11 @@ impl Front<'_, '_> {
         errors: Errors,
         element: &Concrete,
         table: Option<Type>,
+        sealed: &[u8],
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
-        let reader = self.reader(tables, element, false)?;
+        let reader = self.reader(tables, element, false, sealed)?;
         let held = element.kind();
         let shaped = written.local(Type::Int);
         let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
@@ -537,20 +549,21 @@ impl Front<'_, '_> {
         errors: Errors,
         instance: &Instance,
         nullable: bool,
+        sealed: &[u8],
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this class";
 
         if instance.class.starts_with(b"sharp\\security\\") {
-            return self.read_sealed(tables, errors, instance, written);
+            return self.read_sealed(tables, errors, instance, sealed, written);
         }
         if !instance.arguments.is_empty() {
             return Err("A `parse` of a generic class");
         }
         let variants = variants(tables, &instance.class);
         if !variants.is_empty() {
-            return self.read_family(tables, errors, &variants, expected, written);
+            return self.read_family(tables, errors, &variants, sealed, expected, written);
         }
         let template = tables.templates.get(&instance.class).ok_or(UNREAD)?;
         if template.kind == Kind::Struct && template.backed {
@@ -631,7 +644,7 @@ impl Front<'_, '_> {
         let types = constructor.map(|method| method.parameters.as_slice()).unwrap_or_default();
         let mut arguments = vec![None; types.len()];
         let mut writes = Vec::new();
-        for (key, name, omits_null) in fields {
+        for mir::Member { key, held: name, omits_null, sealed } in fields {
             let position = taken.iter().take(types.len()).position(|taken| taken == name);
             let kind = match position {
                 Some(position) => types.get(position),
@@ -639,8 +652,8 @@ impl Front<'_, '_> {
             };
             let kind = kind.and_then(|kind| kind.with(&[])).ok_or(UNREAD)?;
             let reader = match union_of(tables, template, name) {
-                Some(union) => self.union_reader(tables, union, kind.kind())?,
-                None => self.reader(tables, &kind, false)?,
+                Some(union) => self.union_reader(tables, union, kind.kind(), sealed)?,
+                None => self.reader(tables, &kind, false, sealed)?,
             };
             let held = written.local(kind.kind());
             let has = written.local(Type::Bool);
@@ -711,6 +724,7 @@ impl Front<'_, '_> {
         tables: &Tables,
         errors: Errors,
         variants: &[(&Vec<u8>, &Declared)],
+        sealed: &[u8],
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
@@ -746,7 +760,7 @@ impl Front<'_, '_> {
             let matched = mir::Expression::And(Box::new(is), Box::new(equal(Type::Text, unboxed, text(name))));
             let constructs = template.methods.iter().any(|method| method.name == CONSTRUCTOR);
             let made = if constructs || template.kind != Kind::Union {
-                let reader = self.reader(tables, &Concrete::Object(instance), false)?;
+                let reader = self.reader(tables, &Concrete::Object(instance), false, sealed)?;
 
                 mir::Expression::Call(reader, vec![local(INPUT), local(PATH), local(PROBLEMS), local(WALK)])
             } else {
@@ -767,7 +781,13 @@ impl Front<'_, '_> {
 
     /// The reader of a union, whose value is held as `kind`: the first member, in the order the field writes them,
     /// that reads the value with no problem.
-    fn union_reader(&self, tables: &Tables, union: &Union, kind: Type) -> Result<mir::FunctionId, &'static str> {
+    fn union_reader(
+        &self,
+        tables: &Tables,
+        union: &Union,
+        kind: Type,
+        sealed: &[u8],
+    ) -> Result<mir::FunctionId, &'static str> {
         const UNREAD: &str = "A `parse` of a union inside another type";
 
         let name = format!("union {:?} {}", union.members, union.nullable);
@@ -786,7 +806,7 @@ impl Front<'_, '_> {
         let mut names = Vec::new();
         for member in &members {
             names.push(spelled(tables, member).ok_or(UNREAD)?);
-            let reader = self.reader(tables, member, false)?;
+            let reader = self.reader(tables, member, false, sealed)?;
             let problems = written.local(Type::Object);
             let walk = written.local(Type::Object);
             let held = written.local(member.kind());
@@ -885,44 +905,72 @@ impl Front<'_, '_> {
         Ok(())
     }
 
-    /// Reads a `Hashed`, which keeps the hash its stored form holds, and hashes a plain value, read as the type it
-    /// holds, spec section 24.
+    /// Reads a `Hashed`, which keeps the hash its stored form holds, or a `Secret`, which decrypts the text its stored
+    /// form holds for the field `sealed` names, spec section 24. Either takes a plain value too, read as the type it
+    /// holds.
     fn read_sealed(
         &self,
         tables: &Tables,
         errors: Errors,
         instance: &Instance,
+        sealed: &[u8],
         written: &mut Written,
     ) -> Result<(), &'static str> {
-        const UNREAD: &str = "A `parse` of a `Secret`";
+        const UNREAD: &str = "A `parse` of this `Hashed` or `Secret`";
 
-        if instance.class != b"sharp\\security\\hashed" {
-            return Err(UNREAD);
-        }
+        let secret = instance.class == b"sharp\\security\\secret";
         let info = self.info(tables, instance).ok_or(UNREAD)?;
-        let slot = info.fields.get(b"hash".as_slice()).ok_or(UNREAD)?.0;
         let taken = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
-        let held = self.reader(tables, instance.arguments.first().ok_or(UNREAD)?, false)?;
+        let held = self.reader(tables, instance.arguments.first().ok_or(UNREAD)?, false, sealed)?;
         let kind = *taken.parameters.first().ok_or(UNREAD)?;
         let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
         let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
         written.body.push(when(already, vec![give(same)]));
         let stored = written.local(Type::Mixed);
-        let asked = vec![local(INPUT), text("hashed")];
-        let sealed = mir::Expression::Runtime("sharp_parse_sealed", Type::Mixed, asked);
-        written.body.push(mir::Statement::Set(stored, sealed));
+        let asked = vec![local(INPUT), text(if secret { "encrypted" } else { "hashed" })];
+        let found = mir::Expression::Runtime("sharp_parse_sealed", Type::Mixed, asked);
+        written.body.push(mir::Statement::Set(stored, found));
         let is = mir::Expression::IsKind(Type::Text, Box::new(local(stored)));
-        let hash = mir::Expression::Unboxed(Type::Text, Box::new(local(stored)));
-        let allocated = Box::new(mir::Expression::Allocate(info.id));
-        let kept = mir::Expression::Initialize(allocated, info.id, vec![(slot, hash)]);
-        written.body.push(when(is, vec![give(kept)]));
+        let kept = mir::Expression::Unboxed(Type::Text, Box::new(local(stored)));
+        let plain = written.local(Type::Mixed);
+        written.body.push(mir::Statement::Set(plain, local(INPUT)));
+        if secret {
+            let none = || give(mir::Expression::Null(Type::Object));
+            let refused = |problem: Vec<u8>| vec![errors.note(WALK, local(PATH), text(problem)), none()];
+            let opened = if sealed.is_empty() {
+                refused(b"an encrypted Secret is read only in the field that holds it, whose name it is encrypted for".into())
+            } else {
+                let asked = vec![kept, text(sealed)];
+                let open = mir::Expression::Runtime("sharp_secret_open", Type::Mixed, asked);
+                let flag = |symbol| mir::Expression::Runtime(symbol, Type::Bool, Vec::new());
+                let why = || Box::new(mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new()));
+                let thrown = mir::Expression::Conditional(
+                    Box::new(flag("sharp_json_refused")),
+                    Box::new(mir::Expression::Exception(mir::Exception::InvalidOperation, why())),
+                    Box::new(mir::Expression::Exception(mir::Exception::Format, why())),
+                );
+                let unreadable = [b"the encrypted text is not one SHARP_KEYS decrypts for ".as_slice(), sealed].concat();
+                let failed = vec![
+                    when(flag("sharp_secret_unreadable"), refused(unreadable)),
+                    mir::Statement::Throw(thrown),
+                ];
+
+                vec![mir::Statement::Set(plain, open), when(flag("sharp_json_failed"), failed)]
+            };
+            written.body.push(when(is, opened));
+        } else {
+            let slot = info.fields.get(b"hash".as_slice()).ok_or(UNREAD)?.0;
+            let allocated = Box::new(mir::Expression::Allocate(info.id));
+            let built = mir::Expression::Initialize(allocated, info.id, vec![(slot, kept)]);
+            written.body.push(when(is, vec![give(built)]));
+        }
         let count = |holder| mir::Expression::Size(Box::new(errors.fields(holder)));
         let (walked, noted) = (written.local(Type::Int), written.local(Type::Int));
         written.body.push(mir::Statement::Set(walked, count(WALK)));
         written.body.push(mir::Statement::Set(noted, count(PROBLEMS)));
         let value = written.local(kind);
         let path = mir::Expression::Join(vec![local(PATH), text(".value")]);
-        let read = mir::Expression::Call(held, vec![local(INPUT), path, local(PROBLEMS), local(WALK)]);
+        let read = mir::Expression::Call(held, vec![local(plain), path, local(PROBLEMS), local(WALK)]);
         written.body.push(mir::Statement::Set(value, read));
         let made = mir::Expression::New(info.id, taken.id, vec![local(value)]);
         let unnoted = when(equal(Type::Int, count(PROBLEMS), local(noted)), vec![give(made)]);
