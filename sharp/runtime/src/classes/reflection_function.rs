@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 
+use super::reflection_attribute;
 use super::reflection_class::passed;
 use super::reflection_class::refuse;
 use super::reflection_class::taken;
@@ -40,6 +41,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"getNumberOfRequiredParameters", get_number_of_required_parameters),
         (b"isVariadic", is_variadic),
         (b"isClosure", is_closure),
+        (b"getAttributes", get_attributes),
         (b"invoke", invoke),
         (b"invokeArgs", invoke_args),
     ],
@@ -181,5 +183,15 @@ unsafe extern "C" fn invoke_args(_: *const c_void, arguments: *const Words, coun
         };
 
         run(held, passed)
+    })
+}
+
+unsafe extern "C" fn get_attributes(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        // A closure records no attributes.
+        let name = held.runs.as_ref().err().map_or(&b""[..], Vec::as_slice);
+
+        reflection_attribute::listed(b"", b"function", name, &values)
     })
 }
