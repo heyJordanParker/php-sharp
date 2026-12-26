@@ -3,9 +3,9 @@
 ## The rules
 
 - **A case is one question:** each `if`, each `match` arm and each `return` of a law's body. It asks for values that break the claim, so "no such value" means proven. The laws the body calls are facts in it.
-- **A method that calls itself** is unfolded once for each call the case names, as Dafny does. A call of the law itself on a smaller value is what proves a claim about it.
+- **A method that calls itself** is written out up to 4 calls deep, as Dafny writes it out a fixed depth. A call of the law itself on a smaller value is what proves a claim about it.
 - **"A smaller value" is checked before any question,** in one place, the analyzer. Only Lean caught the one hole known in it, which 0.24.202 closes.
-- **The limit is a count of the solver's steps, never a time,** so a law ends the same way on every machine. A law that stays open takes 0.13 s at most, so an agent that breaks a law reads so well inside his 0.3 s.
+- **The limit is a count of the solver's steps, never a time,** so a law ends the same way on every machine. "The three rounds" below holds the limits.
 
 ## Before the question
 
@@ -29,7 +29,7 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 - **A call on a value of an interface without laws is refused, as today.** A plain PHP class can implement such an interface, and plain PHP proves nothing, so the law could be false for it.
 - **A call that a question can't write is refused, as today:** a `virtual` method, a method of an interface that isn't pure, and a law that reaches a file with errors.
 - **A method** is a definition the question carries. A lambda given to `filter`, `map`, `any`, `all` or a `Map`'s `==` makes one copy of it, and equal lambdas share the copy.
-- **A method that calls itself** is unfolded once for each call the case names, and until it ends when its arguments are literals. Dafny does both.
+- **A method that calls itself** is written out up to 4 calls deep, and until it ends when its arguments are literals. Dafny does both.
 - **A loop that counts or sums** is such a method over the list's rest.
 - **Facts about lists,** such as "a filter never gives more items", are written once in the checker. A test proves each by the solver, for the empty list and for one more item.
 - **Each value stands once** in a question, by `let`. A prototype that copied it wrote 678 MB for the 817 laws, and reading that took three quarters of the time. Written once, it is 22 MB.
@@ -38,7 +38,18 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 ## The answer
 
 - **"Yes, with values"** makes the law false. The checker asks once more with those values fixed and every method defined in full. The answer decides whether `fails for` is printed. Values that rest on something the question doesn't define, such as plain PHP, are never printed.
-- **Unknown:** the build prints today's text. Two searches for values start with the question, each on a core of its own, so nobody waits for one after the other: cvc5's search by models, and today's small values. The first found values for 14 of the 33 false laws that stayed open, in 0.09 s at most.
+- **Unknown:** the next round asks. After the last one, the build prints today's text.
 - **"Still to show"** is the claim with each method replaced by the branch the case decides. The solver says which branch that is.
 - **A machine's rule that breaks** prints its moves, as today. The question then holds an entry point and up to three moves, today's limit.
-- **The limit** is 40,000 of the solver's steps. The most any of the 817 laws needs is 31,772, and half of them need under 923. At 100,000 one more false law of 817 shows its values, and the longest answer takes five times as long.
+- **A `Res`, an `Option` and a `Map`** are one data type for each use, because Z3 can't tell apart two uses of a generic one.
+
+## The three rounds
+
+A changed law gets a short check of 25,000 steps, a search over lists of 1, 2 and 3 items, and a long check of 600,000 steps. 829 of the 830 laws take at most 20,600 steps, and one takes 583,786.
+
+- A first build starts with 600,000 steps in round 1, because nearly all its laws are true. That takes 1.4 processor seconds, and 1.9 with the short check.
+- `proofs.json` marks a law whose proof took over 25,000 steps, and a save starts that one with 600,000 too: 0.26 processor seconds, not 0.82.
+- The limit counts Z3's steps, never the time, and the last round starts from nothing. So the order never decides how a law ends.
+- A value from round 2 counts only when a last question confirms it, with every method written out in full for that value.
+
+One solver serves up to 16 cases of a file and is then freed. The longest group starts first, so no core waits for another.

@@ -1,4 +1,4 @@
-# What goes with Lean, and where cvc5 comes from
+# What goes with Lean, where Z3 comes from, and what each prover did
 
 ## What goes
 
@@ -9,40 +9,34 @@
 
 ## Time and load
 
-Each core has a thread with a solver of its own. All 817 laws together held 130 MB. A solver program for each core took the same time and up to 64 MB each. A save that proves one law spends 3 ms on it.
+The prototype in `sharp`, on the large project's 830 laws, on Linux with 32 threads, `--threads 20`, at a load of 30 to 120, which raises every number:
 
-**From PHP#'s code to the last answer,** the frozen project's 832 laws on Linux, 32 threads, three runs each, at a load of 8 to 26, in processor seconds:
+- **First build, round 1 at 600,000 steps:** 1.4 processor seconds, 0.26 s of waiting, 2.19 GB at the build's peak.
+- **First build, round 1 at 25,000 steps:** 1.9 processor seconds.
+- **A save of one true law:** 0.08 to 0.14 processor seconds. The law that takes 583,786 steps: 0.26 when round 1 has 600,000, and 0.82 when it has 25,000.
+- **A save of one false law:** median 0.085. Over 0.3: 1 of the 830 in one run and 3 in the other, the slowest 0.31 and 0.44, nearly all of it in round 2.
+- **Lean, the same build:** 203 processor seconds and 31 s of waiting, at a load of 31 to 100. The 135.5 of the design is the middle of three runs at a load of 8 to 26.
 
-```text
-today, 0.24.214             157.5   135.5   110.8
-writing the questions         0.7     0.8     0.9
-ordering and unfolding        0.7     0.8     0.8
-solving                       5.4     5.5     5.8
-```
+**One solver for each group of up to 16 cases.** One solver kept for each thread saves 0.2 processor seconds. But then a law's step count depends on what that thread asked before, and the false laws took over 4 minutes in place of 3 seconds.
 
-The prototype orders and unfolds in Python. The build does it in Rust, inside the first step. The whole build peaked at 2.34 GB with it and at 2.22 GB today.
+## Where Z3 comes from
 
-The runs below are older. Their questions came from Lean's text, and they leave the writing out.
+PHP#'s build makes Z3 5.5.0 from its source, pinned by SHA-256, and keeps the static library as a package, as it does for the engine's other libraries. Z3's own Linux archive asks for glibc 2.43, and `sharp` has to start on 2.39. Z3 adds 37 MB to `sharp`. Its licence is MIT, and the archive carries it.
 
-## The runs
+**Why Z3, and not cvc5:** both prove all 830 laws and refuse each one turned false. Through their APIs, with one solver for each file, Z3 takes 1.6 processor seconds and cvc5 5.9. Dafny asks Z3 too.
 
-All 817 laws, on 20 threads with a limit of 40,000 steps:
+**What Z3 needs that cvc5 didn't:**
 
-- **Linux:** 0.20 to 0.22 s, 3.6 to 3.9 s of processor time, 130 to 134 MB, at a load of 25 to 53.
-- **Mac:** 0.23 to 0.28 s, 3.8 s, 127 to 135 MB, at a load of 23.
-- **Each law turned false, all at once:** 0.37 s on Linux, 0.42 s on the Mac. 784 of the 817 show their values.
-- **The 33 that stay open, one at a time:** 0.13 s at most on Linux.
-- **With a proof of each, and Ethos to read it:** 1.8 to 2.0 s to write them and 1.1 to 1.3 s to read them. For one law, 16 to 19 ms and 41 to 46 ms.
-- **Lean:** 24.2 s, at a load of 11.
+- One data type for each use of `Res`, `Option` and `Map`. Z3 calls `ok` ambiguous when two uses share a generic one.
+- A second question for a false law with a `forall` over a list beside a method that calls itself. Z3 finds no value over every list, so it is asked again over lists of 1, 2 and 3 items.
 
-## Where cvc5 comes from
+**The others, on the same 830 laws:**
 
-PHP#'s build takes the project's own release 1.5.0 for Linux on x86-64 and arm64 and for macOS, pinned by SHA-256, without its GPL parts. Its licence is BSD, and the archive carries it. Its libraries are static and add about 30 MB to `sharp`, 11 MB compressed. The number libraries in it, GMP and MPFR, are LGPL: PHP#'s source is public, so anyone can link `sharp` again with their own. The archive carries both licences.
-
-A prototype linked it into a C++ program with a thread for each core. Each thread makes a new `TermManager` for each law: one that is kept took longer and held 224 MB in place of 130.
-
-**Why cvc5,** where Dafny ships Z3: Z3 5.5 left 2 of the 817 laws open after 5 s each, both on a `Map`, and is twice as large.
+- Lean-blaster proves 720, in 2,341 processor seconds, and names no value for a false law.
+- `grind`, on Lean 4.37.1, proves 656 in 2,732.
+- `lean-smt` proves none that our own rewriting doesn't.
+- The analyzer's own prover closes 7. It has no induction, and 602 of the claims it leaves call a method.
 
 ## A second check of each proof
 
-A second program, Ethos, read a proof of each of the 817 answers of an earlier run, and none was wrong. That says nothing of the laws agents write next. Kept in the build, it adds 29 processor seconds to a first build and 0.06 to a save of one law.
+cvc5 got the same 830 laws and their false twins, and gave the same answers as Z3. A program for each law, a second time in every build, would add 5.9 processor seconds to a first build. That says nothing of the laws agents write next, as Dafny accepts too.
