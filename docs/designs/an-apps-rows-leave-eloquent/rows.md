@@ -106,7 +106,7 @@ Now, a page that reads an order and then its lines can get the lines of a later 
 
 **Its body may call anything,** where the body of `transaction` is held to the database, events and the clock. `transaction` runs its body again after a conflict, and a mail sent there would go out twice. A read never conflicts, so its body runs once. That lets an app pick what to run by a name, as `action` here. A write inside it, or a `transaction`, throws an `InvalidOperationException`.
 
-Inside an open `transaction` that is serializable it runs in that one, which sees one moment already. Inside one at `ReadCommitted` it throws.
+Inside an open `transaction` that is serializable it runs in that one, which sees one moment already. Inside one at `ReadCommitted` it throws. A `readTransaction` inside another goes on in the same moment, so a read can call a list that opens its own.
 
 [Transactions](https://learn.microsoft.com/en-us/ef/core/saving/transactions), `BeginTransaction(IsolationLevel)`.
 
@@ -201,7 +201,7 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 - **Columns:** an `Id<T>` as key, relation and filter. A computed value after an insert and an update. A `[NotMapped]` list builds and is in no statement.
 - **The connection:** `connectionOpened` runs once in each scope, before its first statement, and its value is gone in the next scope.
 - **Isolation:** two calls read one row, then lock it at `ReadCommitted`, reload it and raise its counter. Both count. The same two number one invoice, and it keeps the first number. A `transaction` that asks for `Serializable` inside it throws.
-- **A read from one moment:** a row that another call deletes between two reads is in both. Its body calls an interface whose class is picked by name and has any effect. A write in it throws.
+- **A read from one moment:** a row that another call deletes between two reads is in both. Its body calls an interface whose class is picked by name and has any effect. A write in it throws. One inside another reads the same moment.
 - **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
 - **A marked row:** the rules run, and a column another call changed keeps its new value.
 - **A reload:** the same object holds what a trigger wrote, and is unchanged. A row that is gone throws.

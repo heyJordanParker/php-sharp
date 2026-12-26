@@ -7,7 +7,6 @@ The language owner, 12-24:
 > okay, finish the laravel move & php# upgrades but orchestrate them effectively without too many useless slices & substeps; our builder agents can take ambitious work
 
 - **"finish the laravel move":** nine things a project's 87 entities store or do have no form in `Sharp.Data`. Each gets one here.
-- **"without too many useless slices":** all are one design and one build.
 
 The language owner, 12-26, on revision 4:
 
@@ -35,7 +34,7 @@ The build writes that code once, and each of the nine forms is a part of it.
 
 - **12-14:** "we STILL want the same EF precedent". Every form is Entity Framework Core's, or its deviation is named.
 - **11-16:** "discriminator is a terrible term". A row's class is named by `[Tag]` and `[Key]`, as in PHP#'s families.
-- **12-08:** "I want complex database operations to fly with rust and higher speeds (not the php era 500 queries)". A family is read with one statement.
+- **12-08:** "I want complex database operations to fly with rust and higher speeds".
 
 ## Problem
 
@@ -44,7 +43,7 @@ A developer moves an app from Eloquent, and its classes don't fit. One case: 200
 ### Cause
 
 1. The developer reads `Sharp.Data` against 87 entities, and nine things they store or do have no form.
-2. The design that brought `DbContext` its queries and rules took its list from a count of one app's calls. It left `SavedChanges` out by name.
+2. The design that brought `DbContext` its rules took its list from one app's calls.
 
 **Why it is slow:** `EntityModel.of` reads a class by reflection while the app runs, because Entity Framework Core did so when it was copied.
 **Root cause:** `Sharp.Data` copies Entity Framework Core one asked-for part at a time. Nobody compared the two whole, so each app that moves finds the next gap.
@@ -82,7 +81,7 @@ One class is one table, each settable property is a column, each transaction is 
 ## User's perspective
 
 - **They can** move each as it stands in their tables.
-- **Stays:** every call and every column, but one. A struct with a backing type, as `struct Email : string`, is now one column, as the language stores it everywhere else. An app that has one names the old column: `[Column("email_value")]`.
+- **Stays:** every call and every column, but one. A struct such as `struct Email : string` is now one column, so an app that has one names it: `[Column("email_value")]`.
 - **They give up** nothing.
 
 ## UX
@@ -114,7 +113,7 @@ UX.md: none.
 
 ### The build writes the mapping
 
-The build already reads each entity class to check it. It now also writes its SQL, and one function that makes an object from a row. A page of 100 rows goes from 1,370 to 417 µs by that alone. [mapping.md](mapping.md) holds what goes, what comes, and what is left beside Rust.
+The build already reads each entity class to check it. It now also writes the class's part of the SQL, and one function that makes an object from a row. A query joins finished parts, also one with a condition on every read. [mapping.md](mapping.md) holds it, with the measurement.
 
 ### The language
 
@@ -122,10 +121,10 @@ No keyword, no syntax and no type rule changes. Two things that the compiler rep
 
 ### The five questions
 
-1. **One Precedent?** Entity Framework Core, with the isolation of .NET beneath it, and its compiled models for the mapping. The deviations are listed below.
-2. **Does it still hold?** Yes, and it now says what is left out.
-3. **From first principles:** a row's class and a computed value are stored once, in the row. What a transaction sees is one word on the transaction. What a save changed is known once, by the save.
-4. **Does today's Architecture support it?** No. A class is read while the app runs, and each form would add to that work. The build already reads each class to check it, so it writes the mapping there.
+1. **One Precedent?** Entity Framework Core for all a developer writes, with the isolation of .NET beneath it. How the mapping runs copies Diesel, whose build writes each class's row function and joins finished parts of SQL.
+2. **Does it still hold?** Yes.
+3. **From first principles:** a row's class and a computed value are stored once, in the row.
+4. **Does today's Architecture support it?** No. A class is read while the app runs, and each form would add to that work. The build writes the mapping where it already reads each class.
 5. **One call for each action?** Yes. `transaction` writes, and `readTransaction` reads.
 
 No Decision is added.
@@ -188,7 +187,7 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
 + ## Left out                              the text of left-out.md
 
 + - `readTransaction` is `BeginTransaction(IsolationLevel.Snapshot)`, and it only reads.
-+ - The build writes each class's mapping, always. There it is a compiled model, which `dotnet ef dbcontext optimize` writes.
++ - The build writes each class's mapping and row function, as Diesel's `Queryable` and `Selectable` do. There a class is read as the app starts, and the version that a build writes is experimental.
 +
 + A transaction inside another copies .NET's `TransactionScope`.
 ```
@@ -382,7 +381,7 @@ Nothing new.
 
 ## Related work
 
-Decisions: `docs/decisions/094-reflection-calls-and-sets-members.md` names a member by a value, and stays.
+Decisions: none.
 
 Designs: `an-app-keeps-its-records-in-dbcontext/design.md` brought the queries and rules, and they stay. `php-leaves-the-compiler/design.md` moves the library into the native build, where each form works as well.
 
@@ -400,12 +399,14 @@ None.
 
 ## Done when
 
-- The code of `rows.md` builds, and its tests pass on the three databases: `sharp test`.
+- `sharp test` passes the tests of `rows.md` on the three databases.
 - `sharp migrations add` on it writes one table for the family, and no second migration after it.
 - 200 writers of one row, 50 at a time, that each read it before they lock and reload it, are all stored at `ReadCommitted`. Today 25 are at serializable.
+- `git grep 'EntityModel.of'` finds nothing, and no file of `Sharp.Data` reads a class by reflection to run a query or a save.
+- A page that reads 100 rows by `DbContext` works at most 420 µs, and at most 440 with a condition on every read of the class. Today it is 1,370.
 - The project that moves finds a form or a line of `Left out` for each of its 87 entities.
 
 ## Revisions
 
-6. The build writes each class's mapping, and the nine forms are part of it. `readTransaction` is back, because its body may call anything.
-5. Nine forms, each now and after. What Entity Framework's authors dropped is gone.
+7. A query joins finished parts of SQL, so a condition on every read is one of them. Diesel is named for how the mapping runs. The faster read is in `Done when`.
+6. The build writes each class's mapping. What Entity Framework's authors dropped stays gone.
