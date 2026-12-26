@@ -259,6 +259,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         parent: None,
         enumeration: None,
         traits: Vec::new(),
+        is_trait: false,
     });
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
