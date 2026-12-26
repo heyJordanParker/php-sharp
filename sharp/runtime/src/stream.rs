@@ -300,6 +300,16 @@ impl Stream {
         self.timed_out
     }
 
+    /// Sends the bytes over a socket, as urgent ones where asked, and answers how many went.
+    #[must_use]
+    pub fn send(&self, data: &[u8], urgent: bool) -> Option<usize> {
+        let flags = if urgent { libc::MSG_OOB } else { 0 };
+        // SAFETY: the call reads the bytes of the length given.
+        let sent = unsafe { libc::send(self.file.as_raw_fd(), data.as_ptr().cast(), data.len(), flags) };
+
+        usize::try_from(sent).ok()
+    }
+
     /// Ends one or both directions of a socket.
     #[must_use]
     pub fn shutdown(&self, how: libc::c_int) -> bool {

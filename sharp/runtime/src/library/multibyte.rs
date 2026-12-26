@@ -13,6 +13,7 @@ use crate::Warn;
 use crate::iconv;
 use crate::ini;
 use crate::mbstring;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::value::Text;
@@ -158,6 +159,40 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(true))
     }),
+    ("mb_language(?string $language=)", |a| {
+        let Some(name) = given(a, 0).map(bytes) else {
+            return Ok(Mixed::text(mbstring::mb_language().as_bytes()));
+        };
+        mbstring::mb_set_language(&name).map_err(thrown)?;
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("mb_http_output(?string $encoding=)", |a| {
+        let Some(name) = given(a, 0).map(bytes) else {
+            return Ok(Mixed::text(mbstring::mb_http_output()));
+        };
+        mbstring::mb_set_http_output(&name).map_err(thrown)?;
+
+        Ok(Mixed::Bool(true))
+    }),
+    // A program run from a command line takes no request's input.
+    ("mb_http_input(?string $type=)", |a| {
+        let Some(kind) = given(a, 0).map(bytes) else {
+            return Ok(Mixed::Bool(false));
+        };
+        let [kind] = kind[..] else {
+            let why = "mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+
+        Ok(match kind.to_ascii_uppercase() {
+            b'I' => Mixed::Array(Array::list([Mixed::text(b"UTF-8")])),
+            b'L' => Mixed::text(b"UTF-8"),
+            _ => Mixed::Bool(false),
+        })
+    }),
+    ("mb_decode_mimeheader(string $string)", |a| Ok(written(mbstring::mb_decode_mimeheader(&bytes(at(a, 0)))))),
     ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
         let Some(substitute) = given(a, 0) else {
             return Ok(mbstring::mb_substitute_character());
