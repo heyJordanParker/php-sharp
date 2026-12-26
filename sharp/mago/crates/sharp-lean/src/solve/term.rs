@@ -1,17 +1,52 @@
 //! The solver's commands as trees, and the unfolding of each method that calls itself.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 /// How many calls a recursion is unfolded from each call a case names.
 const DEPTH: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A tree of which each list exists once on its thread, so two equal lists are one pointer, and comparing or hashing
+/// one costs nothing of its size.
+#[derive(Debug, Clone)]
 pub(crate) enum Term {
     Atom(Arc<str>),
     List(Arc<Vec<Term>>),
+}
+
+thread_local! {
+    static LISTS: RefCell<HashMap<Vec<Term>, Arc<Vec<Term>>>> = RefCell::new(HashMap::new());
+}
+
+/// Forgets each list this thread made.
+pub(crate) fn forget() {
+    LISTS.with_borrow_mut(HashMap::clear);
+}
+
+impl PartialEq for Term {
+    fn eq(&self, other: &Term) -> bool {
+        match (self, other) {
+            (Term::Atom(left), Term::Atom(right)) => left == right,
+            (Term::List(left), Term::List(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Term {}
+
+impl Hash for Term {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Term::Atom(name) => name.hash(state),
+            Term::List(items) => Arc::as_ptr(items).hash(state),
+        }
+    }
 }
 
 impl Term {
@@ -20,7 +55,11 @@ impl Term {
     }
 
     pub(crate) fn list(items: Vec<Term>) -> Term {
-        Term::List(Arc::new(items))
+        LISTS.with_borrow_mut(|lists| {
+            let found = lists.entry(items).or_insert_with_key(|items| Arc::new(items.clone()));
+
+            Term::List(found.clone())
+        })
     }
 
     pub(crate) fn name(&self) -> Option<&str> {
@@ -234,10 +273,10 @@ fn calls(term: &Term, recursive: &dyn Fn(&str) -> bool, found: &mut Vec<Term>, s
     }
 }
 
-fn mentions(term: &Term, constants: &HashSet<Arc<str>>) -> bool {
+fn mentions(term: &Term, constants: &HashSet<Arc<str>>, seen: &mut HashSet<Term>) -> bool {
     match term {
         Term::Atom(name) => constants.contains(name),
-        Term::List(items) => items.iter().any(|item| mentions(item, constants)),
+        Term::List(items) => seen.insert(term.clone()) && items.iter().any(|item| mentions(item, constants, seen)),
     }
 }
 
@@ -285,7 +324,10 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
     let open: HashSet<Arc<str>> = named
         .iter()
         .flatten()
-        .filter(|call| call.items().is_some_and(|items| items[1..].iter().any(|arg| mentions(arg, &constants))))
+        .filter(|call| {
+            call.items()
+                .is_some_and(|items| items[1..].iter().any(|arg| mentions(arg, &constants, &mut HashSet::new())))
+        })
         .filter_map(|call| call.head().map(Arc::from))
         .collect();
     let is_open = |name: &str| open.contains(name);

@@ -227,6 +227,7 @@ fn solve(
         .collect();
 
     let before = spent();
+    term::forget();
     drop(builder);
     parts.context += spent() - before;
 
@@ -288,6 +289,7 @@ pub(crate) fn check<'translation>(
             hasher.update(command.to_string().as_bytes());
         }
         let key: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        term::forget();
         let name = String::from_utf8_lossy(&translation.name).into_owned();
         if held.get(&name) == Some(&key) {
             proofs.insert(name, key);
