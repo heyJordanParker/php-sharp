@@ -2622,6 +2622,14 @@ parse() {
 cd "$project"
 "$sharp" new console parse-app
 cd parse-app
+cat > app/Renewal.sharp <<'SHARP'
+namespace App;
+
+internal struct Renewal
+{
+    internal Renewal(internal int customer { get; }, internal string? coupon { get; }) {}
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -2659,6 +2667,9 @@ public class Commands
             total += List<int>.parse(names).ok()?.count() ?? 0;
         }
         this.console.writeLine(`${total}`);
+        Map<string, Any?> payload = ["customer": 3];
+        this.console.writeLine(`${Renewal.parse(payload).unwrap().customer}`);
+        this.console.writeLine(Renewal.parse(5).ok() == null ? "none" : "some");
     }
 }
 SHARP
@@ -2672,6 +2683,8 @@ diff - parse.out <<'OUTPUT'
 none
 n 7
 300000
+3
+none
 OUTPUT
 echo "The native program's parsed collections ran as expected."
 }
