@@ -28,8 +28,6 @@ pub(super) const OFFSETS: &[i64] = &[30_115, 30_117, 30_145, 30_146, 30_270];
 
 pub(super) const PATHS: &[i64] = &[10_025, 10_031, 10_076, 10_082, 10_118, 10_152, 10_153, 10_169, 10_170, 10_183];
 
-pub(super) const BLOBS: &[i64] = &[];
-
 pub(super) const LIST_NAMES: &[(i64, &str)] = &[
     (10_023, "CURLOPT_HTTPHEADER"),
     (10_028, "CURLOPT_QUOTE"),
