@@ -21,6 +21,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -104,6 +107,9 @@ use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
+use mago_orchestrator::service::incremental_analysis::index::Index;
+use mago_orchestrator::service::incremental_analysis::index::Layer;
+use mago_orchestrator::service::incremental_analysis::index::Stamp as Row;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
@@ -181,6 +187,9 @@ pub(crate) const EXPORTS: &str = "exports.php";
 /// compile that was interrupted or had a file refused by the law checker leaves none, and so does one whose
 /// output changed while it ran.
 const INPUTS: &str = "inputs.json";
+
+/// The file of the `.sharp` folder that holds the rows of the files a compile read, as [`Index`] keeps them in layers.
+const STORE: &str = "store";
 
 /// The record of what the last compile kept of each PHP# file it accepted, in the `.sharp` folder and in the hosts'
 /// folder, as `CompiledFiles::encode` writes it, so the next compile keeps the compiled file of each file whose key
@@ -449,7 +458,10 @@ impl RecordFile {
         Self {
             status,
             hash: bytes.as_deref().map(unit::source_hash),
-            record: bytes.as_deref().and_then(Record::decode),
+            record: bytes
+                .as_deref()
+                .and_then(Record::decode)
+                .and_then(|record| record.with_files(&path.with_file_name(STORE))),
             path,
         }
     }
@@ -940,7 +952,7 @@ fn write_hosts(
     }
 
     let mut kept: BTreeSet<PathBuf> =
-        [COMPILE_LOCK, WRITE_LOCK, INPUTS, ROOT, unit::GENERATIONS, sharp::OBJECTS, task::RECORDS]
+        [COMPILE_LOCK, WRITE_LOCK, INPUTS, STORE, ROOT, unit::GENERATIONS, sharp::OBJECTS, task::RECORDS]
             .into_iter()
             .map(|name| folder.join(name))
             .collect();
@@ -3247,6 +3259,7 @@ fn compiled_unless_overtaken(
                 .chain([
                     compiled_folder.join(COMPILE_LOCK),
                     compiled_folder.join(WRITE_LOCK),
+                    compiled_folder.join(STORE),
                     compiled_folder.join(unit::GENERATIONS),
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),
@@ -3839,8 +3852,11 @@ struct Record {
     /// The modification time of the record's own temp file, which the compile created when it started, in nanoseconds
     /// since the epoch, as the filesystem's clock gave it.
     marker: i64,
-    /// Each file [`source_files`] found other than an output, by name.
+    /// Each file [`source_files`] found other than an output, by name, as the rows of [`STORE`] hold them.
+    #[serde(skip)]
     files: BTreeMap<String, (Found, [u8; 16])>,
+    /// The length and hash of the [`STORE`] that holds the rows, which a later compile's write adds to.
+    store: (usize, [u8; 16]),
     /// Each folder the compile's walk read, with its status and entries, which the next compile's walk keeps.
     folders: ListedFolders,
     /// Each other input, as [`recorded`] holds it.
@@ -3859,7 +3875,7 @@ struct Record {
 impl Record {
     /// The record at `path`, or none when no record the compile reads is there.
     fn read(path: &Path) -> Option<Self> {
-        Self::decode(&std::fs::read(path).ok()?)
+        Self::decode(&std::fs::read(path).ok()?)?.with_files(&path.with_file_name(STORE))
     }
 }
 
@@ -3871,6 +3887,25 @@ impl Record {
         self.marker = marker;
 
         self
+    }
+
+    /// The record with the files whose rows the store at `store` holds, or none when the store no longer holds them.
+    fn with_files(mut self, store: &Path) -> Option<Self> {
+        let bytes = std::fs::read(store).ok()?;
+        let (length, hash) = self.store;
+        let held = bytes.get(..length).filter(|held| unit::source_hash(held) == hash)?;
+        let (index, _) = Index::read(held);
+        self.files = index
+            .stamps()
+            .into_iter()
+            .map(|(name, Row { status, hash, real })| {
+                let real = real.map(|real| String::from_utf8_lossy(real).into_owned());
+
+                (String::from_utf8_lossy(name).into_owned(), (Found(status, real), hash))
+            })
+            .collect();
+
+        Some(self)
     }
 
     /// The record `bytes` hold, or none when they hold no record the compile reads.
@@ -3958,6 +3993,7 @@ impl Record {
             configuration: configuration_hash(configuration),
             outcome: Outcome::default(),
             marker,
+            store: (0, [0; 16]),
             files: sources.iter().map(|(name, found)| (name.clone(), (found.clone(), [0; 16]))).collect(),
             folders: listed,
             inputs,
@@ -4055,6 +4091,11 @@ impl Record {
         self.inputs.dedup();
         self.files = files;
         self.outcome = outcome;
+        // The rows go in first, so a compile that stops before it writes its record leaves the last record the rows
+        // it reads.
+        let store = path.with_file_name(STORE);
+        self.store =
+            keep_rows(&store, &self.files).map_err(|error| DatabaseError::io(IOAction::WriteFile, &store, error))?;
         let Some(file) = self.marker_file.take() else {
             return Ok(None);
         };
@@ -4073,6 +4114,51 @@ impl Record {
             }
         }
     }
+}
+
+/// Writes to the store at `path` a layer of each row by which `files` differ from the rows it holds, and nothing when
+/// none does. A store whose layers were joined is written anew. Gives the length and hash of the store.
+fn keep_rows(path: &Path, files: &BTreeMap<String, (Found, [u8; 16])>) -> std::io::Result<(usize, [u8; 16])> {
+    let mut bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let (mut index, whole) = Index::read(&bytes);
+    let mut rows: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    {
+        let held = index.stamps();
+        for (name, (Found(status, real), hash)) in files {
+            let row = Row { status: *status, hash: *hash, real: real.as_deref().map(str::as_bytes) };
+            if held.get(name.as_bytes()) != Some(&row) {
+                rows.insert(Row::key(name.as_bytes()), Some(row.value()));
+            }
+        }
+        for name in held.keys().filter(|name| !files.contains_key(String::from_utf8_lossy(name).as_ref())) {
+            rows.insert(Row::key(name), None);
+        }
+    }
+    bytes.truncate(whole);
+    if rows.is_empty() {
+        return Ok((whole, unit::source_hash(&bytes)));
+    }
+
+    let layer = Layer::of(&rows.iter().map(|(key, value)| (key.as_slice(), value.as_deref())).collect());
+    let frame = layer.frame();
+    index.push(layer);
+    if whole > 0 && index.layers().len() == 1 {
+        bytes = index.layers().iter().flat_map(Layer::frame).collect();
+        std::fs::write(path, &bytes)?;
+    } else {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+        // What a stopped compile wrote of a layer goes, so this one stands where the last whole one ends.
+        file.set_len(whole as u64)?;
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(&frame)?;
+        bytes.extend(frame);
+    }
+
+    Ok((bytes.len(), unit::source_hash(&bytes)))
 }
 
 /// A record that is never written deletes its temp file, and then its folder when that holds nothing else, as the

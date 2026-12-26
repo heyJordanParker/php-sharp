@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 
 use mago_database::loader::Status;
@@ -62,6 +64,7 @@ fn the_files_and_folders_a_save_compares_the_disk_with_are_the_newest_rows_of_ea
     let stamp = |size: u8| Stamp {
         status: Status(size.into(), 1_800_000_000_000_000_007, 42, 3),
         hash: [size; 16],
+        real: (size == 3).then_some(&b"/packages/money/A.sharp"[..]),
     };
     let [app, a, b] = [b"app".as_slice(), b"app/A.sharp", b"app/B.sharp"].map(Stamp::key);
     let [first, second, third] = [stamp(1), stamp(2), stamp(3)].map(|stamp| stamp.value());
@@ -77,10 +80,7 @@ fn the_files_and_folders_a_save_compares_the_disk_with_are_the_newest_rows_of_ea
         Layer::of(&BTreeMap::from([(a.as_slice(), Some(third.as_slice())), (&b, None)])),
     ]);
 
-    assert_eq!(
-        index.stamps(),
-        BTreeMap::from([(b"app".as_slice(), stamp(1)), (b"app/A.sharp".as_slice(), stamp(3))])
-    );
+    assert_eq!(index.stamps(), BTreeMap::from([(b"app".as_slice(), stamp(1)), (b"app/A.sharp".as_slice(), stamp(3))]));
 }
 
 #[test]
@@ -92,4 +92,17 @@ fn a_declaration_names_its_file_and_who_uses_it_in_any_case() {
 
     assert_eq!(index.uses(b"app\\MONEY"), Some(held));
     assert_eq!(index.uses(b"App\\Till"), None);
+}
+
+#[test]
+fn a_store_reads_the_layers_that_were_written_whole() {
+    let first = layer(&[("App\\A", Some("a.sharp"))]);
+    let second = layer(&[("App\\B", Some("b.sharp"))]);
+    let stored = [first.frame(), second.frame()].concat();
+
+    let (read, length) = Index::read(&stored);
+    assert_eq!((read.get(b"App\\B"), length), (Some(&b"b.sharp"[..]), stored.len()));
+    // A build that stopped while it added the second layer leaves the first one.
+    let (read, length) = Index::read(&stored[..stored.len() - 1]);
+    assert_eq!((read.get(b"App\\A"), read.get(b"App\\B"), length), (Some(&b"a.sharp"[..]), None, first.frame().len()));
 }
