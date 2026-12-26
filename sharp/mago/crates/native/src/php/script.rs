@@ -214,6 +214,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         called: Vec::new(),
         script: true,
         hook: None,
+        static_starts: Vec::new(),
         scoped: false,
         functions: statements
             .iter()
@@ -279,6 +280,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
     }
     let caught = std::mem::take(&mut front.caught);
+    script.body.splice(0..0, std::mem::take(&mut front.static_starts));
     functions.insert(0, script);
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());

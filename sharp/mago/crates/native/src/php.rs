@@ -136,6 +136,7 @@ pub fn lower(
         called: Vec::new(),
         script: false,
         hook: None,
+        static_starts: Vec::new(),
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -408,6 +409,8 @@ struct Front<'program> {
     script: bool,
     /// The property whose hook is being written.
     hook: Option<Vec<u8>>,
+    /// What a text writes to its static properties before it runs, for those that start as no word holds.
+    static_starts: Vec<mir::Statement>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -1363,6 +1366,7 @@ impl<'program> Front<'program> {
         let members = self.members_of(declared);
         let outer = self.enter((declared, declared));
         let mut fields = Vec::new();
+        let mut starting = Vec::new();
         for (text, member) in members {
             self.enter((declared, text));
             let ClassLikeMember::Property(Property::Plain(property)) = member else {
@@ -1390,6 +1394,11 @@ impl<'program> Front<'program> {
                     (Some(Expression::Literal(Literal::Integer(integer))), Type::Int) => {
                         integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default()
                     }
+                    (Some(default), _) if self.script => {
+                        let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                        starting.push((name, value));
+                        0
+                    }
                     _ => return self.refuse(member, "A static property that starts as other than a number or null"),
                 };
                 let field = Rc::new(Field {
@@ -1410,7 +1419,14 @@ impl<'program> Front<'program> {
         // The fields that start as something come first, since the rest of a case starts as zero.
         fields.sort_by_key(|(start, _)| *start == 0);
         let starts = fields.iter().map(|(start, _)| *start).take_while(|start| *start != 0).collect();
-        let properties = fields.into_iter().map(|(_, field)| field).collect();
+        let properties: Vec<Rc<Field<'program>>> = fields.into_iter().map(|(_, field)| field).collect();
+        let id = mir::ClassId(self.used.len());
+        for (name, value) in starting {
+            if let Some(at) = properties.iter().position(|property| property.name == name) {
+                let set = mir::Expression::SetField(Box::new(mir::Expression::Statics(id)), id, at, Box::new(value));
+                self.static_starts.push(mir::Statement::Evaluate(set));
+            }
+        }
         self.used.push(Used { declared, properties, statics: Some(starts), inherited: Vec::new() });
 
         Ok(mir::ClassId(self.used.len() - 1))
