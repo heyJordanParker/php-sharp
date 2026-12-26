@@ -3,6 +3,7 @@
 pub(crate) mod array_object;
 pub(crate) mod fiber;
 pub(crate) mod fixed_array;
+pub(crate) mod heap;
 mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod object_storage;
@@ -26,4 +27,5 @@ pub(crate) fn walked(
     held.or_else(|| linked_list::walked(object, from))
         .or_else(|| object_storage::walked(object, from))
         .or_else(|| fixed_array::walked(object, from))
+        .or_else(|| heap::walked(object, from))
 }

@@ -15,6 +15,7 @@ use std::sync::RwLock;
 use crate::classes::array_object;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
+use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
 use crate::classes::reflection_class;
@@ -293,6 +294,17 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let above = [b"IteratorAggregate".as_slice(), b"Traversable", b"ArrayAccess", b"Countable", b"JsonSerializable"];
     let above = names.listed(&above.map(<[u8]>::to_vec));
     names.classes.entry(folded(fixed_array::CLASS.name)).or_default().above = above;
+    let queue: &[&[u8]] = &[b"Iterator", b"Traversable", b"Countable"];
+    let heap: &[&[u8]] = &[b"Iterator", b"Traversable", b"Countable", b"SplHeap"];
+    let heaps = [(&heap::MIN_CLASS, heap), (&heap::MAX_CLASS, heap), (&heap::QUEUE_CLASS, queue)];
+    for (class, above) in heaps {
+        names.declare_built_in(class);
+        let above = names.listed(&above.iter().map(|name| name.to_vec()).collect::<Vec<_>>());
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    for (name, call) in heap::QUEUE_METHODS {
+        names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
+    }
     for (name, call) in linked_list::QUEUE_METHODS {
         names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
     }
