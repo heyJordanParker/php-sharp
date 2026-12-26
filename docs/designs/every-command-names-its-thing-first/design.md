@@ -1,0 +1,323 @@
+# Every `sharp` command has one order, .NET's
+
+## Request
+
+The language owner, 12-26:
+
+> This syntax is wrong.
+>
+> CLI syntaxes have a typical order. Review ours & make sure it's not retarded. This definitely is.
+
+- A command on the whole project is a verb: `sharp build`. A command on a part of it names the part, then the verb: `sharp package add`.
+
+> npm is added as the last parameter (before the package for some reason) is incoherent.
+
+- The registry is part of the package's name: `sharp package add npm:react-day-picker`.
+
+> Review the full CLI API & make sure it's canonical & system precedented. This is sloppy.
+
+- `### API` holds every command and option. One Precedent gives the order: the .NET command line, as it is since .NET 10.
+
+## Related requests
+
+- **10-08:** "modern dotnet is the ONLY fucking version of C# we should be looking at".
+- **12-25:** "the goal is to make the CORRECT way to do shit the ONLY way in php# & reduce agentic mistakes." So the old form of a command is refused, and names the new one.
+
+## Problem
+
+An agent types a command from what it knows, and the guess fails. Six commands act on packages, in three orders:
+
+```text
+sharp add package psr/log       verb, part
+sharp list package              verb, part
+sharp update psr/log            verb alone, so nothing says what is updated
+sharp why psr/log               verb alone
+sharp migrations add Orders     part, verb
+sharp auth login repo.acme.com  part, verb
+```
+
+A registry is an option at the end: `--npm`, `--crate`, `--go`, `--conda`.
+
+### Cause
+
+1. The agent guesses `sharp package add`, as `dotnet package add`, and gets "unrecognized subcommand".
+2. The commands were copied from the .NET command line before .NET 10. .NET 10 turned its own order around, because it "align[s] with general CLI standards".
+3. Commands .NET lacks, such as `why` and `update`, were each named alone, against no rule.
+
+**Root cause:** `Precedent.md` says "The commands: the .NET CLI", and no line says which version or gives the order. So an old form was copied, and new commands had nothing to follow.
+**Also causes:** `--crate`, `--go` and `--conda` in the design of packages in other languages, and `--npm`.
+**Proof:** .NET's documentation of its commands, and `sharp --help` of 0.24.202.
+**Decided by:** the language owner.
+
+## Why
+
+An agent's first guess is right, and it learns the order once.
+
+## Goal
+
+"make the CORRECT way to do shit the ONLY way in php#"
+
+## Current state
+
+`sharp add package`, `sharp update` and `sharp migrations add` each have an order of their own.
+
+## Solution
+
+Eleven commands change their form, by the one rule. A registry stands before the package's name. Every command keeps what it does.
+
+## User's perspective
+
+- **They can** guess a command from one rule.
+- **Stays:** `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login` and `auth logout`.
+- **They change** the eleven forms below, also in scripts and CI. The old form stops with the new one.
+
+## UX
+
+```text
+$ sharp add package psr/log
+error: `sharp add package` is `sharp package add`. Run `sharp package add psr/log`.
+
+$ sharp package add npm:react-day-picker
+Added react-day-picker ^9 to sharp.toml.
+Installed 1 package.
+
+$ sharp package add react-day-picker
+packagist.org has no package "react-day-picker". npm has one: run `sharp package add npm:react-day-picker`.
+```
+
+He asked for the order and the review. Each new form is new to him.
+
+UX.md: the sections of these commands take the new forms, and nothing else in them changes.
+
+## Architecture
+
+```text
+sharp <verb>               acts on the whole project, or on code you name    build, test, rename
+sharp <part> <verb>        acts on one part of it                            package add, task run
+      <registry>:<name>@<version>   one package, wherever it comes from      npm:zod@4
+```
+
+The arguments stand in `sharp/mago/src/commands/`. A form that is gone is one table, old to new, that the argument reader asks when it knows no such command.
+
+The five questions:
+
+1. Yes, .NET 10's.
+2. Yes. The line in `Precedent.md` gains the version and the rule.
+3. A command needs the thing it acts on, and what it does.
+4. Yes.
+5. Yes. `build --watch` goes, because `watch build` is the same action.
+
+## sharp, `sharp/mago`
+
+### Capabilities
+
+No line changes.
+
+```diff
+ # Capabilities
+ 
+ ## Projects and packages
+ - A developer can install PHP# with one command.
+ - A PHP# developer can create a web project in the one shape: app/, tests/ and sharp.toml.
+ - A PHP# developer can create a console project in the one shape: app/, tests/ and sharp.toml.
+ - A PHP# developer can set a project's name, version, namespace and excluded paths in sharp.toml.
+ - A PHP# developer can set the web server in sharp.toml.
+ - A PHP# developer can set the extension hosts in sharp.toml.
+ - A PHP# developer can write checks of their own, which run in every build.
+ - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
+ - A PHP# developer can move a composer.json project to a sharp.toml, once.
+ - A PHP# developer can list a project's packages in a composer.json beside sharp.toml.
+ - A PHP# developer can pin each package's version in composer.lock.
+ - A PHP# developer can install a project's packages.
+ - A PHP# developer can require a package and install it.
+ - A PHP# developer can use any Composer repository.
+ - A PHP# developer can run Composer plugins and scripts.
+ - A PHP# developer can set which package versions are stable enough.
+ - A PHP# developer can declare which packages a project conflicts with, replaces or provides.
+ - A PHP# developer can list a project's packages in sharp.toml, and the packages of one feature alone.
+ - A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
+ - A PHP# developer can choose the registries and their order, and pin a package to one of them.
+ - A PHP# developer can limit the version of a package the project doesn't list.
+ - A PHP# developer can force the version of a package, whatever another package asks for.
+ - A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
+ - A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
+ - A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
+ - A PHP# developer can remove and update a package.
+ - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
+ - A PHP# developer can see why a package is installed.
+ - A PHP# developer can keep a registry's login outside the project.
+ - A PHP# developer can keep several projects in one repository under one sharp.lock.
+ - A PHP# developer can build, test, format and restore all of them at once.
+ - A PHP# developer can use one project of a workspace from another.
+ - A PHP# developer can write a library, whose public classes need no user in its own project.
+ - A PHP# developer can install a library that has only a sharp.toml from a folder, git or an archive.
+ - A PHP# developer can run every command from any folder inside a project.
+ - A PHP# developer can split sharp.toml across several files.
+ 
+ ## Build
+ - A PHP# developer can check a project.
+ - A PHP# developer can check a file's text before it is saved, and see what it breaks in other files. (not built)
+ - A PHP# developer can see the line of code each error is about.
+ - A PHP# developer can state what a method or a constructor takes.
+ - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
+ - A PHP# developer can have a project's laws proven.
+ - A PHP# developer can see the smallest value tried that breaks a law. (not built)
+ - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
+ - A PHP# developer can compile a project.
+ - A PHP# developer can have a project checked and compiled again after each save.
+ - A PHP# developer can format a project.
+ - A PHP# developer can apply a project's fixes.
+ - A PHP# developer can publish a project with only what the runtime reads.
+ - A PHP# developer can publish an app as a container image, with no Dockerfile and no Docker.
+ - A PHP# developer can push that image to a registry with the login Docker already keeps.
+ - A PHP# developer can write that image to a file, or load it into a running Docker or Podman.
+ - A PHP# developer can publish one image for several processor types.
+ - A PHP# developer can set an image's name, tags, base image, ports, variables, labels and user in sharp.toml.
+ - A PHP# developer can convert PHP files into PHP# files.
+ - A PHP# developer can rename a declaration and every use of it.
+ - A PHP# developer can move a class into another namespace.
+ - A PHP# developer can move every class of a namespace into another namespace.
+ 
+ ## Run and test
+ - A PHP# developer can build a project and run it.
+ - A PHP# developer can choose the URL a web project listens on.
+ - A PHP# developer can run the last build without building again.
+ - A PHP# developer can run a lone file with no project around it.
+ - A PHP# developer can keep a project running and restart it when a file changes.
+ - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
+ - A PHP# developer can run all of a project's tests.
+ - A PHP# developer can see each failed test with its place, both values and what it printed.
+ - A PHP# developer can have a test that never ends stopped, failed and named.
+ - A PHP# developer can test an app against a real database or server.
+ - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
+ - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
+ - A PHP# developer can make an outside service fail in a test. (not built)
+ - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
+ - A PHP# developer can run a list's map or filter on every core.
+ - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
+ - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
+ - A PHP# developer can set a task's folder and its environment variables.
+ - A PHP# developer can run any installed package's program in a task, test-only packages included.
+ - A PHP# developer can skip a task when nothing it reads or writes changed.
+ - A PHP# developer can list the project's tasks with their descriptions.
+ 
+ ## Data
+ - A PHP# developer can add an empty migration.
+ - A PHP# developer can apply a project's pending migrations.
+ - A PHP# developer can print a key for the key ring SHARP_KEYS.
+ 
+ ## Inspect
+ - A PHP# developer can see a file's syntax tree.
+ - A developer can write a highlighter from what each word of a file is.
+ - A PHP# developer can see a file's outline.
+ - A PHP# developer can see what a declaration is, by its name, and every use of it.
+ - A PHP# developer can draw a machine's graph.
+ - A PHP# developer can check the effects a project declares against what its tests ran.
+ - A PHP# developer can inspect the configured extensions.
+ - A PHP# developer can list the files sharp processes.
+ - A PHP# developer can get shell completions.
+```
+
+### Precedent
+
+```diff
+- - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
++ - The commands: the .NET CLI since .NET 10. A verb acts on the project, as `build`. A part of the project comes before its verb, as `package add` and `tool run`.
++   - Deviation: a registry stands before a package's name, as `npm:zod` <- one command takes a package from every registry.
++   - Deviation: `show`, `rename` and `move` name code <- gopls, below.
+```
+
+### API
+
+```diff
+  - The commands `sharp --help` lists.
+  - sharp.toml, the project's settings.
+  - .sharp/, the compiled project the runtime reads.
+```
+
+```diff title="The commands"
+  sharp new web|console <name>
+- sharp new key
++ sharp key create                              dotnet user-jwts create
+- sharp init
++ sharp project convert                         dotnet project convert: composer.json to sharp.toml
+  sharp build [<path>...] [--staged] [--stdin-input <path>] [--reporting-format <format>]
+- sharp build --watch
++ sharp watch build                             dotnet watch build
+  sharp run [--urls <url>] [--no-build] [<file> [<argument>...]]
+  sharp watch [--urls <url>] [<file> [<argument>...]]
+  sharp test [--all] [--filter <name>] [--no-run] [--test-timeout <seconds>] [--maximum-failed-tests <n>] [--output <level>]
+  sharp format [<path>...] [--verify-no-changes] [--staged] [--stdin-input <path>]
+  sharp publish [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
+  sharp restore [--locked | --frozen]
+  sharp convert <path>... [--dry-run]
+
+- sharp add package <name> [--feature <name>] [--npm | --crate | --go | --conda]
++ sharp package add [<registry>:]<name>[@<version>] [--feature <name>]      dotnet package add
+- sharp remove package <name> [--feature <name>]
++ sharp package remove <name> [--feature <name>]                            dotnet package remove
+- sharp list package [--outdated | --vulnerable]
++ sharp package list [--outdated | --vulnerable]                            dotnet package list
+- sharp update [<name>]
++ sharp package update [<name>]                                             dotnet package update
+- sharp why <name>
++ sharp package why <name>                                                  dotnet nuget why
+
+- sharp task
++ sharp task list                               dotnet tool list
+- sharp task <name> [<argument>...]
++ sharp task run <name> [<argument>...]         dotnet tool run
+
+  sharp auth login|logout <host> [--token <token> | --username <name> --password <password>]
+  sharp migrations add <name>
+  sharp database update [<migration>]
+  sharp show <name> [--uses]
+  sharp rename <name> <new name>
+  sharp move <name> <namespace>
+  sharp debug cst|outline|machine|effects|extension|list-files
+- sharp completions <shell>
++ sharp completions script <shell>              dotnet completions script
+
+  every command
+- --workspace <folder>
++ --project <folder>                            as .NET's
+  --threads <n>  --colors <when>  --no-extensions  --no-version-check
+- --php-version <version>  --allow-unsupported-php-version      a PHP# program has no PHP version
+```
+
+- **A registry's name is its key in `sharp.toml`:** `crate:`, `go:`, `conda:` and `npm:`. A name without one is Packagist's, as today.
+- **`vendor/name:constraint` becomes `vendor/name@version`,** .NET's form, because `:` ends a registry.
+
+### Depends on
+
+None changes.
+
+## Related work
+
+Decisions: none.
+
+Designs:
+
+- `packages-in-other-languages/design.md`: its `--crate`, `--go` and `--conda` become the names before the package.
+- `an-app-uses-packages-from-npm/design.md`: `npm:`.
+- `a-program-opens-pages-in-chrome/design.md`: `sharp package add sharp/browser`.
+
+Other projects: each that calls one of the eleven, in its scripts and its CI, changes the word.
+
+## Overlaps
+
+None.
+
+## Verification
+
+- `sharp/mago/tests/sharp_command.rs`: each new form runs, and each old form exits 2 with the new one in its text.
+- `sharp --help` prints the list of `### API`.
+
+## Done when
+
+- `git grep -nE 'sharp (add|remove|list) package|sharp (update|why|init)\b|sharp new key|build --watch'` finds only the table of old forms and its test.
+- An empty project takes `sharp package add psr/log`, `package list`, `package why psr/log`, `package update` and `package remove psr/log`, in that order, each with exit 0.
+
+## Revisions
+
+- 1: first version.
