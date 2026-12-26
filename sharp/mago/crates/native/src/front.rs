@@ -5977,7 +5977,12 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Result<mir::Expression, Unsupported> {
         let (tested, held) = self.tested(body, object)?;
         let kind = self.type_of(body, expression)?;
-        let mut value = self.call(body, expression, Some(mir::Expression::Local(held)))?;
+        let mut receiver = mir::Expression::Local(held);
+        // The method of an `int?`, a `float?` or a `bool?` takes the value it holds.
+        if body.locals.get(held.0).is_some_and(|held| held.is_maybe()) {
+            receiver = mir::Expression::Unwrap(Box::new(receiver));
+        }
+        let mut value = self.call(body, expression, Some(receiver))?;
         let gives_maybe = match &value {
             mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
             mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
