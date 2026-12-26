@@ -138,7 +138,7 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
 /// The steps of the first check on a first build.
 pub(crate) const BUILD_STEPS: u32 = 600_000;
 /// The steps of the last check: 3 processor seconds at the slowest rate measured.
-pub(crate) const LAST_STEPS: u32 = 7_000_000;
+pub(crate) const LAST_STEPS: u32 = 6_900_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 
