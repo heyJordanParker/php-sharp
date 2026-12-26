@@ -5346,3 +5346,53 @@ fn a_when_added_kept_or_removed_on_a_save_checks_its_calls_as_a_clean_compile_do
         assert_matches_full(&service, &db, step);
     }
 }
+
+/// A save that changes the constructor of an attribute many classes carry prints what a clean compile does, also the
+/// errors of those classes that read other files.
+#[test]
+fn a_widely_used_attribute_constructor_edit_prints_what_a_clean_compile_does() {
+    let label = |parameters: &str| {
+        format!("<?php\n#[Attribute]\nfinal class Label {{ public function __construct({parameters}) {{}} }}\n")
+    };
+    let contract = concat!(
+        "<?php\n",
+        "abstract class Contract { abstract public function name(): string; public function size(): int { return 1; } }\n",
+        "final class Parcel { public function weigh(int $grams): int { return $grams; } }\n",
+    );
+    let unimplemented = "<?php\n#[Label('a')]\nfinal class Unimplemented extends Contract {}\n";
+    let calls = concat!(
+        "<?php\n",
+        "#[Label('b')]\n",
+        "final class Calls extends Contract {\n",
+        "    #[Override] public function weight(): int { return 1; }\n",
+        "    public function name(): string { return $this->size(); }\n",
+        "    public function send(Parcel $parcel): void { $parcel->weigh('one'); $parcel->missing(); echo $parcel->lost; }\n",
+        "}\n",
+    );
+    let label_id = FileId::new(b"src/Label.php");
+    let mut db = make_database(vec![
+        ("src/Label.php", label("public string $text").as_str()),
+        ("src/Contract.php", contract),
+        ("src/Unimplemented.php", unimplemented),
+        ("src/Calls.php", calls),
+    ]);
+
+    let mut service = make_watch_service(&db);
+    let initial = service.analyze().expect("Initial analysis failed.");
+    let codes: std::collections::BTreeSet<&str> = initial.issues.iter().filter_map(|issue| issue.code.as_deref()).collect();
+    for code in [
+        "invalid-argument",
+        "invalid-override-attribute",
+        "invalid-return-statement",
+        "non-existent-method",
+        "non-existent-property",
+        "unimplemented-abstract-method",
+    ] {
+        assert!(codes.contains(code), "the project has a `{code}` error, and it has {codes:?}");
+    }
+
+    db.update(label_id, Cow::Owned(label("public string $text, int $size = 1").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(Some(&[label_id])).expect("Incremental analysis failed.");
+    assert_matches_full(&service, &db, "Label's constructor takes a size");
+}
