@@ -106,22 +106,24 @@ where
 }
 
 // The md-5 crate is of another `digest` release than sha2's.
-impl Parts for md5::Md5 {
+struct Md5(md5::Md5);
+
+impl Parts for Md5 {
     fn add(&mut self, part: &[u8]) {
-        md5::Digest::update(self, part);
+        md5::Digest::update(&mut self.0, part);
     }
 
     fn finished(&self) -> Vec<u8> {
-        md5::Digest::finalize(self.clone()).to_vec()
+        md5::Digest::finalize(self.0.clone()).to_vec()
     }
 
     fn copied(&self) -> Box<dyn Parts> {
-        Box::new(self.clone())
+        Box::new(Self(self.0.clone()))
     }
 }
 
 fn started_md5() -> Box<dyn Parts> {
-    Box::new(<md5::Md5 as md5::Digest>::new())
+    Box::new(Md5(<md5::Md5 as md5::Digest>::new()))
 }
 
 /// A digest being made, as PHP's `HashContext` holds one.
