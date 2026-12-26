@@ -574,8 +574,7 @@ fn emit<'context>(
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
-        let worker = program.worker.ok_or(Failure::new("a web program with no thread to start"))?;
-        let thread = (functions[worker.start.0], functions[worker.stop.0]);
+        let thread = program.worker.map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
 
         return web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends);
     }

@@ -69,6 +69,19 @@ fn called<'context>(
     Ok(called)
 }
 
+fn throwing_nothing<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let function = module.add_function("thread_idle", pointer.fn_type(&[], false), Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    builder.build_return(Some(&pointer.const_null()))?;
+
+    Ok(function)
+}
+
 /// Writes `main`, which serves with `settings`, and the functions it hands over: one runs `start` for each request,
 /// and two run `thread`'s as a thread that answers them starts and stops.
 pub(super) fn main<'context>(
@@ -76,7 +89,7 @@ pub(super) fn main<'context>(
     module: &Module<'context>,
     names: Option<FunctionValue<'context>>,
     start: FunctionValue<'context>,
-    (building, ending): (FunctionValue<'context>, FunctionValue<'context>),
+    thread: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
     settings: &[u8],
     ends: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
 ) -> Result<(), Failure> {
@@ -114,6 +127,14 @@ pub(super) fn main<'context>(
     held.set_constant(true);
     held.set_linkage(Linkage::Private);
 
+    let (building, ending) = match thread {
+        Some(thread) => thread,
+        None => {
+            let nothing_thrown = throwing_nothing(context, module)?;
+
+            (nothing_thrown, nothing_thrown)
+        }
+    };
     let building = called(context, module, "thread_start", building)?;
     let ending = called(context, module, "thread_stop", ending)?;
     let takes =
