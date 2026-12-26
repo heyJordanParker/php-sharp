@@ -6382,3 +6382,47 @@ echo DateTime::createFromInterface($later)->format('Y');
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_names_the_class_it_is_called_on_by_static() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Model
+{
+    public const KIND = 'model';
+    protected static $count = 0;
+    public $name = 'none';
+    public static function make() { return new static(); }
+    public static function named(string $name) { $made = self::make(); $made->name = $name; return $made; }
+    public static function kind() { return static::KIND . ' ' . get_called_class(); }
+    public static function table() { return static::KIND . 's'; }
+    public function describe() { return static::class . ':' . static::table() . ':' . $this->secret(); }
+    private function secret() { return static::KIND; }
+    public function copy() { $made = new static(); $made->name = $this->name . '2'; return $made; }
+    public function is($other) { return $other instanceof static ? 'y' : 'n'; }
+}
+class User extends Model
+{
+    public const KIND = 'user';
+    public static function table() { return 'people'; }
+}
+class Admin extends User
+{
+    public const KIND = 'admin';
+    public static function make() { $made = parent::make(); $made->name = 'root'; return $made; }
+}
+$seen = get_class(Model::make()) . ' ' . get_class(User::make()) . ' ' . get_class(Admin::make()) . '|';
+$a = Admin::named('x'); $u = User::named('bob'); $m = Model::named('m');
+$seen .= get_class($a) . $a->name . ' ' . get_class($u) . $u->name . ' ' . get_class($m) . '|';
+$seen .= User::kind() . ',' . Model::kind() . ',' . Admin::table() . '|';
+$seen .= $u->describe() . ' ' . $a->describe() . ' ' . $m->describe() . '|';
+$seen .= get_class($u->copy()) . $u->copy()->name . '|' . $u->is($a) . $a->is($u) . $m->is($u);
+echo $seen;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "");
+
+    Ok(())
+}

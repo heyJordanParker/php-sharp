@@ -285,6 +285,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         newlines,
         used: Vec::new(),
         called: Vec::new(),
+        bound: top,
         script: true,
         widened: HashSet::default(),
         hook: None,
@@ -591,7 +592,7 @@ impl<'program> Front<'program> {
                 methods.push(Declaring {
                     class: id,
                     name: name.to_vec(),
-                    function: self.function_of(holder, name),
+                    function: self.function_bound(holder, name, class),
                     visibility: visibility.unwrap_or(0),
                     instance: !held.modifiers.iter().any(Modifier::is_static),
                     declared_by: self.classes[holder].full.to_vec(),
