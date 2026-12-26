@@ -880,7 +880,10 @@ impl<'program> Front<'program> {
                         (_, false) => 1,
                         (_, true) => 2,
                     };
-                    (property.name.to_vec(), visibility, property.declared_by.to_vec())
+                    let written = if self.may_be_unset(property) { property.written.clone() } else { Vec::new() };
+                    let (name, declared_by) = (property.name.to_vec(), property.declared_by.to_vec());
+
+                    mir::Property { name, visibility, declared_by, written }
                 });
                 let properties = properties.collect();
 
@@ -1140,6 +1143,24 @@ impl<'program> Front<'program> {
         let unit = self.classes.get(self.text)?.unit;
 
         self.class_named(full_name(self.names.get(unit)?, name))
+    }
+
+    /// A property's type as PHP writes it, each name by its full one.
+    fn property_type_written(&self, hint: &Hint<'program>) -> Vec<u8> {
+        match hint {
+            Hint::Parenthesized(inner) => self.property_type_written(inner.hint),
+            Hint::Nullable(inner) => [b"?".as_slice(), &self.property_type_written(inner.hint)].concat(),
+            Hint::Union(union) => {
+                [self.property_type_written(union.left), self.property_type_written(union.right)].join(&b'|')
+            }
+            Hint::Identifier(name) => {
+                let unit = self.classes.get(self.text).and_then(|class| self.names.get(class.unit));
+                let full = unit.map_or_else(|| name.value(), |unit| full_name(unit, name));
+
+                full.strip_prefix(b"\\").unwrap_or(full).to_vec()
+            }
+            _ => type_written(hint),
+        }
     }
 
     /// The class written in place of a built-in one, where the expression names the built-in and the class being
@@ -1865,7 +1886,8 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
-                        let written = property.hint.as_ref().map_or_else(Vec::new, type_written);
+                        let written =
+                            property.hint.as_ref().map_or_else(Vec::new, |hint| self.property_type_written(hint));
                         let classes = match check {
                             Some(_) => self.script_classes(property.hint.as_ref())?,
                             None => Vec::new(),
@@ -1911,7 +1933,7 @@ impl<'program> Front<'program> {
                         private: private(property.modifiers.as_slice()),
                         declared_by,
                         check,
-                        written: property.hint.as_ref().map_or_else(Vec::new, type_written),
+                        written: property.hint.as_ref().map_or_else(Vec::new, |hint| self.property_type_written(hint)),
                         classes,
                     }));
                 }
@@ -1925,7 +1947,8 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
-                        let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
+                        let written =
+                            parameter.hint.as_ref().map_or_else(Vec::new, |hint| self.property_type_written(hint));
                         let classes = match check {
                             Some(_) => self.script_classes(parameter.hint.as_ref())?,
                             None => Vec::new(),
@@ -2193,7 +2216,7 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
-                if property.kind.0 == Type::Mixed && self.may_be_unset(&property) {
+                if self.holds_unwritten(&property) {
                     let object = Box::new(mir::Expression::Local(this));
                     let nothing = Box::new(unset::unwritten());
                     statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, nothing)));

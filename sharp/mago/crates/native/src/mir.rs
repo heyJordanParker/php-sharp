@@ -84,6 +84,18 @@ impl<F> Json<F> {
     }
 }
 
+/// A field of a PHP class as the program finds it by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: Vec<u8>,
+    /// Who reads it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it.
+    pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -109,9 +121,8 @@ pub struct Class {
     pub writes: Option<FunctionId>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each field of a PHP class, in the order of the fields.
+    pub properties: Vec<Property>,
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
