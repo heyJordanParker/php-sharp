@@ -24,6 +24,7 @@ use crate::translate::Translator;
 use crate::translate::Use;
 use crate::translate::binder;
 use crate::translate::body::Body;
+use crate::smt;
 use crate::translate::names;
 use crate::translate::parameter_name;
 use crate::translate::proof::Proof;

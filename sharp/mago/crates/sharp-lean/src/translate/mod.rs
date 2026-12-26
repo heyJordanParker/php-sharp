@@ -1051,7 +1051,7 @@ impl Translator<'_, '_> {
                 let parameter = format!("(value : {})", body.r#type(&backing.hint));
                 let cases: Vec<String> = values
                     .iter()
-                    .map(|(case, _)| body.held(r#enum.name.span, full, format!("{lean}.{case}")))
+                    .map(|(case, _)| body.held(r#enum.name.span, full, names::member(&lean, case)))
                     .collect();
                 let (mut lines, uses, unmodeled) = body.finish();
                 let mut chosen = if nullable { "pure none" } else { "throw Throwable.ValueError" }.to_owned();
