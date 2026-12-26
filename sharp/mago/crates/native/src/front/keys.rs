@@ -25,16 +25,27 @@ pub(super) fn separator(kind: &Concrete) -> Option<(&'static str, &'static [u8])
     }
 }
 
+/// Whether a `Set` of these is a key: the table holds the text of its elements in order, so two `Set`s of the same
+/// elements are one key. What gives the keys back is not compiled, since the table holds no `Set`.
+pub(super) fn is_set(kind: &Concrete) -> bool {
+    matches!(kind, Concrete::Set(element) if matches!(element.kind(), Type::Int | Type::Text))
+}
+
+/// Whether the table holds a text that stands for each key of this type.
+pub(super) fn written(kind: &Concrete) -> bool {
+    is_set(kind) || separator(kind).is_some()
+}
+
 impl Front<'_, '_> {
-    /// Whether `expression` is a `Map` or a `Set` whose keys are members.
+    /// Whether `expression` is a `Map` or a `Set` whose keys the table holds as a text that stands for them.
     pub(super) fn keyed_by_members(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let found = match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(Concrete::Nullable(held)) => Some(*held),
             found => found,
         };
         match found {
-            Some(Concrete::Map(key, _)) => separator(&key).is_some(),
-            Some(Concrete::Set(element)) => separator(&element).is_some(),
+            Some(Concrete::Map(key, _)) => written(&key),
+            Some(Concrete::Set(element)) => written(&element),
             _ => false,
         }
     }
@@ -46,6 +57,11 @@ impl Front<'_, '_> {
         expression: &Expression<'_>,
     ) -> Result<Option<mir::Expression>, super::Unsupported> {
         let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        if found.as_ref().is_some_and(is_set) {
+            let set = self.expression(body, expression)?;
+
+            return Ok(Some(mir::Expression::Runtime("sharp_set_key", Type::Text, vec![set])));
+        }
         let Some(found @ Concrete::Object(_)) = found else {
             return Ok(None);
         };
