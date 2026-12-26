@@ -7773,9 +7773,20 @@ impl<'program, 'check> Front<'program, 'check> {
                             Some(Concrete::Nullable(held)) => Some((*held, true)),
                             found => found.map(|found| (found, false)),
                         };
+                        let written = |side: &Expression<'_>| matches!(side.unparenthesized(), Expression::Array(_));
+                        let (mut lhs, mut rhs) = (lhs, rhs);
                         let compared = match (side(binary.lhs), side(binary.rhs)) {
                             (Some((left, maybe)), Some((right, other))) if left == right => {
                                 Some(if maybe || other { nullable(left) } else { left })
+                            }
+                            // A list written beside a `Set` is a `Set`.
+                            (Some((set @ Concrete::Set(_), false)), _) if written(binary.rhs) => {
+                                rhs = self.expression_as(body, binary.rhs, Some(set.kind()))?;
+                                Some(set)
+                            }
+                            (_, Some((set @ Concrete::Set(_), false))) if written(binary.lhs) => {
+                                lhs = self.expression_as(body, binary.lhs, Some(set.kind()))?;
+                                Some(set)
                             }
                             _ => None,
                         };
@@ -8607,7 +8618,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .any(|(held, beside)| written(beside) && concrete(held).as_ref() == Some(&any))
     }
 
-    /// Whether `==` compares these two by what they hold: tuples, `List`s, and a struct that may be null.
+    /// Whether `==` compares these two by what they hold: tuples, `List`s, `Set`s, and a struct that may be null.
     fn compares_by_value(&self, body: &Body<'_>, lhs: &Expression<'_>, rhs: &Expression<'_>) -> bool {
         if matches!(self.type_of(body, lhs), Ok(Type::Tuple(_) | Type::List(_))) {
             return true;
