@@ -843,20 +843,20 @@ fn a_text_makes_objects_of_anonymous_classes() -> Result<(), Box<dyn std::error:
     std::fs::write(
         &main_file,
         b"<?php
-interface Named { public function name(); }
-function make($n) { return new class($n) implements Named {
+interface Title { public function name(); }
+function make($n) { return new class($n) implements Title {
     public function __construct(private $held = null) {}
     public function name() { return $this->held; }
 }; }
 $a = make('ada'); $b = make('bo');
-echo $a->name(), $b->name(), ' ', substr($a::class, 0, 15), ' ', $a instanceof Named ? 'named' : 'not';
+echo $a->name(), $b->name(), ' ', substr($a::class, 0, 15), ' ', $a instanceof Title ? 'named' : 'not';
 ",
     )?;
     let mut output = Vec::new();
 
     mago_native::eval::include(&main_file, false, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, "adabo Named@anonymous named");
+    assert_eq!(String::from_utf8(output)?, "adabo Title@anonymous named");
 
     Ok(())
 }
@@ -891,8 +891,8 @@ fn a_text_clones_an_object_and_runs_its_clone_method() -> Result<(), Box<dyn std
     std::fs::write(
         &main_file,
         b"<?php
-class Box { public $held = 'a'; public $copies = 0; public function __clone() { $this->copies++; } }
-$one = new Box; $two = clone $one; $two->held = 'b';
+class Chest { public $held = 'a'; public $copies = 0; public function __clone() { $this->copies++; } }
+$one = new Chest; $two = clone $one; $two->held = 'b';
 $plain = new stdClass; $plain->held = 'p'; $other = clone $plain; $other->held = 'q';
 echo $one->held, $one->copies, $two->held, $two->copies, ' ', $plain->held, $other->held;
 ",
@@ -959,8 +959,8 @@ fn a_text_s_static_variables_keep_their_value_between_calls() -> Result<(), Box<
         &main_file,
         b"<?php
 function first($x) { static $held = null, $never; if ($held === null) { $held = $x; } return $held . $never; }
-class Counter { public function next() { static $at = 'a'; $at = $at . '!'; return $at; } }
-echo first(1), first(2), ' ', (new Counter)->next(), ' ', (new Counter)->next();
+class Teller { public function next() { static $at = 'a'; $at = $at . '!'; return $at; } }
+echo first(1), first(2), ' ', (new Teller)->next(), ' ', (new Teller)->next();
 ",
     )?;
     let mut output = Vec::new();
@@ -5059,9 +5059,9 @@ foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept()
 #[test]
 fn a_text_reads_the_cases_of_an_enum() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-cases.php");
-    let text = "<?php enum Suit: string { case Hearts = 'h'; case Spades = 's'; } $one = Suit::Hearts; \
-        echo $one->name, $one->value, (int) ($one === Suit::Hearts), (int) ($one === Suit::Spades), \
-        (int) ($one instanceof Suit), count(Suit::cases());";
+    let text = "<?php enum Pips: string { case Hearts = 'h'; case Spades = 's'; } $one = Pips::Hearts; \
+        echo $one->name, $one->value, (int) ($one === Pips::Hearts), (int) ($one === Pips::Spades), \
+        (int) ($one instanceof Pips), count(Pips::cases());";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
     mago_native::eval::include(&file, false, &mut output)?;
@@ -5073,8 +5073,8 @@ fn a_text_reads_the_cases_of_an_enum() -> Result<(), Box<dyn std::error::Error>>
 #[test]
 fn a_text_s_property_with_no_type_starts_as_null() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-untyped.php");
-    let text = "<?php class Box { public $held; public ?int $set; public function __construct() { $this->set = 1; } } \
-        $box = new Box(); echo (int) ($box->held === null), $box->set; $box->held = 'a'; echo $box->held;";
+    let text = "<?php class Shelf { public $held; public ?int $set; public function __construct() { $this->set = 1; } } \
+        $box = new Shelf(); echo (int) ($box->held === null), $box->set; $box->held = 'a'; echo $box->held;";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
     mago_native::eval::include(&file, false, &mut output)?;
@@ -5100,8 +5100,8 @@ fn a_text_runs_the_operators_only_php_has() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn a_text_reads_an_increment_s_value() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-stepped.php");
-    let text = "<?php class C { public static int $n = 0; public static $none; public $a = 5; } $i = 0; $list = [3]; $c = new C(); \
-        echo $i++, ++$i, $i--, --$i, '|', $list[0]++, $list[0], '|', $c->a++, $c->a, '|', ++C::$n, C::$n++, C::$n, (int) (C::$none === null); \
+    let text = "<?php class Stepped { public static int $n = 0; public static $none; public $a = 5; } $i = 0; $list = [3]; $c = new Stepped(); \
+        echo $i++, ++$i, $i--, --$i, '|', $list[0]++, $list[0], '|', $c->a++, $c->a, '|', ++Stepped::$n, Stepped::$n++, Stepped::$n, (int) (Stepped::$none === null); \
         while ($i++ < 3) echo '.'; echo $i;";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
@@ -5180,9 +5180,9 @@ try { echo $c->seen; } catch (Error $e) { echo '|', $e->getMessage(); }
 #[test]
 fn a_text_makes_a_closure_of_what_it_names() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-callable.php");
-    let text = "<?php function twice($n) { return $n * 2; } class C { public $by = 3; public function times($n) { \
+    let text = "<?php function twice($n) { return $n * 2; } class Closed { public $by = 3; public function times($n) { \
         return $n * $this->by; } public static function add($a, $b) { return $a + $b; } } $f = twice(...); \
-        $m = (new C())->times(...); $s = C::add(...); $l = strtoupper(...); $again = $f(...); \
+        $m = (new Closed())->times(...); $s = Closed::add(...); $l = strtoupper(...); $again = $f(...); \
         echo $f(2), $m(2), $s(2, 3), $l('a'), $again(5), (int) ($f instanceof Closure), implode(array_map($f, [1, 2]));";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
@@ -5195,8 +5195,8 @@ fn a_text_makes_a_closure_of_what_it_names() -> Result<(), Box<dyn std::error::E
 #[test]
 fn a_text_finds_a_property_by_a_name_it_computes() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-computed-property.php");
-    let text = "<?php class C { public $ab = 1; public function get($name) { return $this->$name; } } \
-        $c = new C(); $name = 'ab'; $c->$name = 5; $c->{'a' . 'b'} += 2; \
+    let text = "<?php class Computed { public $ab = 1; public function get($name) { return $this->$name; } } \
+        $c = new Computed(); $name = 'ab'; $c->$name = 5; $c->{'a' . 'b'} += 2; \
         echo $c->$name, $c->get('ab'), $c->{$name}, (int) isset($c->$name);";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
@@ -5209,13 +5209,27 @@ fn a_text_finds_a_property_by_a_name_it_computes() -> Result<(), Box<dyn std::er
 #[test]
 fn a_text_starts_a_static_property_as_any_constant_value() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-static-starts.php");
-    let text = "<?php class C { const B = 'b'; public static $text = 'a' . self::B; public static array $list = [1, 2]; \
+    let text = "<?php class Started { const B = 'b'; public static $text = 'a' . self::B; public static array $list = [1, 2]; \
         public static float $half = 0.5; public static string $typed = self::B; public static function add() { \
-        return count(self::$list); } } echo C::$text, C::$half, C::$typed, C::add(), C::$list[1];";
+        return count(self::$list); } } echo Started::$text, Started::$half, Started::$typed, Started::add(), Started::$list[1];";
     std::fs::write(&file, text)?;
     let mut output = Vec::new();
     mago_native::eval::include(&file, false, &mut output)?;
     assert_eq!(String::from_utf8(output)?, "ab0.5b22");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_drops_the_arguments_no_parameter_takes() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-extra-arguments.php");
+    let text = "<?php function one($a) { return $a; } class Dropped { public function two($b) { return $b; } \
+        public static function three($c) { return $c; } } $x = 9; \
+        echo one(1, $x), (new Dropped())->two(2, 'x'), Dropped::three(3, $x, 4); __halt_compiler(); not printed";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "123");
 
     Ok(())
 }
