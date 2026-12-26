@@ -549,6 +549,15 @@ pub fn is_class(name: &[u8]) -> bool {
     declares(name, Declares::Class)
 }
 
+/// Whether an enum of the name is declared.
+#[must_use]
+pub fn is_enum(name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(name));
+
+    held.is_some_and(|held| held.declares == Declares::Class && held.above.iter().any(|above| above == b"unitenum"))
+}
+
 /// Whether an interface of the name is declared.
 #[must_use]
 pub fn is_interface(name: &[u8]) -> bool {
