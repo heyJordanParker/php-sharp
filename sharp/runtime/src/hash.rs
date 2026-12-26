@@ -6,12 +6,12 @@ use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_void;
 
-use argon2::password_hash::phc::PasswordHash;
-use argon2::Version;
-use argon2::PasswordVerifier;
-use argon2::PasswordHasher;
-use argon2::Params;
 use argon2::Argon2;
+use argon2::Params;
+use argon2::PasswordHasher;
+use argon2::PasswordVerifier;
+use argon2::Version;
+use argon2::password_hash::phc::PasswordHash;
 use sha2::Digest;
 use sha2::Sha224;
 use sha2::Sha256;
