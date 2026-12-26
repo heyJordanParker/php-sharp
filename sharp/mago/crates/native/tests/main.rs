@@ -3632,3 +3632,68 @@ class Printers
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_renames_and_picks_a_trait_s_methods() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+trait Greets
+{
+    public function greet(string $name): string
+    {
+        return 'hi ' . $name . static::MARK;
+    }
+
+    public function part(): string
+    {
+        return 'g';
+    }
+}
+
+trait Waves
+{
+    public function part(): string
+    {
+        return 'w';
+    }
+}
+
+class Host
+{
+    use Greets, Waves {
+        greet as traitGreet;
+        Waves::part insteadof Greets;
+        Greets::part as greeting;
+    }
+
+    public const MARK = '!';
+
+    public function greet(string $name): string
+    {
+        return '<' . $this->traitGreet($name) . '>';
+    }
+}
+
+class Hosts
+{
+    public static function run(int $turns): string
+    {
+        $host = new Host();
+
+        return $host->greet('you') . $host->part() . $host->greeting();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Hosts.php", &source[..])], b"Hosts", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "<hi you!>wg\n");
+
+    Ok(())
+}

@@ -49,6 +49,7 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StaticPropertyAccess;
+use mago_syntax::cst::TraitUseAdaptation;
 use mago_syntax::cst::TraitUseSpecification;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
@@ -87,6 +88,7 @@ mod scope;
 mod script;
 mod set_hook;
 mod switch;
+mod traits;
 mod unset;
 
 pub use included::REST;
@@ -917,7 +919,7 @@ impl<'program> Front<'program> {
 
     fn taken(&mut self, class: usize, method: &Method<'_>) -> Result<Vec<mir::Taken>, Unsupported> {
         let (kinds, _) = self.signature(class, method)?;
-        let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+        let text = self.holding(class, method);
         let outer = self.enter((class, text));
         let written = self.method_written(class, method);
         let taken = self.taken_of(&written, method.parameter_list.parameters.iter().zip(kinds));
@@ -1011,14 +1013,8 @@ impl<'program> Front<'program> {
                 continue;
             }
             let declared = self.used[place].declared;
-            let mut names = Vec::new();
-            for held in self.closure(declared) {
-                for (_, member) in self.members_of(held) {
-                    if let ClassLikeMember::Method(method) = member {
-                        names.push(method.name.value);
-                    }
-                }
-            }
+            let held = self.closure(declared).into_iter();
+            let names: Vec<_> = held.flat_map(|held| self.method_names(held)).collect();
             for name in names {
                 let Some((held, method)) = self.method_of(declared, name) else {
                     continue;
@@ -1412,8 +1408,7 @@ impl<'program> Front<'program> {
             _ => None,
         });
 
-        own.map(|method| (class, method))
-            .or_else(|| declared.traits.iter().find_map(|used| self.declaring(self.class_named(used)?, name)))
+        own.map(|method| (class, method)).or_else(|| self.trait_method(class, name))
     }
 
     /// Each member of the class, after those of the traits it uses, with the declaration whose text holds it.
@@ -1436,7 +1431,7 @@ impl<'program> Front<'program> {
 
     /// The parameter types and the return type of the method, none for `void`.
     fn signature(&mut self, class: usize, method: &Method<'_>) -> Result<(Vec<Kind>, Option<Kind>), Unsupported> {
-        let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+        let text = self.holding(class, method);
         let outer = self.enter((class, text));
         let parameters = method
             .parameter_list
@@ -1746,8 +1741,12 @@ impl<'program> Front<'program> {
             self.enter((declared, text));
             match member {
                 ClassLikeMember::TraitUse(used) => {
-                    if !matches!(used.specification, TraitUseSpecification::Abstract(_)) {
-                        return self.refuse(member, "A trait whose methods are renamed or picked");
+                    if let TraitUseSpecification::Concrete(written) = &used.specification
+                        && written.adaptations.iter().any(|adaptation| {
+                            matches!(adaptation, TraitUseAdaptation::Alias(alias) if alias.modifier.is_some())
+                        })
+                    {
+                        return self.refuse(member, "A trait method whose visibility changes");
                     }
                     if used.trait_names.iter().any(|name| self.class_at(name).is_none()) {
                         return self.refuse(member, "A trait no file declares");
@@ -3677,7 +3676,7 @@ impl<'program> Front<'program> {
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
             let mut values = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
-            let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+            let text = self.holding(class, method);
             // The parameter's type reads the names of the method's own class.
             let outer = self.enter((class, text));
             let rest = self.variadic(body, last, rest, |position| told_argument(&of, last, fixed + position));
@@ -3718,8 +3717,7 @@ impl<'program> Front<'program> {
                 return self.refuse(node, "A call with fewer arguments than parameters");
             };
             // The default reads the names of the method's own class.
-            let name = method.map_or(&[][..], |(_, method)| method.name.value);
-            let text = self.declaring(class, name).map_or(class, |(text, _)| text);
+            let text = method.map_or(class, |(_, method)| self.holding(class, method));
             let outer = self.enter((class, text));
             let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
             let value = match parameter.filter(|parameter| parameter.ampersand.is_some()) {

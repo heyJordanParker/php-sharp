@@ -826,6 +826,67 @@ echo Printers::run(10), PHP_EOL;
 }
 
 #[test]
+fn an_eval_renames_and_picks_a_trait_s_methods() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+trait Greets
+{
+    public function greet(string $name): string
+    {
+        return 'hi ' . $name . static::MARK;
+    }
+
+    public function part(): string
+    {
+        return 'g';
+    }
+}
+
+trait Waves
+{
+    public function part(): string
+    {
+        return 'w';
+    }
+}
+
+class Host
+{
+    use Greets, Waves {
+        greet as traitGreet;
+        Waves::part insteadof Greets;
+        Greets::part as greeting;
+    }
+
+    public const MARK = '!';
+
+    public function greet(string $name): string
+    {
+        return '<' . $this->traitGreet($name) . '>';
+    }
+}
+
+class Hosts
+{
+    public static function run(int $turns): string
+    {
+        $host = new Host();
+
+        return $host->greet('you') . $host->part() . $host->greeting();
+    }
+}
+
+echo Hosts::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "<hi you!>wg\n");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 class Counter

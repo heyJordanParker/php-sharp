@@ -562,18 +562,12 @@ impl<'program> Front<'program> {
         let mut seen = HashSet::default();
         let mut at = Some(class);
         while let Some(held) = at {
-            for (_, member) in self.members_of(held) {
-                let ClassLikeMember::Method(method) = member else {
-                    continue;
-                };
-                let name = method.name.value;
-                if method.is_abstract() || name.eq_ignore_ascii_case(CONSTRUCTOR) {
+            for name in self.method_names(held) {
+                if name.eq_ignore_ascii_case(CONSTRUCTOR) || !seen.insert(name.to_ascii_lowercase()) {
                     continue;
                 }
-                if !seen.insert(name.to_ascii_lowercase()) {
-                    continue;
-                }
-                let Some((holder, held)) = self.method_of(class, name) else {
+                let Some((holder, held)) = self.method_of(class, name).filter(|(_, method)| !method.is_abstract())
+                else {
                     continue;
                 };
                 let visibility = held.modifiers.iter().find_map(|modifier| match modifier {
