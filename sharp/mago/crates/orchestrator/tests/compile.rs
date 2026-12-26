@@ -3214,6 +3214,26 @@ fn a_newline_in_a_module_rewrites_only_that_module_s_compiled_file() {
     }
 }
 
+/// Spec section 27: a blank line above `app/Module.sharp` moves the module and changes nothing it says, an expression it
+/// binds included, so the compile compiles the module again and keeps every other compiled file.
+#[test]
+fn a_blank_line_above_a_module_rewrites_only_that_module_s_compiled_file() {
+    let base = shop_with_module("    singleton Money = new Money();\n");
+    let mut moved = base.clone();
+    let module = moved.iter_mut().find(|(name, _)| *name == "app/Module.sharp").expect("the module");
+    module.1.insert(0, '\n');
+    let (_, after, read) = compiled_after_edit(&base, &moved);
+
+    assert!(matches!(after.get("app/Module.sharp"), Some(Compilation::Accepted(_))), "{after:?}");
+    let sharp: Vec<&String> =
+        after.keys().filter(|name| Path::new(name).extension().is_some_and(|extension| extension == "sharp")).collect();
+    assert!(sharp.len() > 5, "{sharp:?}");
+    for name in sharp.into_iter().filter(|name| *name != "app/Module.sharp") {
+        assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
+        assert!(!read.contains(name), "{name}: {read:?}");
+    }
+}
+
 /// Spec section 32: a module's `imports` line limits what each file of its namespace imports, so one added to
 /// `app/Module.sharp` gives each compiled file below it the module's new declarations, in the stamp of the module the
 /// generation lists, and writes none of them again.

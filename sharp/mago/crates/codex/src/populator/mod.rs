@@ -780,6 +780,7 @@ fn bind_tenants(codebase: &mut CodebaseMetadata) {
                 service_id: mago_word::empty_word(),
                 target: None,
                 value: BindingValueMetadata::Class(word(NO_TENANT), module.span),
+                text: 0,
             });
         }
     }
@@ -824,6 +825,7 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
             service_id: mago_word::empty_word(),
             target: None,
             value: BindingValueMetadata::Classes(classes.clone()),
+            text: 0,
         });
     }
 }

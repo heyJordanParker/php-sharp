@@ -1893,6 +1893,37 @@ fn test_watch_a_newline_in_a_module_file_rechecks_that_file_alone() {
     assert_matches_full(&service, &db, "a newline is appended to the Shop module");
 }
 
+/// A blank line above a module moves it and changes nothing it says, so the watch rechecks the module's file and the
+/// files whose errors name a place in it, and every error stands where a full check puts it.
+#[test]
+fn test_watch_a_blank_line_above_a_module_rechecks_no_file_that_names_no_place_in_it() {
+    let mailer = "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n";
+    let smtp = "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n";
+    let panel = "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(private Mailer mailer) { }\n}\n";
+    let label = "namespace App.Shop;\n\npublic class Label\n{\n    public string name() => \"label\";\n}\n";
+    let shop = "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{\n    scoped Mailer = SmtpMailer;\n    singleton Panel = Panel;\n}\n";
+    let shop_id = FileId::new(b"app/Shop/Module.sharp");
+    let mut db = make_database(vec![
+        ("app/Mail/Mailer.sharp", mailer),
+        ("app/Mail/SmtpMailer.sharp", smtp),
+        ("app/Shop/Panel.sharp", panel),
+        ("app/Shop/Label.sharp", label),
+        ("app/Shop/Module.sharp", shop),
+    ]);
+
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    let issues = service.last_issues().expect("the service holds an analysis");
+    assert!(issues.iter().any(|issue| issue.code.as_deref() == Some("captive-service")), "{issues:#?}");
+
+    db.update(shop_id, Cow::Owned(format!("\n{shop}").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
+    let analyzed = service.work().analyzed_files.clone();
+    assert!(!analyzed.contains(&FileId::new(b"app/Shop/Label.sharp")), "{analyzed:?}");
+    assert_matches_full(&service, &db, "a blank line is added above the Shop module");
+}
+
 /// An imports line added to a module re-analyzes the files of the module's namespace and every module file, and
 /// leaves the other namespaces' files as they were.
 #[test]
