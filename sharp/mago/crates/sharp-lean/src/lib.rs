@@ -6,6 +6,9 @@
 //! whose law is not proved, and keeps how each law's proof ended in [`PROOFS`], so a law whose proof's key holds is
 //! never proved again. Its [`Checked`] says whether [`PROOFS`] keeps every outcome the check gave.
 
+// The prototype only: it is not held to the workspace's lints.
+#![allow(warnings, clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+
 #![allow(unused_imports, unused_variables, unused_mut, dead_code, clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod goal;
