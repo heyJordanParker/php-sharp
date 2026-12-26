@@ -975,6 +975,7 @@ fn steps_of_a_build_with_the_host(host: &str) -> (f64, f64) {
     let root = directory.path();
     write(root, "tools/host.php", host);
     let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
+    assert!(output.status.success(), "{}", printed(&output));
     let mut start = 0.0;
     let mut others = 0.0;
     for line in String::from_utf8_lossy(&output.stderr).lines() {
