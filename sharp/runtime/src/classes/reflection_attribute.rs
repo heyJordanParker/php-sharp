@@ -12,7 +12,6 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
-use crate::names::Call;
 use crate::names::Words;
 use crate::value::Key;
 use crate::value::Reference;
@@ -38,24 +37,12 @@ const TARGETS: [(&[u8], i64, &str); 7] = [
     (b"global", 64, "constant"),
 ];
 
-/// What builds an attribute's arguments.
-#[derive(Clone, Copy)]
-struct Arguments {
-    call: Call,
-    context: *const c_void,
-}
-
-impl Arguments {
-    fn built(self) -> Array {
-        // SAFETY: the function was declared with this context, and takes no argument.
-        let answered = unsafe { (self.call)(self.context, std::ptr::null(), 0) };
-        // SAFETY: the function gave one holder.
-        let built = unsafe { answered.take() };
-
-        match built {
-            Mixed::Array(array) => array,
-            _ => Array::list(std::iter::empty()),
-        }
+/// The arguments the declared function of the name builds.
+fn built(function: &[u8]) -> Array {
+    // SAFETY: the function gives one holder.
+    match unsafe { names::call_function(function, &[]).take() } {
+        Mixed::Array(array) => array,
+        _ => Array::list([]),
     }
 }
 
@@ -63,14 +50,8 @@ impl Arguments {
 struct Row {
     place: Place,
     attribute: Vec<u8>,
-    arguments: Arguments,
+    arguments: Vec<u8>,
 }
-
-// SAFETY: a context is what its function reads, which lives as long as the program and is not written after it is
-// declared.
-unsafe impl Send for Row {}
-// SAFETY: as above.
-unsafe impl Sync for Row {}
 
 /// The declaration an attribute is on. PHP reads a class's and a function's name in any case.
 #[derive(PartialEq, Eq)]
@@ -92,38 +73,27 @@ impl Place {
 
 static ROWS: RwLock<Vec<Row>> = RwLock::new(Vec::new());
 
-/// Declares one attribute, in the order its declaration writes them. `class` is empty for a free function and a global
-/// constant, `member` for a class.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_declare_attribute(
-    class: Text,
-    kind: Text,
-    member: Text,
-    index: i64,
-    attribute: Text,
-    call: Call,
-    context: *const c_void,
-) {
-    let (class, kind) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(kind));
-    let (member, attribute) = (std::mem::ManuallyDrop::new(member), std::mem::ManuallyDrop::new(attribute));
-    let place = Place::new(&class, &kind, &member, index);
-    let row = Row { place, attribute: attribute.to_vec(), arguments: Arguments { call, context } };
+/// Declares one attribute, in the order its declaration writes them. `class` is empty for a free function, `member`
+/// for a class. `arguments` names the declared function that builds them.
+pub fn declare_attribute(class: &[u8], kind: &[u8], member: &[u8], index: i64, attribute: &[u8], arguments: &[u8]) {
+    let place = Place::new(class, kind, member, index);
+    let row = Row { place, attribute: attribute.to_vec(), arguments: arguments.to_vec() };
     ROWS.write().unwrap_or_else(PoisonError::into_inner).push(row);
 }
 
-/// The attributes written on the place, each with what builds its arguments.
-fn written(place: &Place) -> Vec<(Vec<u8>, Arguments)> {
+/// The attributes written on the place, each with the function that builds its arguments.
+fn written(place: &Place) -> Vec<(Vec<u8>, Vec<u8>)> {
     let rows = ROWS.read().unwrap_or_else(PoisonError::into_inner);
     let found = rows.iter().filter(|row| row.place == *place);
 
-    found.map(|row| (row.attribute.clone(), row.arguments)).collect()
+    found.map(|row| (row.attribute.clone(), row.arguments.clone())).collect()
 }
 
 struct Described {
     name: Vec<u8>,
     target: usize,
     repeated: bool,
-    arguments: Arguments,
+    arguments: Vec<u8>,
 }
 
 static TABLE: Table = Table::built_in::<Described>();
@@ -174,7 +144,7 @@ pub(super) fn listed(class: &[u8], kind: &[u8], member: &[u8], values: &[Mixed])
     });
     let described = kept.map(|(name, arguments)| {
         let repeated = all.iter().filter(|(other, _)| other.eq_ignore_ascii_case(name)).count() > 1;
-        let held = Described { name: name.clone(), target, repeated, arguments: *arguments };
+        let held = Described { name: name.clone(), target, repeated, arguments: arguments.clone() };
 
         Mixed::Object(Reference::built_in(&TABLE, held))
     });
@@ -213,7 +183,7 @@ unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: 
 
 unsafe extern "C" fn get_arguments(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held| Words::new(Mixed::Array(held.arguments.built())))
+    method(unsafe { passed(arguments, count) }, |held| Words::new(Mixed::Array(built(&held.arguments))))
 }
 
 unsafe extern "C" fn get_target(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -230,7 +200,7 @@ unsafe extern "C" fn is_repeated(_: *const c_void, arguments: *const Words, coun
 fn flags_of(class: &[u8]) -> Option<i64> {
     let all = written(&Place::new(class, b"class", b"", 0));
     let (_, arguments) = all.iter().find(|(name, _)| name.eq_ignore_ascii_case(b"Attribute"))?;
-    let built = arguments.built();
+    let built = built(arguments);
     let first = built.get(&Key::Word(0)).or_else(|| built.get(&Key::Text(Text::new(b"flags".to_vec()))));
 
     Some(match first {
@@ -266,7 +236,7 @@ unsafe extern "C" fn new_instance(_: *const c_void, arguments: *const Words, cou
         if held.repeated && flags & IS_REPEATABLE == 0 {
             return refused(b"error", &format!("Attribute \"{name}\" must not be repeated"));
         }
-        let built = held.arguments.built();
+        let built = built(&held.arguments);
         if built.iter().any(|(key, _)| matches!(key, Key::Text(_))) {
             return refused(b"error", "A named argument of an attribute is not read yet");
         }
