@@ -96,11 +96,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
-    // SAFETY: `passed` is the list `levels` gives, and `context` the frame the unwinder is at.
-    unsafe {
-        let returns = &mut *passed.cast::<Vec<usize>>();
-        returns.push(_Unwind_GetIP(context));
-    }
+    // SAFETY: `passed` is the list `levels` gives.
+    let returns = unsafe { &mut *passed.cast::<Vec<usize>>() };
+    // SAFETY: `context` is the frame the unwinder is at.
+    returns.push(unsafe { _Unwind_GetIP(context) });
 
     0
 }
@@ -138,13 +137,10 @@ impl Traced {
         let after = rows.partition_point(|row| row.offset <= offset);
         let mut next = after.checked_sub(1).and_then(|at| rows.get(at)).map(|row| row.site + 1);
         while let Some(site) = next.and_then(|at| at.checked_sub(1)).and_then(|at| self.sites.get(at as usize)) {
-            // SAFETY: a site's name and file point at their bytes, constants of the executable.
-            let (name, file) = unsafe {
-                (
-                    std::slice::from_raw_parts(site.name, site.name_length as usize),
-                    std::slice::from_raw_parts(site.file, site.file_length as usize),
-                )
-            };
+            // SAFETY: a site's name points at its bytes, a constant of the executable.
+            let name = unsafe { std::slice::from_raw_parts(site.name, site.name_length as usize) };
+            // SAFETY: as its file does.
+            let file = unsafe { std::slice::from_raw_parts(site.file, site.file_length as usize) };
             levels.push(Level { name, file, line: site.line, instance: site.instance != 0 });
             next = Some(site.outer);
         }
