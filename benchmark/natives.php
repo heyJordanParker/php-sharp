@@ -73,6 +73,13 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $hashed = $given + ['hashed' => password_hash($data, PASSWORD_ARGON2ID)];
     run('password_hash', $size, 'password_hash($data, PASSWORD_ARGON2ID)', $given);
     run('password_verify', $size, 'password_verify($data, $hashed)', $hashed, $flag);
+    $cipher = $given + ['key' => str_repeat('k', 32), 'nonce' => str_repeat('n', 24)];
+    $cipher['sealed'] = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($data, 'App.User.token', $cipher['nonce'],
+        $cipher['key']);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(\$data, 'App.User.token', \$nonce, \$key)", $cipher, $same);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(\$sealed, 'App.User.token', \$nonce, \$key)", $cipher, $same);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
     run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);
