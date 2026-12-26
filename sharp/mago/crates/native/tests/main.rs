@@ -384,7 +384,7 @@ class Calls
     {
         $out = '';
         foreach (debug_backtrace(2) as $call) {
-            $out .= $call['line'] . ' ' . ($call['class'] ?? '') . ($call['type'] ?? '') . $call['function'] . ';';
+            $out .= implode(' ', $call) . ';';
         }
         return $out;
     }
@@ -399,7 +399,10 @@ class Calls
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "19 debug_backtrace;13 Calls::traced;8 Calls->outer;\n");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "Calls.php 19 debug_backtrace;Calls.php 13 traced Calls ::;Calls.php 8 outer Calls ->;\n"
+    );
 
     Ok(())
 }
