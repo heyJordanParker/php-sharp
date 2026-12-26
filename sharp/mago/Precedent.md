@@ -1,6 +1,6 @@
 # sharp
 
-- The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
+- The commands: Bun's command line. A command is a verb, its options, then what it acts on, as `sharp add npm:zod`. An action that Bun has takes Bun's word and option. (not built)
 - Several projects under one lock: Cargo's virtual workspace. `members`, one lock at the root, a command at the root acts on every member, and one in a member acts on that member.
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
 - Laws: Dafny. The verifier runs inside the compiler on every build.
