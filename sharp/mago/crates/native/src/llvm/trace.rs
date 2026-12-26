@@ -144,6 +144,9 @@ impl<'context> Traces<'context> {
             };
             let mut rows: Vec<StructValue<'context>> = Vec::new();
             let mut last = None;
+            if name == "Calls::traced" {
+                eprintln!("IR {}", declared.print_to_string().to_string());
+            }
             for (offset, levels) in code.rows(*start, *length)? {
                 eprintln!("ROW {name} {offset} {levels:?}");
                 // The outermost first, as each inner site names the one around it.
