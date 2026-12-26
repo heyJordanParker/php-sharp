@@ -1,4 +1,0 @@
-ext/bcmath/bcmath.lo: @@ROOT@@/ext/bcmath/libbcmath/src/bcmath.h @@ROOT@@/Zend/zend.h
-CFLAGS = -I@@ROOT@@/Zend -I@@ROOT@@/main "@@ROOT@@/TSRM"
-ROOT=@@ROOT@@
-/srcfoo/x
