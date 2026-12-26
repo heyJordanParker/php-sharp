@@ -3023,11 +3023,7 @@ class Work
         $counts = [];
         for ($i = 0; $i < $turns; $i++) {
             foreach (explode(' ', 'the quick brown fox jumps over the lazy dog') as $word) {
-                if (array_key_exists($word, $counts)) {
-                    $counts[$word] += 1;
-                } else {
-                    $counts[$word] = 1;
-                }
+                $counts[$word] = array_key_exists($word, $counts) ? $counts[$word] + 1 : 1;
             }
         }
         return implode(',', array_values($counts));
