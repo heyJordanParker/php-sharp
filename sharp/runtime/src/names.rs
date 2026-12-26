@@ -224,9 +224,24 @@ enum Declares {
     Trait,
 }
 
+/// A method or a static property as its class declares it, which reflection functions list.
+pub struct Member {
+    pub name: Vec<u8>,
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+}
+
+/// A class's methods, abstract ones and the constructor among them, and its static properties, in PHP's order.
+struct Listed {
+    methods: Vec<Member>,
+    statics: Vec<Member>,
+}
+
 #[derive(Default)]
 struct Class {
     declares: Declares,
+    /// What [`declare_members`] gave, which only a text's classes have so far.
+    listed: Option<Listed>,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -530,6 +545,58 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
+}
+
+/// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
+pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    held.listed = Some(Listed { methods, statics });
+}
+
+/// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
+/// declared without its members, and an inner nothing where no class has the name.
+pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(held) = names.classes.get(&names.named(class)) else {
+        return Some(None);
+    };
+    let methods = &held.listed.as_ref()?.methods;
+    let reached = methods.iter().filter(|method| reached_by(&names, method, from));
+
+    Some(Some(reached.map(|method| method.name.clone()).collect()))
+}
+
+fn reached_by(names: &Names, method: &Member, from: &[u8]) -> bool {
+    let (declaring, from) = (folded(&method.declared_by), folded(from));
+    match method.visibility {
+        Visibility::Public => true,
+        Visibility::Private => declaring == from,
+        Visibility::Protected => {
+            !from.is_empty() && (names.descends(&from, &declaring) || names.descends(&declaring, &from))
+        }
+    }
+}
+
+/// Whether the class declares a property of the name, static or not, as `property_exists` asks: nothing where only its
+/// members, which were not declared, could say.
+pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
+    if properties_declared(class).iter().any(|property| property.name == name) {
+        return Some(true);
+    }
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let key = names.named(class);
+    let Some(held) = names.classes.get(&key) else {
+        return Some(false);
+    };
+    let statics = &held.listed.as_ref()?.statics;
+
+    Some(statics.iter().any(|property| {
+        property.name == name && (property.visibility != Visibility::Private || folded(&property.declared_by) == key)
+    }))
 }
 
 /// Declares a constant or an enum case of a class, which `declared_by` declares.
