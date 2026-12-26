@@ -7337,8 +7337,9 @@ impl<'program, 'check> Front<'program, 'check> {
             return Ok(None);
         }
         let expectations = Instance { class: EXPECTATIONS.to_vec(), arguments: Vec::new() };
-        let compared = (expectations, b"compared".to_vec(), Vec::new());
-        let Some(compared) = body.tables.signatures.get(&compared).map(|signature| signature.id) else {
+        // A library method compiles where it is called, so this asks for it as a call does.
+        let compared = self.method_of(body.tables, &expectations, b"compared", Vec::new());
+        let Some(compared) = compared.map(|signature| signature.id) else {
             return self.refuse(expression, "A comparison in a check");
         };
         let contents = self.checked.file().contents();
