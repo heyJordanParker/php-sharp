@@ -12751,6 +12751,229 @@ ZEND_FUNCTION(Sharp_Internal_jsonProblem)
 	add_next_index_str(return_value, held);
 }
 
+static void sharp_json_text(smart_str *text, zval *value);
+
+/* A string as JSON writes it, its slashes, Unicode and line terminators kept, or null when it isn't UTF-8. */
+static void sharp_json_text_string(smart_str *text, zend_string *string)
+{
+	zval value;
+	ZVAL_STR(&value, string);
+	size_t start = text->s ? ZSTR_LEN(text->s) : 0;
+	php_json_encoder encoder;
+	php_json_encode_init(&encoder);
+	php_json_encode_zval(text, &value,
+		PHP_JSON_UNESCAPED_SLASHES | PHP_JSON_UNESCAPED_UNICODE | PHP_JSON_UNESCAPED_LINE_TERMINATORS, &encoder);
+	if (encoder.error_code != PHP_JSON_ERROR_NONE) {
+		if (text->s) {
+			ZSTR_LEN(text->s) = start;
+		}
+		smart_str_appendl(text, "null", 4);
+	}
+}
+
+/* ECMAScript's Number::toString, from the shortest digits that read back as `number`, as RFC 8785 writes a number. */
+static void sharp_json_text_float(smart_str *text, double number)
+{
+	if (!zend_finite(number)) {
+		smart_str_appendl(text, "null", 4);
+		return;
+	}
+	if (number == 0.0) {
+		smart_str_appendc(text, '0');
+		return;
+	}
+	int point;
+	bool sign;
+	char *end, *digits = zend_dtoa(number, 0, 0, &point, &sign, &end);
+	int count = (int) (end - digits);
+	if (sign) {
+		smart_str_appendc(text, '-');
+	}
+	if (count <= point && point <= 21) {
+		smart_str_appendl(text, digits, count);
+		for (int zero = count; zero < point; zero++) {
+			smart_str_appendc(text, '0');
+		}
+	} else if (0 < point && point <= 21) {
+		smart_str_appendl(text, digits, point);
+		smart_str_appendc(text, '.');
+		smart_str_appendl(text, digits + point, count - point);
+	} else if (-6 < point && point <= 0) {
+		smart_str_appendl(text, "0.", 2);
+		for (int zero = point; zero < 0; zero++) {
+			smart_str_appendc(text, '0');
+		}
+		smart_str_appendl(text, digits, count);
+	} else {
+		smart_str_appendc(text, digits[0]);
+		if (count > 1) {
+			smart_str_appendc(text, '.');
+			smart_str_appendl(text, digits + 1, count - 1);
+		}
+		smart_str_appendc(text, 'e');
+		if (point > 0) {
+			smart_str_appendc(text, '+');
+		}
+		smart_str_append_long(text, point - 1);
+	}
+	zend_freedtoa(digits);
+}
+
+typedef struct {
+	zend_string *key;
+	zend_string *units;
+	zval *value;
+} sharp_json_field;
+
+/* A key's UTF-16 units, big-endian, so bytes compare as the units do. A byte that is not UTF-8 counts as `?`. */
+static zend_string *sharp_json_units(const zend_string *key)
+{
+	zend_string *units = zend_string_safe_alloc(ZSTR_LEN(key), 2, 0, false);
+	unsigned char *out = (unsigned char *) ZSTR_VAL(units);
+	size_t at = 0, written = 0;
+	while (at < ZSTR_LEN(key)) {
+		zend_result status;
+		uint32_t code = php_next_utf8_char((const unsigned char *) ZSTR_VAL(key), ZSTR_LEN(key), &at, &status);
+		if (status != SUCCESS) {
+			code = '?';
+		}
+		if (code >= 0x10000) {
+			code -= 0x10000;
+			uint32_t high = 0xD800 + (code >> 10);
+			out[written++] = high >> 8;
+			out[written++] = high & 0xFF;
+			code = 0xDC00 + (code & 0x3FF);
+		}
+		out[written++] = code >> 8;
+		out[written++] = code & 0xFF;
+	}
+	ZSTR_LEN(units) = written;
+
+	return units;
+}
+
+static int sharp_json_field_compare(const void *one, const void *two)
+{
+	return zend_binary_strcmp(ZSTR_VAL(((const sharp_json_field *) one)->units), ZSTR_LEN(((const sharp_json_field *) one)->units),
+		ZSTR_VAL(((const sharp_json_field *) two)->units), ZSTR_LEN(((const sharp_json_field *) two)->units));
+}
+
+static void sharp_json_field_swap(void *one, void *two)
+{
+	sharp_json_field held = *(sharp_json_field *) one;
+	*(sharp_json_field *) one = *(sharp_json_field *) two;
+	*(sharp_json_field *) two = held;
+}
+
+static void sharp_json_text_object(smart_str *text, sharp_json_field *fields, uint32_t count)
+{
+	for (uint32_t at = 0; at < count; at++) {
+		fields[at].units = sharp_json_units(fields[at].key);
+	}
+	zend_sort(fields, count, sizeof(sharp_json_field), sharp_json_field_compare, sharp_json_field_swap);
+	smart_str_appendc(text, '{');
+	for (uint32_t at = 0; at < count; at++) {
+		if (at) {
+			smart_str_appendc(text, ',');
+		}
+		sharp_json_text_string(text, fields[at].key);
+		smart_str_appendc(text, ':');
+		sharp_json_text(text, fields[at].value);
+		zend_string_release_ex(fields[at].units, false);
+		zend_string_release_ex(fields[at].key, false);
+	}
+	smart_str_appendc(text, '}');
+}
+
+static void sharp_json_text(smart_str *text, zval *value)
+{
+	ZVAL_DEREF(value);
+	switch (Z_TYPE_P(value)) {
+		case IS_FALSE:
+			smart_str_appendl(text, "false", 5);
+			return;
+		case IS_TRUE:
+			smart_str_appendl(text, "true", 4);
+			return;
+		case IS_LONG:
+			smart_str_append_long(text, Z_LVAL_P(value));
+			return;
+		case IS_DOUBLE:
+			sharp_json_text_float(text, Z_DVAL_P(value));
+			return;
+		case IS_STRING:
+			sharp_json_text_string(text, Z_STR_P(value));
+			return;
+		case IS_ARRAY: {
+			HashTable *array = Z_ARRVAL_P(value);
+			zval *part;
+			if (zend_array_is_list(array)) {
+				bool first = true;
+				smart_str_appendc(text, '[');
+				ZEND_HASH_FOREACH_VAL(array, part) {
+					if (!first) {
+						smart_str_appendc(text, ',');
+					}
+					first = false;
+					sharp_json_text(text, part);
+				} ZEND_HASH_FOREACH_END();
+				smart_str_appendc(text, ']');
+				return;
+			}
+			sharp_json_field *fields = safe_emalloc(zend_hash_num_elements(array), sizeof(sharp_json_field), 0);
+			uint32_t count = 0;
+			zend_ulong index;
+			zend_string *name;
+			ZEND_HASH_FOREACH_KEY_VAL(array, index, name, part) {
+				fields[count].key = name ? zend_string_copy(name) : zend_long_to_str((zend_long) index);
+				fields[count++].value = part;
+			} ZEND_HASH_FOREACH_END();
+			sharp_json_text_object(text, fields, count);
+			efree(fields);
+			return;
+		}
+		case IS_OBJECT:
+			if (Z_OBJCE_P(value) == sharp_ce_map) {
+				sharp_table *table = sharp_table_of(Z_OBJ_P(value));
+				uint32_t count = 0;
+				SHARP_TABLE_FOREACH(table, bucket) {
+					if (Z_TYPE(bucket->key) != IS_STRING) {
+						smart_str_appendl(text, "null", 4);
+						return;
+					}
+					count++;
+				} SHARP_TABLE_FOREACH_END();
+				sharp_json_field *fields = safe_emalloc(count, sizeof(sharp_json_field), 0);
+				uint32_t at = 0;
+				SHARP_TABLE_FOREACH(table, bucket) {
+					fields[at].key = zend_string_copy(Z_STR(bucket->key));
+					fields[at++].value = &bucket->value;
+				} SHARP_TABLE_FOREACH_END();
+				sharp_json_text_object(text, fields, count);
+				efree(fields);
+				return;
+			}
+			ZEND_FALLTHROUGH;
+		default:
+			smart_str_appendl(text, "null", 4);
+	}
+}
+
+/* Spec section 24: the text JsonValue compares and hashes `value` by, each object's keys sorted by their UTF-16 units
+ * and each number as RFC 8785 writes it, so 1 and 1.0 write alike. What JSON can't hold writes as null. */
+ZEND_FUNCTION(Sharp_Internal_jsonText)
+{
+	zval *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_ZVAL(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	smart_str text = {0};
+	sharp_json_text(&text, value);
+	RETURN_STR(smart_str_extract(&text));
+}
+
 /* Spec section 29: the addresses Sharp.Net.Dns.addresses gives, each as text, once, in the order the system resolver
  * gives them, as .NET's Dns.GetHostAddresses reads them through getaddrinfo, the hosts file included. A host the
  * resolver cannot find throws RuntimeException, as .NET throws SocketException. */
