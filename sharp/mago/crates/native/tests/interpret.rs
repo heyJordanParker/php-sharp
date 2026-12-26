@@ -4926,3 +4926,44 @@ echo Account::run('four');
 
     Ok(())
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_variables_that_change_their_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Swap
+{
+    public static function run(int $n): int
+    {
+        $held = $n;
+        $sum = 0;
+        for ($i = 0; $i < 3; $i++) {
+            $sum += (int) $held;
+            $held = $held . '0';
+        }
+        $n = 'n=' . $n;
+
+        return $sum * 10 + \strlen($held) + \strlen($n);
+    }
+}
+echo Swap::run(4);
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "44470\n");
+
+    Ok(())
+}

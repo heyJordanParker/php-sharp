@@ -140,6 +140,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        widened: HashSet::default(),
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -414,6 +415,8 @@ struct Front<'program> {
     /// the order their slots are taken.
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
+    /// The variables of the function being written that hold values of more than one type.
+    widened: HashSet<Vec<u8>>,
     script: bool,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
@@ -690,7 +693,7 @@ impl<'program> Front<'program> {
                 let written = self.closures.remove(&functions.len());
                 let function = match written {
                     Some(function) => function,
-                    None => self.function(class, &name)?,
+                    None => self.retyped(class, &name)?,
                 };
                 functions.push(function);
             }
@@ -1768,6 +1771,7 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+            self.widen(&mut body, parameter.variable.name, &mut statements);
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -1966,14 +1970,21 @@ impl<'program> Front<'program> {
         self.script && self.classes[self.class].name.is_empty()
     }
 
-    fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
+    fn store(
+        &mut self,
+        body: &mut Body,
+        node: &impl HasSpan,
+        name: &[u8],
+        kind: Kind,
+    ) -> Result<mir::Local, Unsupported> {
         body.set.insert(name.to_vec());
         if body.shared.contains_key(name) {
             return self.refuse(node, "A write of this form to a variable held by reference");
         }
         if let Some(local) = body.names.get(name) {
             if body.locals.get(local.0) != Some(&kind.0) || body.classes.get(local.0) != Some(&kind.1) {
-                return self.refuse(node, "A variable that changes its type");
+                self.widened.insert(name.to_vec());
+                return self.refuse(node, assign::CHANGES);
             }
 
             return Ok(*local);
@@ -2012,8 +2023,9 @@ impl<'program> Front<'program> {
                     written.extend(self.loose_unset(body, value)?);
                 }
             }
-            Statement::Unset(unset) if let [value] = unset.values.as_slice()
-                && let Some(unset) = self.field_unset(body, value)? =>
+            Statement::Unset(unset)
+                if let [value] = unset.values.as_slice()
+                    && let Some(unset) = self.field_unset(body, value)? =>
             {
                 written.push(unset);
             }
@@ -2770,7 +2782,7 @@ impl<'program> Front<'program> {
                     return Ok(mir::Statement::Evaluate(set));
                 }
                 let held = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
-                let any = held || self.dynamic();
+                let any = held || self.dynamic() || self.widened.contains(variable.name);
                 let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
                 let local = self.store(body, target, variable.name, kind)?;
 
