@@ -962,6 +962,28 @@ impl Builder {
         Ok(confirmed)
     }
 
+    /// The steps Z3 has counted in this solver's context, the measure its limit is in.
+    pub(crate) fn steps(&self) -> u64 {
+        // SAFETY: statistics of this solver, held while this call reads them.
+        unsafe {
+            let stats = Z3_solver_get_statistics(self.c, self.solver);
+            Z3_stats_inc_ref(self.c, stats);
+            let mut steps = 0;
+            for at in 0..Z3_stats_size(self.c, stats) {
+                if text(Z3_stats_get_key(self.c, stats, at)) == "rlimit count" {
+                    steps = if Z3_stats_is_uint(self.c, stats, at) {
+                        u64::from(Z3_stats_get_uint_value(self.c, stats, at))
+                    } else {
+                        Z3_stats_get_double_value(self.c, stats, at) as u64
+                    };
+                }
+            }
+            Z3_stats_dec_ref(self.c, stats);
+
+            steps
+        }
+    }
+
     /// Ends each check after `steps` of the solver's own count, which no clock or load changes.
     pub(crate) fn limit(&mut self, steps: u32) {
         // SAFETY: parameters of this context, given to its solver and released.

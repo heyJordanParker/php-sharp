@@ -126,6 +126,14 @@ unsafe extern "C" {
     pub(crate) fn Z3_params_set_bool(c: Ptr, p: Ptr, name: Ptr, value: bool);
     pub(crate) fn Z3_solver_set_params(c: Ptr, s: Ptr, p: Ptr);
     pub(crate) fn Z3_solver_push(c: Ptr, s: Ptr);
+    pub(crate) fn Z3_solver_get_statistics(c: Ptr, s: Ptr) -> Ptr;
+    pub(crate) fn Z3_stats_inc_ref(c: Ptr, stats: Ptr);
+    pub(crate) fn Z3_stats_dec_ref(c: Ptr, stats: Ptr);
+    pub(crate) fn Z3_stats_size(c: Ptr, stats: Ptr) -> c_uint;
+    pub(crate) fn Z3_stats_get_key(c: Ptr, stats: Ptr, at: c_uint) -> *const c_char;
+    pub(crate) fn Z3_stats_is_uint(c: Ptr, stats: Ptr, at: c_uint) -> bool;
+    pub(crate) fn Z3_stats_get_uint_value(c: Ptr, stats: Ptr, at: c_uint) -> c_uint;
+    pub(crate) fn Z3_stats_get_double_value(c: Ptr, stats: Ptr, at: c_uint) -> f64;
     pub(crate) fn Z3_solver_to_string(c: Ptr, s: Ptr) -> *const c_char;
     pub(crate) fn Z3_solver_pop(c: Ptr, s: Ptr, count: c_uint);
     pub(crate) fn Z3_solver_assert(c: Ptr, s: Ptr, term: Ptr);

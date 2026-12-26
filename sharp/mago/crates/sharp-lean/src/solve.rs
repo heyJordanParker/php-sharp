@@ -50,7 +50,7 @@ struct Parts {
     confirm: f64,
 }
 
-/// The seconds one case took: its first check, the short lists, the full check, and confirming its values.
+/// The processor seconds one case took: its first check, the short lists, the full check, and confirming its values.
 #[derive(Debug, Default, Clone, Copy)]
 struct Took {
     first: f64,
@@ -278,7 +278,7 @@ fn cases_of(commands: &[Term]) -> Vec<&[Term]> {
 }
 
 /// Asks a job's laws, each with its cases, of one solver of `context`.
-fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -> Result<Solved, String> {
+fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
     let (wall, started) = (Instant::now(), spent());
     let mut parts = Parts::default();
     let mut written = assemble(declarations, job)?;
@@ -301,15 +301,20 @@ fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -
     parts.unfold += spent() - before;
 
     let before = spent();
+    let own = shared.is_none().then(build::Context::new);
+    let context = shared.or(own.as_ref()).ok_or("no context")?;
     let mut builder = build::Builder::new(context);
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
     let first = setting("SHARP_Z3_FIRST", 600_000);
     let short = setting("SHARP_Z3_SHORT", 2_000_000);
-    let most = setting("SHARP_Z3_RLIMIT", 20_000_000);
+    let most = setting("SHARP_Z3_RLIMIT", 600_000);
     parts.context += spent() - before;
 
     let mut answers: Vec<(build::Answer, Option<String>, Took)> = Vec::new();
     let mut opened = 0;
+    let mut rounds = Took::default();
+    let mut steps = Vec::new();
+    let mut second = 0;
     for (at, command) in commands.iter().enumerate() {
         let before = spent();
         if command.head() == Some("push") {
@@ -317,13 +322,16 @@ fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -
         }
         if command.head() == Some("check-sat") {
             let mut took = Took::default();
-            let clock = Instant::now();
+            let clock = spent();
             builder.limit(first);
+            let counted = builder.steps();
             let mut answer = builder.check();
-            took.first = clock.elapsed().as_secs_f64();
+            steps.push(builder.steps() - counted);
+            took.first = spent() - clock;
             if matches!(answer, build::Answer::Unknown(_)) {
                 let case = &commands[opened + 1..at];
-                let clock = Instant::now();
+                let clock = spent();
+                second += 1;
                 builder.limit(short);
                 for length in [1, 2, 3] {
                     if let build::Answer::Broken(values) = builder.check_within(case, length)? {
@@ -331,18 +339,18 @@ fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -
                         break;
                     }
                 }
-                took.short = clock.elapsed().as_secs_f64();
+                took.short = spent() - clock;
                 if matches!(answer, build::Answer::Unknown(_)) {
-                    let clock = Instant::now();
+                    let clock = spent();
                     builder.limit(most);
                     answer = builder.check_again(case)?;
-                    took.full = clock.elapsed().as_secs_f64();
+                    took.full = spent() - clock;
                 }
             }
             parts.solve += spent() - before;
             let mut shown = None;
             if let build::Answer::Broken(values) = &answer {
-                let (clock, before) = (Instant::now(), spent());
+                let before = spent();
                 let confirmed = match written_cases.get(answers.len()) {
                     Some(case) if shallow && !values.is_empty() => {
                         builder.limit(short);
@@ -351,9 +359,13 @@ fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -
                     _ => true,
                 };
                 shown = confirmed.then(|| values.clone());
-                took.confirm = clock.elapsed().as_secs_f64();
+                took.confirm = spent() - before;
                 parts.confirm += spent() - before;
             }
+            rounds.first += took.first;
+            rounds.short += took.short;
+            rounds.full += took.full;
+            rounds.confirm += took.confirm;
             answers.push((answer, shown, took));
         } else {
             builder.command(command)?;
@@ -390,10 +402,25 @@ fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -
 
     let before = spent();
     drop(builder);
+    drop(own);
     term::forget();
     parts.context += spent() - before;
 
     let cases = counts.iter().sum();
+    if std::env::var_os("SHARP_Z3_JOBS").is_some() {
+        let broken = ended.iter().filter(|ended| matches!(ended, Ended::Broken(_))).count();
+        let proven = ended.iter().filter(|ended| matches!(ended, Ended::Proven)).count();
+        eprintln!(
+            "Z3 job processor {:.4} first {:.4} short {:.4} full {:.4} confirm {:.4} second {second} proven {proven} \
+             broken {broken} steps {}",
+            spent() - started,
+            rounds.first,
+            rounds.short,
+            rounds.full,
+            rounds.confirm,
+            steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
+        );
+    }
 
     Ok(Solved { parts, laws: ended, slowest, wall: wall.elapsed().as_secs_f64(), processor: spent() - started, cases })
 }
@@ -481,16 +508,9 @@ pub(crate) fn check<'translation>(
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                let mut context = shared.then(build::Context::new);
+                let context = shared.then(build::Context::new);
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let own;
-                    let outcome = match &mut context {
-                        Some(context) => solve(declarations, job, context),
-                        None => {
-                            own = build::Context::new();
-                            solve(declarations, job, &own)
-                        }
-                    };
+                    let outcome = solve(declarations, job, context.as_ref());
                     let ended = solving.elapsed().as_secs_f64();
                     if let Ok(mut solved) = solved.lock() {
                         solved.push((job, ended, outcome));
