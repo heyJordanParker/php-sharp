@@ -78,7 +78,6 @@ class Exception implements Throwable
     {
         $this->file = $file;
         $this->line = $line;
-        $this->trace = __sharpTrace();
     }
 }
 
@@ -157,7 +156,6 @@ class Error implements Throwable
     {
         $this->file = $file;
         $this->line = $line;
-        $this->trace = __sharpTrace();
     }
 }
 
