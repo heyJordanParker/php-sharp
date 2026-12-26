@@ -1,4 +1,8 @@
+use std::hash::BuildHasher;
 use std::hash::Hash;
+use std::hash::Hasher;
+
+use foldhash::fast::FixedState;
 
 use mago_names::ResolvedNames;
 use mago_span::HasSpan;
@@ -236,7 +240,7 @@ impl Fingerprintable for Struct<'_> {
         self.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -665,39 +669,76 @@ impl Fingerprintable for Method<'_> {
     ) where
         H: std::hash::Hasher,
     {
-        if let Some(trivia) = options.trivia_context {
-            for t in PrecedingDocblocks::new(trivia, self.span().start.offset)
-                .important_only(options.important_comment_patterns)
-            {
-                t.value.hash(hasher);
-            }
-        }
-        "method".hash(hasher);
-        for attribute_list in &self.attribute_lists {
-            attribute_list.fingerprint_with_hasher(hasher, resolved_names, options);
-        }
-        crate::modifier::fingerprint_modifiers(self.modifiers.iter(), hasher, resolved_names, options);
-        if self.ampersand.is_some() {
-            "by_ref".hash(hasher);
-        }
-        self.name.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
+        fingerprint_method_head(self, hasher, resolved_names, options);
         self.parameter_list.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.return_type_hint.fingerprint_with_hasher(hasher, resolved_names, options);
-        if self.readonly.is_some() {
-            "readonly".hash(hasher);
-        }
-        self.on.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.uses.fingerprint_with_hasher(hasher, resolved_names, options);
-        if let Some(condition) = &self.condition {
-            "when".hash(hasher);
-            condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
-        }
+        fingerprint_method_tail(self, hasher, resolved_names, options);
+    }
+}
 
-        if !options.signature_only {
-            self.initializer.fingerprint_with_hasher(hasher, resolved_names, options);
-            self.body.fingerprint_with_hasher(hasher, resolved_names, options);
+/// The hash of `method` without its parameters, then each parameter's hash, in order, so a caller's key can take only
+/// the parameters its call fills.
+#[must_use]
+pub fn call_hashes(method: &Method<'_>, resolved_names: &ResolvedNames, options: &FingerprintOptions<'_>) -> Vec<u64> {
+    let mut hasher = FixedState::default().build_hasher();
+    fingerprint_method_head(method, &mut hasher, resolved_names, options);
+    fingerprint_method_tail(method, &mut hasher, resolved_names, options);
+
+    std::iter::once(hasher.finish())
+        .chain(method.parameter_list.parameters.iter().map(|parameter| parameter.fingerprint(resolved_names, options)))
+        .collect()
+}
+
+/// What of `method` stands before its parameters.
+fn fingerprint_method_head<H>(
+    method: &Method<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    if let Some(trivia) = options.trivia_context {
+        for t in PrecedingDocblocks::new(trivia, method.span().start.offset)
+            .important_only(options.important_comment_patterns)
+        {
+            t.value.hash(hasher);
         }
+    }
+    "method".hash(hasher);
+    for attribute_list in &method.attribute_lists {
+        attribute_list.fingerprint_with_hasher(hasher, resolved_names, options);
+    }
+    crate::modifier::fingerprint_modifiers(method.modifiers.iter(), hasher, resolved_names, options);
+    if method.ampersand.is_some() {
+        "by_ref".hash(hasher);
+    }
+    method.name.fingerprint_with_hasher(hasher, resolved_names, options);
+    method.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
+}
+
+/// What of `method` stands after its parameters.
+fn fingerprint_method_tail<H>(
+    method: &Method<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    method.return_type_hint.fingerprint_with_hasher(hasher, resolved_names, options);
+    if method.readonly.is_some() {
+        "readonly".hash(hasher);
+    }
+    method.on.fingerprint_with_hasher(hasher, resolved_names, options);
+    method.uses.fingerprint_with_hasher(hasher, resolved_names, options);
+    if let Some(condition) = &method.condition {
+        "when".hash(hasher);
+        condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
+    }
+
+    if !options.signature_only {
+        method.initializer.fingerprint_with_hasher(hasher, resolved_names, options);
+        method.body.fingerprint_with_hasher(hasher, resolved_names, options);
     }
 }
 
@@ -965,6 +1006,38 @@ fn is_constructor(method: &Method<'_>) -> bool {
         || method.function.is_none() && method.return_type_hint.is_none() && !method.is_static()
 }
 
+/// What a class-like's own fingerprint holds of `member`. Its signature says of a method only that it has it, with its
+/// modifiers: the method's own signature says the rest, so a change to that reaches the code that reads the method and
+/// no other code that names the class-like.
+fn fingerprint_member<H>(
+    member: &ClassLikeMember<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    match member {
+        ClassLikeMember::Method(method) if options.signature_only => {
+            "method".hash(hasher);
+            crate::modifier::fingerprint_modifiers(method.modifiers.iter(), hasher, resolved_names, options);
+            method.name.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
+        ClassLikeMember::Operator(operator) if options.signature_only => {
+            "operator".hash(hasher);
+            crate::modifier::fingerprint_modifiers(operator.modifiers.iter(), hasher, resolved_names, options);
+            operator.symbol.fingerprint_with_hasher(hasher, resolved_names, options);
+            operator.parameter_list.parameters.len().hash(hasher);
+        }
+        ClassLikeMember::NamedConstructor(named_constructor) if options.signature_only => {
+            "named_constructor".hash(hasher);
+            crate::modifier::fingerprint_modifiers(named_constructor.modifiers.iter(), hasher, resolved_names, options);
+            named_constructor.name.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
+        _ => member.fingerprint_with_hasher(hasher, resolved_names, options),
+    }
+}
+
 impl Fingerprintable for Class<'_> {
     #[inline]
     fn fingerprint_with_hasher<H>(
@@ -1006,7 +1079,7 @@ impl Fingerprintable for Class<'_> {
                         }
                     }
                 }
-                _ => member.fingerprint_with_hasher(hasher, resolved_names, options),
+                _ => fingerprint_member(member, hasher, resolved_names, options),
             }
         }
     }
@@ -1040,7 +1113,7 @@ impl Fingerprintable for Interface<'_> {
         self.extends.fingerprint_with_hasher(hasher, resolved_names, options);
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -1068,7 +1141,7 @@ impl Fingerprintable for Trait<'_> {
         }
         self.name.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -1099,7 +1172,7 @@ impl Fingerprintable for Enum<'_> {
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         self.implements.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }

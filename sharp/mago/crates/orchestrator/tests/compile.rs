@@ -954,13 +954,9 @@ fn a_signature_edit_in_a_dependency_gives_its_dependents_new_keys() {
     let before = compile(&mut analyzed(&before), empty_stamp);
     let after = compile(&mut analyzed(&after), empty_stamp);
 
-    for dependent in ["app/Order.sharp", "app/Cash.sharp"] {
-        assert_ne!(
-            compiled_key(accepted(&before, dependent)),
-            compiled_key(accepted(&after, dependent)),
-            "{dependent}"
-        );
-    }
+    assert_ne!(compiled_key(accepted(&before, "app/Order.sharp")), compiled_key(accepted(&after, "app/Order.sharp")));
+    // `Cash` inherits the method and holds no code that reads it.
+    assert_eq!(compiled_key(accepted(&before, "app/Cash.sharp")), compiled_key(accepted(&after, "app/Cash.sharp")));
     assert_eq!(
         compiled_key(accepted(&before, "app/Unrelated.sharp")),
         compiled_key(accepted(&after, "app/Unrelated.sharp"))
@@ -2217,6 +2213,163 @@ fn an_edit_of_a_constructor_asks_only_the_methods_that_create_its_class() {
     assert_eq!(asked_by_edit[2], ["App\\Shop\\Till.make"]);
 }
 
+/// Each edit of a method's signature asks the methods that read the method, and finds and compiles what a first build
+/// does.
+#[test]
+fn an_edit_of_a_method_asks_only_the_methods_that_read_it() {
+    let money = |method: &str| {
+        format!(
+            "namespace App;\n\npublic open class Money\n{{\n    public int seed {{ get; }} = 1;\n\n{method}\n\n    public int fee() => 2;\n}}\n"
+        )
+    };
+    let till = "namespace App.Shop;\n\nimport App.Money;\n\npublic class Till\n{\n    public int make(Money money) => money.cents();\n\n    public int fee() => 2;\n}\n";
+    let reader = "namespace App.Shop;\n\nimport App.Money;\n\npublic class Reader\n{\n    public int seed(Money money) => money.seed;\n\n    public int fee() => 2;\n}\n";
+    let coin =
+        "namespace App;\n\npublic class Coin : Money\n{\n    public int twice() => this.cents() + this.cents();\n}\n";
+    let purse = "namespace App.Shop;\n\nimport App.Coin;\n\npublic class Purse\n{\n    public int fill(Coin coin) => coin.cents();\n}\n";
+    let database = |money: &str| {
+        project(&[
+            ("app/Money.sharp", money),
+            ("app/Coin.sharp", coin),
+            ("app/Shop/Till.sharp", till),
+            ("app/Shop/Reader.sharp", reader),
+            ("app/Shop/Purse.sharp", purse),
+        ])
+    };
+
+    let unedited = money("    public virtual int cents() => 1;");
+    let edits = [
+        // Its return type, its parameters, its name, its visibility, `static`, and the method itself.
+        money("    public virtual string cents() => \"1\";"),
+        money("    public virtual int cents(int extra) => extra;"),
+        money("    public virtual int cents(int extra = 1) => extra;"),
+        money("    public virtual int pence() => 1;"),
+        money("    private int cents() => 1;"),
+        money("    public static int cents() => 1;"),
+        money("    public int cents() => 1;"),
+        money(""),
+    ];
+    let base = database(&unedited);
+    let mut warm = analyzed_for_lowering(&base);
+    let (mut held, mut last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    let mut asked_by_edit = Vec::new();
+    for edited in &edits {
+        for source in [edited, &unedited] {
+            let edit = database(source);
+            warm.update_database(edit.read_only());
+            let found = messages(&warm.analyze_incremental(None).expect("the warm path runs").issues);
+            let mut asked: Vec<String> =
+                warm.work().asked_methods.iter().map(|(class, method)| format!("{class}.{method}")).collect();
+            asked.sort_unstable();
+            asked_by_edit.push(asked);
+            let mut first = analyzed_for_lowering(&edit);
+            assert_eq!(found, messages(&first.analyze().expect("the analysis runs").issues), "after {source:?}");
+            let (compiled, record, _) = compile_keeping(&mut warm, last, &held, database_stamp(&edit), |_| true);
+            last = record;
+            for (name, compilation) in compiled {
+                if !matches!(compilation, Compilation::Kept) {
+                    held.insert(name, compilation);
+                }
+            }
+            for (name, compilation) in compile(&mut first, database_stamp(&edit)) {
+                let code = |compilation: Option<&Compilation>| match compilation {
+                    Some(Compilation::Accepted(made)) => Some(made.code.clone()),
+                    _ => None,
+                };
+                // A file an error refuses has no compiled file in either build.
+                if let Some(first_code) = code(Some(&compilation)) {
+                    assert_eq!(code(held.get(&name)), Some(first_code), "{name} after {source:?}");
+                }
+            }
+        }
+    }
+    // `Coin` and `Purse` are analyzed whole, since the method comes to them from `Money`, and `Reader` not at all.
+    assert_eq!(asked_by_edit[0], ["App\\Shop\\Till.make"]);
+}
+
+/// A file that creates a class takes from its constructor only the parameters its calls fill, so an edit of another
+/// parameter keeps its compiled file, and every edit gives the compiled files a first build gives.
+#[test]
+fn an_edit_of_a_constructor_compiles_again_only_the_files_its_change_reaches() {
+    let money = |parameters: &str| {
+        format!("namespace App;\n\npublic open class Money\n{{\n    public Money({parameters}) {{ }}\n}}\n")
+    };
+    let tag = |parameters: &str| {
+        format!(
+            "namespace App;\n\nimport Attribute;\n\n[Attribute]\npublic class Tag\n{{\n    public Tag({parameters}) {{ }}\n}}\n"
+        )
+    };
+    let creator = |name: &str, arguments: &str| {
+        format!(
+            "namespace App.Shop;\n\nimport App.Money;\n\npublic class {name}\n{{\n    public Money make() => new Money({arguments});\n}}\n"
+        )
+    };
+    let till = creator("Till", "1");
+    let named = creator("Named", "cents: 1");
+    let coin = "namespace App;\n\npublic class Coin : Money\n{\n    public Coin() : super(1) { }\n\n    public Money make() => new Money(2);\n}\n";
+    let tagged = "namespace App.Shop;\n\nimport App.Tag;\n\n[Tag(1)]\npublic class Tagged\n{\n}\n";
+    let database = |parameters: &str| {
+        let (money, tag) = (money(parameters), tag(parameters));
+        project(&[
+            ("app/Money.sharp", money.as_str()),
+            ("app/Tag.sharp", tag.as_str()),
+            ("app/Coin.sharp", coin),
+            ("app/Shop/Tagged.sharp", tagged),
+            ("app/Shop/Till.sharp", till.as_str()),
+            ("app/Shop/Named.sharp", named.as_str()),
+        ])
+    };
+
+    let unedited = "int cents, int scale = 1";
+    let edits = [
+        // A parameter with a default no call fills: added, and its type changed.
+        "int cents, int scale = 1, int extra = 0",
+        "int cents, float scale = 1.0",
+        // The parameter the calls fill: its type, and its name.
+        "float cents, int scale = 1",
+        "int amount, int scale = 1",
+        // A parameter that takes the caller's position.
+        "int cents, int scale = 1, Position at = Position.current()",
+    ];
+    let base = database(unedited);
+    let mut warm = analyzed_for_lowering(&base);
+    let (mut held, mut last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    let mut kept_by_edit = Vec::new();
+    for edited in &edits {
+        for source in [*edited, unedited] {
+            let edit = database(source);
+            warm.update_database(edit.read_only());
+            warm.analyze_incremental(None).expect("the warm path runs");
+            let (compiled, record, _) = compile_keeping(&mut warm, last, &held, database_stamp(&edit), |_| true);
+            last = record;
+            let mut kept = Vec::new();
+            for (name, compilation) in compiled {
+                if matches!(compilation, Compilation::Kept) {
+                    kept.push(name);
+                } else {
+                    held.insert(name, compilation);
+                }
+            }
+            kept.sort_unstable();
+            kept_by_edit.push(kept);
+            for (name, compilation) in compile(&mut analyzed_for_lowering(&edit), database_stamp(&edit)) {
+                // A file an error refuses has no compiled file in either build.
+                if let Compilation::Accepted(first) = compilation {
+                    let code = match held.get(&name) {
+                        Some(Compilation::Accepted(made)) => Some(&made.code),
+                        _ => None,
+                    };
+                    assert_eq!(code, Some(&first.code), "{name} after {source:?}");
+                }
+            }
+        }
+    }
+    // The added parameter leaves each file that only creates the class or carries it as an attribute. `Coin` calls the constructor as its parent.
+    assert_eq!(kept_by_edit[0], ["app/Shop/Named.sharp", "app/Shop/Tagged.sharp", "app/Shop/Till.sharp"]);
+}
+
 /// Each edit of a constructor that changes what code reads, which never creates the class, finds what a first build does.
 #[test]
 fn an_edit_of_a_constructor_reaches_each_read_of_it() {
@@ -2886,7 +3039,11 @@ fn a_body_edit_keeps_unread_each_file_that_reads_the_edited_file() {
 
     let changed_declarations = header(accepted(&changed, "app/Money.sharp")).unwrap().declarations_hash;
     assert_ne!(changed_declarations, money_declarations);
-    assert_eq!(money(&changed, "app/Rates.sharp").map(|input| input.declarations_hash), Some(changed_declarations));
+    assert_eq!(money(&changed, "app/Order.sharp").map(|input| input.declarations_hash), Some(changed_declarations));
+    // `Rates` reads a constant, and `Cash` declares nothing, so neither reads what changed.
+    for name in ["app/Rates.sharp", "app/Cash.sharp", "app/Unrelated.sharp"] {
+        assert!(matches!(changed.get(name), Some(Compilation::Kept)), "{name}: {changed:?}");
+    }
 }
 
 const SHELF: &str = "namespace App;\n\npublic class Shelf\n{\n    law holdsOne(Bag bag) => bag.count() == 1;\n}\n";

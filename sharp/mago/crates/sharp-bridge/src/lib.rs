@@ -13,6 +13,7 @@ mod kind;
 mod lower;
 pub mod unit;
 
+use unit::Construction;
 use unit::Read;
 
 pub use kind::SHARP_UNIT_ABI;
@@ -89,6 +90,8 @@ pub struct Unit {
     inlined: Vec<Read>,
     /// Each function type the file spells for its own methods and lambdas, with the fingerprint of its effects.
     function_types: Vec<Read>,
+    /// Each `new` and attribute of a named class the file writes, once.
+    constructions: Vec<Construction>,
     /// Each class the file declares, by its full PHP name, in the order the file declares them.
     classes: Vec<Vec<u8>>,
     /// Each global function the file's `[Export("name")]` methods give, spec section 23, as its name and the static
@@ -147,6 +150,13 @@ impl Unit {
     #[must_use]
     pub fn function_types(&self) -> &[Read] {
         &self.function_types
+    }
+
+    /// Each `new` and attribute of a named class the file writes, once. A file that creates a class takes from its
+    /// constructor only the parameters these fill, so the orchestrator keys the file on those.
+    #[must_use]
+    pub fn constructions(&self) -> &[Construction] {
+        &self.constructions
     }
 
     /// Each class the file runs as, by its full PHP name, as `App\Light\On`: a class-like, an interface's `Defaults`
