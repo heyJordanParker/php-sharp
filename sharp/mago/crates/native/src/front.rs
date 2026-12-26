@@ -1925,6 +1925,11 @@ impl Tables {
                 equalities.insert(instance.clone(), signature.id);
             }
         }
+        for ((instance, name, _), signature) in &signatures {
+            if name == EQUALITY && interfaces.contains_key(&instance.class) {
+                equalities.insert(instance.clone(), signature.id);
+            }
+        }
         // A backed struct that computes its value is equal by that value alone.
         for (instance, _, name, _) in &structs {
             let computes = templates.get(&instance.class).is_some_and(|template| template.computes_value);
@@ -3799,6 +3804,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.extend(self.declared_indexer(indexer, &type_parameters)?);
                 }
                 ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
+                // An `==` of an interface is one function, as each body an interface gives.
+                ClassLikeMember::Operator(operator) => {
+                    let declared = self.declared_operator(operator, &type_parameters)?;
+                    defaults.push(declared.name.clone());
+                    methods.push(declared);
+                }
                 _ => return self.refuse(member, "An interface member that is not a method or a property to read"),
             }
         }
@@ -7996,9 +8007,16 @@ impl<'program, 'check> Front<'program, 'check> {
                                 _ => equal,
                             });
                         }
+                        // An interface's `==` takes a value of each class that has the interface.
+                        let of_interface = [binary.lhs, binary.rhs]
+                            .into_iter()
+                            .filter_map(|side| self.class_of(body, side))
+                            .find(|instance| body.tables.interfaces.contains_key(&instance.class));
                         let instance = self
                             .class_of(body, binary.lhs)
                             .filter(|instance| self.class_of(body, binary.rhs).as_ref() == Some(instance));
+                        let instance =
+                            of_interface.filter(|instance| body.tables.equalities.contains_key(instance)).or(instance);
                         // A struct the program does not hold yet has its `==` once it does.
                         let function = instance.and_then(|instance| match body.tables.equalities.get(&instance) {
                             Some(function) => Some(*function),
