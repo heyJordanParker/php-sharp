@@ -59,6 +59,7 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
+use scope::Declares;
 
 mod assign;
 mod classes;
@@ -1577,7 +1578,7 @@ impl<'program> Front<'program> {
         let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
             return self.refuse(expression, "A computed constant");
         };
-        if matches!(access.class, Expression::Static(_)) && self.extended(self.class) {
+        if matches!(access.class, Expression::Static(_)) && self.redeclared_below(Declares::Constant(name.value)) {
             return self.refuse(expression, "`static` in a class that another extends");
         }
         if let Expression::Identifier(named) = access.class
@@ -2478,11 +2479,11 @@ impl<'program> Front<'program> {
         let Variable::Direct(variable) = &access.property else {
             return self.refuse(access, "A computed property");
         };
-        if matches!(access.class, Expression::Static(_)) && self.extended(self.class) {
+        let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+        if matches!(access.class, Expression::Static(_)) && self.redeclared_below(Declares::Property(name)) {
             return self.refuse(access, "`static` in a class that another extends");
         }
         let class = self.class_of_name(access.class)?;
-        let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
         // A class shares the static properties of the class it extends, unless it declares them again.
         for held in self.closure(class) {
             if self.classes[held].class.is_none() {
@@ -3228,7 +3229,7 @@ impl<'program> Front<'program> {
                         }
                     }
                     // PHP's `static` is the class the method was called on, which a class below changes.
-                    Expression::Static(_) if self.extended(self.class) => {
+                    Expression::Static(_) if !self.one_method_below(&call.method) => {
                         return self.refuse(expression, "`static` in a class that another extends");
                     }
                     named => self.class_of_name(named)?,
