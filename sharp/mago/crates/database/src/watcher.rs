@@ -580,6 +580,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::PoisonError;
+    use std::sync::mpsc::Receiver;
 
     use mago_hash::HashSet;
     use mago_hash::HashSetExt;
