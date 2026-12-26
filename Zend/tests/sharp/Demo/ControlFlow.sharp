@@ -23,9 +23,11 @@ public class ControlFlow
         }
         do {
             steps += 10;
-        } while (steps < 5);
+        } while (steps < ControlFlow.floor());
         return steps;
     }
+
+    private static int floor() => 5;
 
     public static int sumOdd(int limit)
     {

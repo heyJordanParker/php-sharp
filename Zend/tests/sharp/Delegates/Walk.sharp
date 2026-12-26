@@ -21,7 +21,9 @@ public static class Walk
             .first(method => method.name == "count")
             .createDelegate<Function<int(Order) uses Mailer>>();
 
-    public static bool rowsIsItsType() => Walk.rows() is Function<int(Order) uses Database>;
+    public static bool rowsIsItsType() => Walk.opaque(Walk.rows()) is Function<int(Order) uses Database>;
+
+    private static Any? opaque(Any? value) => value;
 
     public static Function<int(Order, int)> add() => Walk.method("add").createDelegate<Function<int(Order, int)>>();
 
