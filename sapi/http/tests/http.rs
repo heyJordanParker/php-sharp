@@ -638,7 +638,7 @@ const SLOW_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Slow = Slo
 
 /// A slow app's front controller, which answers with its singleton's answer.
 const SLOW_INDEX: &str = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-                          public Web(Slow slow) { }\n\n    \
+                          public Web(private Slow slow) { }\n\n    \
                           public void main(HttpContext context)\n    {\n        \
                           context.response.write(this.slow.answer);\n    }\n}\n";
 
