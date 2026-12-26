@@ -1986,6 +1986,23 @@ fn move_puts_a_class_in_its_new_namespace_and_rewrites_every_file_that_names_it(
 }
 
 #[test]
+fn move_moves_a_class_that_declares_an_equality_operator() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_moved_project(root);
+    let price = "namespace App.Shop;\n\npublic final class Price\n{\n    public static bool operator ==(Price a, Price b) => true;\n}\n";
+    std::fs::write(root.join("src/App/Shop/Price.sharp"), price).unwrap();
+    analyzes_clean(root);
+
+    let output = run(root, "move", &["App.Shop.Price", "App.Billing"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let moved = std::fs::read_to_string(root.join("src/App/Billing/Price.sharp")).unwrap();
+    assert_eq!(moved, price.replace("App.Shop;", "App.Billing;"));
+    analyzes_clean(root);
+}
+
+#[test]
 fn move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
