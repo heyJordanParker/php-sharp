@@ -1435,9 +1435,7 @@ pub(crate) fn fake_of(codebase: &CodebaseMetadata, real: &ClassLikeMetadata) -> 
 
         name.rsplit('\\').next().unwrap_or(&name).to_owned()
     };
-    let declared = |fake: &String| {
-        codebase.class_likes.keys().any(|class| short(*class).eq_ignore_ascii_case(fake))
-    };
+    let declared = |fake: &String| codebase.class_likes.keys().any(|class| short(*class).eq_ignore_ascii_case(fake));
     let own = short(real.original_name);
     let own = format!("Fake{}", own.strip_prefix("System").unwrap_or(&own));
     let inherited = effects_of(codebase, real)
