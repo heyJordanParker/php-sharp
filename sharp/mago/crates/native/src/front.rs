@@ -299,9 +299,10 @@ fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
 }
 
-/// The text `called`, a call of `sharp_json_encode`, wrote. A value JSON can't hold throws, as on the engine.
-fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
-    let held = body.temporary(Type::Text);
+/// What `called`, a call of `sharp_json_encode` or `sharp_stored_value`, gave as a `kind`. A value JSON can't hold
+/// throws, as on the engine.
+fn json_written(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
+    let held = body.temporary(kind);
     let why = || Box::new(mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new()));
     let thrown = mir::Expression::Conditional(
         Box::new(mir::Expression::Runtime("sharp_json_refused", Type::Bool, Vec::new())),
@@ -315,8 +316,8 @@ fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression
     let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(own, Box::new(taken))));
     let failed = mir::Expression::Conditional(
         Box::new(none),
-        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
-        Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), Type::Text)),
+        Box::new(mir::Expression::Throw(Box::new(thrown), kind)),
+        Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), kind)),
     );
 
     mir::Expression::Conditional(
@@ -9166,7 +9167,11 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 let flags = mir::Expression::Int(STORED_JSON_FLAGS);
                 let encoded = vec![value, flags, mir::Expression::Int(0)];
-                values.push(json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded)));
+                values.push(json_written(
+                    body,
+                    mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded),
+                    Type::Text,
+                ));
             }
 
             if builtin.symbol == "sharp_byte_values" {
@@ -9200,8 +9205,8 @@ impl<'program, 'check> Front<'program, 'check> {
 
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
 
-            if builtin.symbol == "sharp_json_encode" {
-                return Ok(json_written(body, called));
+            if matches!(builtin.symbol, "sharp_json_encode" | "sharp_stored_value") {
+                return Ok(json_written(body, called, builtin.returns));
             }
             if builtin.symbol == "sharp_json_decode" {
                 return Ok(json_decoded(body, called));

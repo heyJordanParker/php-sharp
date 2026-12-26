@@ -229,6 +229,7 @@ fn json_cases() {
         };
         answered!("json_encode", size, |v| v.unwrap().into_bytes(), serde_json::to_string(black_box(&value)));
         case("json_decode", size, None, || serde_json::from_str::<serde_json::Value>(black_box(&text)));
+        case("storedValue", size, None, || serde_json::to_value(black_box(&value)));
         answered!("json_validate", size, |v| flag(v).to_vec(), {
             serde_json::from_str::<IgnoredAny>(black_box(&text)).is_ok()
         });
