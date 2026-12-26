@@ -1527,6 +1527,91 @@ check_library_tests() {
   fi
 }
 
+# A check reads the nodes of one kind of a file in time that grows with the file, and not with its square. The
+# instructions of the check's host on a file of 10,000 and of 40,000 nodes, each less those on a file of none, as
+# valgrind's cachegrind counts them.
+check_node_growth() {
+  local scratch="$TMPDIR/node-growth" install entries
+  local -a counted=()
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  install=$(lay_out_install "$scratch/install")
+  local host="$install/libexec/sharp/php-http"
+  rm "$host"
+  printf '#!/bin/sh\nexec valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null '"--log-file=\"\$HOST_LOG.%%p\" \"%s\" \"\$@\"\n" "$build_dir/install/bin/php-http" > "$host"
+  chmod +x "$host"
+  # A list's entry is five nodes of a file.
+  for entries in 0 2000 8000; do
+    local project="$scratch/$entries"
+    mkdir -p "$project/app/Checks"
+    printf '[workspace]\nname = "app/growth"\nnamespace = "App"\n\n[extension-hosts.checks]\nfile = "app/Checks/host.php"\n' \
+      > "$project/sharp.toml"
+    { printf 'namespace App;\n\npublic class Totals\n{\n    public static List<int> all() => [\n'
+      seq -f '        %.0f,' 1 "$entries"
+      printf '    ];\n}\n'; } > "$project/app/Totals.sharp"
+    cat > "$project/app/Checks/CountsNodes.sharp" <<'SHARP'
+namespace App.Checks;
+
+import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
+import Sharp.Analysis.Analyzer.NodeAnalysisContext;
+import Sharp.Analysis.Analyzer.NodeAnalysisHook;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.Syntax.NodeKind;
+
+public class CountsNodes : NodeAnalysisHook
+{
+    public List<NodeKind> targets => [NodeKind.Program];
+
+    public List<FileAnalysisRequirement> requirements => [];
+
+    public void analyze(NodeAnalysisContext context)
+    {
+        const literals = context.analysis.sourceFile().nodes(NodeKind.LiteralInteger).count();
+        context.report(Level.Warning, "counted", Issue.new(`counted ${literals} literals`, context.node.span));
+    }
+}
+SHARP
+    cat > "$project/app/Checks/host.php" <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class RunsTheCheck implements Plugin
+{
+    public PluginDefinition $definition { get => new PluginDefinition('counts', 'Counts', 'Counts literals.'); }
+
+    public function register(PluginRegistry $registry): void
+    {
+        require_once __DIR__ . '/CountsNodes.sharp';
+        $registry->registerNodeAnalysisHook(new \App\Checks\CountsNodes());
+    }
+}
+
+(new Worker(new Extension('checks', 'Checks', '0.0.0', analyzerPlugins: [new RunsTheCheck()])))->run();
+PHP
+    if ! HOST_LOG="$scratch/host-$entries" "$install/bin/sharp" --no-version-check --colors never --threads 1 \
+      --workspace "$project" build > "$scratch/built-$entries" 2>&1 \
+      || ! grep -q "counted $entries literals" "$scratch/built-$entries"; then
+      cat "$scratch/built-$entries"
+      failed+=("a check counts the $entries literals of a file")
+      return
+    fi
+    counted+=("$(cat "$scratch/host-$entries".* | awk '/I +refs:/ { gsub(",", "", $NF); sum += $NF } END { printf "%.0f", sum }')")
+  done
+  local small=$((counted[1] - counted[0])) large=$((counted[2] - counted[0]))
+  echo "A check's host ran $small instructions for a file of 10,000 nodes, and $large for one of 40,000."
+  if ((small <= 0 || large * 2 > small * 9)); then
+    failed+=("a check reads a file of 40,000 nodes in at most 4.5 times the instructions of one of 10,000")
+  fi
+}
+
 # Where the variable $1 names a server as "connection|user|password", creates the database $3 on it over PDO's driver $2,
 # and leaves the variable naming that database.
 own_database() {
@@ -1588,6 +1673,11 @@ if $projects; then
   ready_unit "$unit"
   add_unit 1 "sharp test in sharp/composer" '' "$root" check_library_tests
   ready_unit "$unit"
+  # valgrind counts the instructions, and runs on Linux only.
+  if [[ $(uname) == Linux ]]; then
+    add_unit 1 "a check's host grows with a file, not with its square" '' "$root" check_node_growth
+    ready_unit "$unit"
+  fi
 fi
 
 # The project sharp new console writes runs with nothing installed: in an empty folder, sharp new console hello, then
