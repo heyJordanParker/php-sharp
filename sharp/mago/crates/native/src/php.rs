@@ -3680,8 +3680,12 @@ impl<'program> Front<'program> {
                 Some(named) => Ok((named, Type::Mixed)),
                 None => self.class_constant(expression, access),
             },
+            Expression::Access(Access::NullSafeProperty(access)) => self.safe_read(body, access),
             Expression::Access(access) => {
                 if let Some(read) = self.loose_read(body, access)? {
+                    return Ok(read);
+                }
+                if let Some(read) = self.any_read(body, access)? {
                     return Ok(read);
                 }
                 if let Some(read) = self.case_read(body, access)? {
