@@ -32,7 +32,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, &runtime, &system, &executable)?;
+    mago_native::link::link(&object, &runtime, None, &system, &executable)?;
 
     Ok(process::output(&mut Command::new(&executable))?)
 }
@@ -324,10 +324,26 @@ class Words
             if (str_contains($out, 'fox') && str_starts_with($out, 'fox') && is_numeric('12')) {
                 $out .= ' ' . count($merged) . ' ' . implode('', array_keys(array_slice($merged, 1, 3)));
             }
+            // These go through the library's table of PHP's functions.
+            $out .= ' ' . str_pad('a', 3, '-') . ' ' . ucwords('big day') . ' ' . array_sum([1, 2, 3]);
+            $stack = $words;
+            $last = array_pop($stack);
+            $found = preg_match('/(\\w+)-(\\d+)/', 'item-42', $matches);
+            $out .= ' ' . $last . ' ' . count($stack) . ' ' . $found . ' ' . $matches[2];
+            $out .= ' ' . (class_exists('Words') ? 'declared' : 'unknown');
+            $out .= ' ' . get_class(new Pair());
+            // The left of a `?:` runs once.
+            $kept = $words;
+            $out .= ' ' . ('' ?: 'none') . ' ' . (count($words) ?: 9) . ' ' . (array_pop($kept) ?: 'x') . ' ' . count($kept);
         }
 
         return $out;
     }
+}
+
+class Pair
+{
+    public int $left = 1;
 }
 ";
     let text = Expression::Call(FunctionId(1), vec![int(1000)]);
@@ -339,7 +355,10 @@ class Words
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012\n");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair none 4 fox 3\n"
+    );
 
     Ok(())
 }
@@ -506,6 +525,97 @@ class Zoo
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let expected = "rex the dog 4 woof none 2,bo the puppy 4 woof none 7,al the fish 0 none\n";
     assert_eq!(String::from_utf8(output.stdout)?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_calls_by_a_computed_name_and_of_a_child_s_method_give_php_s_answers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Node
+{
+    public function type(): string;
+}
+
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
+{
+    public string $unit = 'm';
+
+    public function __construct(private int $value) {}
+
+    public function type(): string
+    {
+        return 'Number';
+    }
+
+    public function value(): int
+    {
+        return $this->value;
+    }
+}
+
+abstract class Printer
+{
+    public function print(Node $node): string
+    {
+        $method = 'print' . $node->type();
+
+        return $this->{'print' . $node->type()}($node) . ' ' . $this->{$method}($node) . ' ' . $this->suffix();
+    }
+
+    protected function printNumber(Number $node): string
+    {
+        return 'number ' . $node->value();
+    }
+}
+
+final class Loud extends Printer
+{
+    protected function suffix(): string
+    {
+        return 'loudly';
+    }
+}
+
+class Printing
+{
+    private static function read(Node $node): int
+    {
+        return $node->value();
+    }
+
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $number = new Number($i);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Printing.php", &source[..])], b"Printing", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm\n");
 
     Ok(())
 }
@@ -2956,6 +3066,199 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
             assert_eq!(built.size, size as u64, "the size of the {} object", held.name);
         }
     }
+
+    Ok(())
+}
+
+/// A typed property the constructor leaves unset holds nothing until a write, and a read of it then throws `Error`, as
+/// does a read after `unset`.
+#[test]
+fn a_package_s_unset_properties_throw_until_a_write() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Money
+{
+    public function __construct(public int $cents) {}
+}
+
+class Account
+{
+    private string $balance;
+    private Money $fee;
+
+    public function open(string $start): void
+    {
+        $this->balance = $start;
+        $this->fee = new Money(3);
+    }
+
+    public function read(): string
+    {
+        return $this->balance;
+    }
+
+    public function close(): void
+    {
+        unset($this->balance);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return $error->getMessage() === 'Typed property Account::$balance must not be accessed before initialization' ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    public static function run(string $start): int
+    {
+        $account = new Account();
+        $answer = $account->refused();
+        $account->open($start);
+        $account->balance .= '!';
+        $answer = $answer * 10 + \strlen($account->read()) + $account->fee->cents;
+        $account->close();
+
+        return $answer * 10 + $account->refused();
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![Expression::Text(b"four".to_vec())]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Account.php", &source[..])], b"Account", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "181\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_variables_that_change_their_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Swap
+{
+    public static function run(int $n): int
+    {
+        $held = $n;
+        $sum = 0;
+        for ($i = 0; $i < 3; $i++) {
+            $sum += (int) $held;
+            $held = $held . '0';
+        }
+        $n = 'n=' . $n;
+
+        return $sum * 10 + \strlen($held) + \strlen($n);
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(4)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Swap.php", &source[..])], b"Swap", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "4447\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_unset_numbers_and_retyped_values_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Tally
+{
+    private int $count;
+    private float $rate;
+    private bool $open;
+    private array $items;
+    public int $total = 0;
+
+    public function start(int $n): void
+    {
+        $this->count = $n;
+        $this->rate = 1.5;
+        $this->open = true;
+        $this->items = [1, 2];
+    }
+
+    public function add(array $more): int
+    {
+        foreach ($more as $value) {
+            $this->total += $value;
+            $this->count += $value;
+        }
+        $this->items[] = $this->count;
+        $this->rate += 2;
+
+        return $this->total;
+    }
+
+    public function read(): int
+    {
+        return $this->open ? $this->count + (int) $this->rate + \count($this->items) : 0;
+    }
+
+    public function close(): void
+    {
+        unset($this->count);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static function run(int $n): int
+    {
+        $tally = new Tally();
+        $answer = $tally->refused();
+        $tally->start($n);
+        $tally->add([10, 20]);
+        $answer = $answer * 1000 + $tally->read();
+        $tally->close();
+        $relabel = \array_map(function (int $id) {
+            $id = 'v' . $id;
+
+            return $id;
+        }, [7, 8]);
+
+        return $answer * 100 + $tally->refused() * 10 + \strlen($relabel[1]) + Tally::label(5);
+    }
+
+    private static function label(int $code): int
+    {
+        $code = 'c' . $code;
+
+        return \strlen($code);
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(4)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", &source[..])], b"Tally", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "104014\n");
+    assert!(output.status.success());
 
     Ok(())
 }

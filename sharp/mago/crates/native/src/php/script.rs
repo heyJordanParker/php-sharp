@@ -24,6 +24,8 @@ use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
+use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::Variable;
@@ -45,8 +47,9 @@ use super::extended;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
-use super::included::declare_shared;
 use super::lambda;
+use super::reference::declare_shared;
+use super::reference::declare_shared_at_top;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -86,6 +89,15 @@ fn find_functions_within<'program>(node: Node<'program, 'program>, found: &mut V
 
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
+/// A method or a static property by its name, its visibility's number and the class that declares it.
+pub type Listing = (Vec<u8>, u8, Vec<u8>);
+
+/// The members of a class, an interface or a trait that reflection functions list.
+pub struct Listed {
+    pub class: Vec<u8>,
+    pub methods: Vec<Listing>,
+    pub statics: Vec<Listing>,
+}
 const GLOBALS: &[u8] = b"$GLOBALS";
 
 /// What a text or a file lowers to. The first function runs the top-level statements.
@@ -98,10 +110,16 @@ pub struct Script {
     /// Each also says the class it extends, or nothing.
     pub made: Vec<Made>,
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// The traits it declares.
+    pub traits: Vec<Vec<u8>>,
+    /// The members of every class, interface and trait it declares.
+    pub listed: Vec<Listed>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
     pub variables: Vec<(Vec<u8>, mir::Local)>,
+    /// Those of them held by reference, by the local that holds the shared value the text leaves.
+    pub shared: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
     /// The classes written inside a block or a function, each declared as its statement runs.
@@ -249,6 +267,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         parent: None,
         enumeration: None,
         traits: Vec::new(),
+        is_trait: false,
     });
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
@@ -264,6 +283,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        widened: HashSet::default(),
         hook: None,
         static_starts: Vec::new(),
         scoped: false,
@@ -281,6 +301,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        computed: false,
         reflects: false,
         raises: false,
         writes: compiled.writes,
@@ -288,6 +309,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         caught: Vec::new(),
         lambdas: Vec::new(),
         free: Vec::new(),
+        writing_hook: None,
         later: nested,
         later_functions: Vec::new(),
     };
@@ -295,6 +317,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
+    let shared = declare_shared_at_top(&mut body, statements, &mut written);
     front.top_level(&mut body, statements, &mut written)?;
     let globals = body.names.iter().filter(|(name, local)| {
         name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
@@ -311,7 +334,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         written.insert(0, mir::Statement::Global(globals));
     }
     let variables = body.names.iter();
-    let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
+    let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local));
+    let mut variables: Vec<_> = variables.collect();
+    variables.extend(shared.iter().map(|held| (held.name.clone(), held.initial)));
+    let shared = shared.into_iter().map(|held| (held.name, held.holder)).collect();
     // The statements are written first, since a function they call takes its place after theirs. Each of their
     // variables starts as the code that runs them holds it, or null.
     let parameters = body.locals.len();
@@ -327,6 +353,12 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let (mut made, mut methods) = (Vec::new(), Vec::new());
     for class in (0..front.classes.len()).filter(|&class| class != top) {
         front.declare_class(class, &mut made, &mut methods)?;
+    }
+    let held = front.classes.iter().take(top).filter(|held| held.unit == 0 && held.is_trait);
+    let traits = held.map(|held| held.full.to_vec()).collect();
+    let mut listed = Vec::new();
+    for class in (0..top).filter(|at| front.classes[*at].unit == 0) {
+        listed.push(front.listed(class)?);
     }
     let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
@@ -349,7 +381,79 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
-    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught, later, later_functions })
+    Ok(Script {
+        classes,
+        functions,
+        declared,
+        made,
+        interfaces,
+        traits,
+        listed,
+        methods,
+        variables,
+        shared,
+        caught,
+        later,
+        later_functions,
+    })
+}
+
+impl Front<'_> {
+    /// The methods and static properties of the class in PHP's order: its own, then each parent's, then what its
+    /// interfaces declare and it does not.
+    fn listed(&self, class: usize) -> Result<Listed, Unsupported> {
+        let mut chain = vec![class];
+        let mut at = class;
+        while let Some(parent) = self.parent_of(at)? {
+            chain.push(parent);
+            at = parent;
+        }
+        let interfaces = self.closure(class).into_iter().filter(|held| !chain.contains(held));
+        let interfaces: Vec<_> = interfaces.collect();
+        let (mut methods, mut statics) = (Vec::new(), Vec::new());
+        let (mut seen, mut held_statics) = (HashSet::default(), HashSet::default());
+        for &held in chain.iter().chain(&interfaces) {
+            let declared_by = self.classes[held].full.to_vec();
+            let mut members = self.members_of(held);
+            // A class's own members go before those of the traits it uses.
+            members.sort_by_key(|(text, _)| *text != held);
+            for (_, member) in members {
+                match member {
+                    ClassLikeMember::Method(method) => {
+                        let name = method.name.value;
+                        if seen.insert(name.to_ascii_lowercase()) {
+                            let visibility = visibility(method.modifiers.iter());
+                            methods.push((name.to_vec(), visibility, declared_by.clone()));
+                        }
+                    }
+                    ClassLikeMember::Property(Property::Plain(property))
+                        if property.modifiers.iter().any(Modifier::is_static) =>
+                    {
+                        let visibility = visibility(property.modifiers.iter());
+                        for item in property.items.iter() {
+                            let name = match item {
+                                PropertyItem::Abstract(item) => item.variable.name,
+                                PropertyItem::Concrete(item) => item.variable.name,
+                            };
+                            let name = name.strip_prefix(b"$").unwrap_or(name);
+                            if held_statics.insert(name.to_vec()) {
+                                statics.push((name.to_vec(), visibility, declared_by.clone()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.classes[held].enumeration.is_some() {
+                let backed =
+                    self.cases_of(held).first().is_some_and(|case| matches!(case.item, EnumCaseItem::Backed(_)));
+                let own: &[&[u8]] = if backed { &[b"cases", b"from", b"tryFrom"] } else { &[b"cases"] };
+                methods.extend(own.iter().map(|name| (name.to_vec(), 0, declared_by.clone())));
+            }
+        }
+
+        Ok(Listed { class: self.classes[class].full.to_vec(), methods, statics })
+    }
 }
 
 impl<'program> Front<'program> {
@@ -1115,4 +1219,15 @@ fn named_classes<'program>(
         | Hint::Static(_) => false,
         _ => true,
     }
+}
+
+/// PHP's visibility as a number: public, protected, private.
+fn visibility<'modifier>(mut modifiers: impl Iterator<Item = &'modifier Modifier<'modifier>>) -> u8 {
+    let found = modifiers.find_map(|modifier| match modifier {
+        Modifier::Private(_) => Some(2),
+        Modifier::Protected(_) => Some(1),
+        _ => None,
+    });
+
+    found.unwrap_or(0)
 }
