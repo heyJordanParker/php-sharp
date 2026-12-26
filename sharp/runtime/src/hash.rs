@@ -105,6 +105,25 @@ where
     Box::new(D::new())
 }
 
+// The md-5 crate is of another `digest` release than sha2's.
+impl Parts for md5::Md5 {
+    fn add(&mut self, part: &[u8]) {
+        md5::Digest::update(self, part);
+    }
+
+    fn finished(&self) -> Vec<u8> {
+        md5::Digest::finalize(self.clone()).to_vec()
+    }
+
+    fn copied(&self) -> Box<dyn Parts> {
+        Box::new(self.clone())
+    }
+}
+
+fn started_md5() -> Box<dyn Parts> {
+    Box::new(<md5::Md5 as md5::Digest>::new())
+}
+
 /// A digest being made, as PHP's `HashContext` holds one.
 pub struct Running(State);
 
@@ -206,7 +225,7 @@ macro_rules! algorithms {
             unsafe {
                 let mut algorithms = vec![
                     $(($before, engine(&$first)),)*
-                    ("md5", crated(md5_of, started::<md5::Md5>, 64)),
+                    ("md5", crated(md5_of, started_md5, 64)),
                     ("sha1", engine(&php_hash_sha1_ops)),
                     ("sha224", crated(digested::<Sha224>, started::<Sha224>, 64)),
                     ("sha256", crated(digested::<Sha256>, started::<Sha256>, 64)),
