@@ -15,6 +15,9 @@ use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
+use mago_syntax::cst::Node;
+use mago_syntax::cst::Pattern;
+use mago_syntax::cst::TypePattern;
 use mago_word::Word;
 use mago_word::word;
 
@@ -80,6 +83,17 @@ pub enum Term {
     },
     /// A form the checker compares with nothing, by where it starts.
     Unknown(u32),
+    /// A lambda of one expression. Its parameters read as [`Term::Bound`] of its `level`, so two that differ only in
+    /// their parameters' names are one test.
+    Lambda {
+        level: u32,
+        body: Box<Term>,
+    },
+    /// The parameter at this place of the lambda of this level.
+    Bound {
+        level: u32,
+        place: u32,
+    },
 }
 
 /// What a term's names mean where it is written.
@@ -158,6 +172,10 @@ impl TermSource<'_, '_> {
                 let Expression::Identifier(function) = call.function else {
                     return unknown();
                 };
+                // A local called as a function runs the value it holds, which its name doesn't tell apart.
+                if matches!(self.names.binding(&function), Some(Binding::Local(_))) {
+                    return unknown();
+                }
 
                 Term::Call {
                     object: None,
@@ -183,8 +201,73 @@ impl TermSource<'_, '_> {
                 otherwise: boxed(conditional.r#else),
             },
             Expression::Is(is) => Term::Is { subject: boxed(is.value), pattern: self.text(is.pattern.span()) },
+            Expression::ArrowFunction(lambda) => {
+                let body = self.term(lambda.expression);
+                let mut level = 0;
+                body.holds(&mut |part| {
+                    if let Term::Lambda { level: inner, .. } = part {
+                        level = level.max(inner + 1);
+                    }
+
+                    false
+                });
+                let parameters: Vec<u32> = lambda
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.variable.span.start.offset)
+                    .collect();
+                let body = body.replaced(&mut |part| {
+                    let Term::Local { declaration, .. } = part else {
+                        return None;
+                    };
+                    let place = parameters.iter().position(|parameter| parameter == declaration)?;
+
+                    Some(Term::Bound { level, place: place as u32 })
+                });
+
+                Term::Lambda { level, body: Box::new(body) }
+            }
             _ => unknown(),
         }
+    }
+
+    /// The test a `when` writes. A name it binds with `is` reads as the value it names, so a caller, and the body,
+    /// read the test without the name.
+    #[must_use]
+    pub fn condition(&self, expression: &Expression<'_>) -> Term {
+        let mut bindings = Vec::new();
+        self.bindings(Node::Expression(expression), &mut bindings);
+
+        unbound(&self.term(expression), &bindings)
+    }
+
+    fn bindings(&self, node: Node<'_, '_>, found: &mut Vec<PatternName>) {
+        if let Node::Expression(Expression::Is(is)) = node {
+            let mut pattern = is.pattern;
+            loop {
+                pattern = match pattern {
+                    Pattern::Not(not) => not.pattern,
+                    Pattern::Parenthesized(parenthesized) => parenthesized.pattern,
+                    _ => break,
+                };
+            }
+            if let Pattern::Type(TypePattern { variable: Some(variable), .. }) = pattern {
+                let written = is.pattern.span();
+                let name = variable.span;
+                let before = &self.code[written.start.offset as usize..name.start.offset as usize];
+                let after = &self.code[name.end.offset as usize..written.end.offset as usize];
+
+                found.push(PatternName {
+                    declaration: name.start.offset,
+                    subject: self.term(is.value),
+                    with: self.text(written),
+                    without: word([before.trim_ascii_end(), after].concat()),
+                });
+            }
+        }
+
+        node.visit_children(&mut |child| self.bindings(child, found));
     }
 
     fn arguments<'ast, 'arena>(&self, arguments: impl Iterator<Item = &'ast Argument<'arena>>) -> Vec<Term>
@@ -211,6 +294,30 @@ impl TermSource<'_, '_> {
     fn text(&self, span: Span) -> Word {
         word(&self.code[span.start.offset as usize..span.end.offset as usize])
     }
+}
+
+/// A name an `is` pattern of a `when` binds to the value it tests.
+struct PatternName {
+    /// Where the name is declared.
+    declaration: u32,
+    subject: Term,
+    /// The pattern as written, with and without the name.
+    with: Word,
+    without: Word,
+}
+
+/// `term` with each of `names` read as the value it names.
+fn unbound(term: &Term, names: &[PatternName]) -> Term {
+    term.replaced(&mut |part| match part {
+        Term::Local { declaration, .. } => {
+            names.iter().find(|name| name.declaration == *declaration).map(|name| unbound(&name.subject, names))
+        }
+        Term::Is { subject, pattern } => names
+            .iter()
+            .find(|name| name.with == *pattern)
+            .map(|name| Term::Is { subject: Box::new(unbound(subject, names)), pattern: name.without }),
+        _ => None,
+    })
 }
 
 impl Term {
@@ -251,6 +358,7 @@ impl Term {
             }
             Term::Is { subject, pattern } => Term::Is { subject: boxed(subject), pattern: *pattern },
             Term::List(elements) => Term::List(elements.iter().map(|element| *boxed(element)).collect()),
+            Term::Lambda { level, body } => Term::Lambda { level: *level, body: boxed(body) },
             Term::Conditional { condition, then, otherwise } => {
                 Term::Conditional { condition: boxed(condition), then: boxed(then), otherwise: boxed(otherwise) }
             }
@@ -275,6 +383,7 @@ impl Term {
             Term::Binary { left, right, .. } => left.holds(is) || right.holds(is),
             Term::Is { subject, .. } => subject.holds(is),
             Term::List(elements) => elements.iter().any(|element| element.holds(is)),
+            Term::Lambda { body, .. } => body.holds(is),
             Term::Conditional { condition, then, otherwise } => {
                 condition.holds(is) || then.holds(is) || otherwise.holds(is)
             }
@@ -332,7 +441,7 @@ impl Term {
             Term::Conditional { condition, then, otherwise } => {
                 (format!("{} ? {} : {}", part(condition, 1), part(then, 1), part(otherwise, 1)), 0)
             }
-            Term::Unknown(_) => ("…".to_string(), 10),
+            Term::Unknown(_) | Term::Lambda { .. } | Term::Bound { .. } => ("…".to_string(), 10),
         };
 
         if own < outer { format!("({written})") } else { written }

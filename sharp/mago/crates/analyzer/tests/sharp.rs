@@ -29418,6 +29418,108 @@ fn facts_is_empty_reads_as_a_count() {
 }
 
 #[test]
+fn facts_a_default_a_call_leaves_out_is_read() {
+    let desk = desk!(
+        "    public void page(int? limit = null) when limit == null || limit >= 0 {}\n\n    public void pad(string padding = \" \") when !padding.isEmpty() {}\n\n    public void all(List<int> items = []) when items.isEmpty() {}\n\n    public void split(string delimiter = \"\") when !delimiter.isEmpty() {}\n\n    public void run()\n    {\n        this.page();\n        this.pad();\n        this.all();\n        this.split();\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[]), ["still to show for the call this.split():\n       !\"\".isEmpty()"]);
+}
+
+#[test]
+fn facts_a_default_an_override_changes_is_not_read() {
+    let paid = (
+        "src/App/Paid.sharp",
+        "namespace App;\n\npublic class Paid\n{\n    public virtual void pay(int? tip = null) when tip == null || tip > 0 {}\n}\n",
+    );
+    let cash = (
+        "src/App/Cash.sharp",
+        "namespace App;\n\npublic class Cash : Paid\n{\n    public override void pay(int? tip = 0) {}\n}\n",
+    );
+    let desk = desk!("    public void run(Paid paid) => paid.pay();\n");
+
+    assert_eq!(
+        facts_errors(desk, &[paid, cash]),
+        ["still to show for the call paid.pay():\n       … == null || … > 0"]
+    );
+}
+
+#[test]
+fn facts_plain_values_show_a_condition() {
+    let calendar = (
+        "src/App/Calendar.sharp",
+        "namespace App;\n\npublic static class Calendar\n{\n    public static int days(int year, int month) =>\n        month == 2\n            ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)\n            : (month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31);\n}\n",
+    );
+    let desk = desk!(
+        "    public void day(int year, int month, int day) when day <= Calendar.days(year, month) {}\n\n    public void within(string text, int end) when end <= text.length() {}\n\n    public void ordered(float low, float high) when low <= high {}\n\n    public void named(string name) when !name.contains(\"=\") {}\n\n    public void run()\n    {\n        this.day(2026, 1, 31);\n        this.day(2028, 2, 29);\n        this.day(2026, 2, 29);\n        this.within(\"école\", 5);\n        this.within(\"abc\", 4);\n        this.ordered(-1.5, 1.0);\n        this.ordered(1.0, 0.0);\n        this.named(\"A\");\n        this.named(\"A=B\");\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[calendar]),
+        [
+            "still to show for the call this.day(2026, 2, 29):\n       29 <= Calendar.days(2026, 2)",
+            "still to show for the call this.within(\"abc\", 4):\n       4 <= \"abc\".length()",
+            "still to show for the call this.ordered(1.0, 0.0):\n       1.0 <= 0.0",
+            "still to show for the call this.named(\"A=B\"):\n       !\"A=B\".contains(\"=\")",
+        ]
+    );
+}
+
+#[test]
+fn facts_a_fallback_an_argument_does_not_need_is_dropped() {
+    let desk = desk!(
+        "    public void end(string text, int? to) when (to ?? text.length()) <= text.length() {}\n\n    public void run(string text, int at)\n    {\n        this.end(text, null);\n        this.end(\"abc\", 2);\n        this.end(\"abc\", 4);\n        if (at <= text.length()) { this.end(text, at); }\n        this.end(text, at);\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[]),
+        [
+            "still to show for the call this.end(\"abc\", 4):\n       (4 ?? \"abc\".length()) <= \"abc\".length()",
+            "still to show for the call this.end(text, at):\n       (at ?? text.length()) <= text.length()",
+        ]
+    );
+}
+
+#[test]
+fn facts_the_same_lambda_is_the_same_test() {
+    let desk = desk!(
+        "    public void each(List<string> names) when names.all(name => !name.isEmpty()) {}\n\n    public void run(List<string> items)\n    {\n        this.each([\"a\", \"b\"]);\n        this.each([]);\n        this.each([\"a\", \"\"]);\n        if (items.all(item => !item.isEmpty())) { this.each(items); }\n        if (items.all(item => item.isEmpty())) { this.each(items); }\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[]),
+        [
+            "still to show for the call this.each([\"a\", \"\"]):\n       [\"a\", \"\"].all(…)",
+            "still to show for the call this.each(items):\n       items.all(…)",
+        ]
+    );
+}
+
+#[test]
+fn facts_a_name_a_condition_binds_is_free_in_the_body() {
+    let desk = desk!(
+        "    public void named(string? name) when name is not string written || !written.isEmpty()\n    {\n        if (name is string written && !written.isEmpty()) {\n            this.named(written);\n        }\n    }\n\n    public void either(string|int value) when !(value is string word && word.isEmpty()) {}\n\n    public void run(string? name)\n    {\n        this.named(null);\n        this.named(\"a\");\n        this.either(\"a\");\n        this.either(1);\n        if (name != null && !name.isEmpty()) { this.named(name); }\n        this.named(\"\");\n        this.either(\"\");\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[]),
+        [
+            "still to show for the call this.named(\"\"):\n       \"\" is not string || !\"\".isEmpty()",
+            "still to show for the call this.either(\"\"):\n       !(\"\" is string && \"\".isEmpty())",
+        ]
+    );
+}
+
+#[test]
+fn facts_a_call_of_a_function_value_is_not_the_call_of_another() {
+    let desk = desk!(
+        "    public bool holds(Function<bool(int)> test) => test(1);\n\n    public void need(Function<bool(int)> test) when this.holds(test) {}\n\n    public void run(Function<bool(int)> first, Function<bool(int)> second)\n    {\n        if (this.holds(first)) { this.need(first); }\n        if (this.holds(first)) { this.need(second); }\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[]), ["still to show for the call this.need(second):\n       this.holds(second)"]);
+}
+
+#[test]
 fn facts_a_call_between_forgets_a_property_that_can_change() {
     let account = (
         "src/App/Account.sharp",
