@@ -8271,6 +8271,12 @@ public class Commands
         try { paused(billing, []); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
         try { created(["Acme", "pro", 3]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
         try { paused(this, ["moving", 1]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        this.console.writeLine(Billing.total("direct", 1));
+        const total = typeof(Billing).method("total") ?? throw new ArgumentOutOfRangeException("name", "total");
+        const summed = total.createInvoker<Function<string(List<Any?>)>>();
+        this.console.writeLine(summed(["two", 4, 5]));
+        this.console.writeLine(summed(["none"]));
+        try { summed(["bad", 1, "x"]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
         try
         {
             pause.createInvoker<Function<string(List<Any?>)>>();
@@ -8299,6 +8305,8 @@ internal class Billing
 
     internal static string create(string name, string plan = "normal") => `${name} on ${plan}`;
 
+    internal static string total(string label, int ...numbers) => `${label} ${numbers.count()}`;
+
     internal int twice(int n) => n * 2;
 }
 SHARP
@@ -8314,6 +8322,10 @@ App\Billing::pause(): Argument #1 ($reason) must be of type string, int given
 `App.Billing.pause` takes `reason`, and was given no value for it.
 `App.Billing.create` takes at most 2 arguments, and was given 3.
 `App.Billing.pause` takes a receiver of `App\Billing`, and was given App\Commands.
+direct 1
+two 2
+none 0
+App\Billing::total(): Argument #3 must be of type int, string given
 `App.Billing.pause` takes a receiver of `App.Billing` first, and `Function<string(List<Any?>)>` passes `List<Any?>`.
 `App.Billing.pause` returns `string`, and `Function<int(Object, List<Any?>)>` returns `int`.
 OUTPUT
