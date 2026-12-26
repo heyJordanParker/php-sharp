@@ -601,7 +601,7 @@ fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
     let failing = "namespace App;\n\npublic class Failing\n{\n    \
                    public static Failing make()\n    {\n        throw new IOException(\"the service failed to build\");\n    }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Failing failing) { }\n\n    \
+               public Web(Failing failing) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let project = Project::new(
         "failing-singleton",
@@ -638,7 +638,7 @@ const SLOW_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Slow = Slo
 
 /// A slow app's front controller, which answers with its singleton's answer.
 const SLOW_INDEX: &str = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-                          public Web(private Slow slow) { }\n\n    \
+                          public Web(Slow slow) { }\n\n    \
                           public void main(HttpContext context)\n    {\n        \
                           context.response.write(this.slow.answer);\n    }\n}\n";
 
@@ -690,9 +690,9 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
 /// request.
 #[test]
 fn a_worker_builds_a_singleton_its_front_controller_reaches_through_a_transient_before_it_listens() {
-    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(private Slow slow) { }\n}\n";
+    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(Slow slow) { }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Boot boot) { }\n\n    \
+               public Web(Boot boot) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let module = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n    \
                   transient Boot(Slow slow) = new Boot(slow);\n}\n";
@@ -734,7 +734,7 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             (
                 "app/Web.sharp",
                 "namespace App;\n\nimport App.Delivery.Courier;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-                 public Web(private Courier courier) { }\n\n    \
+                 public Web(Courier courier) { }\n\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
             ),
         ],
