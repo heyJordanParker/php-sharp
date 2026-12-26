@@ -242,7 +242,10 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();
-            shape.append(&mut shape_of(key)?);
+            match key.as_ref() {
+                Concrete::Value(Type::Mixed) => shape.push(b'a'),
+                key => shape.append(&mut shape_of(key)?),
+            }
 
             (shape, value)
         }
