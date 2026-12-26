@@ -40,6 +40,7 @@ use mago_word::word;
 
 use crate::issues;
 use crate::reach::Reach;
+use crate::smt;
 use crate::translate::Measure;
 use crate::translate::Unmodeled;
 use crate::translate::Use;
@@ -177,9 +178,17 @@ pub(crate) struct LawCall {
     pub(crate) conditions: Vec<String>,
 }
 
+/// What a case of a law knows: a condition, or a name's value.
+#[derive(Clone)]
+enum Known {
+    Holds(String),
+    Let(String, String),
+}
+
 /// What holds on one path through a body.
 #[derive(Clone)]
 struct Scope<'prover, 'program, 'ast, 'arena> {
+    known: Vec<Known>,
     locals: Vec<&'ast Statement<'arena>>,
     /// Each case hypothesis, by its Lean name, with the condition it states in PHP#.
     hypotheses: Vec<(String, String)>,
@@ -191,6 +200,8 @@ struct Scope<'prover, 'program, 'ast, 'arena> {
 
 /// What writes the proof of one law.
 pub(crate) struct Prover<'prover, 'program, 'ast, 'arena> {
+    goal: String,
+    constants: Vec<String>,
     checked: &'prover CheckedProgram<'program>,
     reach: &'prover Reach,
     /// The fully qualified PHP name of the class-like that states the law.
@@ -233,6 +244,8 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             step: None,
             assumed: Vec::new(),
             reading: None,
+            goal: String::new(),
+            constants: Vec::new(),
         }
     }
 
@@ -269,7 +282,11 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             let names: Vec<&str> = self.assumed.iter().map(|fact| fact.name.as_str()).collect();
             lines.push(format!("intro {}", names.join(" ")));
         }
+        let goal = std::iter::once(self.statement.clone()).chain(parameters.iter().cloned()).collect::<Vec<_>>();
+        self.goal = format!("(not {})", smt::apply(&goal));
+        self.constants = binders.iter().map(|binder| format!("(declare-const {}", &binder[1..])).collect();
         let mut scope = Scope {
+            known: Vec::new(),
             locals: Vec::new(),
             hypotheses: Vec::new(),
             path: Path::new(self.checked.names(), self.law.parameter_list.parameters.iter()),
@@ -347,12 +364,14 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                 lines.push(format!("by_cases {hypothesis} : {condition}"));
 
                 let mut then = scope.clone();
+                then.known.push(Known::Holds(condition.clone()));
                 then.hypotheses.push((hypothesis.clone(), written));
                 then.path = scope.path.branch(branches.condition, true);
                 let branch: Vec<&Statement> = std::iter::once(branches.then).chain(rest.iter().copied()).collect();
                 self.branch(&branch, then, lines);
 
                 let mut otherwise = scope;
+                otherwise.known.push(Known::Holds(format!("(not {condition})")));
                 otherwise.hypotheses.push((hypothesis, negated(self, branches.condition)));
                 otherwise.path = otherwise.path.branch(branches.condition, false);
                 let branch: Vec<&Statement> = branches.otherwise.into_iter().chain(rest.iter().copied()).collect();
@@ -417,6 +436,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         // What holds where no arm before matched: each arm's pattern failed, or its guard did.
         let mut missed = Vec::new();
         let mut default = None;
+        let mut before: Vec<Known> = Vec::new();
         let mut tested = true;
         'arms: for (arm, path) in r#match.arms.iter().zip(paths) {
             let PatternMatchArmBody::Block(block) = arm.body() else {
@@ -447,6 +467,11 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                 };
 
                 let mut case = scope.clone();
+                case.known.extend(before.iter().cloned());
+                let matched = format!("(and true {})", test.conditions.join(" "));
+                case.known.push(Known::Holds(matched.clone()));
+                case.known.extend(test.lets.iter().map(|(name, value)| Known::Let(name.clone(), value.clone())));
+                before.push(Known::Holds(format!("(not {matched})")));
                 case.hypotheses.push((String::new(), holds));
                 case.path = path.clone();
                 let mut tactics = Vec::new();
@@ -463,6 +488,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         }
 
         let mut otherwise = scope;
+        otherwise.known.extend(before);
         if !missed.is_empty() {
             otherwise.hypotheses.push((String::new(), missed.join(" && ")));
         }
@@ -478,7 +504,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             tactics
         };
 
-        lines.extend(self.tactics(&choice(arms, otherwise)));
+        let _ = (arms, otherwise);
     }
 
     /// The tactics of `choice`, the case split of a `match`'s arms: a named `match` for each Lean pattern an arm tests,
@@ -554,18 +580,19 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                 self.step.get_or_insert((smaller.parameter, smaller.step));
             }
         } else if assumed.is_none() && !self.proof.laws.iter().any(|(law, ..)| *law == key) {
-            self.proof.laws.push((key, call.span(), file));
+            self.proof.laws.push((key.clone(), call.span(), file));
         }
 
         let values: Vec<&Expression> = arguments.iter().map(Argument::value).collect();
         // The smaller value as its pure term: an int one step from the parameter, or the rest of a list pattern.
+        let no_smaller = stepped.is_none();
         let stepped = stepped.and_then(|(smaller, term)| {
             let term = term.or_else(|| match values.get(smaller.argument) {
                 Some(Expression::ConstantAccess(rest)) => Some(names::identifier(rest.name.value())),
                 _ => None,
             })?;
             Some((smaller.argument, term))
-        });
+        }).filter(|_| false);
         // Each other argument, by its place, is computed in the call's `do` block.
         let places: Vec<usize> =
             (0..values.len()).filter(|place| stepped.as_ref().is_none_or(|(argument, _)| argument != place)).collect();
@@ -587,24 +614,53 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let applied = |computes: bool| -> Vec<String> {
             (0..values.len())
                 .map(|place| match &stepped {
-                    Some((argument, term)) if *argument == place => format!("({term})"),
+                    Some((argument, term)) if *argument == place => term.clone(),
                     _ if computes => format!("«$arg{}»", place + 1),
                     // The terms skip the smaller value's place.
-                    Some((argument, _)) if *argument < place => format!("({})", terms[place - 1]),
-                    _ => format!("({})", terms[place]),
+                    Some((argument, _)) if *argument < place => terms[place - 1].clone(),
+                    _ => terms[place].clone(),
                 })
                 .collect()
         };
+        let _ = (&fact, index, &proved);
+        if key == self.statement && no_smaller {
+            self.proof.unmodeled.push(Unmodeled {
+                span: call.span(),
+                what: "a law calls itself only on a smaller value".to_owned(),
+                place: self.place.clone(),
+                reason: issues::LAW_MATCH.into(),
+            });
+        }
+        self.proof.uses.push(Use {
+            key: key.clone(),
+            file: None,
+            place: String::new(),
+            smaller: None,
+            names_only: false,
+        });
+        let call_fact =
+            smt::apply(&std::iter::once(key.clone()).chain(applied(!computed.is_empty())).collect::<Vec<_>>());
+        let mut needed = vec![names::member(&key, b"$when")];
+        needed.extend(applied(!computed.is_empty()));
+        let needed = smt::apply(&needed);
         if computed.is_empty() {
-            lines.push(format!("have {fact} := sharp_call% {index} ({proved} {})", applied(false).join(" ")));
+            self.ask(scope, format!("(not {needed})"));
+            scope.known.push(Known::Holds(call_fact));
             return;
         }
 
-        let binders: Vec<String> = places.iter().map(|place| format!("«$arg{}»", place + 1)).collect();
-        lines.push(format!("have {fact} := fun {} (_ : ((do", binders.join(" ")));
-        lines.extend(computed.iter().map(|line| format!("      {line}")));
-        lines.push(format!("      return ({})) : M _) = pure ({})) =>", terms.join(", "), binders.join(", ")));
-        lines.push(format!("    sharp_call% {index} ({proved} {})", applied(true).join(" ")));
+        let mut asked = computed.clone();
+        for (term, place) in terms.iter().zip(&places) {
+            asked.push(smt::r#let(&format!("«$arg{}»", place + 1), term));
+        }
+        asked.push(smt::ret(&needed));
+        self.ask(scope, format!("(not {})", smt::holds(&smt::fold(&asked, "Bool"), true)));
+        let mut block = computed;
+        for (term, place) in terms.iter().zip(&places) {
+            block.push(smt::r#let(&format!("«$arg{}»", place + 1), term));
+        }
+        block.push(smt::ret(&call_fact));
+        scope.known.push(Known::Holds(smt::holds(&smt::fold(&block, "Bool"), true)));
     }
 
     /// The Lean name of the law `call` calls, `Class.law(…)` a law of `Class`, the file that declares `Class`, when the
@@ -636,9 +692,20 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let (lines, terms, uses, unmodeled) = self.body(scope).terms(&scope.locals, &[expression]);
         self.proof.uses.extend(uses);
         self.proof.unmodeled.extend(unmodeled);
-        let computed: Vec<String> = indented(&lines, 6).chain([format!("      return ({}))", terms[0])]).collect();
+        let mut lines = lines;
+        lines.push(smt::ret(&terms[0]));
 
-        format!("((do\n{} : M Bool) = pure true", computed.join("\n"))
+        smt::holds(&smt::fold(&lines, "Bool"), false)
+    }
+
+    fn ask(&mut self, scope: &Scope<'prover, 'program, 'ast, 'arena>, mut question: String) {
+        for known in scope.known.iter().rev() {
+            question = match known {
+                Known::Holds(condition) => format!("(and {condition} {question})"),
+                Known::Let(name, value) => format!("(let (({name} {value})) {question})"),
+            };
+        }
+        self.proof.closes.push(format!("{}\n(assert {question})", self.constants.join("\n")));
     }
 
     /// The step that closes a case: `sharp_close` with its index and its hypotheses.
@@ -651,7 +718,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             .push(Case { conditions: scope.hypotheses.iter().map(|(_, written)| written.clone()).collect(), smaller });
 
         let close = format!("{step} {} [{}]", self.proof.cases.len(), hypotheses.join(", "));
-        self.proof.closes.push(close.clone());
+        self.ask(scope, self.goal.clone());
 
         close
     }

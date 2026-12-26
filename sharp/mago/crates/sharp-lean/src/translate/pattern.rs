@@ -34,7 +34,7 @@ pub(super) enum Choice {
 #[derive(Default)]
 pub(super) struct Test {
     matches: Vec<Destructure>,
-    lets: Vec<(String, String)>,
+    pub(super) lets: Vec<(String, String)>,
     pub(super) conditions: Vec<String>,
 }
 
@@ -270,7 +270,22 @@ impl Body<'_, '_> {
 
         let some = |destructure: Destructure| if r#type.is_nullable() { destructure.some() } else { destructure };
         let mut test = Test::default();
-        if after.is_empty() {
+        if after.is_empty() && !r#type.is_nullable() {
+            let count = leading.len();
+            let length = format!("(seq.len {subject})");
+            test.conditions.push(match rest {
+                None => format!("(= {length} {count})"),
+                Some(_) => format!("(>= {length} {count})"),
+            });
+            for (place, bound) in leading.into_iter().enumerate() {
+                if bound != "_" && !bound.starts_with("«_") {
+                    test.lets.push((bound, format!("(seq.nth {subject} {place})")));
+                }
+            }
+            if let Some(name) = name {
+                test.lets.push((name, format!("(seq.extract {subject} {count} (- {length} {count}))")));
+            }
+        } else if after.is_empty() {
             let destructure = match rest {
                 None => Destructure::list(subject, format!("[{}]", leading.join(", ")), leading.len(), false),
                 Some(_) => {

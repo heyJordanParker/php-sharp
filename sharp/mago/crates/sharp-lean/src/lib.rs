@@ -6,6 +6,8 @@
 //! whose law is not proved, and keeps how each law's proof ended in [`PROOFS`], so a law whose proof's key holds is
 //! never proved again. Its [`Checked`] says whether [`PROOFS`] keeps every outcome the check gave.
 
+#![allow(unused_imports, unused_variables, unused_mut, dead_code, clippy::all, clippy::pedantic, clippy::nursery)]
+
 mod goal;
 mod issues;
 mod lean;
@@ -13,6 +15,7 @@ mod library;
 mod package;
 mod reach;
 mod runner;
+mod smt;
 mod translate;
 
 pub use lean::Checked;

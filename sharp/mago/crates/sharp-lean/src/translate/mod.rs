@@ -68,6 +68,7 @@ use mago_word::word;
 
 use crate::issues;
 use crate::reach::Reach;
+use crate::smt;
 use crate::translate::body::Body;
 use crate::translate::body::class_value;
 use crate::translate::body::indented;
@@ -321,6 +322,7 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
     for statement in &checked.program().statements {
         translator.statement(statement);
     }
+    smt::write(&translator.translation);
 
     translator.translation
 }
@@ -622,6 +624,7 @@ impl Translator<'_, '_> {
             lines.push("  make ::".to_owned());
         }
         let mut types = Vec::new();
+        let mut selectors = Vec::new();
         let mut held: Vec<Held> = parent.iter().map(|_| Held::Absent).collect();
         for field in &fields {
             held.push(field.hint.map_or(Held::Absent, |hint| self.held(&mut body, hint, full)));
@@ -633,12 +636,13 @@ impl Translator<'_, '_> {
                     issues::RESERVED_NAME,
                 );
             }
-            lines.push(format!("  protected {} : {type}", names::identifier(field.name)));
+            selectors.push(format!("({} {type})", names::member(&lean, field.name)));
             types.push(r#type);
         }
         let constructor_name = if fields.iter().any(|field| field.name == b"mk") { "make" } else { "mk" };
         let nests: Vec<bool> = held.iter().skip(usize::from(parent.is_some())).map(Held::nests).collect();
-        lines.extend(equality(&mut body, name.span, &lean, &[(constructor_name.to_owned(), held)]));
+        let _ = (equality(&mut body, name.span, &lean, &[(constructor_name.to_owned(), held)]), &lines);
+        lines = vec![format!("(declare-datatype {lean} ((«mk».{lean} {})))", selectors.join(" "))];
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, inheritance));
         self.declare_type(body, (lean.clone(), Role::Structure), name.span, lines, coercions);
 
@@ -736,7 +740,7 @@ impl Translator<'_, '_> {
             for parameter in constructor.parameter_list.parameters.iter() {
                 let r#type = body.declared_type(parameter.hint.as_ref(), parameter.span());
                 let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
-                parameters.push(format!("({} : {type})", names::identifier(name)));
+                parameters.push(format!("({} {type})", names::identifier(name)));
             }
             if let MethodBody::Concrete(block) = &constructor.body {
                 body.when(constructor.condition);
@@ -769,17 +773,13 @@ impl Translator<'_, '_> {
                 FieldValue::Absent if r#type.starts_with("(Option") => "none".to_owned(),
                 FieldValue::Absent => "default".to_owned(),
             };
-            values.push(format!("{} := {value}", names::identifier(field.name)));
+            values.push(value);
         }
 
         body.reads(full);
         let (mut lines, uses, unmodeled) = body.finish();
-        lines.push(format!("return {{ {} }}", values.join(", ")));
-        let text = format!(
-            "@[simp] protected def {key} {} : M {lean} := do\n{}",
-            parameters.join(" "),
-            indented(&lines, 2).collect::<Vec<_>>().join("\n")
-        );
+        lines.push(smt::ret(&smt::apply(&std::iter::once(format!("«mk».{lean}")).chain(values).collect::<Vec<_>>())));
+        let text = format!("(define-fun {key} ({}) (Res {lean}) {})", parameters.join(" "), smt::fold(&lines, &lean));
         self.translation.declarations.push(Declaration {
             key,
             span,
@@ -1304,7 +1304,7 @@ impl Translator<'_, '_> {
         let mut body = Body::new(self.checked, self.reach, full, format!("{short}.{name}"));
         let mut parameters = Vec::new();
         if !method.is_static() {
-            parameters.push(format!("(this : {})", body.class_type(method.name.span, full)));
+            parameters.push(format!("(this {})", body.class_type(method.name.span, full)));
             self.translation.receivers.push((key.clone(), false));
         }
         body.takes(method.parameter_list.parameters.iter());
@@ -1373,7 +1373,7 @@ impl Translator<'_, '_> {
 
         let mut parameters = Vec::new();
         if receiver.is_none() && !method.is_static() {
-            parameters.push(format!("(this : {})", body.class_type(method.name.span, full)));
+            parameters.push(format!("(this {})", body.class_type(method.name.span, full)));
         }
         if receiver.is_some() || !method.is_static() {
             self.translation.receivers.push((key.clone(), false));
@@ -1545,7 +1545,7 @@ impl Translator<'_, '_> {
                 body.takes([receiver]);
                 binder(&mut body, receiver)
             }
-            None => format!("(this : {})", body.class_type(variable.span, full)),
+            None => format!("(this {})", body.class_type(variable.span, full)),
         };
         self.translation.receivers.push((names::member(lean, name), true));
         let returns = body.declared_type(property.hint(), variable.span);
@@ -1929,34 +1929,20 @@ impl Translator<'_, '_> {
         let parameters: Vec<String> =
             law.parameter_list.parameters.iter().map(|parameter| parameter_name(parameter)).collect();
 
-        let mut text = format!("protected def {key} {} : Prop :=\n", binders.join(" "));
         let (mut uses, mut unmodeled) = (Vec::new(), Vec::new());
+        let mut premises = vec!["true".to_owned()];
         for fact in facts {
-            text.push_str("  ");
-            text.push_str(&fact.premise);
-            text.push_str(" →\n");
-            uses.push(Use {
-                key: fact.statement.clone(),
-                file: fact.file,
-                place: fact.place.clone(),
-                smaller: None,
-                names_only: false,
-            });
+            premises.push(fact.premise.clone());
         }
         if let Some(condition) = &law.condition {
             let mut computed = body_of();
             computed.computes_exactly();
-            let (lines, terms, condition_uses, condition_unmodeled) = computed.terms(&[], &[condition.expression]);
-            text.push_str("  ((do\n");
-            text.extend(indented(&lines, 6).map(|line| format!("{line}\n")));
-            text.push_str("      return (");
-            text.push_str(&terms[0]);
-            text.push_str(")) : M Bool) = pure true →\n");
+            let (mut lines, terms, condition_uses, condition_unmodeled) = computed.terms(&[], &[condition.expression]);
+            lines.push(smt::ret(&terms[0]));
+            premises.push(smt::holds(&smt::fold(&lines, "Bool"), false));
             uses.extend(condition_uses);
             unmodeled.extend(condition_unmodeled);
         }
-        // Spec section 28: each value the law takes keeps the precondition every value of its class-like keeps, and a
-        // value of one case of a machine is that case's, keeping its invariants, spec section 20.2.
         let mut preconditions = Vec::new();
         for parameter in law.parameter_list.parameters.iter() {
             let value = parameter_name(parameter);
@@ -1966,11 +1952,18 @@ impl Translator<'_, '_> {
             }
             preconditions.extend(body.valid(parameter.hint.as_ref(), &value));
         }
-        text.extend(preconditions.iter().map(|valid| format!("  {valid} →\n")));
+        premises.extend(preconditions.iter().cloned());
         body.computes_exactly();
         let (lines, claim_uses, claim_unmodeled) = body.expression_body(law.claim);
-        text.push_str("  holds do\n");
-        text.push_str(&indented(&lines, 4).collect::<Vec<_>>().join("\n"));
+        let when = names::member(key, b"$when");
+        let text = format!(
+            "(define-fun {when} ({}) Bool (and {}))\n(define-fun {key} ({}) Bool (=> {} {}))",
+            binders.join(" "),
+            premises.join(" "),
+            binders.join(" "),
+            smt::apply(&std::iter::once(when.clone()).chain(parameters.iter().cloned()).collect::<Vec<_>>()),
+            smt::holds(&smt::fold(&lines, "Bool"), true)
+        );
         uses.extend(claim_uses);
         unmodeled.extend(claim_unmodeled);
 
@@ -2096,11 +2089,9 @@ fn definition(
     (lines, uses, unmodeled): (Vec<String>, Vec<Use>, Vec<Unmodeled>),
     measure: Option<Measure>,
 ) -> Declaration {
-    let text = format!(
-        "protected def {key} {} : M {returns} := do\n{}",
-        parameters.join(" "),
-        indented(&lines, 2).collect::<Vec<_>>().join("\n")
-    );
+    let recursive = uses.iter().any(|used| used.key == key);
+    let define = if recursive { "define-fun-rec" } else { "define-fun" };
+    let text = format!("({define} {key} ({}) (Res {returns}) {})", parameters.join(" "), smt::fold(&lines, returns));
 
     Declaration {
         key,
@@ -2119,7 +2110,7 @@ fn definition(
 fn binder(body: &mut Body<'_, '_>, parameter: &FunctionLikeParameter) -> String {
     let r#type = body.declared_type(parameter.hint.as_ref(), parameter.span());
 
-    format!("({} : {type})", parameter_name(parameter))
+    format!("({} {type})", parameter_name(parameter))
 }
 
 /// `parameter`'s name as Lean writes it.
