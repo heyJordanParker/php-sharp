@@ -248,7 +248,7 @@ impl Front<'_> {
         for place in 0..self.free.len() {
             let Free { full, class, function } = self.free[place];
             let held =
-                self.called.iter().position(|(called, name)| *called == class && name.eq_ignore_ascii_case(full));
+                self.called.iter().position(|(called, name, _)| *called == class && name.eq_ignore_ascii_case(full));
             let Some(held) = held else {
                 continue;
             };

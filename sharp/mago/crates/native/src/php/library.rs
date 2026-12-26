@@ -58,6 +58,12 @@ impl Front<'_> {
         name: &[u8],
         arguments: &[&Expression<'_>],
     ) -> Result<Value, Unsupported> {
+        // The class `static` names, which a method that asks for it is written once for.
+        if name == b"get_called_class" && arguments.is_empty() && !self.classes[self.class].name.is_empty() {
+            let called = self.classes[self.class_named_by_static()].full.to_vec();
+
+            return Ok((mir::Expression::Text(called), mir::Type::Text));
+        }
         let scoped = SCOPED.contains(&name) || (name == b"get_class" && arguments.is_empty());
         let Some((place, (written, read))) = row(name).filter(|_| !scoped && !writes_argument(name)) else {
             return self.refuse(expression, "A call of this function");

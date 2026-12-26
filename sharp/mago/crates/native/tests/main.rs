@@ -3663,3 +3663,25 @@ final class Dates
         return $seen;
     }
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_names_the_class_it_is_called_on_by_static() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Model
+{
+    public const KIND = 'model';
+    protected static $count = 0;
+    public $name = 'none';
+    public static function make(): static { return new static(); }
+    public static function named(string $name): static { $made = self::make(); $made->name = $name; return $made; }
+    public function who(): string { return static::class; }
+    public static function kind() { return static::KIND . ' ' . get_called_class(); }
+    public static function table() { return static::KIND . 's'; }
+    public function describe() { return static::class . ':' . static::table() . ':' . $this->secret(); }
+    private function secret() { return static::KIND; }
+    public function copy(): static { $made = new static(); $made->name = $this->name . '2'; return $made; }
+    public function is($other) { return $other instanceof static ? 'y' : 'n'; }
+}

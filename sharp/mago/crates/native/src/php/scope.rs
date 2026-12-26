@@ -7,13 +7,9 @@
 
 use std::rc::Rc;
 
-use mago_syntax::cst::ClassLikeMember;
-use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
-use mago_syntax::cst::Property;
-use mago_syntax::cst::PropertyItem;
 
 use super::ARRAY;
 use super::Body;
@@ -24,14 +20,6 @@ use super::Value;
 use super::boxed;
 use crate::mir;
 use crate::mir::Type;
-
-/// A member that `static::` names.
-#[derive(Clone, Copy)]
-pub(super) enum Declares<'name> {
-    Constant(&'name [u8]),
-    Method(&'name [u8]),
-    Property(&'name [u8]),
-}
 
 /// The function that gives the object of a class's static properties, setting their first values before the first read.
 /// No method has the name.
@@ -162,43 +150,6 @@ fn forget(body: &mut Body) {
 }
 
 impl Front<'_> {
-    /// Whether a class below this one declares the member again, so `static::` may name another than `self::` does.
-    pub(super) fn redeclared_below(&self, member: Declares<'_>) -> bool {
-        let declares = |held: &ClassLikeMember<'_>| match (member, held) {
-            (Declares::Constant(name), ClassLikeMember::Constant(constant)) => {
-                constant.items.iter().any(|item| item.name.value == name)
-            }
-            (Declares::Method(name), ClassLikeMember::Method(method)) => method.name.value.eq_ignore_ascii_case(name),
-            (Declares::Property(name), ClassLikeMember::Property(Property::Plain(property))) => {
-                property.items.iter().any(|item| {
-                    let variable = match item {
-                        PropertyItem::Abstract(item) => item.variable.name,
-                        PropertyItem::Concrete(item) => item.variable.name,
-                    };
-
-                    variable.strip_prefix(b"$") == Some(name)
-                })
-            }
-            _ => false,
-        };
-        let mut below =
-            (0..self.classes.len()).filter(|&below| below != self.class && self.closure(below).contains(&self.class));
-
-        below.any(|below| self.members_of(below).into_iter().any(|(_, held)| declares(held)))
-    }
-
-    /// Whether `static::` calls the same method from every class below this one, so it is this class's own.
-    pub(super) fn one_method_below(&self, method: &ClassLikeMemberSelector<'_>) -> bool {
-        if !self.extended(self.class) {
-            return true;
-        }
-        let ClassLikeMemberSelector::Identifier(name) = method else {
-            return false;
-        };
-
-        self.method_of(self.class, name.value).is_some() && !self.redeclared_below(Declares::Method(name.value))
-    }
-
     /// The object of the class's static properties, as an access reads it.
     pub(super) fn statics(&mut self, class: usize, id: mir::ClassId) -> mir::Expression {
         if self.used[id.0].first_values.is_empty() {
@@ -247,16 +198,16 @@ impl Front<'_> {
             return self.refuse(node, "A text run before every property is set");
         }
         let this = body.names.get(b"$this".as_slice()).copied();
-        let extended = self.extended(self.class);
-        if this.is_none() && extended {
-            return self.refuse(node, "`static` in a class that another extends");
-        }
         let mut before = fill(body, scope);
         let held = mir::Expression::Local(scope.held);
         before.push(mir::Statement::Set(scope.slot, boxed(Type::Array, held)));
 
         let class = self.classes[self.class].full.to_vec();
-        let called = if extended { Vec::new() } else { class.clone() };
+        let called = match this {
+            Some(_) if self.extended(self.class) => Vec::new(),
+            Some(_) => class.clone(),
+            None => self.classes[self.bound].full.to_vec(),
+        };
         arguments.push(mir::Expression::Address(scope.slot));
         arguments.push(match this {
             Some(this) => boxed(Type::Object, mir::Expression::Local(this)),
