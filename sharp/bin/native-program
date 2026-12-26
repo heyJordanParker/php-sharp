@@ -1644,6 +1644,49 @@ true
 SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
+
+# A web program's requests query on their worker's loop, so four on each processor that each wait a second in the
+# database hold no thread. They share each worker's one connection, so they take turns on it.
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        const sum = await this.database.scalar("SELECT ?::int + 1 FROM pg_sleep(0.01)", [41]);
+        context.response.write(`read ${sum as int ?? 0}`);
+    }
+}
+SHARP
+rm app/Commands.sharp
+"$sharp" debug native "$project/queried" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo queried-address
+"$project/queried" --listen 127.0.0.1:0 > queried-address &
+local server=$! address request
+read -r -t 30 _ _ _ address < queried-address
+local curls=()
+for ((request = 0; request < 64; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "read-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+for ((request = 0; request < 64; request++)); do
+  if [[ $(<"read-$request") != "read 42" ]]; then
+    echo "The native web program answered a query: $(<"read-$request")" >&2
+    exit 1
+  fi
+done
+echo "The native web program queried PostgreSQL for 64 requests at once."
 }
 
 cycles() {
@@ -1872,6 +1915,69 @@ if [[ $output != "Hello from web." ]]; then
   exit 1
 fi
 echo "The native web program answered: $output"
+
+# A request that waits holds no thread: four on each processor, a second each, all answer within three.
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Web
+{
+    public Web(private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        context.response.write("waited ");
+        await this.clock.sleep(Duration.ofSeconds(1));
+        context.response.write("a second");
+    }
+}
+SHARP
+"$sharp" debug native "$project/waiting" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo held
+"$project/waiting" --listen 127.0.0.1:0 > held &
+server=$!
+read -r -t 30 _ _ _ address < held
+local request requests
+requests=$((4 * $(getconf _NPROCESSORS_ONLN)))
+local curls=()
+for ((request = 0; request < requests; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 3 "$address" > "answer-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+for ((request = 0; request < requests; request++)); do
+  if [[ $(<"answer-$request") != "waited a second" ]]; then
+    echo "The native web program answered a waiting request: $(<"answer-$request")" >&2
+    exit 1
+  fi
+done
+echo "The native web program answered $requests requests that waited at once."
+
+# A request that still waits past request-timeout ends as one that runs past it does.
+printf '\n[server]\nrequest-timeout = 1\nshutdown-timeout = 1\n' >> sharp.toml
+sed 's/ofSeconds(1)/ofSeconds(30)/' app/Web.sharp > slow && mv slow app/Web.sharp
+"$sharp" debug native "$project/overdue" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo overdue-address
+"$project/overdue" --listen 127.0.0.1:0 > overdue-address 2> overdue.log &
+server=$!
+read -r -t 30 _ _ _ address < overdue-address
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$address")"
+kill "$server"
+wait "$server"
+if [[ $output != 504 ]]; then
+  echo "The native web program answered a request that waited past request-timeout: $output" >&2
+  cat overdue.log >&2
+  exit 1
+fi
+echo "The native web program ended a request that waited past request-timeout."
 }
 
 timeouts() {
