@@ -7,3 +7,11 @@
 | keeps each run | yes | no: that it passed | no: that it passed |
 | skips what another checkout passed | yes | no | yes |
 | names changed lines no test runs | yes | no | no |
+
+## The five questions
+
+1. **One Precedent?** Yes, Datadog's.
+2. **The whole Module?** Yes, in place of .NET's for tests. The command's words stay Bun's.
+3. **From first principles:** `The facts`.
+4. **Does today's Architecture support it?** No. PHP's engine needs a process per thread, so this ships on the native build.
+5. **One call for each action?** `sharp test` runs, and `sharp trace` reads.

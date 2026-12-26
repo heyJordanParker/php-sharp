@@ -8,7 +8,7 @@ step   run, and a JSON list: the step around it, place, calls, work, waiting, lo
 file   run, path, git's id of the content
 ```
 
-- **Work** is processor time. **Waiting** is the time in which a task had nothing to work on.
+- **Work** is processor time. **Waiting** is counted as in `a-test-counts-processor-seconds/counts.md`.
 - **Calls from one place are one step,** with their count. A test that calls a service a million times leaves one line.
 - **The loader puts the recorder in.** It sends each call from one class to another through a few instructions that note the start, the end and the place. The compiled code is the app's own.
 - **A run goes 7 days after its last use.** A skip, a comparison and `sharp trace` are uses. Datadog compares with one week too. Compiled code that no kept run names goes with it.
