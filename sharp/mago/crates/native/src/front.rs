@@ -2668,23 +2668,13 @@ impl Tables {
         Some(self.written("List==", 2, vec![kind, kind, Type::Int], Type::Bool, body))
     }
 
-    /// The function that gives where the `List` `object` first holds a value equal to another by `==`, or -1.
-    fn list_position(
-        &self,
-        body: &Body<'_>,
-        object: &Expression<'_>,
-        kind: Type,
-        value: Type,
-    ) -> Option<mir::FunctionId> {
-        let Some(Concrete::List(element)) = self.concrete(self.checked.types().expression_type(object), body.arguments)
-        else {
-            return None;
-        };
+    /// The function that gives where a `List` first holds a value equal to another by `==`, or -1.
+    fn list_position(&self, kind: Type, element: &Concrete, value: Type) -> Option<mir::FunctionId> {
         let [list, sought, index] = [0, 1, 2].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let held = mir::Expression::Index(read(list), read(index), element.kind());
-        let equal = self.equal(&element, held, mir::Expression::Local(sought))?;
+        let equal = self.equal(element, held, mir::Expression::Local(sought))?;
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let count = Box::new(mir::Expression::Count(read(list)));
         let each = mir::Statement::Loop {
@@ -9481,7 +9471,12 @@ impl<'program, 'check> Front<'program, 'check> {
                         Type::Text => "sharp_list_remove_text",
                         _ => {
                             let kind = self.type_of(body, object)?;
-                            let Some(function) = self.list_position(body, object, kind, element) else {
+                            let held = self.concrete(self.checked.types().expression_type(object), body.arguments);
+                            let found = match &held {
+                                Some(Concrete::List(held)) => body.tables.list_position(kind, held, element),
+                                _ => None,
+                            };
+                            let Some(function) = found else {
                                 return self.refuse(expression, "`remove` of a `List` of these values");
                             };
                             let place = self.changed(body, expression, object, null_safe)?;
