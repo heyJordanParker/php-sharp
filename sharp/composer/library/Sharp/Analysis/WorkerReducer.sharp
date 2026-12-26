@@ -1,8 +1,0 @@
-namespace Sharp.Analysis;
-
-public interface WorkerReducer
-{
-    string collect();
-
-    void reduce(WorkerReductionContext context);
-}
