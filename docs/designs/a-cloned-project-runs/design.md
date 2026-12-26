@@ -9,7 +9,7 @@ The language owner, 12-26:
 - "standartized": the same one command in every project, `sharp run`.
 - "setup projects": from a fresh clone to a page that answers and tests that pass.
 - "ignore the bin/setup thing": no script, and no setup command.
-- "system precedent": Encore. One thing is added to it, and ways.md says which projects force it.
+- "system precedent": Encore. Three things are added to it, and Precedent says what forces each.
 
 > how would the [larger web app's] config after that & will this be able to be a flexible enough command for any usecase?
 
@@ -20,7 +20,6 @@ The language owner, 12-26:
 - **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from is another project's.
 - **12-26:** "why are we typing stuff taht can easily be taken from the code". The app's code already names its database.
 - **12-26:** "Shit should be fast & not accumulate". A server runs only while something uses it.
-- "make the CORRECT way the ONLY way".
 
 ## Problem
 
@@ -51,7 +50,7 @@ An agent starts at once on the code it was sent to change.
 
 ## Current state
 
-Those steps by hand, in each worktree. Our two web apps each do more by a script of their own, which starts an S3 store and makes the first rows. The larger also needs two database users, Redis, Mercure and workers.
+Those steps by hand, in each worktree. Our two web apps each do more by a script of their own.
 
 ## Solution
 
@@ -104,9 +103,9 @@ An S3 store, which no code names, stands in `sharp.toml`, with the app's workers
 workers = ["jobs:work"]          # under [workspace]
 
 [services.storage]
-package = "minio-server"
 cmd = "minio server {{ data }} --address 127.0.0.1:{{ port }}"
-env = { S3_ENDPOINT = "http://127.0.0.1:{{ port }}", MINIO_ROOT_PASSWORD = "{{ secret }}" }
+env = { MINIO_ROOT_PASSWORD = "{{ secret }}" }
+provides = { S3_ENDPOINT = "http://127.0.0.1:{{ port }}", S3_SECRET = "{{ secret }}" }
 ```
 
 `sharp watch`, `task` and `database update` supply all of it too, and `sharp test` does on a new database for each run.
@@ -269,7 +268,9 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 
 ```diff
 +- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
-+  - Deviation: `[services]`, `workers` and `depends-on` <- both of our web apps need a server whose client is their own.
++  - Deviation: `[services]` <- both of our web apps need a server whose client is their own.
++  - Deviation: `workers` and `depends-on` <- Encore runs its own queue, and builds a page's assets itself. Our apps do both by commands of their own.
++- The programs of tasks and services: pixi's `[dependencies]`, by the name `[conda-dependencies]`, because `[dependencies]` holds PHP# packages.
 +  - Deviation: the data stands in the project's folder <- it goes when the worktree goes.
 +  - Deviation: the version is pinned in the project <- the servers have to match production's.
 +  - Deviation: the app itself ends with `sharp run` <- it does today.
@@ -282,8 +283,8 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
   - The commands `sharp --help` lists.
 +   - `sharp database shell`, `conn-uri` and `upgrade`, which take a variable's name when the app has several databases.
   - sharp.toml, the project's settings.
-+   - `package` of a task: a program it needs, or a list, from conda-forge or by `url`.
-+   - `[services.<name>]`: a task that listens. `{{ port }}`, `{{ port.<name> }}`, `{{ data }}` and `{{ secret }}` stand for its own.
++   - `[conda-dependencies]`: the programs that tasks and services run, for one platform or for the tests too, as `[dependencies]`.
++   - `[services.<name>]`: a task that listens, and `provides`, the variables it gives everyone else. Under `[feature.test.services]`, for tests alone. `{{ port }}`, `{{ port.<name> }}`, `{{ data }}` and `{{ secret }}` stand for its own.
 +   - `[workspace] workers`: the app's commands that run beside it. `depends-on`: the tasks that run before it.
 +   - `[constraints]` also limits the version of a server.
 + - sharp.lock, also with each server's name, version, and SHA-256 for each platform.
@@ -370,7 +371,6 @@ Other projects: our two web apps, as [projects.md](projects.md) says.
 
 ## Revisions
 
-4. Any project fits: a task before the app, a program for a task, several ports, and a service in place of a database that `sharp` would pick.
-3. A worker belongs to the app and runs its newest build. A server starts at its first use.
-2. A session keeps the servers up, as in Encore. The first could reach a developer's rows.
-1. The first.
+- 5: programs stand once, as in pixi. A service's own variables and the ones it provides are apart. A server can be for the tests alone.
+- 4: any project fits.
+- 1 to 3: the servers the code names, in a session, as Encore has.

@@ -5,83 +5,108 @@
 ## Each kind of need
 
 - **A database, a cache:** nothing. The code names it.
+- **An extension of PostgreSQL,** such as PostGIS: nothing. The migration's `CREATE EXTENSION` names it, and `sharp` gets it from conda-forge, as Encore downloads its own. One that conda-forge lacks is an error that names it.
 - **A server the code can't name:** a service.
 - **A server that opens several ports,** such as Mailpit's for mail and for its page: `{{ port }}` and `{{ port.web }}`.
-- **A server that talks to another server:** its `env` is set for everything that runs, so each finds the other.
-- **Another build of the database,** such as PostgreSQL with PostGIS: a service that sets the variable the code reads. It takes the place of the one `sharp` would pick, and gets the same migrations.
-- **A program that conda-forge doesn't have:** its maker's archive, by `url`.
-- **A program that exists as a Docker image alone,** such as Oracle's database: `cmd = "docker run --rm -p 127.0.0.1:{{ port }}:1521 ..."`. That project needs Docker.
-- **A step before the app,** such as `bun install`, the CSS or a browser for its tests: a task, named in `[workspace] depends-on`. It is skipped while its `inputs` are the same.
-- **A program that step needs,** such as Bun: the task's `package`.
+- **A server that only the tests use:** a service under `[feature.test.services]`, as packages for tests stand under `[feature.test.dependencies]` today. `sharp run` never sees it or its variables.
+- **A program,** such as Bun or a server's: `[conda-dependencies]`, once for the whole project. pixi does the same.
+- **A program that conda-forge doesn't have:** the same table, with its maker's `url` for each platform.
+- **A program that exists as a Docker image alone,** such as Oracle's database: a service whose `cmd` is `docker run --rm -p 127.0.0.1:{{ port }}:1521 ...`. That project needs Docker.
+- **A step before the app,** such as `bun install`, the CSS or a browser: a task, named in `[workspace] depends-on`. It is skipped while its `inputs` are the same.
 - **A page server while somebody develops,** such as Vite: a service. The browser's first request starts it.
 - **Workers and schedules:** `workers`.
-- **A server that only the tests use:** a service. Nothing else connects to it, so nothing else starts it.
-- **Another app of the same repository:** a service whose `cmd` is `sharp run --project billing --urls http://127.0.0.1:{{ port }}`.
+- **Another app of the same repository:** a service whose `cmd` is `cd ../billing && sharp run --urls http://127.0.0.1:{{ port }}`.
 - **First rows, a bucket, a customer:** the app's `Seeding`.
 - **A key from another company:** `.env`, or the shell, as in `op run -- sharp run`. `sharp` names each one that is missing.
-- **A server that already runs somewhere:** its address, in `.env` or the shell.
+- **A server that already runs somewhere,** or a database built in a way of its own: its address, in `.env` or the shell.
 - **A console program, a library:** nothing. `sharp run` starts no server.
 
 What it can't do: supply a key that only a person has, and run a program that exists for one system on another.
 
 ## The larger of our two web apps, once it has left Laravel
 
-`app/Module.sharp` names PostgreSQL with its two users, and Redis. The rest is this:
+`app/Module.sharp` names PostgreSQL with its two users, and Redis. The rest is this, whole:
 
 ```toml
 [workspace]
 workers = ["jobs:work"]
 depends-on = ["css"]
 
+[conda-dependencies]
+bun = "1.4.*"
+nodejs = "26.*"
+seaweedfs = "4.*"
+```
+
+```toml
+[target.osx-arm64.conda-dependencies]
+mercure = { url = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Darwin_arm64.tar.gz" }
+
+[target.linux-64.conda-dependencies]
+mercure = { url = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Linux_x86_64.tar.gz" }
+```
+
+```toml
 [tasks.packages]
-package = "bun"
 cmd = "bun install"
 inputs = ["bun.lock"]
 
 [tasks.css]
-package = "bun"
-depends-on = ["packages"]
 cmd = "bun run css"
+depends-on = ["packages"]
 ```
 
 ```toml
 [services.vite]
-package = "nodejs"
-depends-on = ["packages"]
 cmd = "node node_modules/.bin/vite --port {{ port }}"
-env = { VITE_URL = "http://127.0.0.1:{{ port }}" }
+depends-on = ["packages"]
+provides = { VITE_URL = "http://127.0.0.1:{{ port }}" }
 ```
 
 ```toml
 [services.storage]
-package = "seaweedfs"
-cmd = "weed mini -dir={{ data }} -ip=127.0.0.1 -s3.port={{ port }} -bucket=$S3_UPLOADS_BUCKET,$S3_PLATFORM_BUCKET -master.port={{ port.master }} -volume.port={{ port.volume }} -filer.port={{ port.filer }} -admin.port={{ port.admin }}"
+cmd = "weed mini -dir={{ data }} -ip=127.0.0.1 -s3.port={{ port }} -bucket=tenants,platform -master.port={{ port.master }} -volume.port={{ port.volume }} -filer.port={{ port.filer }} -admin.port={{ port.admin }}"
+env = { AWS_ACCESS_KEY_ID = "app", AWS_SECRET_ACCESS_KEY = "{{ secret }}" }
 
-[services.storage.env]
+[services.storage.provides]
 S3_UPLOADS_ENDPOINT = "http://127.0.0.1:{{ port }}"
 S3_UPLOADS_KEY = "app"
 S3_UPLOADS_SECRET = "{{ secret }}"
-S3_UPLOADS_BUCKET = "tenants"
-S3_PLATFORM_BUCKET = "platform"
 ```
 
 ```toml
 [services.mercure]
-package.osx-arm64.url = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Darwin_arm64.tar.gz"
 cmd = "mercure run --config docker/mercure.Caddyfile"
+env = { SERVER_NAME = "http://127.0.0.1:{{ port }}" }
 
-[services.mercure.env]
-SERVER_NAME = "http://127.0.0.1:{{ port }}"
+[services.mercure.provides]
 MERCURE_URL = "http://127.0.0.1:{{ port }}/.well-known/mercure"
 MERCURE_PUBLISHER_JWT_KEY = "{{ secret }}"
 MERCURE_SUBSCRIBER_JWT_KEY = "{{ secret }}"
 ```
 
-- `bun run css` stands for that app's own command.
-- The two Linux archives of Mercure stand beside the Mac's.
-- **Goes:** seven of the services in its Compose file, the command that picks ports and makes keys, and the variables of `.env` for the database, Redis, the store and Mercure.
-- **Stays its own:** the stand-in for the payment providers, as one more service on `openjdk`. A DNS server for the domain tests, which has no Mac build, by Docker. The copy of production for its rehearsal.
+Only its tests use the last two:
+
+```toml
+[feature.test.services.companies]
+cmd = "docker run --rm -p 127.0.0.1:{{ port }}:8080 -v ./docker/provider-stub:/home/wiremock/mappings:ro wiremock/wiremock:3.13.1"
+
+[feature.test.services.companies.provides]
+STRIPE_BASE_URL = "http://127.0.0.1:{{ port }}/stripe"
+META_BASE_URL = "http://127.0.0.1:{{ port }}/meta"
+```
+
+```toml
+[feature.test.services.dns]
+cmd = "docker run --rm -p 127.0.0.1:{{ port }}:8081 -p 127.0.0.1:{{ port.dns }}:53/udp powerdns/pdns-auth-51:5.1.5"
+provides = { DNS_API = "http://127.0.0.1:{{ port }}", DNS_RESOLVERS = "127.0.0.1:{{ port.dns }}" }
+```
+
+- `bun run css`, `VITE_URL` and `DNS_API` stand for that app's own names. The other companies' addresses follow Stripe's.
+- **Goes:** its Compose file, the command that picks ports and makes keys, and the variables of `.env` for the database, Redis, the store and Mercure.
+- **Docker** stays for the tests that need the two stand-ins, because neither program is on conda-forge. The app and all its other tests run without it.
 - **Its pages** are at `http://testing.localhost:8080`, so it needs no Caddy and no certificate while somebody develops.
+- **Its rehearsal,** with a copy of production's database, stays a command of its own.
 
 I ran the store and Mercure with these commands on a Mac, without Docker, with that app's own Mercure settings. Mercure answered after 1.4 seconds and held 46 MB. The store answered after 7.3 seconds and held 115 MB, on a busy computer.
 
@@ -89,4 +114,4 @@ I ran the store and Mercure with these commands on a Mac, without Docker, with t
 
 It runs on Bun today. Its script installs packages, a browser and the browser's extensions, starts MinIO with two buckets, makes the tables and publishes its lists. These are three tasks, one service, the migrations and `Seeding`.
 
-Neither gets its database from its code today. Until it does, a service can give that variable, or `.env` does.
+Neither gets its database from its code today. Until it does, `.env` gives the address.
