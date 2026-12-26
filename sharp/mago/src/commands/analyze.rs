@@ -59,6 +59,7 @@ use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_orchestrator::service::phase::HostsStart;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::phase::Phase;
@@ -212,6 +213,7 @@ impl AnalyzeCommand {
     /// Only host files are analyzed for issues; external files only contribute to
     /// the symbol table and type graph.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        let _hosts_start = HostsStart::open();
         if !self.only.is_empty() {
             eprintln!("error: the `--only` flag is not available for the analyzer.");
             eprintln!();
