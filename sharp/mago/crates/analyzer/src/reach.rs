@@ -184,7 +184,10 @@ fn test_of<'codebase>(
 fn refusal(codebase: &CodebaseMetadata, test: &str, at: Span, unbound: &Unbound) -> Issue {
     let class = codebase.get_class_like(unbound.effect);
     let effect = short_name(class.map_or(unbound.effect, |class| class.original_name));
-    let fake = class.map_or_else(|| format!("Fake{effect}"), |class| fake_of(codebase, class));
+    let help = match class.and_then(|class| fake_of(codebase, class)) {
+        Some(fake) => format!("Bind `{fake}` in the test module, or `{effect}` to test against the real one."),
+        None => format!("Bind `{effect}` in the test module to test against the real one."),
+    };
     let through = unbound.through.as_ref().map(|through| format!(", through {through}")).unwrap_or_default();
     let module = namespace_as_written(codebase, unbound.module);
 
@@ -192,7 +195,7 @@ fn refusal(codebase: &CodebaseMetadata, test: &str, at: Span, unbound: &Unbound)
         .with_code(IssueCode::RealEffectInTest.as_str())
         .with_annotation(Annotation::primary(at).with_message("A real effect is reached."))
         .with_note(format!("`{module}`'s module binds it, and a test runs on what its own module binds."))
-        .with_help(format!("Bind `{fake}` in the test module, or `{effect}` to test against the real one."))
+        .with_help(help)
 }
 
 /// The last part of the full name `name`.
