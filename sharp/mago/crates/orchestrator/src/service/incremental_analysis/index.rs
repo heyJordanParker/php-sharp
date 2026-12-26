@@ -1,10 +1,11 @@
 //! The index of a save's rows, in layers, as Git keeps its split commit-graph.
 //!
 //! A save writes one layer of the rows it changed, and a reader asks the newest layer first. A row is found by binary
-//! search, so a save reads the rows it asks for and no other. A row holds a file or a folder with its size, time and
-//! hash, or a declaration with its file and the files that use it.
+//! search, so a save reads the rows it asks for and no other. A row holds a file or a folder with its status and hash, or a declaration with its file and the files that use it.
 
 use std::collections::BTreeMap;
+
+use mago_database::loader::Status;
 
 /// How many layers an index holds before a build joins them into one, as Git's auto gc does at 50 packs.
 const MOST_LAYERS: usize = 50;
@@ -130,9 +131,8 @@ fn number(length: usize) -> [u8; 4] {
 /// A file or a folder as the last build saw it: its row's value, under [`Stamp::key`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {
-    pub size: u64,
-    pub modified_seconds: i64,
-    pub modified_nanoseconds: u32,
+    /// Its size, modification time, inode and device, which a build compares the disk with.
+    pub status: Status,
     /// The hash of a file's text, or all zero for a folder.
     pub hash: [u8; 16],
 }
@@ -149,10 +149,13 @@ impl Stamp {
     #[must_use]
     #[allow(clippy::little_endian_bytes)]
     pub fn value(&self) -> Vec<u8> {
+        let Status(size, modified, inode, device) = self.status;
+
         [
-            &self.size.to_le_bytes()[..],
-            &self.modified_seconds.to_le_bytes(),
-            &self.modified_nanoseconds.to_le_bytes(),
+            &size.to_le_bytes()[..],
+            &modified.to_le_bytes(),
+            &inode.to_le_bytes(),
+            &device.to_le_bytes(),
             &self.hash,
         ]
         .concat()
@@ -161,15 +164,17 @@ impl Stamp {
     #[allow(clippy::little_endian_bytes)]
     fn read(value: &[u8]) -> Option<Self> {
         let (size, value) = value.split_first_chunk()?;
-        let (seconds, value) = value.split_first_chunk()?;
-        let (nanoseconds, value) = value.split_first_chunk()?;
+        let (modified, value) = value.split_first_chunk()?;
+        let (inode, value) = value.split_first_chunk()?;
+        let (device, value) = value.split_first_chunk()?;
+        let status = Status(
+            u64::from_le_bytes(*size),
+            i64::from_le_bytes(*modified),
+            u64::from_le_bytes(*inode),
+            u64::from_le_bytes(*device),
+        );
 
-        Some(Self {
-            size: u64::from_le_bytes(*size),
-            modified_seconds: i64::from_le_bytes(*seconds),
-            modified_nanoseconds: u32::from_le_bytes(*nanoseconds),
-            hash: value.try_into().ok()?,
-        })
+        Some(Self { status, hash: value.try_into().ok()? })
     }
 }
 
