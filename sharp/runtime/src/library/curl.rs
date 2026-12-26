@@ -1,5 +1,6 @@
 //! The rows of ext/curl's functions, and the `CurlHandle` they take, as ext/curl/interface.c answers them.
 
+mod basedir;
 mod options;
 
 use std::cell::Cell;
@@ -69,6 +70,15 @@ const SET_NO_PROGRESS: c_int = 43;
 const SET_POSTFIELD_SIZE: c_int = 60;
 const SET_DNS_CACHE_TIMEOUT: c_int = 92;
 const SET_NO_SIGNAL: c_int = 99;
+const SET_PROTOCOLS: c_int = 181;
+
+const PROTOCOLS: i64 = 181;
+const REDIR_PROTOCOLS: i64 = 182;
+const PROTOCOLS_STR: i64 = 10318;
+const REDIR_PROTOCOLS_STR: i64 = 10319;
+const FILE_PROTOCOL: i64 = 1024;
+/// The options that name a file, which `open_basedir` bounds.
+const CHECKED_PATHS: [i64; 10] = [10031, 10082, 10076, 10025, 10118, 10153, 10152, 10169, 10170, 10183];
 
 /// Where what a transfer gives goes.
 #[derive(Clone)]
@@ -109,6 +119,8 @@ struct Held {
     sent: RefCell<Option<Vec<u8>>>,
     /// What a callback threw, which ends the transfer.
     threw: Cell<bool>,
+    /// Whether a callback of this handle runs now.
+    calling: Cell<bool>,
 }
 
 impl Drop for Held {
@@ -187,6 +199,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         returned: RefCell::new(Vec::new()),
         sent: RefCell::new(None),
         threw: Cell::new(false),
+        calling: Cell::new(false),
     };
 
     Mixed::Object(Reference::built_in(&TABLE, held))
@@ -256,7 +269,11 @@ fn give(transfer: &Transfer<'_>, sink: &Sink, data: &[u8]) -> usize {
         Sink::Called(callable) => {
             let arguments = vec![transfer.object.clone(), Mixed::String(Text::new(data.to_vec()))];
 
-            return match super::call(callable, arguments) {
+            let was = transfer.held.calling.replace(true);
+            let answered = super::call(callable, arguments);
+            transfer.held.calling.set(was);
+
+            return match answered {
                 Ok(taken) => usize::try_from(int(&taken)).unwrap_or(0),
                 Err(_) => {
                     transfer.held.threw.set(true);
@@ -379,8 +396,49 @@ fn stream(value: &Mixed) -> Result<Option<Mixed>, Refused> {
     }
 }
 
+/// A stream an option writes to, or none for null.
+fn written_to(value: &Mixed) -> Result<Option<Mixed>, Refused> {
+    let stream = stream(value)?;
+    if let Some(Mixed::Resource(resource)) = &stream
+        && resource.with(|open| open.writes()) != Some(true)
+    {
+        let why = "curl_setopt(): The provided file handle must be writable";
+
+        return Err((b"ValueError", why.to_owned()));
+    }
+
+    Ok(stream)
+}
+
+/// Refuses a `file://` transfer that `open_basedir` bounds, with PHP's warning.
+fn refused(function: &str, why: &str) -> Result<bool, Refused> {
+    names::warn(&format!("{function}(): {why}"));
+
+    Ok(false)
+}
+
 /// Sets one option, and answers whether libcurl took it.
 fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Refused> {
+    let function = if array { "curl_setopt_array" } else { "curl_setopt" };
+    let bounded = basedir::is_set();
+    match option {
+        PROTOCOLS | REDIR_PROTOCOLS if bounded && int(value) & FILE_PROTOCOL != 0 => {
+            return refused(function, "CURLPROTO_FILE cannot be activated when an open_basedir is set");
+        }
+        PROTOCOLS_STR | REDIR_PROTOCOLS_STR if bounded => {
+            let named = bytes(value).to_ascii_lowercase();
+            if named.windows(4).any(|word| word == b"file") || named.windows(3).any(|word| word == b"all") {
+                return refused(function, "The FILE protocol cannot be activated when an open_basedir is set");
+            }
+        }
+        _ if CHECKED_PATHS.contains(&option) => {
+            let path = bytes(value);
+            if !path.is_empty() && !basedir::allows(function, &path) {
+                return Ok(false);
+            }
+        }
+        _ => {}
+    }
     let code = match option {
         RETURNTRANSFER => {
             held.settings.borrow_mut().write = if value.to_bool() { Sink::Returned } else { Sink::Printed };
@@ -399,12 +457,12 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
             0
         }
         FILE => {
-            let stream = stream(value)?;
+            let stream = written_to(value)?;
             held.settings.borrow_mut().write = stream.map_or(Sink::Printed, Sink::Stream);
             0
         }
         WRITEHEADER => {
-            let stream = stream(value)?;
+            let stream = written_to(value)?;
             held.settings.borrow_mut().header = stream.map_or(Sink::Ignored, Sink::Stream);
             0
         }
@@ -440,7 +498,13 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
         }
         POSTFIELDS => return post(held, value),
         POSTREDIR => held.set_long(option as c_int, (int(value) & 7) as c_long),
-        URL => held.set_text(option, &bytes(value))?,
+        URL => {
+            if bounded {
+                // libcurl's `CURLPROTO_ALL` without `CURLPROTO_FILE`.
+                held.set_long(SET_PROTOCOLS, !(FILE_PROTOCOL as c_long));
+            }
+            held.set_text(option, &bytes(value))?
+        }
         STDERR => return Err((b"Error", "curl_setopt() of CURLOPT_STDERR is not answered yet".to_owned())),
         _ if options::LONGS.contains(&option) => {
             let mut long = int(value);
@@ -602,8 +666,40 @@ fn info(held: &Held, number: i64) -> Option<Mixed> {
 
             (code == 0).then_some(Mixed::Int(offset))
         }
+        0x0040_0000 if number != CERTINFO => {
+            let mut list: *mut Line = std::ptr::null_mut();
+            // SAFETY: the number asks for a list, which the caller frees.
+            let code = unsafe { (held.curl.get)(held.easy, number, &raw mut list) };
+            let lines = (code == 0).then(|| lines(list))?;
+            // SAFETY: the list is this call's own, and nothing reads it after.
+            unsafe { (held.curl.list_free)(list.cast()) };
+
+            Some(Mixed::Array(lines))
+        }
         _ => None,
     }
+}
+
+const CERTINFO: c_int = 0x0040_0022;
+
+/// libcurl's `curl_slist`.
+#[repr(C)]
+struct Line {
+    data: *const c_char,
+    next: *const Line,
+}
+
+fn lines(mut at: *const Line) -> Array {
+    let mut lines = Array::new();
+    // SAFETY: a list libcurl gives ends in null, and each line in zero.
+    while let Some(line) = unsafe { at.as_ref() } {
+        // SAFETY: as above.
+        let text = unsafe { CStr::from_ptr(line.data) };
+        lines.push(Mixed::String(Text::new(text.to_bytes().to_vec())));
+        at = line.next;
+    }
+
+    lines
 }
 
 fn getinfo(a: &[Mixed]) -> Given {
@@ -736,7 +832,9 @@ pub(super) const CURL: &[(&str, Function)] = &[
     }),
     // PHP frees a handle once nothing holds it, so this does nothing.
     ("curl_close(mixed $handle)", |a| {
-        held(a, "curl_close")?;
+        if held(a, "curl_close")?.calling.get() {
+            return Err((b"Error", "curl_close(): Attempt to close cURL handle from a callback".to_owned()));
+        }
         let why = "Function curl_close() is deprecated since 8.5, as it has no effect since PHP 8.0";
         names::raise_error(handlers::E_DEPRECATED, why);
 
@@ -744,6 +842,9 @@ pub(super) const CURL: &[(&str, Function)] = &[
     }),
     ("curl_reset(mixed $handle)", |a| {
         let held = held(a, "curl_reset")?;
+        if held.calling.get() {
+            return Err((b"Error", "curl_reset(): Attempt to reset cURL handle from a callback".to_owned()));
+        }
         // SAFETY: the handle is open.
         unsafe { (held.curl.reset)(held.easy) };
         *held.settings.borrow_mut() = Settings::default();

@@ -524,6 +524,11 @@ impl Stream {
         rest
     }
 
+    /// Whether the mode it was opened with writes.
+    pub(crate) fn writes(&self) -> bool {
+        !self.opened.mode.starts_with(b"r") || self.opened.mode.contains(&b'+')
+    }
+
     /// PHP's `fwrite`: the bytes written, or `None` where it returns false.
     pub fn fwrite(&mut self, bytes: &[u8]) -> Option<i64> {
         self.write(bytes).ok()
