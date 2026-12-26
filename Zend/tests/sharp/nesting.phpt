@@ -8,9 +8,10 @@ require __DIR__ . '/project.inc';
 // A method returning a sum of 509 terms nests its innermost term 512 levels deep, the most PHP# allows. mago compile
 // refuses anything deeper.
 $sum = implode(' + ', array_fill(0, 509, 'extra'));
+$other = implode(' + ', [...array_fill(0, 508, 'extra'), '2']);
 $root = compile_project('nesting', [
     'DeepMain.sharp' => "namespace App;\n\npublic class DeepMain\n{\n    public int run(int extra)\n    {\n        return $sum;\n    }\n}\n",
-    'DeepFiber.sharp' => "namespace App;\n\npublic class DeepFiber\n{\n    public int run(int extra)\n    {\n        return $sum;\n    }\n}\n",
+    'DeepFiber.sharp' => "namespace App;\n\npublic class DeepFiber\n{\n    public int run(int extra)\n    {\n        return $other;\n    }\n}\n",
 ]);
 
 function run(string $root, string $where): void {
@@ -25,4 +26,4 @@ remove_project($root);
 ?>
 --EXPECT--
 Main: 509
-Fiber: 509
+Fiber: 510
