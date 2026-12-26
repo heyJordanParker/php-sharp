@@ -13,7 +13,6 @@ use std::process::Output;
 use std::process::Stdio;
 
 use mago_database::process;
-use mago_sharp_lean::PACKAGE_FOLDER;
 
 use common::compiling::LAWFUL_MONEY;
 use common::compiling::SHOP_MODULE;
@@ -48,8 +47,6 @@ fn compile_proves_a_law_from_its_sharp_file_alone_and_writes_the_compiled_file()
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
     assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-    assert!(root.join(".sharp").join(PACKAGE_FOLDER).is_dir(), "the compile keeps the Lake package's folder");
-    assert!(!root.join(".sharp/.lean/Code").exists(), "the runner's request holds the generated code, so no file does");
 }
 
 #[test]
@@ -321,18 +318,22 @@ fn compile_proves_a_law_whose_calls_go_from_one_file_to_another_and_back_with_no
         ),
     ]);
     let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
+    let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Alpha.sharp")).is_some());
-    let alpha = generated_module(lake.path(), "Code.«App».«Shared».«Alpha»");
-    assert!(
-        alpha.contains("def «App».«Shared».«Beta».«middle»"),
-        "the group's module holds Beta's declaration: {alpha}"
+    write(
+        root,
+        "app/Shared/Beta.sharp",
+        "namespace App.Shared;\n\npublic class Beta\n{\n    public static int middle(int a) => Alpha.finish(a) + 1;\n}\n",
     );
-    assert!(!alpha.contains("import Code."), "{alpha}");
+    let changed = compile_lines(root);
+    let lines = issue_lines(&changed);
+    assert!(
+        lines.len() == 1 && lines[0].starts_with("app/Shared/Alpha.sharp:8:") && lines[0].contains("law-unproven"),
+        "{}",
+        printed(&changed)
+    );
 }
 
 /// A call through the class, as `ShapeMath.doubled(s)`, is that static call already, as in C#, so it compiles and its
@@ -351,22 +352,22 @@ fn compile_proves_a_law_through_an_extension_member_as_the_static_call_it_runs_a
         ),
     ]);
     let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
+    let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    let laws: String = runner_request(lake.path()).modules.into_iter().map(|(_, text)| text).collect();
-    for call in [
-        "«App».«Shared».«ShapeMath».«doubled» «s»",
-        "«App».«Shared».«ShapeMath».«isFlat» «s»",
-        "«App».«Shared».«ShapeMath».«twice» «n»",
-        "«App».«Shared».«ShapeMath».«doubled» («s».getD default)",
-        "«App».«Shared».«ShapeMath».«isFlat» («s».getD default)",
-    ] {
-        assert!(laws.contains(call), "{call}:\n{laws}");
-    }
     assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
+    let math = "namespace App.Shared;\n\npublic static class ShapeMath\n{\n    extension(Shape shape)\n    {\n        public int doubled() => shape.sides + shape.sides;\n        public bool isFlat => shape.sides < 3;\n    }\n\n    extension(int n)\n    {\n        public int twice() => n + n;\n    }\n}\n";
+    for (body, broken, laws) in [
+        ("shape.sides + shape.sides;", "shape.sides + shape.sides + 1;", vec![13]),
+        ("shape.sides < 3;", "shape.sides < 4;", vec![14]),
+        ("n + n;", "n + n + 1;", vec![15]),
+    ] {
+        write(root, "app/Shared/ShapeMath.sharp", &math.replace(body, broken));
+        let changed = compile_lines(root);
+        let refused: Vec<usize> =
+            issue_lines(&changed).iter().filter_map(|line| line.split(':').nth(1)?.parse().ok()).collect();
+        assert_eq!(refused, laws, "{broken}: {}", printed(&changed));
+    }
 }
 
 /// Spec section 28: a law covers every status and event through an enum's pure transition method, whose `match`
@@ -1483,62 +1484,21 @@ fn a_precondition_of_a_case_s_nullable_field_says_nothing_of_other_values() {
     let directory = lawful_project(&[
         (
             "app/Shared/Post.sharp",
-            "namespace App.Shared;\n\npublic enum Post\n{\n    case Draft;\n    case Published(string id, Span? at);\n\n    public bool isDraft() => this is Post.Draft;\n\n    law aPostThatIsNotPublishedIsADraft(Post post) => post is Post.Published || post.isDraft();\n}\n",
+            "namespace App.Shared;\n\npublic enum Post\n{\n    case Draft;\n    case Published(string id, Span? at);\n\n    public bool isDraft() => this is Post.Draft;\n\n    law aPostThatIsNotPublishedIsADraft(Post post) => post is Post.Published || post.isDraft();\n\n    law everyPostIsADraft(Post post) => post.isDraft();\n}\n",
         ),
         (
             "app/Shared/Span.sharp",
             "namespace App.Shared;\n\npublic class Span\n{\n    public Span(\n        public int length { get; },\n    ) {\n        if (length < 0) {\n            throw new ArgumentException(\"negative\");\n        }\n    }\n}\n",
         ),
     ]);
-    let lake = tempfile::tempdir().unwrap();
-    let cache = counting_cache(lake.path());
+    let output = compile_lines(directory.path());
 
-    let output = process::output(command(directory.path(), "never").env("XDG_CACHE_HOME", &cache)).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let modules = runner_request(lake.path()).modules;
-    let post = &modules.iter().find(|(module, _)| module == "Code.«App».«Shared».«Post»").unwrap().1;
+    let lines = issue_lines(&output);
     assert!(
-        post.contains(
-            "| (.«Published» «$1» «$2») => (∀ «$3», «$2» = some «$3» → («App».«Shared».«Span».«$valid» «$3»))"
-        ),
-        "{post}"
+        lines.len() == 1 && lines[0].contains("law everyPostIsADraft is not proven"),
+        "{}",
+        printed(&output)
     );
-
-    // Lean refuses a proof that every `Span` is valid from the precondition of a published post that holds none. The
-    // test asks the law checker itself, with the modules the compile gave it and that proof as the one theorem to check.
-    let proof = "theorem every.proof (id : _) (published : «App».«Shared».«Post».«$valid» (.«Published» id none))\n    (span : «App».«Shared».«Span») : «App».«Shared».«Span».«$valid» span :=\n  published span rfl";
-    let mut asked = runner_request(lake.path()).through_modules;
-    let string = |asked: &mut Vec<u8>, text: &str| {
-        asked.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
-        asked.extend(text.as_bytes());
-    };
-    let one = |asked: &mut Vec<u8>| asked.extend(1_u32.to_be_bytes());
-    one(&mut asked);
-    one(&mut asked);
-    string(&mut asked, "Code.«App».«Shared».«Post»");
-    one(&mut asked);
-    string(&mut asked, "every");
-    string(&mut asked, proof);
-    string(&mut asked, "");
-    asked.push(1);
-    string(&mut asked, "");
-    std::fs::write(lake.path().join("asked"), asked).unwrap();
-    let library = std::fs::read_dir(cache.join("mago/lean"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|build| build.is_dir())
-        .unwrap();
-    // `spawn` keeps the standard input the request comes on, which `output` closes.
-    let mut runner = Command::new(library.join(".lake/build/bin/sharp-lean"));
-    runner.stdin(std::fs::File::open(lake.path().join("asked")).unwrap());
-    runner.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let answer = process::spawn(&mut runner).unwrap().wait_with_output().unwrap();
-
-    // The answer is its header, one check's index, its kind, one judgment, and that judgment's kind, 3 for a proof
-    // Lean rejects, and 0 for a theorem proved.
-    assert_eq!(answer.stdout.get(25), Some(&3), "{}", printed(&answer));
-    assert!(String::from_utf8_lossy(&answer.stdout).contains("mismatch"), "{}", printed(&answer));
 }
 
 /// A move starts from a case whose `Instant`s keep `Instant`'s checks, so an invariant that a clock's time never
@@ -4865,32 +4825,29 @@ fn refunding_machine(variants: usize) -> [(String, String); 2] {
     [("app/M.sharp".to_owned(), machine), ("app/Note.sharp".to_owned(), note.to_owned())]
 }
 
-/// The thousands of heartbeats `sharp build`'s log gives the law `refundKeepsNote` of a machine of `variants` cases.
-fn refund_law_heartbeats(variants: usize) -> u64 {
+/// The solver's steps for the law `refundKeepsNote` of a machine of `variants` cases, its one law.
+fn refund_law_steps(variants: usize) -> u64 {
     let files = refunding_machine(variants);
     let directory = lawful_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);
-    let output = process::output(command(directory.path(), "never").env("MAGO_LOG", "debug")).unwrap();
-    let log = printed(&output);
-    let line = log
+    let output = process::output(command(directory.path(), "never").env("SHARP_Z3_CHECKS", "1")).unwrap();
+    assert!(output.status.success(), "{variants} variants: {}", printed(&output));
+    let steps = printed(&output)
         .lines()
-        .find(|line| line.contains("The law App.M.refundKeepsNote ended proved"))
-        .unwrap_or_else(|| panic!("{variants} variants: {log}"));
+        .filter_map(|line| line.strip_prefix("Z3 check ")?.split(' ').nth(1)?.parse::<u64>().ok())
+        .sum();
+    assert!(steps > 0, "{variants} variants: {}", printed(&output));
 
-    line.split(" thousand heartbeats")
-        .next()
-        .and_then(|before| before.rsplit(' ').next())
-        .and_then(|count| count.parse().ok())
-        .unwrap_or_else(|| panic!("{line}"))
+    steps
 }
 
 /// A law over one case of a machine reads only that case's fields, so a machine with more cases gives it no more proof
 /// work.
 #[test]
 fn a_law_over_one_case_costs_the_same_proof_work_at_twenty_variants_as_at_two() {
-    let two = refund_law_heartbeats(2);
-    let twenty = refund_law_heartbeats(20);
+    let two = refund_law_steps(2);
+    let twenty = refund_law_steps(20);
 
-    assert!(twenty * 10 <= two * 11, "{twenty} thousand heartbeats at 20 variants, {two} at 2");
+    assert!(twenty * 10 <= two * 11, "{twenty} steps at 20 variants, {two} at 2");
 }
 
 /// A law with no parameters is proved by computing its claim, so a claim that calls an int method on a literal holds

@@ -119,6 +119,7 @@ impl<'translation> Declarations<'translation> {
     fn digest(&mut self, question: &(Vec<String>, String)) -> String {
         let (order, missing) = self.reached(&question.0, &question.1);
         let mut hasher = Sha256::new();
+        hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
         hasher.update(smt::prelude().as_bytes());
         for key in &order {
             hasher.update(self.made[key].digest);
