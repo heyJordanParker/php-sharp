@@ -1668,15 +1668,42 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Some(BasicValueEnum::StructValue(pair)) => {
                 let value = self.builder.build_extract_value(pair, 0, "")?;
                 let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+                self.placed(thrown)?;
                 self.rethrow(thrown)?;
                 Ok(Some(value))
             }
             Some(thrown) => {
+                self.placed(thrown.into_pointer_value())?;
                 self.rethrow(thrown.into_pointer_value())?;
                 Ok(None)
             }
             None => Err(Failure::new("a function gives no result")),
         }
+    }
+
+    /// Gives what a sited call threw with no place of its own, as reflection does, the line of the call.
+    fn placed(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
+        let Some(site) = self.site else {
+            return Ok(());
+        };
+        let function = self.module.get_function("sharp_thrown_at").unwrap_or_else(|| {
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let integer = self.context.i64_type();
+            let parameters = [pointer.into(), pointer.into(), integer.into(), integer.into()];
+            let signature = self.context.void_type().fn_type(&parameters, false);
+            self.module.add_function("sharp_thrown_at", signature, None)
+        });
+        let (placing, placed) = (self.block("unplaced"), self.block("placed"));
+        let fine = self.builder.build_is_null(thrown, "")?;
+        self.builder.build_conditional_branch(fine, placed, placing)?;
+        self.builder.position_at_end(placing);
+        let [path, length] = self.text(site.file.as_bytes());
+        let line = self.context.i64_type().const_int(u64::from(site.line), false);
+        self.builder.build_call(function, &[thrown.into(), path, length, line.into()], "")?;
+        self.builder.build_unconditional_branch(placed)?;
+        self.builder.position_at_end(placed);
+
+        Ok(())
     }
 
     fn attempt(
