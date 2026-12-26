@@ -1662,6 +1662,17 @@ impl<'program> Front<'program> {
             })
         });
         let Some((held, text, value)) = found else {
+            // A class written in place of a built-in one has that one's constants.
+            let mut above = self.closure(class).into_iter();
+            let built_in = above.find_map(|held| {
+                let named = extended::built_in_of(self.classes[held].full)?;
+
+                classes::runtime_constant(named, name.value)
+            });
+            if let Some(value) = built_in {
+                return Ok((mir::Expression::Int(value), Type::Int));
+            }
+
             return self.refuse(expression, "A constant the class does not declare");
         };
         let constant = (held, name.value.to_vec());
