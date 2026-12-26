@@ -698,13 +698,10 @@ impl Translator<'_, '_> {
             };
             let key = names::member(&constructor, field.as_bytes());
             body.reads(full);
-            let mut lines = vec![
-                format!("protected def {key} : {interface} → {type}"),
-                format!("  | {constructor} held => held.{}", names::identifier(field.as_bytes())),
-            ];
-            lines.extend(default_arms(&body, full, &body.values(full, Some(&constructor))));
+            let read = format!("({} ({constructor}.value value))", names::member(&lean, field.as_bytes()));
+            let line = format!("(define-fun {key} ((value {interface})) {type} {read})");
             self.translation.receivers.push((key.clone(), true));
-            self.declare(body, key, name.span, lines.join("\n"), Role::Definition);
+            self.declare(body, key, name.span, line, Role::Definition);
         }
 
         self.constructor(full, &lean, &short, (name.span, parent), constructor, &fields, &types);

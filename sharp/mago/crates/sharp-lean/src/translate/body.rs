@@ -1312,9 +1312,9 @@ impl<'body, 'program> Body<'body, 'program> {
         let other = if keyed { format!("(Map.keys {rhs})") } else { rhs.to_owned() };
 
         format!(
-            "(and (= (seq.len {length}) (seq.len {other})) (forall (({at} Int)) \
+            "(or (= {lhs} {rhs}) (and (= (seq.len {length}) (seq.len {other})) (forall (({at} Int)) \
              (=> (and (<= 0 {at}) (< {at} (seq.len {length}))) \
-             (and {found} (let (({a} {left}) ({b} {right})) (= {equal} (ok true)))))))"
+             (and {found} (let (({a} {left}) ({b} {right})) (= {equal} (ok true))))))))"
         )
     }
 
