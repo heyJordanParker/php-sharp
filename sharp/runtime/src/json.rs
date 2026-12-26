@@ -6,6 +6,8 @@ use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
 use crate::classes::std_class;
+use crate::secret;
+use crate::secret::Refusal;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -34,22 +36,38 @@ pub const DEPTH: usize = 512;
 /// PHP's `json_last_error` codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonError {
-    Depth = 1,
-    ControlCharacter = 3,
-    Syntax = 4,
-    Utf8 = 5,
-    InfOrNan = 7,
-    UnsupportedType = 8,
-    Utf16 = 10,
+    Depth,
+    ControlCharacter,
+    Syntax,
+    Utf8,
+    InfOrNan,
+    UnsupportedType,
+    Utf16,
+    /// A `Secret` that was not encrypted.
+    Secret(Refusal),
 }
 
 impl JsonError {
+    /// PHP's `json_last_error` code.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            JsonError::Depth => 1,
+            JsonError::ControlCharacter => 3,
+            JsonError::Syntax => 4,
+            JsonError::Utf8 => 5,
+            JsonError::InfOrNan => 7,
+            JsonError::UnsupportedType | JsonError::Secret(_) => 8,
+            JsonError::Utf16 => 10,
+        }
+    }
+
     /// PHP's `json_last_error_msg`.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
             JsonError::Depth => "Maximum stack depth exceeded",
-            JsonError::UnsupportedType => "Type is not supported",
+            JsonError::UnsupportedType | JsonError::Secret(_) => "Type is not supported",
             JsonError::ControlCharacter => "Control character error, possibly incorrectly encoded",
             JsonError::Syntax => "Syntax error",
             JsonError::Utf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
@@ -66,7 +84,8 @@ impl JsonError {
 /// Returns the error where PHP returns false, and for an object of a class compiled code describes none of.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
-    let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
+    let out = Vec::with_capacity(128);
+    let mut encoder = Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -76,7 +95,7 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
     let out = Vec::with_capacity(128);
-    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true };
+    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, seal: None };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -266,7 +285,8 @@ impl Encoder {
 /// What `Json.encode` writes for the objects of a class, as compiled code lays it out.
 #[repr(C)]
 pub(crate) struct Described {
-    /// 1 when the object writes as its one field's value, and 0 when it writes as a JSON object.
+    /// 1 when the object writes as its one field's value, 2 when it is a `Secret`, which writes its one field's value
+    /// encrypted, and 0 when it writes as a JSON object.
     value: u64,
     /// The family's key and the variant's name, both empty for a class that is no variant.
     tag_key: Words,
@@ -286,6 +306,9 @@ struct DescribedField {
     omits_null: u64,
     /// The function that gives the field's value, or none for one the object holds at `offset`.
     read: Option<Read>,
+    /// The name a `Secret` the field holds is encrypted for, as `App.SmtpAccount.password`, or empty when the field's
+    /// type holds none.
+    path: Words,
 }
 
 /// A function of the program that takes a holder of an object, writes a value of any type, and gives what it threw.
@@ -350,6 +373,8 @@ struct Encoder {
     depth: usize,
     level: usize,
     nonfinite_null: bool,
+    /// The name of the field a `Secret` is encrypted for, while one that holds it is written.
+    seal: Option<&'static [u8]>,
 }
 
 impl Encoder {
@@ -414,6 +439,11 @@ impl Encoder {
             // SAFETY: the slot holds a value of the field's shape.
             Ok(unsafe { boxed(at, field.shape.get()) })
         };
+        if class.value == 2 {
+            let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
+
+            return self.secret(&held(field)?);
+        }
         if class.value != 0 {
             return match fields.first() {
                 Some(field) => self.value(&held(field)?),
@@ -436,7 +466,13 @@ impl Encoder {
                 continue;
             }
             self.key(&mut written, field.key.get())?;
-            self.value(&value)?;
+            let outer = self.seal;
+            if !field.path.get().is_empty() {
+                self.seal = Some(field.path.get());
+            }
+            let done = self.value(&value);
+            self.seal = outer;
+            done?;
         }
         self.level -= 1;
         if written {
@@ -445,6 +481,20 @@ impl Encoder {
         self.out.push(b'}');
 
         Ok(())
+    }
+
+    /// Writes `{"encrypted": …}` for a `Secret` of `value`, encrypted for the field being written.
+    fn secret(&mut self, value: &Mixed) -> Result<(), JsonError> {
+        let field = self.seal.ok_or(JsonError::Secret(Refusal::Outside))?;
+        let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
+        let out = Vec::with_capacity(128);
+        let seal = self.seal;
+        let mut stored = Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal };
+        stored.value(value)?;
+        let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
+        let entry = (Key::Text(Text::new(b"encrypted".to_vec())), Mixed::String(Text::new(sealed)));
+
+        self.entries(false, 1, std::iter::once(entry))
     }
 
     /// Starts the member of a JSON object under `key`.

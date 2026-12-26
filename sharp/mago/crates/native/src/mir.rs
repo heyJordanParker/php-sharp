@@ -65,7 +65,19 @@ pub enum Json<F> {
     Value(F),
     /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
     /// without one that `[Key(omitNull: true)]` marks and that holds null.
-    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<Member<F>> },
+    /// A `Secret`, which writes its value's field encrypted.
+    Secret(F),
+}
+
+/// A field of a JSON object [`Json`] writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member<F> {
+    pub key: Vec<u8>,
+    pub held: F,
+    pub omits_null: bool,
+    /// The name a `Secret` it holds is encrypted for, or empty when its type holds none.
+    pub sealed: Vec<u8>,
 }
 
 impl<F> Json<F> {
@@ -73,11 +85,17 @@ impl<F> Json<F> {
     pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
         Some(match self {
             Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Secret(field) => Json::Secret(resolve(field)?),
             Json::Object { tag, fields } => Json::Object {
                 tag: tag.clone(),
                 fields: fields
                     .iter()
-                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .map(|member| {
+                        let held = resolve(&member.held)?;
+                        let (key, sealed) = (member.key.clone(), member.sealed.clone());
+
+                        Some(Member { key, held, omits_null: member.omits_null, sealed })
+                    })
                     .collect::<Option<_>>()?,
             },
         })

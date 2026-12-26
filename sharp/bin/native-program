@@ -3307,6 +3307,99 @@ OUTPUT
 echo "The native program's hashes ran as expected."
 }
 
+# A `Secret` is encrypted for the field that holds it under the newest key of `SHARP_KEYS`, spec section 24. The
+# text in the program is one the engine encrypted under the key `one`.
+secret() {
+mkdir -p "$project/secret/app"
+cd "$project/secret"
+printf '[workspace]\nname = "app/secret"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Security.Secret;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        try {
+            const stored = Json.encode(new Smtp("mail", new Secret<string>("hunter2")));
+            this.console.writeLine(stored);
+            this.read(stored);
+            this.read(`{"host":"a","password":{"encrypted":"A29uZWzcdUbXENmV-k8_heYIu5krbmUOiAPMjS0uiJmE5zzoGIbC2xdK2lHVsf6KXma-BlU"}}`);
+            match (Json.parse<Mail>(`{"token":{"encrypted":"A29uZWzcdUbXENmV-k8_heYIu5krbmUOiAPMjS0uiJmE5zzoGIbC2xdK2lHVsf6KXma-BlU"}}`)) {
+                Result.Ok(Mail mail) => this.console.writeLine(mail.token.value),
+                Result.Err(ParseError error) => this.console.writeLine(error.message),
+            }
+            this.console.writeLine(Json.encode(new Ring([new Secret<int>(7)])));
+            this.read(`{"host":"a","password":"plain"}`);
+            this.read(`{"host":"a","password":5}`);
+            this.read(`{"host":"a","password":{"encrypted":"nonsense"}}`);
+            this.read(`{"host":"a"}`);
+            try {
+                this.console.writeLine(Json.encode(new Secret<string>("x")));
+            } catch (Throwable error) {
+                this.console.writeLine(error.getMessage());
+            }
+        } catch (Throwable error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+
+    private void read(string json)
+    {
+        match (Json.parse<Smtp>(json)) {
+            Result.Ok(Smtp smtp) => this.console.writeLine(`${smtp.password.value} ${smtp.password}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+local class name type field host
+for class in "Smtp Secret<string> password" "Mail Secret<string> token" "Ring List<Secret<int>> keys"; do
+  read -r name type field <<< "$class"
+  host=""
+  [[ $name != Smtp ]] || host='internal string host { get; }, '
+  printf 'namespace App;\n\nimport Sharp.Security.Secret;\n\ninternal class %s\n{\n    public %s(%sinternal %s %s { get; }) {}\n}\n' \
+    "$name" "$name" "$host" "$type" "$field" > "app/$name.sharp"
+done
+"$sharp" --colors never debug native secret --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local one=one:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+# Each nonce is random, so a stored text reads as the length and the id of the key it opens with.
+SHARP_KEYS=$one ./secret | sed -E 's#"encrypted":"(A.{4})[A-Za-z0-9_-]+"#"encrypted":"\1..."#g' > secret.out
+SHARP_KEYS="two:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=,$one" ./secret |
+  sed -E 's#"encrypted":"(A.{4})[A-Za-z0-9_-]+"#"encrypted":"\1..."#g' >> secret.out
+env -u SHARP_KEYS ./secret >> secret.out
+diff - secret.out <<'OUTPUT'
+{"host":"mail","password":{"encrypted":"A29uZ..."}}
+hunter2 **********
+hunter2 **********
+token: the encrypted text is not one SHARP_KEYS decrypts for App.Mail.token
+{"keys":[{"encrypted":"A29uZ..."}]}
+plain **********
+password.value: expected string, got int 5
+password: the encrypted text is not one SHARP_KEYS decrypts for App.Smtp.password
+password: missing
+`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
+{"host":"mail","password":{"encrypted":"A3R3b..."}}
+hunter2 **********
+hunter2 **********
+token: the encrypted text is not one SHARP_KEYS decrypts for App.Mail.token
+{"keys":[{"encrypted":"A3R3b..."}]}
+plain **********
+password.value: expected string, got int 5
+password: the encrypted text is not one SHARP_KEYS decrypts for App.Smtp.password
+password: missing
+`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
+a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `sharp new key`.
+OUTPUT
+echo "The native program's secrets ran as expected."
+}
+
 # `Json.encode` of a case of an enum with data.
 cases() {
 mkdir -p "$project/cases/app"
@@ -7307,7 +7400,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed secret cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

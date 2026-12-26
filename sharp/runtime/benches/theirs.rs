@@ -13,6 +13,11 @@ use argon2::PasswordHasher;
 use argon2::PasswordVerifier;
 use argon2::Version;
 use argon2::password_hash::phc::PasswordHash;
+use chacha20poly1305::KeyInit;
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::XNonce;
+use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::Payload;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -431,6 +436,10 @@ fn title_cased(text: &str) -> String {
     titled
 }
 
+const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
+const FIELD: &[u8] = b"App.User.token";
+
 fn main() {
     stream_cases();
     file_cases();
@@ -490,6 +499,17 @@ fn main() {
             |v| flag(v).to_vec(),
             argon2.verify_password(black_box(data), &hashed).is_ok()
         );
+        let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+        let message = |msg| Payload { msg, aad: FIELD };
+        let sealed = cipher.encrypt(&XNonce::from(*NONCE), message(data)).expect("the input is encrypted");
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_encrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.encrypt(&XNonce::from(*NONCE), message(black_box(data))).expect("the input is encrypted")
+        });
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_decrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.decrypt(&XNonce::from(*NONCE), message(black_box(&sealed))).expect("the input is decrypted")
+        });
         answered!("strlen", size, |v| text(v), black_box(data).len());
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));

@@ -26,6 +26,7 @@ use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;
+use mago_sharp_bridge::Types;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
@@ -301,8 +302,12 @@ fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression
 /// The text `called`, a call of `sharp_json_encode`, wrote. A value JSON can't hold throws, as on the engine.
 fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
     let held = body.temporary(Type::Text);
-    let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
-    let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+    let why = || Box::new(mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new()));
+    let thrown = mir::Expression::Conditional(
+        Box::new(mir::Expression::Runtime("sharp_json_refused", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Exception(mir::Exception::InvalidOperation, why())),
+        Box::new(mir::Expression::Exception(mir::Exception::Format, why())),
+    );
     let written = mir::Expression::Assign(held, Box::new(called));
     // What a method that writes an object threw is thrown on as it is.
     let own = body.temporary(Type::Object);
@@ -4919,11 +4924,15 @@ impl<'program, 'check> Front<'program, 'check> {
         let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
         // A `Hashed` writes the hash it holds, spec section 24.
         if self.key(class) == b"sharp\\security\\hashed" {
-            let hash = (b"hashed".to_vec(), b"hash".to_vec(), false);
+            let (key, held) = (b"hashed".to_vec(), b"hash".to_vec());
+            let hash = mir::Member { key, held, omits_null: false, sealed: Vec::new() };
 
             return Some(mir::Json::Object { tag: None, fields: vec![hash] });
         }
-        if self.key(class).starts_with(b"sharp\\security\\") || carries_data(class) {
+        if self.key(class) == b"sharp\\security\\secret" {
+            return Some(mir::Json::Secret(b"value".to_vec()));
+        }
+        if carries_data(class) {
             return None;
         }
         let value = || mir::Json::Value(b"value".to_vec());
@@ -4960,10 +4969,27 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 self.codebase.get_declaring_property(field.declaring, property).is_some()
             })
-            .map(|field| (field.key.to_vec(), field.name.to_vec(), field.omits_null))
+            .map(|field| {
+                let sealed = if Types::holds_secret(field.r#type) { self.field_name(name, field.name) } else { Vec::new() };
+
+                mir::Member {
+                    key: field.key.to_vec(),
+                    held: field.name.to_vec(),
+                    omits_null: field.omits_null,
+                    sealed,
+                }
+            })
             .collect();
 
         Some(mir::Json::Object { tag, fields })
+    }
+
+    /// `App.SmtpAccount.password`, the name of the field `field` of the class `name` a `Secret` is encrypted for.
+    fn field_name(&self, name: mago_word::Word, field: &[u8]) -> Vec<u8> {
+        let class = self.codebase.get_class_like(name).map_or(name, |class| class.original_name);
+        let dotted = class.as_bytes().iter().map(|&byte| if byte == b'\\' { b'.' } else { byte });
+
+        dotted.chain(*b".").chain(field.iter().copied()).collect()
     }
 
     /// The class of each case of an enum with data: its tag, then the fields it carries. A case that carries none is
