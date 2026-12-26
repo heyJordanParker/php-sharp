@@ -76,6 +76,7 @@ impl Front<'_> {
         let Some((place, (written, read))) = row(name).filter(|_| !scoped && !writes_argument(name)) else {
             return self.refuse(expression, "A call of this function");
         };
+        self.unserializes |= name == b"unserialize" && !self.script;
         if FINDS.contains(&name) {
             self.runs_text = true;
         }

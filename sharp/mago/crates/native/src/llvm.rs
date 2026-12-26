@@ -443,6 +443,7 @@ fn emit<'context>(
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
+        "sharp_property_write",
         "sharp_unpack",
     ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
@@ -514,10 +515,16 @@ fn emit<'context>(
                 let value = declared::declared(context, module, reader);
                 writer(value).write(reader)?;
                 let read = declared::read(context, module, value, counting.retain)?;
+                let written_by = declared::writer(program, index, *at).ok_or(Failure::new("a field has no place"))?;
+                let value = declared::declared(context, module, &written_by);
+                writer(value).write(&written_by)?;
+                let write = declared::called(context, module, &[value], None, &written_by.locals)?;
                 let visibility = context.i8_type().const_int(u64::from(property.visibility), false);
                 let held = [names.literal(&property.name).into(), names.literal(&property.declared_by).into()];
                 let written = names.literal(&property.written).into();
-                let shape = [held[0], held[1], visibility.into(), read.into(), written];
+                let takes = names.literal(&property.takes).into();
+                let state = context.i8_type().const_int(u64::from(property.state), false).into();
+                let shape = [held[0], held[1], visibility.into(), read.into(), written, write.into(), takes, state];
                 fields.push(context.const_struct(&shape, false));
             }
             if let Some(first) = fields.first() {
@@ -2928,6 +2935,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if matches!(
                     *symbol,
                     "sharp_property_set"
+                        | "sharp_property_write"
                         | "sharp_unpack"
                         | "sharp_constant"
                         | "sharp_define"
@@ -2939,7 +2947,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 {
                     self.crossed()?;
                 }
-                return Ok(call.try_as_basic_value().basic());
+                let result = call.try_as_basic_value().basic();
+                // A read by name throws for a property nothing wrote, and gives null then: only a null is asked about.
+                if *symbol == "sharp_property"
+                    && let Some(read) = result
+                {
+                    let [_, tag] = self.words(read)?;
+                    let null = tag.get_type().const_zero();
+                    self.crossed_when(self.builder.build_int_compare(IntPredicate::EQ, tag, null, "")?)?;
+                }
+                return Ok(result);
             }
             Expression::Mutate(symbol, place, arguments, returns) => {
                 let (object, slot) = self.place(place)?;
