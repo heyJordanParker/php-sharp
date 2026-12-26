@@ -426,8 +426,8 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
         )
         .unwrap();
 
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{printed}{}", String::from_utf8_lossy(&output.stderr));
         assert!(printed.contains(&format!("ran {program}")), "{printed}");
     };
 
