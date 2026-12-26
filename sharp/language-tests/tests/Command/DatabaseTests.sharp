@@ -440,8 +440,40 @@ public class M20261222130134_AddTables : Migration
     {
         const project =
             await this.projects.create("database-first", [
-                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Module.sharp": `namespace App;
+
+import App.Data.AppData;
+import Sharp.Data.Database;
+import Sharp.Data.Migrations;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase("app.sqlite");
+    scoped AppData = AppData;
+    transient Migrations = Migrations;
+}
+`,
                 "app/Query.sharp": DatabaseTests.QUERY,
+                "app/Words.sharp": `namespace App;
+
+import App.Data.AppData;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Words
+{
+    public Words(private AppData data, private Console console) {}
+
+    public async ExitCode main()
+    {
+        const words = await this.data.words.toList();
+        this.console.writeLine(words.map(word => \`\${word.id} \${word.text}\`).join(","));
+
+        return ExitCode.success;
+    }
+}
+`,
                 "app/Data/Word.sharp": `namespace App.Data;
 
 import Sharp.Data.Key;
