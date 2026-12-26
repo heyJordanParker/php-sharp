@@ -2854,11 +2854,9 @@ impl<'program> Front<'program> {
                     return Some(class);
                 }
                 let (held, method) = self.method_of(class, &name)?;
-                if returns_static(method) {
-                    return Some(bound);
-                }
+                let (kind, class) = self.signature(held, method).ok()?.1?;
 
-                self.signature(held, method).ok()?.1?.1
+                if kind == Type::Object && returns_static(method) { Some(bound) } else { class }
             }
             _ => None,
         }
@@ -3894,7 +3892,9 @@ impl<'program> Front<'program> {
         let bound = if forwards { self.class_named_by_static() } else { class };
         let function = self.function_bound(held, called, bound);
         // A `static` return is of the class the method was called on.
-        let returns = if returns_static(method) { Some((Type::Object, Some(bound))) } else { returns };
+        // An override returns what the method above it does, which may be a value of any type.
+        let narrowed = returns_static(method) && returns.is_some_and(|(kind, _)| kind == Type::Object);
+        let returns = if narrowed { Some((Type::Object, Some(bound))) } else { returns };
 
         Ok((Self::written_back(body, from, mir::Expression::Call(function, arguments)), returns))
     }
