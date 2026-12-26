@@ -1998,7 +1998,7 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let (r#enum, case) = self.case_pattern(value)?;
 
-        Some(Test::case(subject, case, self.constructors(r#enum), r#type.is_nullable()))
+        Some(Test::case(subject, case, r#type.is_nullable()))
     }
 
     /// The condition that `subject`, a value of `r#type`, matches `pattern`, or `None` after recording why it has none.

@@ -82,11 +82,11 @@ pub(crate) fn list(elements: &[String], sort: &str) -> String {
 /// Whether `term` matches `pattern`: `_`, `some (P)`, `none`, or a constructor, which may name the one pattern its
 /// value matches, as `(Shop.Status.order (Shop.Order.Paid ..))`.
 pub(crate) fn is(term: &str, pattern: &str) -> String {
+    let pattern = pattern.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(pattern);
     if pattern == "_" {
         return "true".to_owned();
     }
 
-    let pattern = pattern.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(pattern);
     let (case, inner) = pattern.split_once(' ').unwrap_or((pattern, ""));
     let test = format!("((_ is {case}) {term})");
 
