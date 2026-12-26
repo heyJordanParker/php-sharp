@@ -187,6 +187,8 @@ struct Declared<'program> {
     parent: Option<&'program [u8]>,
     /// The traits it uses.
     traits: Vec<&'program [u8]>,
+    /// Whether it is a trait, which has no node either.
+    is_trait: bool,
 }
 
 /// A file being read for its classes.
@@ -245,6 +247,7 @@ fn find<'program>(
         let traits = traits.collect();
         found.push(Declared {
             traits,
+            is_trait: matches!(statement, Statement::Trait(_)),
             file: unit.file,
             strict: unit.strict,
             unit: unit.place,
@@ -656,7 +659,7 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
 
 /// Whether PHP's function of the name writes a variable it is given, and is not answered yet.
 fn writes_argument(name: &[u8]) -> bool {
-    let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"end", b"extract", b"next", b"prev", b"reset"];
+    let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"extract"];
 
     written.contains(&name)
 }
@@ -3561,7 +3564,17 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         let writes = |place: usize| place < 32 && written & (1 << place) != 0;
         // These take the array out of its variable while they change it, so it isn't copied on every call.
-        let takes: &[&[u8]] = &[b"array_pop", b"array_push", b"array_shift", b"array_splice", b"array_unshift"];
+        let takes: &[&[u8]] = &[
+            b"array_pop",
+            b"array_push",
+            b"array_shift",
+            b"array_splice",
+            b"array_unshift",
+            b"end",
+            b"next",
+            b"prev",
+            b"reset",
+        ];
         let line = self.line_of(expression).to_string();
         let called = [b"&", name].concat();
         let mut passed: Vec<_> = [&called, self.file.as_bytes(), line.as_bytes()]

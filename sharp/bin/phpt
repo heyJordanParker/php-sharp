@@ -58,6 +58,9 @@ if ($done === [] || count($done) >= count($tests)) {
     }
     putenv("SHARP_EVAL_ARCHIVE=$archive");
     $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
+    if (PHP_OS === 'Linux') {
+        $commands[] = escapeshellarg("$root/sharp/bin/intl-libraries") . ' ' . escapeshellarg(dirname($archive));
+    }
     $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
     $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '
         . escapeshellarg($host);
@@ -222,6 +225,8 @@ while ($running !== [] || ($left !== [] && $in_time())) {
             $printed = file_get_contents("$build/$worker/printed");
             $said = file_get_contents("$build/$worker/said");
             $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
+            // A test expects the name run-tests.php gives its file.
+            $printed = str_replace('/zc.php', '/' . basename($test, '.phpt') . '.php', $printed);
             [$kind, $why] = judged($text, $printed, $said, $status);
             $note($kind, $test, $why);
         }

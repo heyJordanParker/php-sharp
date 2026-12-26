@@ -7598,6 +7598,16 @@ impl<'program, 'check> Front<'program, 'check> {
                 match binary.operator {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
+                    // A function that gives `false` in place of an array on PHP's engine gives a `List` that is never it.
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if matches!(binary.rhs, Expression::Literal(Literal::False(_)))
+                            && matches!(&lhs, mir::Expression::Local(held)
+                                if matches!(body.locals.get(held.0), Some(Type::List(_)))) =>
+                    {
+                        let differs = matches!(operator, BinaryOperator::NotEqual(_));
+
+                        mir::Expression::Then(Box::new(lhs), Box::new(mir::Expression::Bool(differs)))
+                    }
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if self.compares_with_written_list(body, binary.lhs, binary.rhs) =>
                     {
@@ -8969,6 +8979,17 @@ impl<'program, 'check> Front<'program, 'check> {
                 let flags = mir::Expression::Int(STORED_JSON_FLAGS);
                 let encoded = vec![value, flags, mir::Expression::Int(0)];
                 values.push(json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded)));
+            }
+
+            if builtin.symbol == "sharp_byte_values" {
+                let bytes = arguments.arguments.first().is_some_and(|format| {
+                    let Argument::Positional(format) = format else { return false };
+                    matches!(format.value, Expression::Literal(Literal::String(text)) if text.value == Some(b"C*"))
+                });
+                if !bytes {
+                    return self.refuse(expression, "`unpack` of a format other than `C*`");
+                }
+                values.remove(0);
             }
 
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);

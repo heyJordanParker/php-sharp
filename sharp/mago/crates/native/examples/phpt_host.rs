@@ -38,7 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     mago_native::llvm::write_object(&program, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
-    mago_native::link::link(&object, env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &written)?;
+    let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
+    // A test's file runs as text, so the program can't know which functions it names, and links ICU where it is.
+    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
+    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &written)?;
 
     Ok(())
 }

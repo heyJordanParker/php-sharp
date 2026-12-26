@@ -28,18 +28,19 @@ fi
 
 cd "$root/sharp/mago"
 
-# Builds one library a native program links: the runtime, the interpreter with the runtime, which a program that evals
-# links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program. They share one target
-# folder, so each crate two of them hold compiles once.
+# Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
+# evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
-  local target="$build/native-library" archive
+  local target=$2 archive
   case $1 in
     runtime)
-      cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib \
+        --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
       archive=libsharp_runtime.a
       ;;
     interpreter)
-      cargo rustc -p mago-native --features interpret --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p mago-native --features interpret \
+        --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
       archive=libmago_native.a
       ;;
     web)
@@ -57,17 +58,11 @@ build_library() {
 }
 
 if [[ ${1:-} == --library ]]; then
-  build_library "$2"
+  build_library "$2" "$build/native-library"
   exit
 fi
 
-libraries=${SHARP_NATIVE_LIBRARIES:-}
-if [[ -z $libraries ]]; then
-  for library in runtime interpreter web; do
-    build_library "$library"
-  done
-  libraries=$build/native-libraries
-fi
+libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
 export SHARP_RUNTIME_ARCHIVE="$libraries/libsharp_runtime.a"
 export SHARP_EVAL_ARCHIVE="$libraries/libmago_native.a"
 export SHARP_WEB_ARCHIVE="$libraries/libsharp_web.a"
@@ -82,16 +77,32 @@ export SHARP_SYSTEM_LIBRARIES
 "$root/sharp/llvm/build"
 export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
+# A program that names a function ICU answers links it from the folder `intl` beside its runtime, on Linux.
+if [[ "$(uname -s)" == Linux ]]; then
+  "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
+  "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
+fi
+
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
 # both builds lint as they compile. The package's name holds the features the caller passes and the cargo configurations
 # above its folder, so the bin runs from the root with the features of the Mac job's test build, and installs no second
 # package over that build's there. Neither build then compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
+# sharp/runtime/web has a target folder of its own, so it builds beside the compiler and waits on none of it.
+if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
+  build_library web "$build/native-library" &
+  web_build=$!
+fi
 (cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
-"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native \
-  --features mago-native/llvm,mago-native/interpret,mago-allocator/rayon \
-  --test interpret --example phpt_host
+# The runtime and the interpreter build into the compiler's folder, from the same place and for the same macOS as the
+# bin, so each crate the bin's build holds compiles once. sharp/runtime/web is a workspace of its own, with its own flags.
+if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
+  for library in runtime interpreter; do
+    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 && build_library "$library" "$build/mago-native")
+  done
+  wait "$web_build"
+fi
 sharp="$build/mago-native/debug/sharp"
 
 project="$(mktemp -d)"
@@ -6669,6 +6680,9 @@ public class Commands
         List<int> letters = [104, 105];
         const second = letters.toBytes();
         this.console.writeLine(`${second.toText()}`);
+        const back = second.toList();
+        this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
+        this.console.writeLine(letters[1].toCharacter());
     }
 }
 SHARP
@@ -6676,6 +6690,8 @@ SHARP
 "$project/listbytes" > listbytes.out
 diff - listbytes.out <<'OUTPUT'
 hi
+2 104 105
+i
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }
@@ -6748,32 +6764,15 @@ OUTPUT
 echo "The native program's leaving on null ran as expected."
 }
 
-# Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
-# each said prints in the order below.
-jobs="$("$root/sharp/bin/jobs")"
-mkfifo "$project/slots"
-exec 9<> "$project/slots"
-for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
-pids=()
-for section in "${sections[@]}"; do
-  read -r -u 9
-  (
-    trap 'echo >&9' EXIT
-    "$section"
-  ) > "$project/$section.output" 2>&1 &
-  pids+=($!)
-done
-failed=()
-for i in "${!sections[@]}"; do
-  wait "${pids[i]}" || failed+=("${sections[i]}")
-  cat "$project/${sections[i]}.output"
-done
-if ((${#failed[@]})); then
-  printf 'Failed: %s\n' "${failed[@]}" >&2
-  exit 1
-fi
+interpreter() {
+# The compiler's tests and the interpreter's, built from the folder the compiler's build runs cargo in.
+cd "$root/sharp/mago"
+"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native \
+  --features mago-native/llvm,mago-native/interpret,mago-allocator/rayon \
+  --test interpret --example phpt_host
+}
 
+modules() {
 # The services `main`'s class takes are built from the app's module: a `singleton` is one object for every class that
 # takes it, and a `transient` is one each.
 cd "$project"
@@ -7099,7 +7098,9 @@ grep -qx '2 1 disk' production.out
 grep -qx 'disk label 2' production.out
 grep -qx 'sent 1 queued 2 disk' production.out
 echo "The native program's module bindings ran as expected."
+}
 
+defaults() {
 # A parameter left out takes the enum's case or the empty `Map` its default writes.
 cd "$project"
 "$sharp" new console defaults-app
@@ -7147,6 +7148,35 @@ if [[ $output != "true 0" ]]; then
   exit 1
 fi
 echo "The native program filled each parameter left out with its default."
+}
 
+spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+}
+
+# Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
+# each said prints in the order below.
+jobs="$("$root/sharp/bin/jobs")"
+mkfifo "$project/slots"
+exec 9<> "$project/slots"
+for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
+sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+pids=()
+for section in "${sections[@]}"; do
+  read -r -u 9
+  (
+    trap 'echo >&9' EXIT
+    "$section"
+  ) > "$project/$section.output" 2>&1 &
+  pids+=($!)
+done
+failed=()
+for i in "${!sections[@]}"; do
+  wait "${pids[i]}" || failed+=("${sections[i]}")
+  cat "$project/${sections[i]}.output"
+done
+if ((${#failed[@]})); then
+  printf 'Failed: %s\n' "${failed[@]}" >&2
+  exit 1
+fi

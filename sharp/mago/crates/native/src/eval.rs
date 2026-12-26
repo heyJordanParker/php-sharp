@@ -21,6 +21,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Kind;
+use sharp_runtime::names::Member;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
@@ -173,14 +174,14 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
+    let Script { classes, functions, declared, made, interfaces, traits, listed, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
     for (name, above) in &interfaces {
-        names::declare_interfaces(name, above);
+        names::declare_interface(name, above);
     }
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
@@ -194,6 +195,15 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         }
     }
     prepared.declared_as(identities);
+    for name in &traits {
+        names::declare_trait(name);
+    }
+    for held in listed {
+        let member =
+            |(name, visibility, declared_by)| Member { name, visibility: visibility_of(visibility), declared_by };
+        let methods = held.methods.into_iter().map(member).collect();
+        names::declare_members(&held.class, methods, held.statics.into_iter().map(member).collect());
+    }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
     for (class, constructor, ..) in made {

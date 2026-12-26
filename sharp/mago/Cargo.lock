@@ -2699,6 +2699,7 @@ dependencies = [
  "mago-database",
  "mago-hash",
  "mago-names",
+ "mago-reporting",
  "mago-sharp-bridge",
  "mago-span",
  "mago-syntax",

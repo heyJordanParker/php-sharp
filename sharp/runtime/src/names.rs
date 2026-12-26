@@ -215,8 +215,33 @@ pub struct ClassConstant {
     pub value: Mixed,
 }
 
+/// What a declared name is: `class_exists` takes an enum for a class, and no interface or trait.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Declares {
+    #[default]
+    Class,
+    Interface,
+    Trait,
+}
+
+/// A method or a static property as its class declares it, which reflection functions list.
+pub struct Member {
+    pub name: Vec<u8>,
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+}
+
+/// A class's methods, abstract ones and the constructor among them, and its static properties, in PHP's order.
+struct Listed {
+    methods: Vec<Member>,
+    statics: Vec<Member>,
+}
+
 #[derive(Default)]
 struct Class {
+    declares: Declares,
+    /// What [`declare_members`] gave, which only a text's classes have so far.
+    listed: Option<Listed>,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -232,6 +257,22 @@ struct Class {
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
+
+/// PHP's interfaces, as each declares its name.
+const INTERFACES: [&str; 12] = [
+    "ArrayAccess",
+    "BackedEnum",
+    "Countable",
+    "DateTimeInterface",
+    "Iterator",
+    "IteratorAggregate",
+    "JsonSerializable",
+    "Serializable",
+    "Stringable",
+    "Throwable",
+    "Traversable",
+    "UnitEnum",
+];
 
 #[derive(Default)]
 struct Names {
@@ -506,6 +547,62 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
 }
 
+/// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
+pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    held.listed = Some(Listed { methods, statics });
+}
+
+/// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
+/// declared without its members, and an inner nothing where no class has the name.
+pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(held) = names.classes.get(&names.named(class)) else {
+        return Some(None);
+    };
+    let methods = &held.listed.as_ref()?.methods;
+    let reached = methods.iter().filter(|method| reached_by(&names, method, from));
+
+    Some(Some(reached.map(|method| method.name.clone()).collect()))
+}
+
+fn reached_by(names: &Names, method: &Member, from: &[u8]) -> bool {
+    let (declaring, from) = (folded(&method.declared_by), folded(from));
+    match method.visibility {
+        Visibility::Public => true,
+        Visibility::Private => declaring == from,
+        Visibility::Protected => {
+            !from.is_empty() && (names.descends(&from, &declaring) || names.descends(&declaring, &from))
+        }
+    }
+}
+
+/// Whether the class declares a property of the name, static or not, as `property_exists` asks: nothing where only its
+/// members, which were not declared, could say.
+pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
+    if properties_declared(class).iter().any(|property| property.name == name) {
+        return Some(true);
+    }
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let key = names.named(class);
+    let Some(held) = names.classes.get(&key) else {
+        return Some(false);
+    };
+    // A closure has no property, and lists no members.
+    if held.above.iter().any(|above| above == b"closure" || above == b"Closure") {
+        return Some(false);
+    }
+    let statics = &held.listed.as_ref()?.statics;
+
+    Some(statics.iter().any(|property| {
+        property.name == name && (property.visibility != Visibility::Private || folded(&property.declared_by) == key)
+    }))
+}
+
 /// Declares a constant or an enum case of a class, which `declared_by` declares.
 pub fn declare_constant(
     class: &[u8],
@@ -524,6 +621,57 @@ pub fn declare_constant(
     let callable = Callable { call, context };
     let constant = Constant { visibility, declared_by: declared_by.to_vec(), case, callable };
     held.constants.insert(name.to_vec(), constant);
+}
+
+/// Declares an interface, and the ones it extends.
+pub fn declare_interface(name: &[u8], extends: &[Vec<u8>]) {
+    declare_as(name, Declares::Interface);
+    declare_interfaces(name, extends);
+}
+
+/// Declares a trait.
+pub fn declare_trait(name: &[u8]) {
+    declare_as(name, Declares::Trait);
+}
+
+fn declare_as(name: &[u8], declares: Declares) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(name)).or_default();
+    held.name = name.to_vec();
+    held.declares = declares;
+}
+
+/// Whether a class or an enum of the name is declared, as `class_exists` asks.
+#[must_use]
+pub fn is_class(name: &[u8]) -> bool {
+    declares(name, Declares::Class)
+}
+
+/// Whether an enum of the name is declared.
+#[must_use]
+pub fn is_enum(name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(name));
+
+    held.is_some_and(|held| held.declares == Declares::Class && held.above.iter().any(|above| above == b"unitenum"))
+}
+
+/// Whether an interface of the name is declared.
+#[must_use]
+pub fn is_interface(name: &[u8]) -> bool {
+    declares(name, Declares::Interface)
+}
+
+/// Whether a trait of the name is declared.
+#[must_use]
+pub fn is_trait(name: &[u8]) -> bool {
+    declares(name, Declares::Trait)
+}
+
+fn declares(name: &[u8], wanted: Declares) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(name)).is_some_and(|held| held.declares == wanted)
 }
 
 /// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
@@ -769,6 +917,29 @@ impl Names {
         let key = self.interpreted.get(object.declared()? as usize)?;
 
         Some((key, self.classes.get(key)?))
+    }
+
+    /// Adds what the class of the folded name is below, and what its parents are.
+    fn gather(&self, class: &[u8], interfaces: &mut Vec<Vec<u8>>) {
+        let Some(held) = self.classes.get(class) else {
+            return;
+        };
+        if !held.parent.is_empty() {
+            self.gather(&held.parent, interfaces);
+        }
+        for above in &held.above {
+            if !interfaces.contains(above) {
+                interfaces.push(above.clone());
+            }
+        }
+    }
+
+    fn declared_name(&self, key: &[u8]) -> Vec<u8> {
+        let declared = self.classes.get(key).filter(|class| !class.name.is_empty()).map(|class| class.name.clone());
+        // PHP's own interfaces are declared by no program.
+        let own = || INTERFACES.iter().find(|name| name.as_bytes().eq_ignore_ascii_case(key));
+
+        declared.or_else(|| own().map(|name| name.as_bytes().to_vec())).unwrap_or_else(|| key.to_vec())
     }
 
     /// Whether the class is the ancestor or extends it. Both names are folded.
@@ -1296,6 +1467,45 @@ pub(crate) fn constructor_is_hidden(class: &[u8]) -> bool {
     let constructor = held.and_then(|held| held.methods.get(b"__construct".as_slice()));
 
     constructor.is_some_and(|method| method.visibility != Visibility::Public)
+}
+
+/// Whether the class of the first name extends or implements the one of the second, or is it where `itself` counts.
+#[must_use]
+pub fn extends(class: &[u8], of: &[u8], itself: bool) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (class, of) = (names.named(class), names.named(of));
+
+    if class == of { itself && names.classes.contains_key(&class) } else { names.descends(&class, &of) }
+}
+
+/// The classes above the class of the name, as each declares its name, the nearest first.
+#[must_use]
+pub fn parents_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let mut parents = Vec::new();
+    let mut at = names.named(class);
+    while let Some(parent) = names.classes.get(&at).map(|held| &held.parent).filter(|parent| !parent.is_empty()) {
+        at = names.named(parent);
+        parents.push(names.declared_name(&at));
+    }
+
+    parents
+}
+
+/// Each interface the class of the name implements, or takes from above it, as each declares its name.
+#[must_use]
+pub fn interfaces_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let mut interfaces = Vec::new();
+    names.gather(&names.named(class), &mut interfaces);
+
+    let mut at = names.named(class);
+    while let Some(parent) = names.classes.get(&at).map(|held| &held.parent).filter(|parent| !parent.is_empty()) {
+        at = names.named(parent);
+        interfaces.retain(|interface| *interface != at);
+    }
+
+    interfaces.iter().map(|interface| names.declared_name(interface)).collect()
 }
 
 /// The name as the class declares it.
@@ -1849,7 +2059,7 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 pub extern "C" fn sharp_declare_interfaces(name: Text, above: Text) {
     let (name, above) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(above));
 
-    declare_interfaces(&name, &parted(&above));
+    declare_interface(&name, &parted(&above));
 }
 
 fn parted(names: &[u8]) -> Vec<Vec<u8>> {

@@ -1,12 +1,23 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod dates;
+mod filtering;
+mod hashing;
+mod intl;
+mod multibyte;
+mod program;
+mod signals;
+mod standard;
+mod system;
 mod writers;
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::sync::LazyLock;
 use std::sync::Once;
 use std::time::Duration;
 
@@ -15,11 +26,14 @@ use crate::Scalar;
 use crate::array;
 use crate::base64;
 use crate::child;
+use crate::classes::std_class;
 use crate::clock;
 use crate::compiled;
 use crate::console;
 use crate::csv;
+use crate::ctype;
 use crate::cycles;
+use crate::date;
 use crate::defined;
 use crate::file;
 use crate::format;
@@ -28,6 +42,7 @@ use crate::handlers;
 use crate::hash;
 use crate::html;
 use crate::ini;
+use crate::ini_file;
 use crate::json;
 use crate::json::JsonError;
 use crate::math;
@@ -41,9 +56,11 @@ use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
 use crate::names::Parameters;
+use crate::names::Visibility;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
+use crate::password;
 use crate::pcre;
 use crate::process;
 use crate::random;
@@ -108,6 +125,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("intval(mixed $value, int $base=)", |a| Ok(Mixed::Int(int(at(a, 0))))),
     ("floatval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
+    ("doubleval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
     ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
     ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
     ("strlen(string $string)", |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
@@ -137,6 +155,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("rtrim(string $string, string $characters=)", |a| {
+        Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
+    }),
+    ("chop(string $string, string $characters=)", |a| {
         Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("str_contains(string $haystack, string $needle)", |a| {
@@ -172,6 +193,31 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("ord(string $character)", |a| Ok(Mixed::Int(string::ord(&bytes(at(a, 0)))))),
     ("chr(int $codepoint)", |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut names::warn)]))),
     ("bin2hex(string $string)", |a| Ok(written(string::bin2hex(&bytes(at(a, 0)))))),
+    ("acos(float $num)", |a| Ok(Mixed::Float(math::acos(float(at(a, 0)))))),
+    ("acosh(float $num)", |a| Ok(Mixed::Float(math::acosh(float(at(a, 0)))))),
+    ("asin(float $num)", |a| Ok(Mixed::Float(math::asin(float(at(a, 0)))))),
+    ("asinh(float $num)", |a| Ok(Mixed::Float(math::asinh(float(at(a, 0)))))),
+    ("atan(float $num)", |a| Ok(Mixed::Float(math::atan(float(at(a, 0)))))),
+    ("atanh(float $num)", |a| Ok(Mixed::Float(math::atanh(float(at(a, 0)))))),
+    ("cos(float $num)", |a| Ok(Mixed::Float(math::cos(float(at(a, 0)))))),
+    ("cosh(float $num)", |a| Ok(Mixed::Float(math::cosh(float(at(a, 0)))))),
+    ("deg2rad(float $num)", |a| Ok(Mixed::Float(math::deg2rad(float(at(a, 0)))))),
+    ("exp(float $num)", |a| Ok(Mixed::Float(math::exp(float(at(a, 0)))))),
+    ("expm1(float $num)", |a| Ok(Mixed::Float(math::expm1(float(at(a, 0)))))),
+    ("log10(float $num)", |a| Ok(Mixed::Float(math::log10(float(at(a, 0)))))),
+    ("log1p(float $num)", |a| Ok(Mixed::Float(math::log1p(float(at(a, 0)))))),
+    ("rad2deg(float $num)", |a| Ok(Mixed::Float(math::rad2deg(float(at(a, 0)))))),
+    ("sin(float $num)", |a| Ok(Mixed::Float(math::sin(float(at(a, 0)))))),
+    ("sinh(float $num)", |a| Ok(Mixed::Float(math::sinh(float(at(a, 0)))))),
+    ("sqrt(float $num)", |a| Ok(Mixed::Float(math::sqrt(float(at(a, 0)))))),
+    ("tan(float $num)", |a| Ok(Mixed::Float(math::tan(float(at(a, 0)))))),
+    ("tanh(float $num)", |a| Ok(Mixed::Float(math::tanh(float(at(a, 0)))))),
+    ("fmod(float $num1, float $num2)", |a| Ok(Mixed::Float(math::fmod(float(at(a, 0)), float(at(a, 1)))))),
+    ("fpow(float $num, float $exponent)", |a| Ok(Mixed::Float(float(at(a, 0)).powf(float(at(a, 1)))))),
+    ("hypot(float $x, float $y)", |a| Ok(Mixed::Float(float(at(a, 0)).hypot(float(at(a, 1)))))),
+    ("pi()", |_| Ok(Mixed::Float(std::f64::consts::PI))),
+    ("decbin(int $num)", |a| Ok(written(math::decbin(int(at(a, 0)))))),
+    ("decoct(int $num)", |a| Ok(written(math::decoct(int(at(a, 0)))))),
     ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
     ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
     ("md5(string $string, bool $binary=)", |a| {
@@ -198,6 +244,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_unique(array $array, int $flags=)", |a| {
         Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut names::warn)))
     }),
+    ("array_product(array $array)", |a| Ok(array::array_product(&array_of(at(a, 0))?, &mut names::warn))),
     ("array_sum(array $array)", |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut names::warn))),
     ("array_merge(array ...$arrays)", |a| {
         let arrays = a.iter().map(array_of).collect::<Result<Vec<_>, _>>()?;
@@ -213,6 +260,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_is_list(array $array)", |a| Ok(Mixed::Bool(array::array_is_list(&array_of(at(a, 0))?)))),
     ("array_key_first(array $array)", |a| Ok(array::array_key_first(&array_of(at(a, 0))?))),
     ("array_key_exists($key, array $array)", |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
+    ("key_exists($key, array $array)", |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
     ("in_array(mixed $needle, array $haystack, bool $strict=)", |a| {
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Bool(array::in_array(at(a, 0), &array_of(at(a, 1))?, strict)))
@@ -270,6 +318,33 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_diff(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut names::warn)))
     }),
+    ("array_udiff(array $array, ...$rest)", |a| walked(a, array::Matched::Value, [true, false], array::array_udiff)),
+    ("array_diff_ukey(array $array, ...$rest)", |a| walked(a, array::Matched::Key, [false, true], array::array_udiff)),
+    ("array_diff_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [false, true], array::array_udiff)
+    }),
+    ("array_udiff_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [true, true], array::array_udiff)
+    }),
+    ("array_uintersect(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Value, [true, false], array::array_uintersect)
+    }),
+    ("array_intersect_ukey(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Key, [false, true], array::array_uintersect)
+    }),
+    ("array_intersect_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [false, true], array::array_uintersect)
+    }),
+    ("array_uintersect_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [true, true], array::array_uintersect)
+    }),
+    ("array_udiff_assoc(array $array, ...$rest)", |a| by_value(a, false)),
+    ("array_uintersect_assoc(array $array, ...$rest)", |a| by_value(a, true)),
+    ("array_change_key_case(array $array, int $case=)", |a| {
+        let upper = a.get(1).map_or(0, int) != 0;
+
+        Ok(Mixed::Array(array::array_change_key_case(&array_of(at(a, 0))?, upper)))
+    }),
     ("array_diff_key(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
     }),
@@ -313,21 +388,21 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::text(string::basename(&bytes(at(a, 0)), &optional(a, 1).unwrap_or_default())))
     }),
     ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut names::warn)))),
-    ("chdir(string $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
+    ("chdir(path $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
     ("dirname(string $path, int $levels=)", |a| {
         let levels = a.get(1).map_or(1, int);
         string::dirname(&bytes(at(a, 0)), levels).map(Mixed::text).map_err(value_error)
     }),
     ("error_reporting(?int $error_level=)", |a| Ok(Mixed::Int(ini::error_reporting(given(a, 0).map(int))))),
-    ("file(string $filename, int $flags=, $context=)", |a| {
+    ("file(opened $filename, int $flags=, $context=)", |a| {
         let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn).map_err(value_error)?;
         Ok(or_false(lines.map(Mixed::Array)))
     }),
     ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
-    ("file_get_contents(string $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
+    ("file_get_contents(opened $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
         Ok(or_false(file::file_get_contents(&bytes(at(a, 0))).map(written)))
     }),
-    ("file_put_contents(string $filename, mixed $data, int $flags=, $context=)", |a| {
+    ("file_put_contents(opened $filename, mixed $data, int $flags=, $context=)", |a| {
         let flags = a.get(2).map_or(0, int);
         Ok(or_false(file::file_put_contents(&bytes(at(a, 0)), &bytes(at(a, 1)), flags).map(Mixed::Int)))
     }),
@@ -373,7 +448,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("memory_get_peak_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_peak_usage()))),
     ("memory_get_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_usage()))),
-    ("mkdir(string $directory, int $permissions=, bool $recursive=, $context=)", |a| {
+    ("mkdir(path $directory, int $permissions=, bool $recursive=, $context=)", |a| {
         let mode = a.get(1).map_or(0o777, int);
         let recursive = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Bool(file::mkdir(&bytes(at(a, 0)), mode, recursive, &mut names::warn)))
@@ -386,7 +461,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Bool(process::posix_kill(int(at(a, 0)), int(at(a, 1)))))
     }),
     ("putenv(string $assignment)", |a| process::putenv(&bytes(at(a, 0))).map(Mixed::Bool).map_err(value_error)),
-    ("rmdir(string $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
+    ("rmdir(path $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
     ("str_pad(string $string, int $length, string $pad_string=, int $pad_type=)", |a| {
         let pad = optional(a, 2).unwrap_or_else(|| b" ".to_vec());
         let side = a.get(3).map_or(1, int);
@@ -417,7 +492,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
     ("time()", |_| Ok(Mixed::Int(clock::time()))),
-    ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
+    ("unlink(path $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
     ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
         // `E_ALL`.
         Ok(handlers::set_error_handler(at(a, 0).clone(), a.get(1).map_or(30719, int)))
@@ -487,24 +562,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("class_exists(string $class, bool $autoload=)", |a| {
-        let name = bytes(at(a, 0));
-        let name = name.strip_prefix(b"\\").unwrap_or(&name);
-        if a.get(1).is_none_or(Mixed::to_bool) {
-            handlers::load_class(name);
-        }
-        if crate::throw::throwing() {
-            return Err((b"Error", String::new()));
-        }
-
-        Ok(Mixed::Bool(names::knows(name)))
-    }),
+    ("class_exists(string $class, bool $autoload=)", |a| exists(a, names::is_class)),
+    ("interface_exists(string $interface, bool $autoload=)", |a| exists(a, names::is_interface)),
+    ("trait_exists(string $trait, bool $autoload=)", |a| exists(a, names::is_trait)),
+    ("enum_exists(string $enum, bool $autoload=)", |a| exists(a, names::is_enum)),
     ("register_shutdown_function(callable $callback, mixed ...$args)", |a| {
         handlers::register_shutdown(at(a, 0).clone(), a.get(1..).unwrap_or_default().to_vec());
 
         Ok(Mixed::Null)
     }),
-    ("fopen(string $filename, string $mode, bool $use_include_path=, $context=)", |a| {
+    ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
         if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
             let why = "fopen() with the include path or a context is not answered yet";
 
@@ -514,6 +581,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
+    // `STDIN`, `STDOUT` and `STDERR`, which a script reads as constants.
+    ("__stdin()", |_| Ok(or_false(Resource::standard(1).map(Mixed::Resource)))),
+    ("__stdout()", |_| Ok(or_false(Resource::standard(2).map(Mixed::Resource)))),
+    ("__stderr()", |_| Ok(or_false(Resource::standard(3).map(Mixed::Resource)))),
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
     ("fclose($stream)", |a| {
@@ -526,19 +597,59 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("fread($stream, int $length)", |a| {
         let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
-        let read = streamed(a, "fread", |open| length.map(|length| open.fread(length)))?;
+        let read = streamed(a, "fread", |open| {
+            // A socket that gave nothing in time answers false.
+            let read = length.map(|length| open.fread(length));
+            let failed = open.timed_out() && read.as_ref().is_some_and(Vec::is_empty);
+
+            (read, failed)
+        })?;
+        let (read, failed) = read;
+        if failed {
+            return Ok(Mixed::Bool(false));
+        }
         let why = "fread(): Argument #2 ($length) must be greater than 0";
 
         read.map(written).ok_or_else(|| (b"ValueError".as_slice(), why.to_owned()))
     }),
     ("fwrite($stream, string $data, ?int $length=)", |a| write_to(a, "fwrite")),
     ("fputs($stream, string $data, ?int $length=)", |a| write_to(a, "fputs")),
-    ("fgets($stream, ?int $length=)", |a| {
-        if given(a, 1).is_some() {
-            return Err((b"Error", "fgets() with a length is not answered yet".to_owned()));
-        }
+    ("fprintf($stream, string $format, mixed ...$values)", |a| {
+        let text = sprintf(a.get(1..).unwrap_or_default()).map_err(|(class, why)| (class, one_more(why)))?;
 
-        Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
+        write_to(&[at(a, 0).clone(), written(text)], "fprintf")
+    }),
+    ("vfprintf($stream, string $format, array $values)", |a| {
+        let text = vsprintf(a.get(1..).unwrap_or_default())?;
+
+        write_to(&[at(a, 0).clone(), written(text)], "vfprintf")
+    }),
+    (
+        "fputcsv($stream, array $fields, string $separator=, string $enclosure=, string $escape=, ?string $eol=)",
+        fputcsv,
+    ),
+    ("fgetcsv($stream, ?int $length=, string $separator=, string $enclosure=, string $escape=)", fgetcsv),
+    ("utf8_encode(string $string)", |a| {
+        deprecated("utf8_encode");
+
+        Ok(written(string::utf8_encode(&bytes(at(a, 0)))))
+    }),
+    ("utf8_decode(string $string)", |a| {
+        deprecated("utf8_decode");
+
+        Ok(written(string::utf8_decode(&bytes(at(a, 0)))))
+    }),
+    ("fgets($stream, ?int $length=)", |a| {
+        let Some(length) = given(a, 1).map(int) else {
+            return Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)));
+        };
+        if length <= 0 {
+            return Err((b"ValueError", "fgets(): Argument #2 ($length) must be greater than 0".to_owned()));
+        }
+        let most = usize::try_from(length - 1).unwrap_or(usize::MAX);
+        let line = streamed(a, "fgets", |open| if most == 0 { None } else { open.line(most) })?;
+
+        Ok(or_false(line.map(written)))
     }),
     ("fseek($stream, int $offset, int $whence=)", |a| {
         let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
@@ -562,7 +673,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
     }),
-    ("opendir(string $directory, $context=)", |a| {
+    ("opendir(path $directory, $context=)", |a| {
         let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
@@ -581,7 +692,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("scandir(string $directory, int $sorting_order=, $context=)", |a| {
+    ("scandir(path $directory, int $sorting_order=, $context=)", |a| {
         let path = bytes(at(a, 0));
         if path.is_empty() {
             let why = "scandir(): Argument #1 ($directory) must not be empty";
@@ -622,21 +733,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
     ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
     ("sys_get_temp_dir()", |_| Ok(written(file::sys_get_temp_dir()))),
-    ("escapeshellarg(string $arg)", |a| {
-        let argument = bytes(at(a, 0));
-        if argument.contains(&0) {
-            let why = "escapeshellarg(): Argument #1 ($arg) must not contain any null bytes";
-
-            return Err((b"ValueError", why.to_owned()));
-        }
-
-        Ok(written(process::escapeshellarg(&argument)))
-    }),
-    ("shell_exec(string $command)", |a| {
+    ("escapeshellarg(path $arg)", |a| Ok(written(process::escapeshellarg(&bytes(at(a, 0)))))),
+    ("shell_exec(path $command)", |a| {
         let command = bytes(at(a, 0));
         let why = match command.as_slice() {
             [] => "shell_exec(): Argument #1 ($command) must not be empty",
-            held if held.contains(&0) => "shell_exec(): Argument #1 ($command) must not contain any null bytes",
             held => {
                 let output = child::shell_exec(held, &mut names::warn);
 
@@ -651,7 +752,26 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Err((b"ValueError", why.to_owned()))
     }),
     ("preg_grep(string $pattern, array $array, int $flags=)", preg_grep),
-    ("realpath(string $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
+    ("ctype_alnum(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_alnum(at(a, 0))))),
+    ("ctype_alpha(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_alpha(at(a, 0))))),
+    ("ctype_cntrl(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_cntrl(at(a, 0))))),
+    ("ctype_digit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_digit(at(a, 0))))),
+    ("ctype_lower(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_lower(at(a, 0))))),
+    ("ctype_graph(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_graph(at(a, 0))))),
+    ("ctype_print(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_print(at(a, 0))))),
+    ("ctype_punct(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_punct(at(a, 0))))),
+    ("ctype_space(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_space(at(a, 0))))),
+    ("ctype_upper(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_upper(at(a, 0))))),
+    ("ctype_xdigit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_xdigit(at(a, 0))))),
+    ("gmdate(string $format, ?int $timestamp=)", |a| {
+        let timestamp = given(a, 1).map_or_else(clock::time, int);
+
+        Ok(written(date::gmdate(&bytes(at(a, 0)), timestamp)))
+    }),
+    ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
+    ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
+    ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
+    ("realpath(path $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
     ("sleep(int $seconds)", |a| {
         let Ok(seconds) = u64::try_from(int(at(a, 0))) else {
             let why = "sleep(): Argument #1 ($seconds) must be greater than or equal to 0";
@@ -747,6 +867,25 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(held))
     }),
+    ("get_mangled_object_vars(object $object)", |a| {
+        let mut held = Array::default();
+        if let Mixed::Object(object) = at(a, 0)
+            && let Some(shape) = names::shape(object)
+        {
+            for property in shape.properties {
+                let name = match property.visibility {
+                    Visibility::Public => property.name,
+                    Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
+                    Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
+                };
+                held.insert(key(&written(name)), property.value);
+            }
+        }
+
+        Ok(Mixed::Array(held))
+    }),
+    ("get_class_methods(mixed $object_or_class)", get_class_methods),
+    ("property_exists(mixed $object_or_class, string $property)", property_exists),
     ("get_called_class()", |_| {
         let called = names::caller(|_, called| called.to_vec());
         if called.is_empty() {
@@ -823,7 +962,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(found.map(Mixed::Array)))
     }),
-    ("tempnam(string $directory, string $prefix)", |a| {
+    ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
     ("strtr(string $string, array|string $from, string $to=)", strtr),
@@ -878,7 +1017,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(string::substr_replace(&text, &replacement, int(at(a, 2)), length)))
     }),
-    ("copy(string $from, string $to, $context=)", |a| {
+    ("copy(path $from, path $to, $context=)", |a| {
         let from = bytes(at(a, 0));
         if let Err(error) = std::fs::File::open(file::local(&from)) {
             let why = file::reason(&error);
@@ -968,20 +1107,20 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("filetype(string $filename)", |a| {
         Ok(or_false(file::filetype(&bytes(at(a, 0)), &mut names::warn).map(|kind| Mixed::text(kind.as_bytes()))))
     }),
-    ("symlink(string $target, string $link)", |a| {
+    ("symlink(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::symlink(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("link(string $target, string $link)", |a| {
+    ("link(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::link(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("readlink(string $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
-    ("rename(string $from, string $to, $context=)", |a| {
+    ("readlink(path $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
+    ("rename(path $from, path $to, $context=)", |a| {
         Ok(Mixed::Bool(file::rename(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("chmod(string $filename, int $permissions)", |a| {
+    ("chmod(path $filename, int $permissions)", |a| {
         Ok(Mixed::Bool(file::chmod(&bytes(at(a, 0)), int(at(a, 1)), &mut names::warn)))
     }),
-    ("touch(string $filename, ?int $mtime=, ?int $atime=)", |a| {
+    ("touch(path $filename, ?int $mtime=, ?int $atime=)", |a| {
         let (written, read) = (given(a, 1).map(int), given(a, 2).map(int));
 
         Ok(Mixed::Bool(file::touch(&bytes(at(a, 0)), written, read, &mut names::warn)))
@@ -995,6 +1134,131 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(text.len() as i64))
     }),
+    ("str_split(string $string, int $length=)", |a| {
+        let text = bytes(at(a, 0));
+        let pieces = string::str_split(&text, a.get(1).map_or(1, int)).map_err(value_error)?;
+
+        Ok(Mixed::Array(Array::list(pieces.map(Mixed::text))))
+    }),
+    ("addslashes(string $string)", |a| Ok(written(string::addslashes(&bytes(at(a, 0)))))),
+    ("stripslashes(string $string)", |a| Ok(written(string::stripslashes(&bytes(at(a, 0)))))),
+    ("quotemeta(string $string)", |a| Ok(written(string::quotemeta(&bytes(at(a, 0)))))),
+    ("str_rot13(string $string)", |a| Ok(written(string::str_rot13(&bytes(at(a, 0)))))),
+    ("nl2br(string $string, bool $use_xhtml=)", |a| {
+        Ok(written(string::nl2br(&bytes(at(a, 0)), a.get(1).is_none_or(Mixed::to_bool))))
+    }),
+    ("substr_compare(string $haystack, string $needle, int $offset, ?int $length=, bool $case_insensitive=)", |a| {
+        let (text, other) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let caseless = a.get(4).is_some_and(Mixed::to_bool);
+        let order = string::substr_compare(&text, &other, int(at(a, 2)), given(a, 3).map(int), caseless);
+
+        order.map(Mixed::Int).map_err(value_error)
+    }),
+    ("hex2bin(string $string)", |a| {
+        Ok(or_false(match string::hex2bin(&bytes(at(a, 0))) {
+            Ok(read) => Some(written(read)),
+            Err(string::NotHex::OddLength) => {
+                names::warn("hex2bin(): Hexadecimal input string must have an even length");
+                None
+            }
+            Err(string::NotHex::Digit) => {
+                names::warn("hex2bin(): Input string must be hexadecimal string");
+                None
+            }
+        }))
+    }),
+    ("stristr(string $haystack, string $needle, bool $before_needle=)", |a| {
+        let (text, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let found = string::stristr(&text, &needle, a.get(2).is_some_and(Mixed::to_bool));
+
+        Ok(or_false(found.map(Mixed::text)))
+    }),
+    ("soundex(string $string)", |a| Ok(Mixed::text(&string::soundex(&bytes(at(a, 0)))))),
+    ("strnatcmp(string $string1, string $string2)", |a| {
+        Ok(Mixed::Int(string::natural_order(&bytes(at(a, 0)), &bytes(at(a, 1)), false)))
+    }),
+    ("strnatcasecmp(string $string1, string $string2)", |a| {
+        Ok(Mixed::Int(string::natural_order(&bytes(at(a, 0)), &bytes(at(a, 1)), true)))
+    }),
+    ("quoted_printable_encode(string $string)", |a| Ok(written(string::quoted_printable_encode(&bytes(at(a, 0)))))),
+    ("quoted_printable_decode(string $string)", |a| Ok(written(string::quoted_printable_decode(&bytes(at(a, 0)))))),
+    ("parse_ini_string(string $ini_string, bool $process_sections=, int $scanner_mode=)", |a| {
+        Ok(parsed_ini(&bytes(at(a, 0)), a, b"Unknown"))
+    }),
+    ("parse_ini_file(path $filename, bool $process_sections=, int $scanner_mode=)", |a| {
+        let path = bytes(at(a, 0));
+        if path.is_empty() {
+            return Err((b"ValueError", "parse_ini_file(): Argument #1 ($filename) must not be empty".to_owned()));
+        }
+        let text = file::read_for("parse_ini_file", &path, &mut names::warn);
+
+        Ok(text.map_or(Mixed::Bool(false), |text| parsed_ini(&text, a, &path)))
+    }),
+    ("array_rand(array $array, int $num=)", |a| {
+        array::array_rand(&array_of(at(a, 0))?, a.get(1).map_or(1, int)).map_err(value_error)
+    }),
+    ("pathinfo(string $path, int $flags=)", |a| {
+        let path = bytes(at(a, 0));
+        let flags = a.get(1).map_or(string::PATHINFO_ALL, int);
+        let parts = string::pathinfo(&path, flags);
+        if flags != string::PATHINFO_ALL {
+            return Ok(Mixed::text(parts.first().map_or(b"", |&(_, part)| part)));
+        }
+        let mut told = Array::new();
+        for (name, part) in parts {
+            told.insert(Key::Text(Text::new(name.to_vec())), Mixed::text(part));
+        }
+
+        Ok(Mixed::Array(told))
+    }),
+    ("readfile(opened $filename, bool $use_include_path=, $context=)", |a| {
+        let text = file::read_for("readfile", &bytes(at(a, 0)), &mut names::warn);
+
+        Ok(or_false(text.map(|text| {
+            console::write(|output| output.write_all(&text));
+
+            Mixed::Int(text.len() as i64)
+        })))
+    }),
+    ("glob(path $pattern, int $flags=)", |a| {
+        let paths = file::glob(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(or_false(paths.map(|paths| Mixed::Array(Array::list(paths.into_iter().map(written))))))
+    }),
+    ("metaphone(string $string, int $max_phonemes=)", |a| {
+        let most = a.get(1).map_or(0, int);
+        let Ok(most) = usize::try_from(most) else {
+            let why = "metaphone(): Argument #2 ($max_phonemes) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+
+        Ok(written(string::metaphone(&bytes(at(a, 0)), most)))
+    }),
+    ("strtok(string $string, ?string $token=)", |a| {
+        let (text, delimiters) = match (given(a, 1), at(a, 0)) {
+            (Some(delimiters), Mixed::String(text)) => (Some(text.clone()), bytes(delimiters)),
+            (Some(delimiters), other) => (Some(Text::new(bytes(other))), bytes(delimiters)),
+            (None, delimiters) => (None, bytes(delimiters)),
+        };
+
+        Ok(or_false(string::strtok(text, &delimiters, &mut names::warn).map(written)))
+    }),
+    ("escapeshellcmd(path $command)", |a| Ok(written(process::escapeshellcmd(&bytes(at(a, 0)))))),
+    ("filegroup(string $filename)", |a| {
+        Ok(or_false(file::filegroup(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("stat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), false))),
+    ("lstat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), true))),
+    ("linkinfo(path $path)", |a| Ok(Mixed::Int(file::linkinfo(&bytes(at(a, 0)), &mut names::warn)))),
+    ("disk_total_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), false))),
+    ("disk_free_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
+    ("diskfreespace(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
+    ("crypt(string $string, string $salt)", |a| Ok(written(password::crypt(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
+    ("password_hash(string $password, string|int|null $algo, array $options=)", password_hash),
+    ("password_verify(string $password, string $hash)", password_verify),
+    ("password_get_info(string $hash)", |a| Ok(password_get_info(&bytes(at(a, 0))))),
+    ("password_needs_rehash(string $hash, string|int|null $algo, array $options=)", password_needs_rehash),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
@@ -1060,6 +1324,16 @@ struct Parameter {
     /// Its type as PHP's messages write it.
     written: &'static str,
     mask: u64,
+    taken: Taken,
+}
+
+/// What PHP takes of a `string`: any, a path, which holds no NUL byte, or the path of what it opens, which is not
+/// empty either. A row writes them `string`, `path` and `opened`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Any,
+    Path,
+    Opened,
 }
 
 impl Row {
@@ -1093,7 +1367,12 @@ impl Row {
                 required = most;
             }
             let name = name.trim_start_matches(['&', '.']);
-            parameters.push(Parameter { name, written, mask: compiled::mask(written) });
+            let (written, taken) = match written {
+                "path" => ("string", Taken::Path),
+                "opened" => ("string", Taken::Opened),
+                written => (written, Taken::Any),
+            };
+            parameters.push(Parameter { name, written, mask: compiled::mask(written), taken });
         }
 
         Self { name, parameters, required, most, function }
@@ -1130,6 +1409,21 @@ impl Row {
 
                 (b"TypeError".as_slice(), why)
             })?;
+            if parameter.taken == Taken::Any {
+                continue;
+            }
+            let Mixed::String(path) = argument else {
+                continue;
+            };
+            if path.contains(&0) {
+                let (position, held) = (place + 1, parameter.name);
+                let why = format!("{name}(): Argument #{position} ({held}) must not contain any null bytes");
+
+                return Err((b"ValueError", why));
+            }
+            if parameter.taken == Taken::Opened && path.is_empty() {
+                return Err((b"ValueError", "Path must not be empty".to_owned()));
+            }
         }
 
         Ok(())
@@ -1141,16 +1435,29 @@ impl Row {
 /// alone.
 const READ_CALLER: &[&str] = &[
     "array_all",
+    "pcntl_signal",
     "array_any",
+    "array_diff_uassoc",
+    "array_diff_ukey",
     "array_filter",
+    "array_intersect_uassoc",
+    "array_intersect_ukey",
     "array_map",
     "array_reduce",
+    "array_udiff",
+    "array_udiff_assoc",
+    "array_udiff_uassoc",
+    "array_uintersect",
+    "array_uintersect_assoc",
+    "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
     "constant",
     "defined",
     "get_called_class",
+    "get_class_methods",
     "get_object_vars",
+    "property_exists",
     "get_parent_class",
     "is_callable",
     "register_shutdown_function",
@@ -1163,14 +1470,37 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
+/// Each function's signature, and what runs it.
+fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
+    let reading = FUNCTIONS
+        .iter()
+        .chain(multibyte::MULTIBYTE)
+        .chain(program::PROGRAM)
+        .chain(filtering::FILTERING)
+        .chain(hashing::HASHING)
+        .chain(standard::STANDARD)
+        .chain(system::SYSTEM)
+        .chain(signals::SIGNALS)
+        .chain(dates::DATES)
+        .map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+
+    // Last, so every other row keeps its number whether or not the program links ICU.
+    let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
+    let linked = linked.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let linked_writing = if crate::icu::linked().is_some() { intl::WRITERS } else { &[] };
+    let linked_writing = linked_writing.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+
+    reading.chain(writing).chain(linked).chain(linked_writing)
+}
+
+/// Every function's row: those that only read their arguments, then those that write one.
+static ROWS: LazyLock<Vec<Row>> =
+    LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
+
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-    let (signature, function) = reading.chain(writing).find(|(signature, _)| {
-        signature.split_once('(').is_some_and(|(found, _)| found.as_bytes().eq_ignore_ascii_case(name))
-    })?;
-    let row = Row::read(signature, function);
+    let row = ROWS.iter().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
     let variadic = row.most == usize::MAX;
     let count = row.parameters.len();
 
@@ -1185,23 +1515,48 @@ const WRITING: &str = "&";
 pub fn declare() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-        let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-        for (signature, function) in reading.chain(writing) {
-            let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+        for row in ROWS.iter() {
             let context = std::ptr::from_ref(row).cast();
             names::declare_function(row.name.as_bytes(), run, context);
-            if matches!(function, Run::Writes(_)) {
+            if matches!(row.function, Run::Writes(_)) {
                 names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
             }
         }
     });
 }
 
+/// The number [`sharp_library_row`] runs the function of the name by, `&` before the name of one that writes an
+/// argument asking for what it wrote. Twice the row's place, and one for what it wrote.
+#[must_use]
+pub fn row(name: &[u8]) -> Option<u32> {
+    let (name, writing) = match name.strip_prefix(WRITING.as_bytes()) {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let place = ROWS.iter().position(|row| {
+        row.name.as_bytes().eq_ignore_ascii_case(name) && (!writing || matches!(row.function, Run::Writes(_)))
+    })?;
+
+    u32::try_from(place).ok().map(|place| place * 2 + u32::from(writing))
+}
+
+/// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, one holder of each, which this takes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
+    let row = &ROWS[(number / 2) as usize];
+
+    // SAFETY: the caller's contract.
+    unsafe { ran(row, arguments, count, number % 2 == 1) }
+}
+
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
 #[must_use]
 pub fn writes(name: &[u8]) -> (u32, u32) {
-    for (signature, _) in writers::WRITERS {
+    for (signature, _) in writers::WRITERS.iter().chain(intl::WRITERS) {
         let Some((found, listed)) = signature.split_once('(') else {
             continue;
         };
@@ -1211,8 +1566,12 @@ pub fn writes(name: &[u8]) -> (u32, u32) {
         let (mut written, mut read) = (0, 0);
         for (place, parameter) in listed.trim_end_matches(')').split(", ").enumerate() {
             if parameter.contains('&') {
-                written |= 1 << place;
-                read |= u32::from(!parameter.ends_with('=')) << place;
+                // A variadic one is each place from here on.
+                written |= if parameter.contains("...") { u32::MAX << place } else { 1 << place };
+                // `&$count=` is written alone, and `mixed &$output=` is read first where the call gives it.
+                let kept = !parameter.ends_with('=') || parameter.starts_with("mixed &");
+                let places = if parameter.contains("...") { u32::MAX << place } else { 1 << place };
+                read |= if kept { places } else { 0 };
             }
         }
 
@@ -1223,47 +1582,61 @@ pub fn writes(name: &[u8]) -> (u32, u32) {
 }
 
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: the caller's contract.
-    let (row, mut given) = unsafe { taken(context, arguments, count) };
+    // SAFETY: `declare` gave the context, a row that lives as long as the program.
+    let row = unsafe { &*context.cast::<Row>() };
 
-    answered(row, row.answer(&mut given))
+    // SAFETY: the caller's contract.
+    unsafe { ran(row, arguments, count, false) }
 }
 
 unsafe extern "C" fn run_writing(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: `declare` gave the context, a row that lives as long as the program.
+    let row = unsafe { &*context.cast::<Row>() };
+
     // SAFETY: the caller's contract.
-    let (row, mut given) = unsafe { taken(context, arguments, count) };
-    let returned = row.answer(&mut given).map(|value| {
-        let mut left = Array::list([value]);
-        for argument in given {
-            left.push(argument);
-        }
-
-        Mixed::Array(left)
-    });
-
-    answered(row, returned)
+    unsafe { ran(row, arguments, count, true) }
 }
 
-/// The row `declare` gave as the context, and the arguments the caller gives.
+/// Calls the row's function with the arguments the caller gives, on the stack where there are few of them.
 ///
 /// # Safety
 ///
-/// `context` is a row `declare` gave, and `arguments` points at `count` values, one holder of each.
-unsafe fn taken(context: *const c_void, arguments: *const Words, count: usize) -> (&'static Row, Vec<Mixed>) {
-    // SAFETY: `declare` gave the context, a row that lives as long as the program.
-    let row = unsafe { &*context.cast::<Row>() };
-    let given = (0..count)
-        .map(|at| {
-            // SAFETY: the caller gives `count` values.
-            let argument = unsafe { arguments.add(at) };
-            // SAFETY: each is initialized.
-            let words = unsafe { argument.read() };
-            // SAFETY: the caller gives one holder of each.
-            unsafe { words.take() }
-        })
-        .collect();
+/// `arguments` points at `count` values, one holder of each.
+unsafe fn ran(row: &Row, arguments: *const Words, count: usize, writing: bool) -> Words {
+    let taken = |at: usize| {
+        // SAFETY: the caller gives `count` values.
+        let argument = unsafe { arguments.add(at) };
+        // SAFETY: each is initialized.
+        let words = unsafe { argument.read() };
+        // SAFETY: the caller gives one holder of each.
+        unsafe { words.take() }
+    };
+    let call = |given: &mut [Mixed]| {
+        let returned = row.answer(given);
+        let returned = if writing {
+            returned.map(|value| {
+                let mut left = Array::list([value]);
+                for argument in given {
+                    left.push(std::mem::replace(argument, Mixed::Null));
+                }
 
-    (row, given)
+                Mixed::Array(left)
+            })
+        } else {
+            returned
+        };
+
+        answered(row, returned)
+    };
+
+    match count {
+        0 => call(&mut []),
+        1 => call(&mut [taken(0)]),
+        2 => call(&mut [taken(0), taken(1)]),
+        3 => call(&mut [taken(0), taken(1), taken(2)]),
+        4 => call(&mut [taken(0), taken(1), taken(2), taken(3)]),
+        _ => call(&mut (0..count).map(taken).collect::<Vec<_>>()),
+    }
 }
 
 fn answered(row: &Row, returned: Given) -> Words {
@@ -1384,6 +1757,170 @@ fn called(callable: &Mixed, asked: impl FnOnce(&mut array::Callback<'_>) -> Mixe
     thrown.map_or(Ok(answer), Err)
 }
 
+type Walk = fn(array::Matched, &[Array], array::Compared<'_, '_, '_>) -> Array;
+
+/// A function that compares by the callbacks its last arguments are: the one of the values, then the one of the keys.
+fn walked(arguments: &[Mixed], matched: array::Matched, [values, keys]: [bool; 2], walk: Walk) -> Given {
+    let count = usize::from(values) + usize::from(keys);
+    let (held, callables) = arguments.split_at(arguments.len().saturating_sub(count));
+    if held.is_empty() || callables.len() < count {
+        return Err((b"ArgumentCountError", "At least an array and a callback are wanted".to_owned()));
+    }
+    let held = arrays(held)?;
+    let thrown = RefCell::new(None);
+    let asking = |callable: &Mixed| {
+        let (callable, thrown) = (callable.clone(), &thrown);
+        move |given: &[Mixed]| {
+            // No call follows one that threw.
+            if thrown.borrow().is_some() {
+                return Mixed::Null;
+            }
+            call(&callable, given.to_vec()).unwrap_or_else(|error| {
+                *thrown.borrow_mut() = Some(error);
+
+                Mixed::Null
+            })
+        }
+    };
+    let mut of_values = values.then(|| asking(&callables[0]));
+    let mut of_keys = keys.then(|| asking(&callables[count - 1]));
+    let kept = walk(
+        matched,
+        &held,
+        array::Compared {
+            values: of_values.as_mut().map(|callback| callback as &mut array::Callback<'_>),
+            keys: of_keys.as_mut().map(|callback| callback as &mut array::Callback<'_>),
+            warn: &mut names::warn,
+        },
+    );
+
+    thrown.take().map_or(Ok(Mixed::Array(kept)), Err)
+}
+
+/// `array_udiff_assoc` and `array_uintersect_assoc`.
+fn by_value(arguments: &[Mixed], everywhere: bool) -> Given {
+    let Some((callable, held)) = arguments.split_last().filter(|(_, held)| !held.is_empty()) else {
+        return Err((b"ArgumentCountError", "At least an array and a callback are wanted".to_owned()));
+    };
+    let held = arrays(held)?;
+
+    called(callable, |callback| Mixed::Array(array::array_udiff_assoc(&held[0], &held[1..], callback, everywhere)))
+}
+
+/// What `parse_ini_string` and `parse_ini_file` give for the text of `file`.
+fn parsed_ini(text: &[u8], arguments: &[Mixed], file: &[u8]) -> Mixed {
+    let sections = arguments.get(1).is_some_and(Mixed::to_bool);
+    let Some(mode) = ini_file::Mode::of(arguments.get(2).map_or(0, int)) else {
+        names::warn("Invalid scanner mode");
+        return Mixed::Bool(false);
+    };
+
+    or_false(ini_file::parse(text, sections, mode, file, &mut names::warn).map(Mixed::Array))
+}
+
+/// Whether `$algo` names bcrypt, the hash PHP takes by default.
+fn is_bcrypt(algo: &Mixed) -> bool {
+    match algo {
+        Mixed::Null => true,
+        Mixed::Int(number) => matches!(number, 0 | 1),
+        other => bytes(other) == b"2y",
+    }
+}
+
+/// The option of the name among `password_hash`'s.
+fn option(options: Option<&Mixed>, name: &[u8]) -> Result<Option<Mixed>, (&'static [u8], String)> {
+    let options = options.map(array_of).transpose()?;
+
+    Ok(options.and_then(|options| options.get(&Key::Text(Text::new(name.to_vec())))))
+}
+
+/// The `cost` among `password_hash`'s options, or bcrypt's own.
+fn cost(options: Option<&Mixed>) -> Result<i64, (&'static [u8], String)> {
+    Ok(option(options, b"cost")?.as_ref().map_or(password::BCRYPT_COST, int))
+}
+
+/// A name or a hash of argon2, which no native program makes.
+fn argon(text: &[u8]) -> bool {
+    text.starts_with(b"argon2") || text.starts_with(b"$argon2")
+}
+
+fn password_hash(a: &[Mixed]) -> Given {
+    let algo = at(a, 1);
+    if argon(&bytes(algo)) {
+        return Err((b"Error", "password_hash() with argon2 is not answered yet".to_owned()));
+    }
+    if !is_bcrypt(algo) {
+        let why = "password_hash(): Argument #2 ($algo) must be a valid password hashing algorithm";
+
+        return Err((b"ValueError", why.to_owned()));
+    }
+    if option(a.get(2), b"salt")?.is_some() {
+        let ignored = "option has been ignored, since providing a custom salt is no longer supported";
+        names::warn(&format!("password_hash(): The \"salt\" {ignored}"));
+    }
+    let cost = cost(a.get(2))?;
+    if !(4..=31).contains(&cost) {
+        return Err((b"ValueError", format!("Invalid bcrypt cost parameter specified: {cost}")));
+    }
+    let random = random::random_bytes(16).map_err(value_error)?;
+
+    password::bcrypt(&bytes(at(a, 0)), cost, &random).map(written).map_err(value_error)
+}
+
+fn password_verify(a: &[Mixed]) -> Given {
+    let hash = bytes(at(a, 1));
+    if argon(&hash) {
+        return Err((b"Error", "password_verify() of an argon2 hash is not answered yet".to_owned()));
+    }
+
+    Ok(Mixed::Bool(password::verify(&bytes(at(a, 0)), &hash)))
+}
+
+fn password_get_info(hash: &[u8]) -> Mixed {
+    let cost = password::bcrypt_cost(hash);
+    let mut options = Array::new();
+    if let Some(cost) = cost {
+        options.insert(Key::Text(Text::new(b"cost".to_vec())), Mixed::Int(cost));
+    }
+    let mut told = Array::new();
+    told.insert(Key::Text(Text::new(b"algo".to_vec())), cost.map_or(Mixed::Null, |_| Mixed::text(b"2y")));
+    let name: &[u8] = if cost.is_some() { b"bcrypt" } else { b"unknown" };
+    told.insert(Key::Text(Text::new(b"algoName".to_vec())), Mixed::text(name));
+    told.insert(Key::Text(Text::new(b"options".to_vec())), Mixed::Array(options));
+
+    Mixed::Array(told)
+}
+
+fn password_needs_rehash(a: &[Mixed]) -> Given {
+    let hash = bytes(at(a, 0));
+    if argon(&hash) || argon(&bytes(at(a, 1))) {
+        return Err((b"Error", "password_needs_rehash() of argon2 is not answered yet".to_owned()));
+    }
+    let held = password::bcrypt_cost(&hash);
+    let needed = !is_bcrypt(at(a, 1)) || held != Some(cost(a.get(2))?);
+
+    Ok(Mixed::Bool(needed))
+}
+
+/// `stat`'s array: the thirteen numbers under their places, and then under their names.
+fn stat_told(path: &[u8], link: bool) -> Mixed {
+    or_false(file::stat_entries(path, link, &mut names::warn).map(|entries| stat_array(&entries)))
+}
+
+/// `stat`'s answer: each number under its place, and under its name.
+fn stat_array(entries: &[(&'static [u8], i64)]) -> Mixed {
+    let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
+    for &(name, number) in entries {
+        told.insert(Key::Text(Text::new(name.to_vec())), Mixed::Int(number));
+    }
+
+    Mixed::Array(told)
+}
+
+fn disk_told(path: &[u8], free: bool) -> Mixed {
+    or_false(file::disk_space(path, free, &mut names::warn).map(Mixed::Float))
+}
+
 fn trigger_error(arguments: &[Mixed]) -> Given {
     let level = arguments.get(1).map_or(handlers::E_USER_NOTICE, int);
     match level {
@@ -1482,6 +2019,81 @@ fn preg_grep(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(kept))
+}
+
+fn get_class_methods(a: &[Mixed]) -> Given {
+    let class = match at(a, 0) {
+        object @ Mixed::Object(_) => Some(names::class_of(object, b"")),
+        Mixed::String(name) => {
+            handlers::load_class(name);
+
+            Some(name.to_vec())
+        }
+        _ => None,
+    };
+    let methods = match class {
+        Some(class) => names::caller(|from, _| names::class_methods(&class, from))
+            .ok_or_else(|| (b"Error" as &[u8], unlisted("get_class_methods", &class)))?,
+        None => None,
+    };
+    let Some(methods) = methods else {
+        let given = match at(a, 0) {
+            Mixed::String(name) => format!("\"{}\"", String::from_utf8_lossy(name)),
+            other => names::type_name(other),
+        };
+        let why = format!(
+            "get_class_methods(): Argument #1 ($object_or_class) must be an object or a valid class name, {given} given"
+        );
+
+        return Err((b"TypeError", why));
+    };
+
+    unthrown(Mixed::Array(Array::list(methods.into_iter().map(written))))
+}
+
+fn property_exists(a: &[Mixed]) -> Given {
+    let name = bytes(at(a, 1));
+    // An object also has its parent's private property to the code of that parent.
+    let own = |object: &Mixed| {
+        names::caller(|from, _| {
+            !from.is_empty() && names::is_a(object, from) && names::declares_property(from, &name) == Some(true)
+        })
+    };
+    let class = match at(a, 0) {
+        Mixed::Object(object) => {
+            if std_class::properties(object).is_some() {
+                return Ok(Mixed::Bool(names::property_value(object, &name).is_some()));
+            }
+
+            if own(at(a, 0)) {
+                return Ok(Mixed::Bool(true));
+            }
+
+            names::class_of(at(a, 0), b"")
+        }
+        Mixed::String(class) => {
+            handlers::load_class(class);
+
+            class.to_vec()
+        }
+        other => {
+            let why = format!(
+                "property_exists(): Argument #1 ($object_or_class) must be of type object|string, {} given",
+                names::type_name(other)
+            );
+
+            return Err((b"TypeError", why));
+        }
+    };
+    let found = names::declares_property(&class, &name)
+        .ok_or_else(|| (b"Error" as &[u8], unlisted("property_exists", &class)))?;
+
+    unthrown(Mixed::Bool(found))
+}
+
+/// The error for a class whose members were not declared, so no answer is made up.
+fn unlisted(function: &str, class: &[u8]) -> String {
+    format!("{function}() of the compiled class {} is not answered yet", String::from_utf8_lossy(class))
 }
 
 fn get_parent_class(arguments: &[Mixed]) -> Given {
@@ -1613,24 +2225,95 @@ fn version_compare(arguments: &[Mixed]) -> Given {
     Ok(Mixed::Bool(answer))
 }
 
-fn str_getcsv(arguments: &[Mixed]) -> Given {
-    let one = |place: usize, or: u8, name: &str| match arguments.get(place).map(bytes) {
+/// What `fprintf` counts its arguments with: the stream is one more than `sprintf` has.
+fn one_more(why: String) -> String {
+    let Some((required, rest)) = why.split_once(" arguments are required, ") else {
+        return why;
+    };
+    let given = rest.trim_end_matches(" given");
+    let count =
+        |number: &str| number.parse::<usize>().map_or_else(|_| number.to_owned(), |count| (count + 1).to_string());
+
+    format!("{} arguments are required, {} given", count(required), count(given))
+}
+
+fn deprecated(function: &str) {
+    let why = "since 8.2, visit the php.net documentation for various alternatives";
+    names::raise_error(handlers::E_DEPRECATED, &format!("Function {function}() is deprecated {why}"));
+}
+
+/// The separator, enclosure and escape a CSV function takes from the place on.
+fn dialect(arguments: &[Mixed], place: usize, function: &str) -> Result<(u8, u8, Option<u8>), Refusal> {
+    let refused = |at: usize, name: &str, why: &str| {
+        (b"ValueError".as_slice(), format!("{function}(): Argument #{} (${name}) {why}", at + 1))
+    };
+    let one = |at: usize, or: u8, name: &str| match arguments.get(at).map(bytes) {
         None => Ok(or),
         Some(given) => match given.as_slice() {
             &[byte] => Ok(byte),
-            _ => Err((b"ValueError".as_slice(), format!("str_getcsv(): Argument {name} must be a single character"))),
+            _ => Err(refused(at, name, "must be a single character")),
         },
     };
-    let separator = one(1, b',', "#2 ($separator)")?;
-    let enclosure = one(2, b'"', "#3 ($enclosure)")?;
-    let escape = match arguments.get(3).map(bytes) {
-        None => Some(b'\\'),
-        Some(given) if given.is_empty() => None,
-        Some(_) => Some(one(3, b'\\', "#4 ($escape)")?),
-    };
-    let fields = csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape);
+    let separator = one(place, b',', "separator")?;
+    let enclosure = one(place + 1, b'"', "enclosure")?;
+    let escape = match arguments.get(place + 2).map(bytes) {
+        None => {
+            let why = "the $escape parameter must be provided as its default value will change";
+            names::raise_error(handlers::E_DEPRECATED, &format!("{function}(): {why}"));
 
-    Ok(Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written)))))
+            Some(b'\\')
+        }
+        Some(given) => match given.as_slice() {
+            [] => None,
+            &[byte] => Some(byte),
+            _ => return Err(refused(place + 2, "escape", "must be empty or a single character")),
+        },
+    };
+
+    Ok((separator, enclosure, escape))
+}
+
+fn listed(fields: Vec<Option<Vec<u8>>>) -> Mixed {
+    Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written))))
+}
+
+fn str_getcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 1, "str_getcsv")?;
+
+    Ok(listed(csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape)))
+}
+
+fn fputcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 2, "fputcsv")?;
+    let Mixed::Array(fields) = at(arguments, 1) else {
+        let given = names::type_name(at(arguments, 1));
+
+        return Err((b"TypeError", format!("fputcsv(): Argument #2 ($fields) must be of type array, {given} given")));
+    };
+    let fields: Vec<Vec<u8>> = fields.iter().map(|(_, field)| bytes(&field)).collect();
+    let end = given(arguments, 5).map_or_else(|| b"\n".to_vec(), bytes);
+    let line = csv::line(&fields, separator, enclosure, escape, &end);
+
+    write_to(&[at(arguments, 0).clone(), written(line)], "fputcsv")
+}
+
+fn fgetcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 2, "fgetcsv")?;
+    let length = given(arguments, 1).map_or(0, int);
+    if !(0..i64::MAX).contains(&length) {
+        let why = format!("fgetcsv(): Argument #2 ($length) must be between 0 and {}", i64::MAX - 1);
+
+        return Err((b"ValueError", why));
+    }
+    // A length bounds the first line alone.
+    let most = usize::try_from(length).ok().filter(|&most| most > 0).unwrap_or(usize::MAX);
+    let fields = streamed(arguments, "fgetcsv", |open| {
+        let first = open.line(most)?;
+
+        Some(csv::record(first, separator, enclosure, escape, &mut || open.fgets()))
+    })?;
+
+    Ok(fields.map_or(Mixed::Bool(false), listed))
 }
 
 /// PHP's number of the object, which an object of a compiled class doesn't have yet.
@@ -1918,6 +2601,20 @@ fn get_debug_type(arguments: &[Mixed]) -> Given {
     };
 
     Ok(Mixed::text(name))
+}
+
+/// `class_exists` and its like, which load the name first unless they are told not to.
+fn exists(a: &[Mixed], declared: fn(&[u8]) -> bool) -> Given {
+    let name = bytes(at(a, 0));
+    let name = name.strip_prefix(b"\\").unwrap_or(&name);
+    if a.get(1).is_none_or(Mixed::to_bool) {
+        handlers::load_class(name);
+    }
+    if crate::throw::throwing() {
+        return Err((b"Error", String::new()));
+    }
+
+    Ok(Mixed::Bool(declared(name)))
 }
 
 fn get_class(arguments: &[Mixed]) -> Given {

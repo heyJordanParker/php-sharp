@@ -266,10 +266,20 @@ foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
     }
     run('round', $size, 'round($value, 2)', ['value' => $value], static fn (float $answer): string => sprintf('%.6f', $answer));
     run('random_int', $size, 'random_int(1, 1000000)');
+    foreach (['acos', 'asin', 'asinh', 'atan', 'atanh', 'cos', 'cosh', 'deg2rad', 'exp', 'expm1', 'log10', 'log1p', 'rad2deg', 'sinh', 'tan', 'tanh'] as $name) {
+        run($name, $size, "$name(\$value)", ['value' => $value]);
+    }
+    run('acosh', $size, 'acosh($value)', ['value' => $value + 1.0]);
+    run('fmod', $size, 'fmod(100.5, $value)', ['value' => $value]);
+    run('fpow', $size, 'fpow($value, 3.5)', ['value' => $value]);
+    run('hypot', $size, 'hypot($value, 3.5)', ['value' => $value]);
+    run('pi', $size, 'pi()');
 }
 foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
     run('intdiv', $size, 'intdiv($value, 7)', ['value' => $value], $same);
     run('dechex', $size, 'dechex($value)', ['value' => $value], $same);
+    run('decbin', $size, 'decbin($value)', ['value' => $value], $same);
+    run('decoct', $size, 'decoct($value)', ['value' => $value], $same);
 }
 foreach (['short' => 'ff', 'long' => '7fffffffffffff'] as $size => $value) {
     run('hexdec', $size, 'hexdec($value)', ['value' => $value], $same);
@@ -321,6 +331,19 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
     $unsorted = array_map(static fn (int $n): int => ($n * 7919) % 10_007, $array);
     $given = ['unsorted' => $unsorted];
     run('ksort', $size, '$copy = $unsorted; ksort($copy)', $given);
+    $both = static fn ($one, $two) => $one <=> $two;
+    foreach (['array_udiff', 'array_udiff_assoc', 'array_diff_uassoc', 'array_diff_ukey', 'array_uintersect', 'array_uintersect_assoc', 'array_intersect_uassoc', 'array_intersect_ukey'] as $name) {
+        run($name, $size, "$name(\$unsorted, \$unsorted, \$both)", $given + ['both' => $both]);
+    }
+    foreach (['array_udiff_uassoc', 'array_uintersect_uassoc'] as $name) {
+        run($name, $size, "$name(\$unsorted, \$unsorted, \$both, \$both)", $given + ['both' => $both]);
+    }
+    $named = [];
+    foreach ($array as $n) {
+        $named["Key$n"] = $n;
+    }
+    run('array_change_key_case', $size, 'array_change_key_case($named)', ['named' => $named]);
+    run('array_rand', $size, 'array_rand($array, 2)', ['array' => $array]);
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
     run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
     run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
@@ -379,6 +402,43 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('ucfirst', $size, 'ucfirst($data)', $given, $same);
     run('ucwords', $size, 'ucwords($data)', $given, $same);
     run('preg_quote', $size, 'preg_quote($data)', $given, $same);
+    run('str_split', $size, 'str_split($data, 3)', $given);
+    foreach (['addslashes', 'stripslashes', 'quotemeta', 'str_rot13', 'nl2br', 'soundex'] as $name) {
+        run($name, $size, "$name(\$data)", $given, $same);
+    }
+    foreach (['strnatcmp', 'strnatcasecmp'] as $name) {
+        run($name, $size, "$name(\$data, \$data)", $given, $same);
+    }
+    run('quoted_printable_encode', $size, 'quoted_printable_encode($data)', $given, $same);
+    run('quoted_printable_decode', $size, 'quoted_printable_decode($data)', $given, $same);
+    $settings = str_repeat("[section]\nname = \"$data\"\nflags[] = on\n", $size === 'short' ? 1 : 20);
+    run('parse_ini_string', $size, 'parse_ini_string($settings, true)', ['settings' => $settings]);
+    $file = sys_get_temp_dir() . "/natives-$size-" . PART . '.ini';
+    file_put_contents($file, $settings);
+    run('parse_ini_file', $size, 'parse_ini_file($file, true)', ['file' => $file]);
+    run('pathinfo', $size, 'pathinfo($data)', $given);
+    run('readfile', $size, 'ob_start() && readfile($file) !== false && ob_end_clean()', ['file' => $file]);
+    run('glob', $size, 'glob($file)', ['file' => $file]);
+    run('metaphone', $size, 'metaphone($data)', $given, $same);
+    run('strtok', $size, 'strtok($data, " ")', $given, $same);
+    run('str_ireplace', $size, 'str_ireplace("PHP", "Rust", $data)', $given, $same);
+    run('escapeshellcmd', $size, 'escapeshellcmd($data)', $given, $same);
+    run('filegroup', $size, 'clearstatcache() ?? filegroup($file)', ['file' => $file]);
+    run('stat', $size, 'clearstatcache() ?? stat($file)', ['file' => $file]);
+    run('lstat', $size, 'clearstatcache() ?? lstat($file)', ['file' => $file]);
+    run('linkinfo', $size, 'linkinfo($file)', ['file' => $file]);
+    run('disk_total_space', $size, 'disk_total_space("/tmp")');
+    run('disk_free_space', $size, 'disk_free_space("/tmp")');
+    run('diskfreespace', $size, 'diskfreespace("/tmp")');
+    $hash = password_hash('secret', PASSWORD_BCRYPT, ['cost' => 4]);
+    run('crypt', $size, 'crypt($data, "rl")', $given, $same);
+    run('password_hash', $size, 'password_hash($data, PASSWORD_BCRYPT, ["cost" => 4])', $given);
+    run('password_verify', $size, 'password_verify("secret", $hash)', ['hash' => $hash]);
+    run('password_get_info', $size, 'password_get_info($hash)', ['hash' => $hash]);
+    run('password_needs_rehash', $size, 'password_needs_rehash($hash, PASSWORD_BCRYPT)', ['hash' => $hash]);
+    run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
+    run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
+    run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);
 }
 foreach (['short' => '/etc/hosts', 'long' => '/tmp/' . str_repeat('a', 200)] as $size => $path) {
     run('basename', $size, 'basename($path)', ['path' => $path], $same);
@@ -394,6 +454,7 @@ foreach (['short' => 8, 'long' => 1000] as $size => $entries) {
         'text' => str_repeat('abcdefgh', $entries),
     ];
     run('array_sum', $size, 'array_sum($numbers)', $given);
+    run('array_product', $size, 'array_product($numbers)', $given);
     run('md5', $size, 'md5($text)', $given);
     run('serialize', $size, 'serialize($words)', $given);
     run('var_export', $size, 'var_export($words, true)', $given);
@@ -420,7 +481,104 @@ foreach (['short' => 1, 'long' => 200] as $size => $repeats) {
         'mb_ord' => "mb_ord('世')",
         'mb_chr' => 'mb_chr(0x4E16)',
         'mb_convert_encoding' => "mb_convert_encoding(\$text, 'UTF-16LE', 'UTF-8')",
+        'mb_detect_encoding' => 'mb_detect_encoding($text)',
+        'mb_convert_case' => 'mb_convert_case($text, MB_CASE_TITLE)',
+        'mb_ucfirst' => 'mb_ucfirst($text)',
+        'mb_strwidth' => 'mb_strwidth($text)',
+        'mb_strimwidth' => "mb_strimwidth(\$text, 0, \$width >> 1, '...')",
+        'mb_strcut' => 'mb_strcut($text, 2, 16)',
+        'iconv_strlen' => 'iconv_strlen($text)',
+        'iconv_substr' => 'iconv_substr($text, 7, 8)',
     ] as $name => $code) {
         run($name, $size, $code, $given);
     }
 }
+
+foreach (['short' => 1, 'long' => 200] as $size => $repeats) {
+    $text = str_repeat('Héllo, PHP# wörld! 世界 ', $repeats);
+    $query = str_repeat('name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&', min($repeats, 50));
+    run('iconv', $size, "iconv('UTF-8', 'UTF-16LE', \$text)", ['text' => $text], $same);
+    run('parse_str', $size, 'parse_str($query, $parsed)', ['query' => $query]);
+}
+
+foreach (['short' => 8, 'long' => 1000] as $size => $count) {
+    run('ctype_digit', $size, 'ctype_digit($digits)', ['digits' => str_repeat('7', $count)]);
+}
+
+date_default_timezone_set('UTC');
+run('date', 'short', "date('Y-m-d H:i:s', 1798113600)");
+run('date_default_timezone_get', 'short', 'date_default_timezone_get()');
+run('mb_internal_encoding', 'short', 'mb_internal_encoding()');
+run('preg_last_error', 'short', 'preg_last_error()');
+run('preg_last_error_msg', 'short', 'preg_last_error_msg()');
+run('extension_loaded', 'short', "extension_loaded('ctype')");
+run('getrusage', 'short', 'getrusage()');
+
+interface BenchShape {}
+class BenchBase {}
+class BenchChild extends BenchBase implements BenchShape {}
+
+run('filter_var', 'short', <<<'PHP'
+    filter_var('user@example.com', 274)
+    PHP);
+run('microtime', 'short', <<<'PHP'
+    microtime(true)
+    PHP);
+run('is_a', 'short', <<<'PHP'
+    is_a('BenchChild', 'BenchBase', true)
+    PHP);
+run('is_subclass_of', 'short', <<<'PHP'
+    is_subclass_of('BenchChild', 'BenchBase')
+    PHP);
+run('interface_exists', 'short', <<<'PHP'
+    interface_exists('BenchShape')
+    PHP);
+run('class_implements', 'short', <<<'PHP'
+    class_implements('BenchChild')
+    PHP);
+run('is_iterable', 'short', <<<'PHP'
+    is_iterable([1])
+    PHP);
+run('ob_get_level', 'short', <<<'PHP'
+    ob_get_level()
+    PHP);
+run('ctype_alpha', 'short', <<<'PHP'
+    ctype_alpha('Sharp')
+    PHP);
+run('ctype_upper', 'short', <<<'PHP'
+    ctype_upper('SHARP')
+    PHP);
+run('ctype_xdigit', 'short', <<<'PHP'
+    ctype_xdigit('c0ffee')
+    PHP);
+run('ctype_space', 'short', <<<'PHP'
+    ctype_space(" \t\n")
+    PHP);
+run('lcfirst', 'short', <<<'PHP'
+    lcfirst('Hello')
+    PHP);
+run('stripcslashes', 'short', <<<'PHP'
+    stripcslashes('a\\tb\\n')
+    PHP);
+run('ip2long', 'short', <<<'PHP'
+    ip2long('192.168.10.1')
+    PHP);
+run('inet_ntop', 'short', <<<'PHP'
+    inet_ntop("\xc0\xa8\x0a\x01")
+    PHP);
+run('count_chars', 'short', <<<'PHP'
+    count_chars('Hello, PHP# world!', 3)
+    PHP);
+run('strtotime', 'short', <<<'PHP'
+    strtotime('2027-01-01 00:00:00')
+    PHP);
+run('posix_geteuid', 'short', <<<'PHP'
+    posix_geteuid()
+    PHP);
+run('array_first', 'short', <<<'PHP'
+    array_first([1])
+    PHP);
+run('sscanf', 'short', <<<'PHP'
+    sscanf('age: 42 name: ada', 'age: %d name: %s')
+    PHP, [], static fn(array $read) => implode(',', $read));
+run('sscanf', 'long', 'sscanf($text, $format)', ['text' => str_repeat('123 abc ', 20), 'format' => str_repeat('%d %s ', 20)], static fn(array $read) => implode(',', $read));

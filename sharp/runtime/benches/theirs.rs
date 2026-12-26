@@ -240,6 +240,117 @@ fn date_cases() {
     }
 }
 
+fn converters() {
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count);
+        let spaced = format!("{text}{text}");
+        case("iconv", size, None, || black_box(&text).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        case("iconv_strlen", size, None, || black_box(&text).chars().count());
+        case("iconv_substr", size, None, || black_box(&text).chars().skip(7).take(8).collect::<String>());
+        case("mb_detect_encoding", size, None, || std::str::from_utf8(black_box(text.as_bytes())).map(|_| "UTF-8"));
+        case("mb_convert_case", size, None, || {
+            black_box(&text)
+                .split_inclusive(' ')
+                .map(|word| {
+                    let mut letters = word.chars();
+                    let first = letters.next().map(char::to_uppercase);
+                    first.into_iter().flatten().chain(letters.flat_map(char::to_lowercase)).collect::<String>()
+                })
+                .collect::<String>()
+        });
+        case("mb_ucfirst", size, None, || {
+            let mut letters = black_box(&text).chars();
+            let first = letters.next().map(char::to_uppercase);
+            first.into_iter().flatten().chain(letters).collect::<String>()
+        });
+        case("mb_strwidth", size, None, || {
+            black_box(&text).chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum::<usize>()
+        });
+        case("mb_strimwidth", size, None, || {
+            let cut: String = black_box(&text).chars().take(12 * count - 3).collect();
+            format!("{cut}...")
+        });
+        case("mb_strcut", size, None, || {
+            let bytes = black_box(spaced.as_bytes());
+            String::from_utf8_lossy(&bytes[1..17]).into_owned()
+        });
+        let query = "name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&".repeat(count.min(50));
+        case("parse_str", size, None, || {
+            black_box(&query)
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect::<IndexMap<_, _>>()
+        });
+    }
+    for (size, count) in [("short", 8), ("long", 1000)] {
+        let digits = "7".repeat(count);
+        case("ctype_digit", size, None, || black_box(&digits).bytes().all(|byte| byte.is_ascii_digit()));
+    }
+    case("date", "short", None, || {
+        let time = chrono::DateTime::from_timestamp(black_box(1_798_113_600), 0).unwrap_or_default();
+        time.format(black_box("%Y-%m-%d %H:%M:%S")).to_string()
+    });
+    case("date_default_timezone_get", "short", None, || black_box("UTC").to_owned());
+    case("mb_internal_encoding", "short", None, || black_box("UTF-8"));
+    let last = std::cell::Cell::new(None::<u8>);
+    case("preg_last_error", "short", None, || black_box(&last).get());
+    case("preg_last_error_msg", "short", None, || black_box(&last).get().map_or("No error", |_| "Internal error"));
+    case("extension_loaded", "short", None, || {
+        ["ctype", "date", "json"].iter().any(|name| name.eq_ignore_ascii_case(black_box("ctype")))
+    });
+    case("getrusage", "short", None, || {
+        // SAFETY: an all zero `rusage` is valid.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is a `rusage` the call writes.
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
+        usage.ru_maxrss
+    });
+}
+
+fn named_cases() {
+    let parents: IndexMap<&str, &str> = [("benchchild", "benchbase"), ("benchshape", "")].into_iter().collect();
+    case("filter_var", "short", None, || email_address::EmailAddress::is_valid(black_box("user@example.com")));
+    case("microtime", "short", None, || {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs_f64())
+    });
+    case("is_a", "short", None, || parents.get(black_box("benchchild")));
+    case("is_subclass_of", "short", None, || parents.get(black_box("benchchild")));
+    case("interface_exists", "short", None, || parents.contains_key(black_box("benchshape")));
+    case("class_implements", "short", None, || {
+        parents.get(black_box("benchchild")).map(|parent| vec![parent.to_string()])
+    });
+    case("is_iterable", "short", None, || black_box(&Some([1])).is_some());
+    case("ob_get_level", "short", None, || black_box(0i64));
+    case("ctype_alpha", "short", None, || black_box("Sharp").bytes().all(|byte| byte.is_ascii_alphabetic()));
+    case("ctype_upper", "short", None, || black_box("SHARP").bytes().all(|byte| byte.is_ascii_uppercase()));
+    case("ctype_xdigit", "short", None, || black_box("c0ffee").bytes().all(|byte| byte.is_ascii_hexdigit()));
+    case("ctype_space", "short", None, || black_box(" \t\n").bytes().all(|byte| byte.is_ascii_whitespace()));
+    case("lcfirst", "short", None, || {
+        let mut text = black_box("Hello").to_owned();
+        text[..1].make_ascii_lowercase();
+        text
+    });
+    case("stripcslashes", "short", None, || black_box("a\\tb\\n").replace("\\t", "\t").replace("\\n", "\n"));
+    case("ip2long", "short", None, || black_box("192.168.10.1").parse::<std::net::Ipv4Addr>().map(u32::from));
+    case("inet_ntop", "short", None, || std::net::Ipv4Addr::from(black_box([192, 168, 10, 1])).to_string());
+    case("count_chars", "short", None, || {
+        let mut held = [false; 256];
+        for byte in black_box("Hello, PHP# world!").bytes() {
+            held[usize::from(byte)] = true;
+        }
+        (0..=255u8).filter(|&byte| held[usize::from(byte)]).collect::<Vec<u8>>()
+    });
+    case("strtotime", "short", None, || {
+        chrono::NaiveDateTime::parse_from_str(black_box("2027-01-01 00:00:00"), "%Y-%m-%d %H:%M:%S")
+    });
+    case("posix_geteuid", "short", None, || {
+        // SAFETY: the call takes nothing.
+        unsafe { libc::geteuid() }
+    });
+    case("array_first", "short", None, || black_box(&[1i64]).first().copied());
+}
+
 fn text_cases() {
     let record = "name,\"Hello, PHP#\",42".to_owned();
     let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
@@ -326,6 +437,8 @@ fn main() {
     text_cases();
     date_cases();
     json_cases();
+    converters();
+    named_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
     let commas = "abcdefgh,".repeat(1000);
@@ -503,6 +616,117 @@ fn main() {
             replaced.replace_range(0..1, "J");
             replaced
         });
+        case("str_split", size, None, || black_box(data).chunks(3).map(<[u8]>::to_vec).collect::<Vec<_>>());
+        answered!("addslashes", size, |v| v.into_bytes(), {
+            let mut slashed = String::with_capacity(string.len());
+            for letter in black_box(string).chars() {
+                if matches!(letter, '\'' | '"' | '\\') {
+                    slashed.push('\\');
+                }
+                slashed.push(letter);
+            }
+            slashed
+        });
+        answered!("stripslashes", size, |v| v.into_bytes(), black_box(string).replace('\\', ""));
+        answered!("quotemeta", size, |v| v.into_bytes(), {
+            let mut quoted = String::with_capacity(string.len());
+            for letter in black_box(string).chars() {
+                if ".\\+*?[^]$()".contains(letter) {
+                    quoted.push('\\');
+                }
+                quoted.push(letter);
+            }
+            quoted
+        });
+        answered!("str_rot13", size, |v| v, {
+            let turned = |byte: &u8| match byte {
+                b'a'..=b'm' | b'A'..=b'M' => byte + 13,
+                b'n'..=b'z' | b'N'..=b'Z' => byte - 13,
+                _ => *byte,
+            };
+            black_box(data).iter().map(turned).collect::<Vec<_>>()
+        });
+        answered!("nl2br", size, |v| v.into_bytes(), black_box(string).replace('\n', "<br />\n"));
+        answered!("substr_compare", size, |v| text(v), i64::from(black_box(data)[..5].cmp(b"Hello") as i8));
+        case("hex2bin", size, None, || hex::decode(black_box(hex::encode(data))));
+        answered!("stristr", size, |v| v.unwrap().to_vec(), {
+            let at = black_box(data).to_ascii_lowercase().windows(5).position(|window| window == b"world");
+            at.map(|at| &data[at..])
+        });
+        case("soundex", size, None, || {
+            let mut code = *b"0000";
+            let (mut written, mut last) = (0, b'0');
+            for letter in black_box(data).iter().filter(|byte| byte.is_ascii_alphabetic()).map(u8::to_ascii_uppercase) {
+                let sound = b"01230120022455012623010202"[usize::from(letter - b'A')];
+                if written == 0 {
+                    code[0] = letter;
+                    written = 1;
+                } else if sound != b'0' && sound != last {
+                    code[written] = sound;
+                    written += 1;
+                }
+                last = sound;
+                if written == code.len() {
+                    break;
+                }
+            }
+            code
+        });
+        let settings =
+            format!("[section]\nname = \"{string}\"\nflags[] = on\n").repeat(if size == "short" { 1 } else { 20 });
+        case("parse_ini_string", size, None, || sections(black_box(&settings)));
+        let file = std::env::temp_dir().join(format!("theirs-{size}.ini"));
+        std::fs::write(&file, &settings).unwrap_or_default();
+        case("parse_ini_file", size, None, || sections(&std::fs::read_to_string(black_box(&file)).unwrap_or_default()));
+        case("pathinfo", size, None, || {
+            let path = std::path::Path::new(black_box(string));
+            (path.parent(), path.file_name(), path.extension(), path.file_stem())
+        });
+        case("readfile", size, None, || std::fs::read(black_box(&file)));
+        case("glob", size, None, || std::fs::exists(black_box(&file)));
+        case("metaphone", size, None, || {
+            black_box(string).chars().filter(|letter| !"aeiou".contains(*letter)).collect::<String>()
+        });
+        case("strtok", size, None, || black_box(string).split(' ').find(|token| !token.is_empty()));
+        case("str_ireplace", size, None, || black_box(string).to_ascii_lowercase().replace("php", "Rust"));
+        case("escapeshellcmd", size, None, || black_box(string).replace('\'', "\\'"));
+        for name in ["filegroup", "stat"] {
+            case(name, size, None, || std::fs::metadata(black_box(&file)));
+        }
+        for name in ["lstat", "linkinfo"] {
+            case(name, size, None, || std::fs::symlink_metadata(black_box(&file)));
+        }
+        // The standard library asks no filesystem for its size.
+        for name in ["disk_total_space", "disk_free_space", "diskfreespace"] {
+            case(name, size, None, || std::fs::metadata(black_box("/tmp")));
+        }
+        for name in ["crypt", "password_hash"] {
+            case(name, size, None, || black_box(string).bytes().map(u64::from).sum::<u64>());
+        }
+        for name in ["password_verify", "password_get_info", "password_needs_rehash"] {
+            case(name, size, None, || black_box("$2y$04$").split('$').nth(2));
+        }
+        answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
+        answered!("strnatcasecmp", size, |v| text(v), {
+            let lowered = |held: &[u8]| held.to_ascii_lowercase();
+            i64::from(lowered(black_box(data)).cmp(&lowered(black_box(data))) as i8)
+        });
+        answered!("quoted_printable_encode", size, |v| v, {
+            let mut written = Vec::with_capacity(data.len());
+            let mut line = 0;
+            for &byte in black_box(data) {
+                if line == 75 {
+                    written.extend_from_slice(b"=\r\n");
+                    line = 0;
+                }
+                written.push(byte);
+                line += 1;
+            }
+            written
+        });
+        answered!("quoted_printable_decode", size, |v| v, {
+            black_box(data).split(|&byte| byte == b'=').collect::<Vec<_>>().concat()
+        });
         answered!("ucfirst", size, |v| v, {
             let mut raised = black_box(data).to_vec();
             raised[0].make_ascii_uppercase();
@@ -611,6 +835,31 @@ fn main() {
     for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || black_box(value).sqrt());
         case("sin", size, None, || black_box(value).sin());
+        for (name, function) in [
+            ("acos", f64::acos as fn(f64) -> f64),
+            ("asin", f64::asin as fn(f64) -> f64),
+            ("atan", f64::atan as fn(f64) -> f64),
+            ("atanh", f64::atanh as fn(f64) -> f64),
+            ("cos", f64::cos as fn(f64) -> f64),
+            ("cosh", f64::cosh as fn(f64) -> f64),
+            ("exp", f64::exp as fn(f64) -> f64),
+            ("log10", f64::log10 as fn(f64) -> f64),
+            ("sinh", f64::sinh as fn(f64) -> f64),
+            ("tan", f64::tan as fn(f64) -> f64),
+            ("tanh", f64::tanh as fn(f64) -> f64),
+            ("asinh", f64::asinh as fn(f64) -> f64),
+            ("expm1", f64::exp_m1 as fn(f64) -> f64),
+            ("log1p", f64::ln_1p as fn(f64) -> f64),
+            ("deg2rad", f64::to_radians as fn(f64) -> f64),
+            ("rad2deg", f64::to_degrees as fn(f64) -> f64),
+        ] {
+            case(name, size, None, || function(black_box(value)));
+        }
+        case("acosh", size, None, || black_box(value + 1.0).acosh());
+        case("fmod", size, None, || black_box(100.5) % black_box(value));
+        case("fpow", size, None, || black_box(value).powf(black_box(3.5)));
+        case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
+        case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || black_box(value).ln());
         answered!("round", size, |v| format!("{v:.6}").into_bytes(), (black_box(value) * 100.0).round() / 100.0);
         case("random_int", size, None, || {
@@ -620,6 +869,19 @@ fn main() {
     for (size, value) in [("short", 255i64), ("long", i64::MAX)] {
         answered!("intdiv", size, |v| text(v), black_box(value).checked_div(7).unwrap_or_default());
         answered!("dechex", size, |v| v, format!("{:x}", black_box(value)).into_bytes());
+        answered!("decbin", size, |v| v, format!("{:b}", black_box(value)).into_bytes());
+        answered!("decoct", size, |v| v, format!("{:o}", black_box(value)).into_bytes());
+    }
+    for (size, times) in [("short", 1), ("long", 20)] {
+        let text = "123 abc ".repeat(times);
+        answered!("sscanf", size, |v| v, {
+            let mut words = black_box(&text).split_ascii_whitespace();
+            let mut read = Vec::with_capacity(2 * times);
+            while let (Some(number), Some(word)) = (words.next(), words.next()) {
+                read.push((number.parse::<i64>().unwrap_or_default(), word.to_owned()));
+            }
+            read.iter().map(|(number, word)| format!("{number},{word}")).collect::<Vec<_>>().join(",").into_bytes()
+        });
     }
     for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
         answered!("hexdec", size, |v| text(v), i64::from_str_radix(black_box(value), 16).unwrap_or_default());
@@ -872,6 +1134,37 @@ fn main() {
             copy
         });
         case("ksort", size, None, || black_box(&ints).iter().copied().enumerate().collect::<IndexMap<_, _>>());
+        // Each sorts both arrays by the caller's comparison. Those by value then walk them side by side.
+        let named: Vec<(String, usize)> = (0..ints.len()).map(|n| (format!("Key{n}"), n)).collect();
+        case("array_change_key_case", size, None, || {
+            black_box(&named).iter().map(|(key, value)| (key.to_ascii_lowercase(), *value)).collect::<IndexMap<_, _>>()
+        });
+        case("array_rand", size, None, || {
+            rand::seq::index::sample(&mut rand::rng(), black_box(&ints).len(), 2).into_vec()
+        });
+        for (name, shared) in [("array_udiff", false), ("array_uintersect", true)] {
+            case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));
+        }
+        // Those by key look for each key from the start of the other array, as PHP's walk does.
+        for (name, shared) in [
+            ("array_diff_ukey", false),
+            ("array_diff_uassoc", false),
+            ("array_udiff_uassoc", false),
+            ("array_intersect_ukey", true),
+            ("array_intersect_uassoc", true),
+            ("array_uintersect_uassoc", true),
+        ] {
+            case(name, size, None, || searched(black_box(&ints), black_box(&ints), shared));
+        }
+        for (name, shared) in [("array_udiff_assoc", false), ("array_uintersect_assoc", true)] {
+            case(name, size, None, || {
+                let other = black_box(&ints);
+                let kept = black_box(&ints).iter().zip(0usize..).filter(|&(value, at)| {
+                    other.get(at).is_some_and(|held| black_box(value.cmp(held)).is_eq()) == shared
+                });
+                kept.map(|(value, at)| (at, *value)).collect::<IndexMap<_, _>>()
+            });
+        }
         case("usort", size, None, || {
             let mut copy = black_box(&ints).clone();
             copy.sort_by(|one, two| black_box(one.cmp(two)));
@@ -881,12 +1174,62 @@ fn main() {
     stored();
 }
 
+fn walked<T>(one: &[T], two: &[T], shared: bool) -> Vec<T>
+where
+    T: Ord + Copy,
+{
+    let sorted = |held: &[T]| {
+        let mut sorted = held.to_vec();
+        sorted.sort_by(|one, two| black_box(one.cmp(two)));
+        sorted
+    };
+    let (first, second) = (sorted(one), sorted(two));
+    let mut at = 0;
+    first
+        .into_iter()
+        .filter(|value| {
+            while second.get(at).is_some_and(|other| black_box(other.cmp(value)).is_lt()) {
+                at += 1;
+            }
+            second.get(at).is_some_and(|other| black_box(other.cmp(value)).is_eq()) == shared
+        })
+        .collect()
+}
+
+fn searched<T>(one: &[T], two: &[T], shared: bool) -> Vec<T>
+where
+    T: Copy,
+{
+    let found = |key: usize| (0..two.len()).any(|other| black_box(other.cmp(&key)).is_eq());
+
+    one.iter().copied().zip(0..).filter(|&(_, key)| found(key) == shared).map(|(value, _)| value).collect()
+}
+
+/// The sections of an INI text, each its names and values.
+fn sections(text: &str) -> IndexMap<String, IndexMap<String, String>> {
+    let mut read: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+            name.clone_into(&mut section);
+        } else if let Some((name, value)) = line.split_once('=') {
+            let held = read.entry(section.clone()).or_default();
+            held.insert(name.trim().to_owned(), value.trim().trim_matches('"').to_owned());
+        }
+    }
+
+    read
+}
+
 fn stored() {
     for (size, count) in [("short", 8i64), ("long", 1000)] {
         let numbers: Vec<i64> = (0..count).collect();
         let words: Vec<String> = (0..count).map(|at| format!("it's {at}")).collect();
         let text = b"abcdefgh".repeat(count as usize);
         case("array_sum", size, None, || black_box(&numbers).iter().try_fold(0i64, |sum, one| sum.checked_add(*one)));
+        case("array_product", size, None, || {
+            black_box(&numbers).iter().try_fold(1i64, |product, one| product.checked_mul(*one))
+        });
         case("md5", size, None, || {
             let digest = <md5::Md5 as md5::Digest>::digest(black_box(&text));
             digest.iter().fold(String::with_capacity(32), |mut hex, byte| {

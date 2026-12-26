@@ -64,3 +64,11 @@ fn the_process_answers_for_itself() {
         Err(ValueError("usleep(): Argument #1 ($microseconds) must be between 0 and 4294967295"))
     );
 }
+
+/// PHP 8.5 answers so for this command.
+#[test]
+fn escapeshellcmd_escapes_what_a_shell_reads() {
+    let escaped = sharp_runtime::process::escapeshellcmd(b"a \"b\" c'd ; $ \n");
+
+    assert_eq!(escaped, b"a \"b\" c\\'d \\; \\$ \\\n");
+}

@@ -44,14 +44,15 @@ inkwell = { version = "0.11", default-features = false, features = [
     "target-x86",
     "target-aarch64",
 ], optional = true }
-mago-allocator = { workspace = true }
+mago-allocator = { workspace = true, features = ["rayon"] }
 mago-codex = { workspace = true }
-mago-database = { workspace = true }
+mago-database = { workspace = true, features = ["default", "loader", "watcher"] }
 mago-hash = { workspace = true }
 mago-names = { workspace = true }
+mago-reporting = { workspace = true, features = ["default", "renderers"] }
 mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true }
-mago-syntax = { workspace = true }
+mago-syntax = { workspace = true, features = ["serde"] }
 mago-word = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 sharp-runtime = { path = "../../../runtime", optional = true }
