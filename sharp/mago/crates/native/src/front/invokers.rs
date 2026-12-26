@@ -147,7 +147,7 @@ impl<'program> Front<'program, '_> {
 
             return Some(when(empty, none, unread));
         }
-        if declared.is_async || declared.yields || declared.when_used {
+        if declared.yields || declared.when_used {
             return None;
         }
 
