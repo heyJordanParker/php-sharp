@@ -1206,6 +1206,67 @@ OUTPUT
 echo "The native program's requests ran at once as expected."
 }
 
+access() {
+# Invokers of methods that only some classes may call.
+cd "$project"
+"$sharp" new console access-app
+cd access-app
+mkdir app/Shop
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Shop.Vault;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const hidden = typeof(Commands).method("hidden") ?? throw new ArgumentOutOfRangeException("name", "hidden");
+        const call = hidden.createInvoker<Function<string(Object, List<Any?>)>>();
+        this.console.writeLine(call(this, ["private"]));
+        this.console.writeLine(new Vault().opened());
+        const other = typeof(Vault).method("peek") ?? throw new ArgumentOutOfRangeException("name", "peek");
+        const opened = other.createInvoker<Function<string(Object, List<Any?>)>>();
+        this.console.writeLine(opened(new Vault(), []));
+    }
+
+    private string hidden(string word) => word + " reached";
+}
+SHARP
+cat > app/Shop/Vault.sharp <<'SHARP'
+namespace App.Shop;
+
+public class Vault
+{
+    public string opened()
+    {
+        const peek = typeof(Vault).method("peek") ?? throw new ArgumentOutOfRangeException("name", "peek");
+
+        return peek.createInvoker<Function<string(Object, List<Any?>)>>()(this, []);
+    }
+
+    internal string peek() => "internal";
+}
+SHARP
+"$sharp" debug native "$project/access" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+ended=0
+"$project/access" > access.output 2>&1 || ended=$?
+diff access.output - <<'OUTPUT'
+private reached
+internal
+error: InvalidOperationException: Call to internal method App\Shop\Vault::peek() from App\Commands, outside namespace App\Shop
+  at :0
+OUTPUT
+if ((ended == 0)); then
+  echo "The native program reached a method its class may not call." >&2
+  exit 1
+fi
+echo "The native program's invokers reached what each class may."
+}
+
 cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
@@ -6908,7 +6969,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(tested causes commands tasks atonce cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+sections=(tested causes commands tasks atonce access cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

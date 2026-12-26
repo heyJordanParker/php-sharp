@@ -9770,6 +9770,13 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return self.class_of_value(body, expression, value.value);
         }
+        if target.as_deref() == Some(b"sharp\\method")
+            && name.value == b"createInvoker"
+            && !self.checked.file().is_standard_library
+            && let Some(object) = object
+        {
+            return self.invoker_of_app(body, expression, object);
+        }
         let slot = target.as_ref().and_then(|class| self.called_slot(body, class, object, name.value));
         if let Some(slot) = slot {
             let Some(object) = object else {
