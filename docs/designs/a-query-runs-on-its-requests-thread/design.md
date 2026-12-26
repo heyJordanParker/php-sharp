@@ -6,7 +6,7 @@ The language owner, 12-26:
 
 > and how do we make sure our web server is ABSURDLY fast & can take millions of request per second?
 
-One processor gives a second of work each second. A million requests a second on 16 processors leave 16 µs for each. So this design holds the processor time of a page that reads a row, beside the same page in Rust.
+A million pages a second, each reading one row, keep about 30 processors busy: at most 17 for the web app and 13 for PostgreSQL. Today they would keep 166 busy, 109 and 57. A page with no query needs 6 in the server's own Rust page. So this design holds the processor time of each page, beside the same page in Rust.
 
 > would this or ANY of hte existing ORM shit bottleneck that?
 
@@ -52,7 +52,7 @@ writing the response                      4  /  12
 
 ## Why
 
-The web app of the one-row page needs at most 17 µs of processor time where it needs 109, and PostgreSQL about 21 where it needs 57.
+The web app of the one-row page needs at most 17 µs of processor time where it needs 109, and PostgreSQL about 13 where it needs 57.
 
 ## Goal
 
@@ -101,30 +101,20 @@ A developer opens a page of 100 orders under load. They write nothing new. UX.md
 ```
 
 - **The query is one more thing the worker's loop waits for,** as the visitor's socket is. An `async` method is a coroutine there already, so the worker goes on with another request meanwhile.
-- **A connection belongs to one worker,** because its socket is on that worker's loop. The process still holds at most 100 for one address and user. At the limit, a worker that needs one has another worker close its longest idle one, then opens its own. If none is idle, it waits as today.
-- **A statement stays prepared on its connection.** Each keeps the 100 used last.
-- **A migration may change a table while the app runs.** PostgreSQL then refuses a kept statement with "cached plan must not change result type". The driver prepares it again and runs it once more. Inside a transaction, the transaction runs again, as after a conflict.
+- **A connection belongs to the process, and a request borrows it.** A worker takes any idle one, and its socket moves to that worker's loop. So nothing opens while one is idle.
+- **A connection is reset only after something that may leave a value on it,** and the next request's first query carries the reset.
+- **A statement stays prepared, and a migration may still change its table.** The driver prepares it again, and no body runs a second time for that.
+- [connections.md](connections.md) holds the rule of each of the three.
 - **The row function reads each column by its place,** from the answer's bytes. `DbContext` keeps those bytes as the copy a save compares, and finds an object by its class and its key. `Database.query` still gives maps, made straight from the columns.
 - **SQLite** has no socket to wait for. Each of its connections has a thread, as in sqlx, and hands over values in place of text.
 
 ### What it gives
 
-The page as the compiler will write it was written by hand in Rust: one event loop for each worker, the kept statement, the row function, the objects by their key, and each row kept. Processor time of the web app, medians of 8 rounds on 8 processors, with other work on the machine:
-
-```text
-                                  1 row     100 rows
-today                             109 µs    1,370 µs
-the mapping written by the build   64 µs      417 µs
-by hand, with this driver          13 µs       63 µs
-Rust, axum and tokio-postgres      14 µs       53 µs
-the limit, 1.2 times Rust          17 µs       64 µs
-```
-
-Those 8 processors answered 190,000 one-row pages a second, and 370,000 with no query. PostgreSQL works another 13 µs for each row's page. Code that the compiler writes may take longer than code by hand, so `Done when` measures the real one.
+The driver, written by hand in Rust with the row function and the objects by their key, takes 11 µs for one row and 60 for 100. The limit is 16 and 62. It served 330,000 one-row pages a second on 8 processors, and PostgreSQL was what held it there. [measured.md](measured.md) has each number, and how it was taken.
 
 ### The five questions
 
-1. **One Precedent?** sqlx, for all three databases: the query runs in the task that asks, a connection keeps its last 100 statements, and a row gives typed columns. The pool keeps Npgsql's limits, which the library has today.
+1. **One Precedent?** sqlx, for all three databases: the query runs in the task that asks, a connection keeps its last 100 statements, and a row gives typed columns. The pool and its reset stay Npgsql's, which the library has today.
 2. **Does each Module's Precedent still hold?** Yes. `Sharp.Data` stays Entity Framework Core's.
 3. **From first principles:** the answer is stored once, in the bytes that came. The object is made from them.
 4. **Does today's Architecture support it?** The native build's does: its tasks and its server share one loop for each worker.
@@ -144,7 +134,7 @@ No Decision is added.
 ### Precedent
 
 ```diff
-+ - The database drivers: sqlx. Its pool is one for the process, and here each worker owns its connections, because a worker's objects never cross to another thread.
++ - The database drivers: sqlx. A connection is reset as Npgsql does, and only after something that may leave a value on it.
 ```
 
 ### API
@@ -209,7 +199,7 @@ sharp/runtime.
 
 ## Related work
 
-Decisions: "A connection belongs to the process", which comes with the pool that is being landed. The limit and the reset stay the process's, and a worker is where a connection stands.
+Decisions: "A connection belongs to the process", which comes with the pool that is being landed. It holds here: the process owns each connection, and an idle one goes to whichever worker needs it.
 
 Designs: `an-apps-rows-leave-eloquent/design.md` writes the row function this driver calls. `php-leaves-the-compiler/design.md` brings the native server and deletes `ext/sharp`, with the driver of today.
 
@@ -223,15 +213,18 @@ None.
 
 - The tests of `Sharp.Data` pass on the native build with PostgreSQL, MySQL and SQLite.
 - 300 requests that each run a query of one second, on 8 workers, all answer, and a page with no query answers meanwhile.
-- `pg_stat_activity` never holds more than 100 connections of the app, also when one worker needs one and the others hold them idle.
-- An app reads a table each 10 ms while a migration changes a column's type. Every request answers 200.
+- `pg_stat_activity` never holds more than 100 connections of the app. With all of them idle and one worker asking, none opens.
+- A value that one request sets with `set_config(…, false)`, by `connectionOpened` or by a trigger, is empty in the next.
+- An app reads a table each 10 ms while a migration changes a column's type. Every request answers 200, and the body of a `readTransaction` runs once in each.
 
 ## Done when
 
 - A page that reads one row through `DbContext`, and one that reads 100, each take at most 1.2 times the processor time of the same page in Rust, on the same machine in the same rounds.
-- The four checks above pass.
+- The same page after a request that wrote takes at most 1.2 times what it takes in Rust with the same reset.
+- The five checks above pass.
 - `DriverConnection` neither writes nor reads text of its own format: `git grep unserialize` finds nothing in it.
 
 ## Revisions
 
+2. An idle connection moves to the worker that needs it, in place of closing one and opening another. No body runs twice when a migration changes a table. The reset is in the design and in the numbers, and the numbers say what a server gives and what limits it.
 1. The first.
