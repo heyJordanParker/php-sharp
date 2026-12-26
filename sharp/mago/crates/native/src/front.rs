@@ -6611,6 +6611,10 @@ impl<'program> Front<'program, '_> {
                 if let Expression::Parenthesized(value) = instantiation.class {
                     return self.new_of_value(body, expression, value.expression, instantiation);
                 }
+                let sharps = |instance: Instance| exception_of(&instance.class).is_some();
+                if self.class_of(body, expression).is_some_and(sharps) {
+                    return self.thrown(body, expression);
+                }
                 let found = self.class_of(body, expression).and_then(|instance| {
                     let class = self.info(body.tables, &instance)?;
                     let constructor = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new())?;
@@ -7127,7 +7131,13 @@ impl<'program> Front<'program, '_> {
         // A test of a `T?` for `T` is a test that it holds a value.
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.concrete(self.checked.types().expression_type(value), body.arguments);
-        let names_it = matches!(hint, Hint::Integer(_) | Hint::String(_))
+        // Or the class the value's type names, so any object there is one of it.
+        let its_class = matches!(hint, Hint::Identifier(name)
+        if self.class_of(body, value).is_some_and(|instance| {
+            instance.arguments.is_empty() && instance.class.eq_ignore_ascii_case(self.checked.names().get(name))
+        }));
+        let names_it = its_class
+            || matches!(hint, Hint::Integer(_) | Hint::String(_))
             || matches!(found, Some(Concrete::Nullable(held))
                 if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
         if !names_it {
@@ -8035,7 +8045,7 @@ impl<'program> Front<'program, '_> {
             {
                 builtin = builtins::INT_ABS;
             }
-            let mut variadic = matches!(builtin.symbol, "sharp_sprintf" | "sharp_pack").then_some(Type::Mixed);
+            let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
             if builtin.symbol == "sharp_pack"
                 && let Some(Argument::Positional(spread)) = arguments.arguments.iter().nth(1)
