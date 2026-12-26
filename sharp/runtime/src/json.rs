@@ -551,7 +551,7 @@ const UNREAD: [bool; 256] = {
 ///
 /// Returns the error where PHP returns null with `json_last_error` set.
 pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth, level: 0 }.document()
+    Decoder { json, at: 0, depth, level: 0 }.document()
 }
 
 /// PHP's `json_validate` of `json`, nested no deeper than `depth`.
@@ -562,19 +562,72 @@ pub fn json_validate(json: &[u8], depth: usize) -> bool {
 
 /// The error `json_decode` of `json` would give, found with no value built.
 pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
-    Decoder::<false> { json, at: 0, depth, level: 0 }.document().map(drop)
+    Decoder { json, at: 0, depth, level: 0 }.document::<()>()
 }
 
-/// A decoder that keeps no value only checks the document, and answers null.
-struct Decoder<'json, const KEEP: bool> {
+/// What a decoder builds of each value: the value itself, or nothing, which only checks the document.
+trait Built: Sized {
+    const KEPT: bool;
+    type Members;
+    fn scalar(value: impl FnOnce() -> Mixed) -> Self;
+    fn members() -> Self::Members;
+    fn push(members: &mut Self::Members, value: Self);
+    fn insert(members: &mut Self::Members, key: Vec<u8>, value: Self);
+    fn array(members: Self::Members) -> Self;
+}
+
+impl Built for Mixed {
+    const KEPT: bool = true;
+    type Members = Array;
+
+    fn scalar(value: impl FnOnce() -> Mixed) -> Self {
+        value()
+    }
+
+    fn members() -> Array {
+        Array::new()
+    }
+
+    fn push(members: &mut Array, value: Self) {
+        members.push(value);
+    }
+
+    fn insert(members: &mut Array, key: Vec<u8>, value: Self) {
+        members.insert(key_of(&Text::new(key)), value);
+    }
+
+    fn array(members: Array) -> Self {
+        Mixed::Array(members)
+    }
+}
+
+impl Built for () {
+    const KEPT: bool = false;
+    type Members = ();
+
+    fn scalar(_: impl FnOnce() -> Mixed) -> Self {}
+
+    fn members() {}
+
+    fn push((): &mut (), (): Self) {}
+
+    fn insert((): &mut (), _: Vec<u8>, (): Self) {}
+
+    fn array((): ()) -> Self {}
+}
+
+struct Decoder<'json> {
     json: &'json [u8],
     at: usize,
     depth: usize,
     level: usize,
 }
 
-impl<const KEEP: bool> Decoder<'_, KEEP> {
-    fn document(&mut self) -> Result<Mixed, JsonError> {
+impl Decoder<'_> {
+    fn document<V>(&mut self) -> Result<V, JsonError>
+    where
+        V: Built,
+    {
         let value = self.value()?;
         self.space()?;
         if self.at < self.json.len() {
@@ -634,13 +687,16 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         Ok(found)
     }
 
-    fn value(&mut self) -> Result<Mixed, JsonError> {
+    fn value<V>(&mut self) -> Result<V, JsonError>
+    where
+        V: Built,
+    {
         self.space()?;
         match self.json.get(self.at) {
             Some(b'"') => {
-                let bytes = self.string()?;
+                let bytes = self.string::<V>()?;
 
-                Ok(if KEEP { Mixed::String(Text::new(bytes)) } else { Mixed::Null })
+                Ok(V::scalar(|| Mixed::String(Text::new(bytes))))
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b'[') => self.list(),
@@ -652,7 +708,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
                     if self.json[self.at..].starts_with(word) {
                         self.at += word.len();
 
-                        return Ok(value);
+                        return Ok(V::scalar(|| value));
                     }
                 }
 
@@ -668,15 +724,16 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         if self.level >= self.depth { Err(JsonError::Depth) } else { Ok(()) }
     }
 
-    fn list(&mut self) -> Result<Mixed, JsonError> {
+    fn list<V>(&mut self) -> Result<V, JsonError>
+    where
+        V: Built,
+    {
         self.enter()?;
-        let mut array = KEEP.then(Array::new);
+        let mut members = V::members();
         if !self.takes(b']')? {
             loop {
                 let value = self.value()?;
-                if let Some(array) = &mut array {
-                    array.push(value);
-                }
+                V::push(&mut members, value);
                 if !self.takes(b',')? {
                     self.expect(b']')?;
                     break;
@@ -685,24 +742,25 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         }
         self.level -= 1;
 
-        Ok(array.map_or(Mixed::Null, Mixed::Array))
+        Ok(V::array(members))
     }
 
-    fn object(&mut self) -> Result<Mixed, JsonError> {
+    fn object<V>(&mut self) -> Result<V, JsonError>
+    where
+        V: Built,
+    {
         self.enter()?;
-        let mut array = KEEP.then(Array::new);
+        let mut members = V::members();
         if !self.takes(b'}')? {
             loop {
                 self.space()?;
                 if self.json.get(self.at) != Some(&b'"') {
                     return Err(self.unexpected());
                 }
-                let key = self.string()?;
+                let key = self.string::<V>()?;
                 self.expect(b':')?;
                 let value = self.value()?;
-                if let Some(array) = &mut array {
-                    array.insert(key_of(&Text::new(key)), value);
-                }
+                V::insert(&mut members, key, value);
                 if !self.takes(b',')? {
                     self.expect(b'}')?;
                     break;
@@ -711,7 +769,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         }
         self.level -= 1;
 
-        Ok(array.map_or(Mixed::Null, Mixed::Array))
+        Ok(V::array(members))
     }
 
     fn digits(&mut self) -> usize {
@@ -723,7 +781,10 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         self.at - from
     }
 
-    fn number(&mut self) -> Result<Mixed, JsonError> {
+    fn number<V>(&mut self) -> Result<V, JsonError>
+    where
+        V: Built,
+    {
         let from = self.at;
         self.at += usize::from(self.json[self.at] == b'-');
         if self.json.get(self.at) == Some(&b'0') {
@@ -745,19 +806,22 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
                 float = true;
             }
         }
-        if !KEEP {
-            return Ok(Mixed::Null);
+        if !V::KEPT {
+            return Ok(V::scalar(|| Mixed::Null));
         }
         let written = std::str::from_utf8(&self.json[from..self.at]).map_err(|_| JsonError::Syntax)?;
         if !float && let Ok(int) = written.parse() {
-            return Ok(Mixed::Int(int));
+            return Ok(V::scalar(|| Mixed::Int(int)));
         }
 
-        written.parse().map(Mixed::Float).map_err(|_| JsonError::Syntax)
+        written.parse().map(|float| V::scalar(|| Mixed::Float(float))).map_err(|_| JsonError::Syntax)
     }
 
     /// The bytes of the string that starts at `at`.
-    fn string(&mut self) -> Result<Vec<u8>, JsonError> {
+    fn string<V>(&mut self) -> Result<Vec<u8>, JsonError>
+    where
+        V: Built,
+    {
         self.at += 1;
         let mut out = Vec::new();
         let mut written = self.at;
@@ -784,7 +848,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         }
         let rest = &self.json[written..self.at];
         self.at += 1;
-        if !KEEP {
+        if !V::KEPT {
             return Ok(Vec::new());
         }
         if out.is_empty() {
