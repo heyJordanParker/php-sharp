@@ -8045,7 +8045,7 @@ impl<'program> Front<'program, '_> {
             {
                 builtin = builtins::INT_ABS;
             }
-            let mut variadic = matches!(builtin.symbol, "sharp_sprintf" | "sharp_pack").then_some(Type::Mixed);
+            let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
             if builtin.symbol == "sharp_pack"
                 && let Some(Argument::Positional(spread)) = arguments.arguments.iter().nth(1)
