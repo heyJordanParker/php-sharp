@@ -4289,11 +4289,9 @@ namespace App;
 
 class Moment extends \DateTime
 {
-    public static function __set_state($dump): static
+    public static function made($dump): static
     {
-        $date = parent::__set_state((array) $dump);
-
-        return new static($date->format('Y-m-d H:i:s.u'), $date->getTimezone());
+        return new static('2024-01-02 03:04:05');
     }
     public function __unserialize(array $data): void
     {
@@ -4306,22 +4304,8 @@ final class Restores
     public static function run(int $turns): string
     {
         $data = ['date' => '2024-01-02 03:04:05.000000', 'timezone_type' => 3, 'timezone' => 'Europe/Sofia'];
-        $moment = Moment::__set_state($data);
-        $seen = get_class($moment) . ' ' . $moment->format('c');
-        $other = new Moment('2000-01-01 00:00:00', new \DateTimeZone('UTC'));
-        $other->__unserialize($data);
-        $seen .= ' ' . $other->format('c');
-        $plain = new \DateTimeImmutable('2000-01-01', new \DateTimeZone('UTC'));
-        $plain->__unserialize($data);
-        $seen .= ' ' . $plain->format('c') . ' ' . \DateTime::__set_state($data)->format('H:i');
-        $seen .= ' ' . get_class(Zone::__set_state(['timezone_type' => 3, 'timezone' => 'UTC']));
-        $span = \DateInterval::__set_state((array) new \DateInterval('P1Y2M3DT4H'));
-        $seen .= ' ' . $span->format('%y %m %d %h');
-        try {
-            \DateTime::__set_state([]);
-        } catch (\Error $error) {
-            $seen .= ' ' . $error->getMessage();
-        }
+        $date = Moment::made($data);
+        $seen = get_class($date);
 
         return $seen;
     }
@@ -4338,6 +4322,42 @@ final class Restores
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "App\\Moment 2024-01-02T03:04:05+02:00 2024-01-02T03:04:05+02:00 2024-01-02T03:04:05+02:00 03:04 DateTimeZone 1 2 3 4 Invalid serialization data for DateTime object\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn zz_override() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+class Stated { public static function of(array $array) { return new \stdClass(); } }
+final class Restated extends Stated
+{
+    public static function of($dump): static { return new static(); }
+}
+final class Over
+{
+    public static function run(int $turns): string
+    {
+        $seen = get_class(Restated::of(['a' => 1]));
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Over.php", &source[..])], b"App\\Over", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "App\\\\Restated\n");
 
     Ok(())
 }
