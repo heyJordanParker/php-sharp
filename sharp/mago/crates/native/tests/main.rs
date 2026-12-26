@@ -32,7 +32,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, &runtime, &system, &executable)?;
+    mago_native::link::link(&object, &runtime, None, &system, &executable)?;
 
     Ok(process::output(&mut Command::new(&executable))?)
 }
