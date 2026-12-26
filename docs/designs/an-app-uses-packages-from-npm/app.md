@@ -14,7 +14,7 @@ zod = { npm = "^4" }
 frontend = { path = "frontend" }
 ```
 
-`sharp package add npm:react-day-picker` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
+`sharp add npm:react-day-picker` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
 
 ```css
 /* app/Web.css */

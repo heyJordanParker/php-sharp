@@ -27,7 +27,7 @@ The language owner, 12-24:
 
 > npm is added as the last parameter (before the package for some reason) is incoherent.
 
-- The registry is part of the package's name: `sharp package add npm:react-day-picker`. The commands are `every-command-names-its-thing-first`.
+- The registry is part of the package's name: `sharp add npm:react-day-picker`. The commands are Bun's, as `a-command-reads-as-in-bun` has them.
 
 > wait why do we have TWO precedented systems. How does Astro make the calls?
 
@@ -88,7 +88,7 @@ A view can load scripts.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. In a page, a component is a tag, tags nest as in the package's own docs, and everything else is called. It runs in the visitor's browser and nowhere else.
+`sharp.toml` lists an npm package as it lists a crate. `sharp install` installs it and reads its TypeScript types into PHP# declarations. In a page, a component is a tag, tags nest as in the package's own docs, and everything else is called. It runs in the visitor's browser and nowhere else.
 
 ## User's perspective
 
@@ -102,7 +102,7 @@ A view can load scripts.
 
 The case from the Problem, on `app.md`:
 
-1. The developer runs `sharp package add npm:react-day-picker`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`.
+1. The developer runs `sharp add npm:react-day-picker`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`.
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error, and so is a page without its `@rendermode` line.
 3. They save, and the calendar stands in the open page. A click on a day calls `pick` with that `Date`, in every time zone.
 4. They add Stripe's card field. The first payment works, with nothing to set.
@@ -125,17 +125,17 @@ the visitor's browser                       the server
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Listed: sharp package add
+  [*] --> Listed: sharp add
   [*] --> Refused: it needs Node, so no page can run it
-  Listed --> Known: sharp restore reads its types
+  Listed --> Known: sharp install reads its types
   Known --> Broken: sharp build finds a wrong name, value, type or place
   Broken --> Known: the code is fixed
   Known --> Built: sharp build finds none
   Built --> Failed: sharp test meets a wrong answer
   Failed --> Known: the code is fixed
   Built --> Tested: sharp test passes
-  Tested --> Running: sharp publish
-  Running --> Listed: sharp package update
+  Tested --> Running: sharp build --production
+  Running --> Listed: sharp update
   state Running {
     [*] --> Empty: a page that uses it opens
     Empty --> Ready: its JavaScript has loaded
@@ -294,9 +294,9 @@ Decision, new:
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
 +- `name = { npm = "^9" }` in `[dependencies]`.
-+- `"@astrojs/react" = { npm = "^7" }` draws every component that needs `react`. `sharp package add` writes it with the first one.
++- `"@astrojs/react" = { npm = "^7" }` draws every component that needs `react`. `sharp add` writes it with the first one.
 +- `charts = { path = "frontend" }` takes a folder of the developer's own components in one framework. shadcn's command runs in it.
-+- `sharp package add npm:<name>`, and `npm:<name>@<constraint>`. `sharp show ReactDayPicker` lists what it holds, as for any namespace.
++- `sharp add npm:<name>`, and `npm:<name>@<version>`. `sharp show ReactDayPicker` lists what it holds, as for any namespace.
 +- Every other package command and setting takes an npm package as it takes any other, the hold on new releases and the check for vulnerabilities too.
 +- `import ReactDayPicker.DayPicker;` names an export. `react-day-picker` is `ReactDayPicker`, and `@stripe/react-stripe-js` is `Stripe.ReactStripeJs`. A default export is `default`.
 ```
@@ -305,7 +305,7 @@ Decision, new:
 
 ### Depends on
 
-- What it uses today, and Bun and Vite, which install and pack on the machine that builds the app, as in a SvelteKit project. `sharp restore` downloads both for a project with an npm package.
+- What it uses today, and Bun and Vite, which install and pack on the machine that builds the app, as in a SvelteKit project. `sharp install` downloads both for a project with an npm package.
 
 ## Related work
 
@@ -333,12 +333,13 @@ Designs:
 - `sharp run` of `app.md` takes a payment with Stripe's test card, also with the card that asks the buyer to confirm, and `sharp.toml` names no server.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - `WeekPage` without its first line stops the build.
-- A job that calls date-fns, and a job that calls a method that does, each stop the build. `sharp package add npm:pg` is refused, and names the part of Node.
+- A job that calls date-fns, and a job that calls a method that does, each stop the build. `sharp add npm:pg` is refused, and names the part of Node.
 - The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp show`.
 - An app without an npm package builds to the same bytes as before.
-- `sharp publish` of `app.md` holds no Bun, no Node and no JavaScript outside the pages' files.
+- `sharp build --production` of `app.md` holds no Bun, no Node and no JavaScript outside the pages' files.
 
 ## Revisions
 
+- 21: the commands have Bun's words.
 - 20: a page that uses a package runs in the browser, and a test calls one directly.
 - 19: SvelteKit is the one Precedent, and no JavaScript runs on the server.

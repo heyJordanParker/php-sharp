@@ -9,7 +9,7 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
                           |      -> one file per framework and page, called from app.wasm
 ```
 
-- **A package's types** are its own `.d.ts` files, which TypeScript reads in a SvelteKit project too. `sharp restore` writes them as PHP# declarations, with the code that does so for C and Rust packages.
+- **A package's types** are its own `.d.ts` files, which TypeScript reads in a SvelteKit project too. `sharp install` writes them as PHP# declarations, with the code that does so for C and Rust packages.
 - **A package runs in the page.** A page's first HTML is drawn on the server, so what needs a package there is left out of it and drawn once the package has loaded. The checker follows calls: a method that calls a package can be called by a page that runs in the browser, and by a test.
 - **A tag of another framework is drawn by the package the app lists for it,** one of Astro's integrations, used as it is. Each gives Vite plugins and a client file through Astro's Renderer API. PHP# calls that file to draw a component and to update it. Astro's docs leave the second out, and our test holds it. `prototype/tags/host.js` is that call, whole.
 - **Nested tags of one framework become one component,** so they share data as its own do. The build writes them as JSX, the format that frameworks share, for each framework that reads it. `prototype/tags/reads-jsx.mjs` finds that out with no list of names.

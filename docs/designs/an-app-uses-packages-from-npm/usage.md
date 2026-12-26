@@ -53,8 +53,8 @@ one
 a secret in a page       `Payments.charge` reads a `Secret`, and `PayPage` runs in the browser. Map it, as
                          `.post(PayPaths.charge, this.payments.charge)`.
 a component that         No package in sharp.toml draws `DayPicker`. Run
-nothing draws            `sharp package add npm:@astrojs/react`.
-a package from a CDN     unpkg.com/leaflet is the npm package `leaflet`. Run `sharp package add npm:leaflet`,
+nothing draws            `sharp add npm:@astrojs/react`.
+a package from a CDN     unpkg.com/leaflet is the npm package `leaflet`. Run `sharp add npm:leaflet`,
                          and import it.
 a type nobody knows      `parse` gives a type that PHP# can't write. Name it, as `parse<PartnerOrder>(row)`.
 a day or a moment        `created` is a JavaScript `Date`. Say `Date` for a day or `Instant` for a moment.
