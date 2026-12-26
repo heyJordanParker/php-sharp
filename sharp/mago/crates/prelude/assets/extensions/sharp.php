@@ -329,6 +329,12 @@ function jsonDecode(string $json): mixed {}
 function jsonProblem(mixed $value): ?array {}
 
 /**
+ * The text the standard library's `JsonValue` compares and hashes `$value` by: each object's keys sorted by their
+ * UTF-16 units, and each number as RFC 8785 writes it, so 1 and 1.0 write alike. What JSON can't hold writes as `null`.
+ */
+function jsonText(mixed $value): string {}
+
+/**
  * The value of the type the class value `$type` holds that `$value` builds, as a struct's `parse` reads a field of that
  * type, each number and bool read from its text with `$text`, as an `Ok`, or an `Err` whose `ParseError` lists every
  * bad part under its path. A struct's and a class's `parse`, and the standard library's `Json.parse` and
