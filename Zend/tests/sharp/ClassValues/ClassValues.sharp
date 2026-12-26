@@ -36,7 +36,9 @@ public class ClassValues
 
     public static bool sameAsTypeof(Crate<Badge> crate) => Class.of(crate) == typeof(Crate<Badge>);
 
-    public static bool otherThanTypeof(Crate<Badge> crate) => Class.of(crate) == typeof(Crate<GoldBadge>);
+    public static bool otherThanTypeof(Crate<Badge> crate) => Class.of(crate) == ClassValues.opaque(typeof(Crate<GoldBadge>));
+
+    private static Any? opaque(Any? value) => value;
 
     public static bool remadeKeepsTypeArguments(Crate<Badge> crate)
     {

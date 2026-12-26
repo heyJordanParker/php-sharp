@@ -8,12 +8,12 @@ import Illuminate.Support.Collection;
 // Give declares a bare array $params, and UniqueConstraintViolationException a $columns its PHPDoc types list<string>.
 public class Reader
 {
-    public bool records(Give give) => give.params as Map<int|string, Any?> != null;
+    public bool records(Give give) => Reader.present(give.params as Map<int|string, Any?>);
 
     public bool heldRecords(Give give)
     {
         const records = give.params;
-        return records as Map<int|string, Any?> != null;
+        return Reader.present(records as Map<int|string, Any?>);
     }
 
     public bool heldRecordsValues(Give give)
@@ -28,12 +28,12 @@ public class Reader
 
     public bool recordsMap(Give give) => give.params is Map<int|string, Any?>;
 
-    public bool listed(UniqueConstraintViolationException violation) => violation.columns as List<string> != null;
+    public bool listed(UniqueConstraintViolationException violation) => Reader.present(Reader.opaque(violation.columns) as List<string>);
 
     public bool heldListed(UniqueConstraintViolationException violation)
     {
         const listed = violation.columns;
-        return listed as List<string> != null;
+        return Reader.present(Reader.opaque(listed) as List<string>);
     }
 
     public string? status(Source source, string keyStatus) => source.status().get(keyStatus);
@@ -100,4 +100,8 @@ public class Reader
     }
 
     private string? first(Map<string, string> status, string keyStatus) => status.get(keyStatus);
+
+    private static bool present(Any? value) => value != null;
+
+    private static Any? opaque(Any? value) => value;
 }

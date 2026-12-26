@@ -460,10 +460,7 @@ internal class AnalyzerProtocol
 
             return;
         }
-        const classLike =
-            refinement as ClassLikeRefinement ?? throw new ProtocolViolationException(
-                "A refinement is neither a class-like nor a function-like.",
-            );
+        const classLike = refinement;
         writer.writeU8(1);
         AnalyzerProtocol.writeDeclarationName(writer, classLike.declaredAt, classLike.className);
         AnalyzerProtocol.writeTypeParameters(writer, classLike.typeParameters);
@@ -837,7 +834,7 @@ internal class AnalyzerProtocol
                 writer,
                 source is ReferenceOrigin origin
                     ? origin
-                    : ReferenceOrigin.fromSymbol(source as string|MemberIdentifier),
+                    : ReferenceOrigin.fromSymbol(source),
             );
             AnalyzerProtocol.writeSymbolIdentifier(writer, target);
             writer.writeU8(kind.value);
@@ -1685,11 +1682,11 @@ internal class AnalyzerProtocol
             if (query is ReferenceOrigin origin) {
                 AnalyzerProtocol.writeReferenceOrigin(writer, origin);
             } else if (operation == AnalyzerProtocol.GET_REFERENCES_TO) {
-                AnalyzerProtocol.writeSymbolIdentifier(writer, query as string|MemberIdentifier);
+                AnalyzerProtocol.writeSymbolIdentifier(writer, query);
             } else {
                 AnalyzerProtocol.writeReferenceOrigin(
                     writer,
-                    ReferenceOrigin.fromSymbol(query as string|MemberIdentifier),
+                    ReferenceOrigin.fromSymbol(query),
                 );
             }
         }
@@ -1757,7 +1754,7 @@ internal class AnalyzerProtocol
             return;
         }
         writer.writeU8(1);
-        writer.writeBytes(symbol as string ?? "");
+        writer.writeBytes(symbol);
     }
 
     private static ReferenceOrigin readReferenceOrigin(ValueReader reader)
