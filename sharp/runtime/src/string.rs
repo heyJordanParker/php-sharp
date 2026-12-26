@@ -1,6 +1,7 @@
 //! ext/standard/string.c and crc32.c.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
@@ -15,6 +16,7 @@ use memchr::memrchr_iter;
 
 use crate::ValueError;
 use crate::Warn;
+use crate::value::Text;
 
 /// PHP's `strlen`.
 #[must_use]
@@ -167,18 +169,6 @@ pub fn str_ends_with(text: &[u8], suffix: &[u8]) -> bool {
 #[inline]
 pub fn ord(text: &[u8]) -> i64 {
     i64::from(text.first().copied().unwrap_or(0))
-}
-
-/// The bytes a hexadecimal text writes, or none where PHP's `hex2bin` gives `false`.
-#[must_use]
-pub fn hex2bin(text: &[u8]) -> Option<Vec<u8>> {
-    let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
-    let pairs = text.chunks(2).map(|pair| match pair {
-        &[high, low] => Some((digit(high)? << 4) | digit(low)?),
-        _ => None,
-    });
-
-    pairs.collect()
 }
 
 /// PHP's `bin2hex`.
@@ -392,6 +382,32 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
     str_replace_counting(search, replace, subject, &mut 0)
+}
+
+/// The longest text `str_ireplace` searches as it is. A longer one is lowered once, which costs less than a search
+/// that starts again at each match.
+const SEARCHED_IN_PLACE: usize = 256;
+
+/// PHP's `str_ireplace`: [`str_replace_counting`], whose ASCII letters match in either case.
+#[must_use]
+pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
+    let mut text = Cow::Borrowed(subject);
+    for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
+        let replacement = replace.get(at).copied().unwrap_or_default();
+        let given_way = if text.len() <= SEARCHED_IN_PLACE {
+            let after = |from: usize| find_caseless(&text[from..], needle).map(|found| from + found);
+            let found = std::iter::successors(after(0), |&last| after(last + needle.len()));
+            replaced(&text, found, needle.len(), replacement, count)
+        } else {
+            let (lowered, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
+            replaced(&text, memmem::find_iter(&lowered, &needle), needle.len(), replacement, count)
+        };
+        if let Some(replaced) = given_way {
+            text = Cow::Owned(replaced);
+        }
+    }
+
+    text.into_owned()
 }
 
 /// [`str_replace`], which adds to `count` each text it gave way.
@@ -1508,4 +1524,540 @@ pub fn levenshtein(first: &[u8], second: &[u8], insert: i64, replace: i64, delet
 #[must_use]
 pub fn strrev(text: &[u8]) -> Vec<u8> {
     text.iter().rev().copied().collect()
+}
+
+/// PHP's `str_split`: `text` cut into pieces of `length` bytes, the last holding what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn str_split(text: &[u8], length: i64) -> Result<std::slice::Chunks<'_, u8>, ValueError> {
+    let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
+        return Err(ValueError("str_split(): Argument #2 ($length) must be greater than 0"));
+    };
+
+    Ok(text.chunks(length))
+}
+
+/// The bytes `escaped` looks at before it decides whether one of them takes a backslash.
+const BLOCK: usize = 32;
+
+/// `text` with a backslash before each byte that `takes` one, and the byte `named` gives in its place.
+#[inline]
+fn escaped(text: &[u8], takes: impl Fn(u8) -> bool, named: impl Fn(u8) -> u8) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let escape = |written: &mut Vec<u8>, text: &[u8]| {
+        let mut from = 0;
+        for (at, &byte) in text.iter().enumerate() {
+            if takes(byte) {
+                written.extend_from_slice(&text[from..at]);
+                written.extend_from_slice(&[b'\\', named(byte)]);
+                from = at + 1;
+            }
+        }
+        written.extend_from_slice(&text[from..]);
+    };
+    let (blocks, rest) = text.as_chunks::<BLOCK>();
+    for block in blocks {
+        // With no early return the whole block is compared at once, so a block with nothing to escape is one copy.
+        if block.iter().fold(false, |any, &byte| any | takes(byte)) {
+            escape(&mut written, block);
+        } else {
+            written.extend_from_slice(block);
+        }
+    }
+    escape(&mut written, rest);
+
+    written
+}
+
+/// PHP's `addslashes`, which writes a NUL byte as `\0`.
+#[must_use]
+#[allow(clippy::needless_bitwise_bool, reason = "a branch a byte keeps a block from being compared at once")]
+pub fn addslashes(text: &[u8]) -> Vec<u8> {
+    // The compiler compares these four bytes one byte at a time, and `memchr` many.
+    if memchr3(b'\'', b'"', b'\\', text).is_none() && memchr(0, text).is_none() {
+        return text.to_vec();
+    }
+
+    escaped(
+        text,
+        |byte| (byte == 0) | (byte == b'\'') | (byte == b'"') | (byte == b'\\'),
+        |byte| if byte == 0 { b'0' } else { byte },
+    )
+}
+
+/// PHP's `quotemeta`.
+#[must_use]
+#[allow(clippy::needless_bitwise_bool, reason = "a branch a byte keeps a block from being compared at once")]
+pub fn quotemeta(text: &[u8]) -> Vec<u8> {
+    // `[`, `\`, `]` and `^` are one run of bytes, and `(`, `)`, `*` and `+` another.
+    let takes = |byte: u8| {
+        (byte == b'.') | (byte == b'?') | (byte == b'$') | (byte.wrapping_sub(b'[') < 4) | (byte.wrapping_sub(b'(') < 4)
+    };
+
+    escaped(text, takes, |byte| byte)
+}
+
+/// PHP's `stripslashes`: each backslash is dropped and the byte after it kept, `\0` as a NUL byte.
+#[must_use]
+pub fn stripslashes(text: &[u8]) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = memchr(b'\\', rest) {
+        written.extend_from_slice(&rest[..at]);
+        let Some(&named) = rest.get(at + 1) else {
+            return written;
+        };
+        written.push(if named == b'0' { 0 } else { named });
+        rest = &rest[at + 2..];
+    }
+    written.extend_from_slice(rest);
+
+    written
+}
+
+/// PHP's `str_rot13`.
+#[must_use]
+pub fn str_rot13(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .map(|&byte| match byte {
+            b'a'..=b'm' | b'A'..=b'M' => byte + 13,
+            b'n'..=b'z' | b'N'..=b'Z' => byte - 13,
+            _ => byte,
+        })
+        .collect()
+}
+
+/// PHP's `nl2br`: a break before each line's end, `\r\n` and `\n\r` being one end.
+#[must_use]
+pub fn nl2br(text: &[u8], xhtml: bool) -> Vec<u8> {
+    let broken: &[u8] = if xhtml { b"<br />" } else { b"<br>" };
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let mut rest = text;
+    while let Some(at) = memchr2(b'\r', b'\n', rest) {
+        let pair = rest.get(at + 1).is_some_and(|&next| matches!(next, b'\r' | b'\n') && next != rest[at]);
+        let end = at + 1 + usize::from(pair);
+        written.extend_from_slice(&rest[..at]);
+        written.extend_from_slice(broken);
+        written.extend_from_slice(&rest[at..end]);
+        rest = &rest[end..];
+    }
+    written.extend_from_slice(rest);
+
+    written
+}
+
+/// PHP's `substr_compare` of `text` from `offset` on with `other`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 0 and for an `offset` past the text.
+pub fn substr_compare(
+    text: &[u8],
+    other: &[u8],
+    offset: i64,
+    length: Option<i64>,
+    caseless: bool,
+) -> Result<i64, ValueError> {
+    if let Some(length) = length.filter(|&length| length <= 0) {
+        if length == 0 {
+            return Ok(0);
+        }
+        return Err(ValueError("substr_compare(): Argument #4 ($length) must be greater than or equal to 0"));
+    }
+    let offset = if offset < 0 { offset.saturating_add(text.len() as i64).max(0) } else { offset };
+    let Some(rest) = usize::try_from(offset).ok().and_then(|offset| text.get(offset..)) else {
+        return Err(ValueError("substr_compare(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"));
+    };
+    let length = length.unwrap_or_else(|| other.len().max(rest.len()) as i64);
+    if caseless { strncasecmp(rest, other, length) } else { strncmp(rest, other, length) }
+}
+
+/// Why `hex2bin` answers `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotHex {
+    OddLength,
+    Digit,
+}
+
+/// PHP's `hex2bin`.
+///
+/// # Errors
+///
+/// Returns why PHP warns and answers `false`.
+pub fn hex2bin(text: &[u8]) -> Result<Vec<u8>, NotHex> {
+    if !text.len().is_multiple_of(2) {
+        return Err(NotHex::OddLength);
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(NotHex::Digit),
+    };
+
+    text.as_chunks::<2>().0.iter().map(|&[high, low]| Ok((digit(high)? << 4) | digit(low)?)).collect()
+}
+
+/// PHP's `stristr`: [`strstr`], with ASCII letters lowered.
+#[must_use]
+pub fn stristr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    find_caseless(text, needle).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// The digit `soundex` gives each letter from A, `0` for a letter with none.
+const SOUNDS: [u8; 26] = *b"01230120022455012623010202";
+
+/// PHP's `soundex`.
+#[must_use]
+pub fn soundex(text: &[u8]) -> [u8; 4] {
+    let mut code = *b"0000";
+    let (mut written, mut last) = (0, 0);
+    for letter in text.iter().filter(|byte| byte.is_ascii_alphabetic()).map(u8::to_ascii_uppercase) {
+        let sound = SOUNDS[usize::from(letter - b'A')];
+        if written == 0 {
+            code[0] = letter;
+            written = 1;
+        } else if sound != b'0' && sound != last {
+            code[written] = sound;
+            written += 1;
+        }
+        last = sound;
+        if written == code.len() {
+            break;
+        }
+    }
+
+    code
+}
+
+/// The longest line `quoted_printable_encode` writes.
+const QUOTED_LINE: usize = 75;
+
+/// PHP's `quoted_printable_encode`.
+#[must_use]
+pub fn quoted_printable_encode(text: &[u8]) -> Vec<u8> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let mut line = 0;
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        let next = text.get(at).copied().unwrap_or(0);
+        if byte == b'\r' && next == b'\n' && at < text.len() {
+            written.extend_from_slice(b"\r\n");
+            at += 1;
+            line = 0;
+            continue;
+        }
+        if byte.is_ascii_control() || byte >= 0x80 || byte == b'=' || (byte == b' ' && next == b'\r') {
+            line += 3;
+            // A character of several bytes is not split between two lines.
+            let needed = match byte {
+                0..=0xbf | 0xf5.. => 0,
+                0xc0..=0xdf => 3,
+                0xe0..=0xef => 6,
+                _ => 9,
+            };
+            if (line > QUOTED_LINE && needed == 0) || (needed != 0 && line + needed > QUOTED_LINE) {
+                written.extend_from_slice(b"=\r\n");
+                line = 3;
+            }
+            written.extend_from_slice(&[b'=', HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+        } else {
+            line += 1;
+            if line > QUOTED_LINE {
+                written.extend_from_slice(b"=\r\n");
+                line = 1;
+            }
+            written.push(byte);
+        }
+    }
+
+    written
+}
+
+/// PHP's `quoted_printable_decode`, which reads no further than a NUL byte.
+#[must_use]
+pub fn quoted_printable_decode(text: &[u8]) -> Vec<u8> {
+    let text = &text[..memchr(0, text).unwrap_or(text.len())];
+    let digit = |at: usize| text.get(at).and_then(|&byte| char::from(byte).to_digit(16));
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = memchr(b'=', &text[at..]) {
+        written.extend_from_slice(&text[at..at + found]);
+        at += found;
+        if let (Some(high), Some(low)) = (digit(at + 1), digit(at + 2)) {
+            written.push(((high << 4) | low) as u8);
+            at += 3;
+            continue;
+        }
+        // A `=` with only blanks to the line's end joins the next line to it, and any other stays.
+        let mut end = at + 1;
+        while matches!(text.get(end), Some(b' ' | b'\t')) {
+            end += 1;
+        }
+        match text.get(end) {
+            None => at = end,
+            Some(b'\r') if text.get(end + 1) == Some(&b'\n') => at = end + 2,
+            Some(b'\r' | b'\n') => at = end + 1,
+            Some(_) => {
+                written.push(b'=');
+                at += 1;
+            }
+        }
+    }
+    written.extend_from_slice(&text[at..]);
+
+    written
+}
+
+/// PHP's `PATHINFO_ALL`.
+pub const PATHINFO_ALL: i64 = 15;
+
+/// The parts of `path` that `flags` ask of PHP's `pathinfo`, in PHP's order.
+#[must_use]
+pub fn pathinfo(path: &[u8], flags: i64) -> Vec<(&'static [u8], &[u8])> {
+    let mut parts: Vec<(&[u8], &[u8])> = Vec::with_capacity(4);
+    let folder = dirname(path, 1).unwrap_or_default();
+    if flags & 1 != 0 && !folder.is_empty() {
+        parts.push((b"dirname", folder));
+    }
+    let name = basename(path, b"");
+    if flags & 2 != 0 {
+        parts.push((b"basename", name));
+    }
+    let dot = memrchr(b'.', name);
+    if flags & 4 != 0
+        && let Some(dot) = dot
+    {
+        parts.push((b"extension", &name[dot + 1..]));
+    }
+    if flags & 8 != 0 {
+        parts.push((b"filename", &name[..dot.unwrap_or(name.len())]));
+    }
+
+    parts
+}
+
+thread_local! {
+    /// The string `strtok` cuts, and where its next token starts, or past its end once it has none.
+    static CUT: RefCell<Option<(Text, usize)>> = const { RefCell::new(None) };
+}
+
+/// PHP's `strtok`, which starts on `text` or goes on with the string it started on.
+pub fn strtok(text: Option<Text>, delimiters: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    CUT.with_borrow_mut(|cut| {
+        if let Some(text) = text {
+            *cut = Some((text, 0));
+        }
+        let Some((held, next)) = cut else {
+            warn("strtok(): Both arguments must be provided when starting tokenization");
+            return None;
+        };
+        if *next >= held.len() {
+            return None;
+        }
+        let rest = &held[*next..];
+        let (start, length) = match *delimiters {
+            [one] => {
+                let start = rest.iter().position(|&byte| byte != one);
+                (start, start.and_then(|start| memchr(one, &rest[start..])))
+            }
+            _ => {
+                let mut delimits = [false; 256];
+                for &byte in delimiters {
+                    delimits[usize::from(byte)] = true;
+                }
+                let start = rest.iter().position(|&byte| !delimits[usize::from(byte)]);
+                (start, start.and_then(|start| rest[start..].iter().position(|&byte| delimits[usize::from(byte)])))
+            }
+        };
+        let Some(start) = start else {
+            *cut = None;
+            return None;
+        };
+        let end = length.map_or(rest.len(), |length| start + length);
+        let token = rest[start..end].to_vec();
+        *next += end + 1;
+
+        Some(token)
+    })
+}
+
+/// PHP's `metaphone`: how `word` sounds in English, up to `most` sounds, or all of them for 0.
+#[must_use]
+pub fn metaphone(word: &[u8], most: usize) -> Vec<u8> {
+    // The word ends at its first NUL.
+    let word = memchr(0, word).map_or(word, |end| &word[..end]);
+    let raw = |at: usize| word.get(at).copied().unwrap_or(0);
+    let upper = |at: usize| raw(at).to_ascii_uppercase();
+    let vowel = |letter: u8| matches!(letter, b'A' | b'E' | b'I' | b'O' | b'U');
+    let softens = |letter: u8| matches!(letter, b'E' | b'I' | b'Y');
+    let mut sounds = Vec::with_capacity(word.len());
+    let Some(mut at) = word.iter().position(u8::is_ascii_alphabetic) else {
+        return sounds;
+    };
+    let (first, next) = (upper(at), upper(at + 1));
+    let (sound, taken): (Option<u8>, usize) = match first {
+        b'A' if next == b'E' => (Some(b'E'), 2),
+        b'G' | b'K' | b'P' if next == b'N' => (Some(b'N'), 2),
+        b'W' if next == b'R' => (Some(b'R'), 2),
+        b'W' if next == b'H' || vowel(next) => (Some(b'W'), 2),
+        b'X' => (Some(b'S'), 1),
+        b'A' | b'E' | b'I' | b'O' | b'U' => (Some(first), 1),
+        _ => (None, 0),
+    };
+    sounds.extend(sound);
+    at += taken;
+    while raw(at) != 0 && (most == 0 || sounds.len() < most) {
+        let letter = upper(at);
+        let back = |by: usize| at.checked_sub(by).map_or(0, upper);
+        let previous = back(1);
+        if !letter.is_ascii_alphabetic() || letter == previous && letter != b'C' {
+            at += 1;
+            continue;
+        }
+        let next = upper(at + 1);
+        let after = if raw(at + 1) == 0 { 0 } else { upper(at + 2) };
+        let third = upper(at + 3);
+        let mut skipped = 0;
+        let sound = match letter {
+            b'B' => (previous != b'M').then_some(b'B'),
+            b'C' if softens(next) => {
+                if next == b'I' && after == b'A' {
+                    Some(b'X')
+                } else {
+                    (previous != b'S').then_some(b'S')
+                }
+            }
+            b'C' if next == b'H' => {
+                skipped = 1;
+                Some(b'X')
+            }
+            b'C' | b'Q' => Some(b'K'),
+            b'D' if next == b'G' && softens(after) => {
+                skipped = 1;
+                Some(b'J')
+            }
+            b'D' => Some(b'T'),
+            b'G' if next == b'H' => {
+                if matches!(back(3), b'B' | b'D' | b'H') || back(4) == b'H' {
+                    None
+                } else {
+                    skipped = 1;
+                    Some(b'F')
+                }
+            }
+            b'G' if next == b'N' => {
+                let ends = !after.is_ascii_alphabetic() || after == b'E' && third == b'D';
+                (!ends).then_some(b'K')
+            }
+            b'G' if softens(next) && previous != b'G' => Some(b'J'),
+            b'G' => Some(b'K'),
+            b'H' => (vowel(next) && !matches!(previous, b'C' | b'G' | b'P' | b'S' | b'T')).then_some(b'H'),
+            b'K' => (previous != b'C').then_some(b'K'),
+            b'P' => Some(if next == b'H' { b'F' } else { b'P' }),
+            b'S' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+            b'S' if next == b'H' => {
+                skipped = 1;
+                Some(b'X')
+            }
+            b'S' => Some(b'S'),
+            b'T' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+            b'T' if next == b'H' => {
+                skipped = 1;
+                Some(b'0')
+            }
+            b'T' => (!(next == b'C' && after == b'H')).then_some(b'T'),
+            b'V' => Some(b'F'),
+            b'W' | b'Y' => vowel(next).then_some(letter),
+            b'X' => {
+                sounds.push(b'K');
+                Some(b'S')
+            }
+            b'Z' => Some(b'S'),
+            b'F' | b'J' | b'L' | b'M' | b'N' | b'R' => Some(letter),
+            _ => None,
+        };
+        sounds.extend(sound);
+        at += 1 + skipped;
+    }
+
+    sounds
+}
+
+/// PHP's `stripcslashes`, which reads C's escapes.
+#[must_use]
+pub fn stripcslashes(text: &[u8]) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        let Some(&escaped) = text.get(at).filter(|_| byte == b'\\') else {
+            written.push(byte);
+            continue;
+        };
+        let hex = |from: usize| {
+            let digits = text.get(from..).unwrap_or_default().iter().take(2);
+            digits
+                .map_while(|&digit| char::from(digit).to_digit(16))
+                .fold((0, 0), |(value, count), digit| (value * 16 + digit, count + 1))
+        };
+        let simple = match escaped {
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b'a' => Some(0x07),
+            b't' => Some(b'\t'),
+            b'v' => Some(0x0b),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'\\' => Some(b'\\'),
+            _ => None,
+        };
+        if let Some(simple) = simple {
+            written.push(simple);
+            at += 1;
+            continue;
+        }
+        if escaped == b'x' && hex(at + 1).1 > 0 {
+            let (value, count) = hex(at + 1);
+            written.push(value as u8);
+            at += 1 + count;
+            continue;
+        }
+        let digits = text[at..].iter().take(3).map_while(|&digit| char::from(digit).to_digit(8));
+        let (value, count) = digits.fold((0, 0), |(value, count), digit| (value * 8 + digit, count + 1));
+        if count > 0 {
+            written.push(value as u8);
+            at += count;
+        } else {
+            written.push(escaped);
+            at += 1;
+        }
+    }
+
+    written
+}
+
+/// PHP's `utf8_encode`: each byte of ISO-8859-1 in UTF-8.
+#[must_use]
+pub fn utf8_encode(text: &[u8]) -> Vec<u8> {
+    text.iter().map(|&byte| char::from(byte)).collect::<String>().into_bytes()
+}
+
+/// PHP's `utf8_decode`: UTF-8 in ISO-8859-1, `?` for what it can't hold.
+#[must_use]
+pub fn utf8_decode(text: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let (character, next) =
+            if text[at].is_ascii() { (Some(u32::from(text[at])), at + 1) } else { crate::html::utf8_char(text, at) };
+        decoded.push(character.and_then(|character| u8::try_from(character).ok()).unwrap_or(b'?'));
+        at = next;
+    }
+
+    decoded
 }

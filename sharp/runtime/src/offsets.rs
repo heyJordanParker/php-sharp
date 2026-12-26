@@ -1,6 +1,8 @@
 //! `$value[$key]` where the program knows no type of `$value`: an array's entry, or the method of an object that PHP's
 //! `ArrayAccess` and `Countable` name.
 
+use std::mem::ManuallyDrop;
+
 use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
@@ -10,6 +12,7 @@ use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
 use crate::value::Slot;
+use crate::value::Text;
 
 /// Calls the object's method, which takes another holder of the object and of each value, or throws PHP's `Error` for
 /// an object that has none.
@@ -63,6 +66,15 @@ pub extern "C" fn sharp_offset_isset(value: &Slot, key_slot: &Slot) -> bool {
         object @ Mixed::Object(_) => call(object, b"offsetExists", &[&at]).to_bool(),
         _ => false,
     }
+}
+
+/// One step of the chain `??` reads: the property of the name, where the code of `from` may read it, or the entry of the
+/// key, and null where there is none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_look_step(held: &Slot, property: bool, key: &Slot, from: ManuallyDrop<Text>) -> Words {
+    let step = [Mixed::Bool(property), (*borrowed(key)).clone()];
+
+    Words::new(names::look((*borrowed(held)).clone(), &step, &from))
 }
 
 /// Changes what the slot holds by `change`, and puts it back.
