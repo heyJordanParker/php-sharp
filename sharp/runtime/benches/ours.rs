@@ -793,9 +793,8 @@ fn converters() {
     case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
 }
 
-/// The most called functions that no other row times, each called by its name, as a compiled program calls it.
+/// The most called functions that no other row times, each called by its row, as compiled code that names it does.
 fn named_cases() {
-    library::declare();
     names::declare_interface(b"BenchShape", &[]);
     names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"");
     names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase");
@@ -823,12 +822,15 @@ fn named_cases() {
         ("array_first", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
     ];
     for (name, arguments) in rows {
+        let number = library::row(name.as_bytes()).expect("a function the library holds");
         case(name, "short", None, || {
             // On the stack, as compiled code passes them. A null past the arguments holds nothing.
             let words: [names::Words; 3] =
                 std::array::from_fn(|at| names::Words::new(arguments.get(at).cloned().unwrap_or(Mixed::Null)));
             // SAFETY: the function gives one holder of its result, which this takes once.
-            unsafe { names::call_function(black_box(name.as_bytes()), &words[..arguments.len()]).take() }
+            let returned = unsafe { library::sharp_library_row(black_box(number), words.as_ptr(), arguments.len()) };
+            // SAFETY: the entry gave these words, whose holder nothing took.
+            unsafe { returned.take() }
         });
     }
 }

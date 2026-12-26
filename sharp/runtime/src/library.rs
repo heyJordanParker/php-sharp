@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use self::writers::Writer;
@@ -1406,6 +1407,17 @@ const WRITING: &str = "&";
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
+    for row in ROWS.iter() {
+        let context = std::ptr::from_ref(row).cast();
+        names::declare_function(row.name.as_bytes(), run, context);
+        if matches!(row.function, Run::Writes(_)) {
+            names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+        }
+    }
+}
+
+/// Every function's row: those that only read their arguments, then those that write one.
+static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     let reading = FUNCTIONS
         .iter()
         .chain(multibyte::MULTIBYTE)
@@ -1417,14 +1429,36 @@ pub fn declare() {
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-    for (signature, function) in reading.chain(writing) {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
-        let context = std::ptr::from_ref(row).cast();
-        names::declare_function(row.name.as_bytes(), run, context);
-        if matches!(function, Run::Writes(_)) {
-            names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
-        }
-    }
+
+    reading.chain(writing).map(|(signature, function)| Row::read(signature, function)).collect()
+});
+
+/// The number [`sharp_library_row`] runs the function of the name by, `&` before the name of one that writes an
+/// argument asking for what it wrote. Twice the row's place, and one for what it wrote.
+#[must_use]
+pub fn row(name: &[u8]) -> Option<u32> {
+    let (name, writing) = match name.strip_prefix(WRITING.as_bytes()) {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let place = ROWS.iter().position(|row| {
+        row.name.as_bytes().eq_ignore_ascii_case(name) && (!writing || matches!(row.function, Run::Writes(_)))
+    })?;
+
+    u32::try_from(place).ok().map(|place| place * 2 + u32::from(writing))
+}
+
+/// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, one holder of each, which this takes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
+    let row = &ROWS[(number / 2) as usize];
+
+    // SAFETY: the caller's contract.
+    unsafe { ran(row, arguments, count, number % 2 == 1) }
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
@@ -1454,47 +1488,61 @@ pub fn writes(name: &[u8]) -> (u32, u32) {
 }
 
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: the caller's contract.
-    let (row, mut given) = unsafe { taken(context, arguments, count) };
+    // SAFETY: `declare` gave the context, a row that lives as long as the program.
+    let row = unsafe { &*context.cast::<Row>() };
 
-    answered(row, row.answer(&mut given))
+    // SAFETY: the caller's contract.
+    unsafe { ran(row, arguments, count, false) }
 }
 
 unsafe extern "C" fn run_writing(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: `declare` gave the context, a row that lives as long as the program.
+    let row = unsafe { &*context.cast::<Row>() };
+
     // SAFETY: the caller's contract.
-    let (row, mut given) = unsafe { taken(context, arguments, count) };
-    let returned = row.answer(&mut given).map(|value| {
-        let mut left = Array::list([value]);
-        for argument in given {
-            left.push(argument);
-        }
-
-        Mixed::Array(left)
-    });
-
-    answered(row, returned)
+    unsafe { ran(row, arguments, count, true) }
 }
 
-/// The row `declare` gave as the context, and the arguments the caller gives.
+/// Calls the row's function with the arguments the caller gives, on the stack where there are few of them.
 ///
 /// # Safety
 ///
-/// `context` is a row `declare` gave, and `arguments` points at `count` values, one holder of each.
-unsafe fn taken(context: *const c_void, arguments: *const Words, count: usize) -> (&'static Row, Vec<Mixed>) {
-    // SAFETY: `declare` gave the context, a row that lives as long as the program.
-    let row = unsafe { &*context.cast::<Row>() };
-    let given = (0..count)
-        .map(|at| {
-            // SAFETY: the caller gives `count` values.
-            let argument = unsafe { arguments.add(at) };
-            // SAFETY: each is initialized.
-            let words = unsafe { argument.read() };
-            // SAFETY: the caller gives one holder of each.
-            unsafe { words.take() }
-        })
-        .collect();
+/// `arguments` points at `count` values, one holder of each.
+unsafe fn ran(row: &Row, arguments: *const Words, count: usize, writing: bool) -> Words {
+    let taken = |at: usize| {
+        // SAFETY: the caller gives `count` values.
+        let argument = unsafe { arguments.add(at) };
+        // SAFETY: each is initialized.
+        let words = unsafe { argument.read() };
+        // SAFETY: the caller gives one holder of each.
+        unsafe { words.take() }
+    };
+    let call = |given: &mut [Mixed]| {
+        let returned = row.answer(given);
+        let returned = if writing {
+            returned.map(|value| {
+                let mut left = Array::list([value]);
+                for argument in given {
+                    left.push(std::mem::replace(argument, Mixed::Null));
+                }
 
-    (row, given)
+                Mixed::Array(left)
+            })
+        } else {
+            returned
+        };
+
+        answered(row, returned)
+    };
+
+    match count {
+        0 => call(&mut []),
+        1 => call(&mut [taken(0)]),
+        2 => call(&mut [taken(0), taken(1)]),
+        3 => call(&mut [taken(0), taken(1), taken(2)]),
+        4 => call(&mut [taken(0), taken(1), taken(2), taken(3)]),
+        _ => call(&mut (0..count).map(taken).collect::<Vec<_>>()),
+    }
 }
 
 fn answered(row: &Row, returned: Given) -> Words {
