@@ -65,6 +65,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"base64_encode" => ("sharp_base64_encode", TEXT, Type::Text),
         b"bin2hex" => ("sharp_bin2hex", TEXT, Type::Text),
         b"crc32" => ("sharp_crc32", TEXT, Type::Int),
+        b"levenshtein" if arguments == 2 => ("sharp_levenshtein", TEXTS, Type::Int),
         b"intval" if arguments == 1 => ("sharp_intval", TEXT, Type::Int),
         // Only the standard library names them, with lists that hold a value.
         b"max" if arguments == 1 => ("sharp_max", INTS, Type::Int),
