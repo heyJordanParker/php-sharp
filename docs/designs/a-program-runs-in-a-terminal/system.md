@@ -1,30 +1,61 @@
-# What the runtime calls
+# What the runtime does
 
-- **Start on macOS:** `posix_spawn` with `POSIX_SPAWN_SETSID` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which opens the new terminal as file 0.
-- **Start on Linux:** `openpty`, `fork`, `login_tty`, `close_range`, `exec`.
-- **The end of a program:** macOS reads 0 bytes, and Linux gives `EIO`. Both are `null`.
-- **Resize:** `TIOCSWINSZ`. The system tells the program with `SIGWINCH`.
-- **Hand over:** `sendmsg` with `SCM_RIGHTS`. The system never joins bytes that came with a terminal to the ones before them.
-- **Signal and kill:** `kill` with the program's id. `open` first asks whether it is there.
-- **A program that ended:** the runtime waits for each program it started, also when nobody calls `wait`, so none stays in the system's list, and `open` on its id fails.
-- **A port at once:** `SO_REUSEADDR`.
-- **`exec`:** `execve`, with every open file but the three standard ones closed.
-- **Raw mode:** `tcsetattr`. `SIGWINCH` ends a `waitForSignal`.
-- **Listen on a path:** the socket is bound under a name of its own with mode 0600, then renamed over the path.
+## Start a program
+
+- **Its own streams:** each of the three is a pipe, the starter's own stream, or `/dev/null`. A program that shares one of the starter's streams stays in the starter's process group. `start` makes a new group today, and a program in a new group freezes when it reads the person's terminal.
+- **In a terminal, on macOS:** `posix_spawn` with `POSIX_SPAWN_SETSID` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which opens the new terminal as file 0.
+- **In a terminal, on Linux:** `openpty`, `fork`, `login_tty`, `close_range`, `exec`.
+- **No other open file** of the starter reaches the program.
+- **`exec`:** the terminal is restored, then `execve`.
+- **`status`:** the starter ignores `SIGINT` and `SIGQUIT` until the program ended, as `sh` does.
+
+## Wait
+
+Each wait stands in the runtime's loop on kqueue or epoll, so 100 idle terminals work 0 seconds. `ChildProcess` moves to that loop. The runtime waits for each program it started, also when nobody calls `wait`, so none stays in the system's list. The end of a terminal's output is 0 bytes on macOS and `EIO` on Linux, and `null` in PHP#.
+
+## The keeper
+
+`startInTerminal` with `keepAt` runs the app's own executable once more, which turns into the keeper before any code of the app runs. The keeper calls `setsid`, listens at the path with mode 0600, starts the program in a terminal, and is the program's parent.
+
+- **One holder.** The newest `attach` takes over. For the older one, `readBytes` gives `null`, and `wait` and each write throw an `IOException`.
+- **Nobody reads:** the keeper keeps the newest 1 MiB and drops older output, so the program never stops at a full terminal.
+- **Modes:** the keeper notes each mode that the program's output sets or clears: `CSI ? n h` and `l`, and the extended keys of `CSI > n u`. An `attach` gets them first.
+- **Questions of the program,** such as which keys its terminal knows, are part of its output. The app is attached from the start, so it answers. A question nobody read waits for the next `attach`.
+- **`attach`:** the keeper sends the modes and what it kept, then `SIGCONT` to the program in front, as `fg` of a shell does, so that program draws its whole screen.
+- **The end:** the keeper sends the exit code, removes the path and ends. With no holder it waits for the next one first.
+- **`kill`:** `SIGKILL` to every process of the terminal's session.
+- **An update of the app:** `attach` tells the keeper its own executable. A keeper that runs another one turns into it with `execve`, with the terminal open. It stays the same process, so it is still the program's parent, and learns its exit code. What it knows goes along in a file it has open.
+- **A keeper that is killed:** the runtime of the attached app holds a copy of the terminal, which the keeper sent it with `SCM_RIGHTS`. It starts a new keeper with that copy. The system told the exit code to the killed one alone, so `wait` then throws an `IOException` that says so.
+- **Its size:** it starts before the runtime does. A Rust process that listens at a path holds 2 MB.
+- **launchd** ends the process group of a service, and the keeper left it with `setsid`.
+- **systemd** ends every process of a service when it stops it, unless the unit sets `KillMode=process`. The page of `keepAt` in the spec says so.
+
+## The person's terminal
+
+`tcgetattr` before a `Screen` opens, raw mode while it is open, and the first state back at `dispose`, at `Process.exit`, at `exec`, and when an exception or a signal ends the app. `status` and `start` with the app's own streams give the first state back until that program ended.
 
 ## What fails
 
-Each is an `IOException` that names it: a program or an id that isn't there, and a port or a path in use. The port of a program that was just ended is free at once.
+Each is an `IOException` that names it: a program that isn't there, a folder that isn't there, and a path where another program is kept.
 
 ## Tried
 
-Two agents ran these steps in other languages, on a Mac and in a Linux container:
-
-- After `kill -9` of the first process, the second read, typed and resized, on both.
+- A keeper in Python held a real Claude Code on macOS. Its holder was ended with `kill -9`. The second one read the redrawn screen, typed in it, and got exit code 0.
+- The same keeper held a shell on macOS and on Linux, in a Debian container. The second holder found the window size the first one had set, and got exit code 7.
+- `SIGCONT` made Claude Code draw its whole screen on a Mac. A resize gave 29 of 30 lines.
+- A process that held a shell's terminal turned into another executable with `execve`, on macOS and Linux. It read on, and got the shell's exit code 7.
+- A second process with a copy of the terminal read and typed on after `kill -9` of the first, on macOS and Linux.
 - 100 idle terminals on a Mac woke nothing, and all 100 woke when they printed.
-- A program started the macOS way had the terminal as its own, and none of its starter's open files.
-- A prototype in plain PHP kept a real Claude Code running through `kill -9`.
-- After a crash, `SIGCONT` sent this way on a Mac made Claude Code draw its whole screen. A resize gave 29 of 30 lines.
-- On Linux a second process sent `SIGCONT` to a program that ignores `SIGHUP`, read its answer, and ended it.
+- An app that waits for a program in the person's terminal and doesn't ignore Ctrl+C ended under it.
 
-Not tried: `close_range` in the start on Linux.
+Not tried: Claude Code itself on Linux, a keeper under launchd, and `close_range` in the start there.
+
+## The keeper's checks
+
+- A kept shell outlives `kill -9` of its app. A second app gets the unread output, then the exit code, and the path is gone.
+- A second `attach` ends the first one's `readBytes`.
+- After `kill -9` of the keeper, the app reads and types on, and the next app attaches.
+- An app of a newer build attaches, and no process of the older one is left. The program's exit code still arrives.
+- A program that turned on the mouse and its extended keys has them on after an `attach`.
+- 100 keepers hold under 250 MB in all.
+- 100 kept programs that print nothing work 0 seconds in a minute.

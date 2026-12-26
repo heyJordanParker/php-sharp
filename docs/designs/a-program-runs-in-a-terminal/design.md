@@ -1,349 +1,300 @@
-# A PHP# program runs another program in a terminal, and hands it to a second process
+# A PHP# command line app does what a Rust one does
 
 ## Request
 
-The language owner, 12-26, quoting the proposal of a program that keeps agents running:
+The language owner, 12-26, on the revision that copied .NET:
+
+> I don't want to copy a draft for the next version. Plus this looks dodgy as hell; the original problem we're solving is running a CLI app, not running a physical terminal. The size thing seems very odd to me.
+>
+> How does rust deal with this?
+
+- "a draft for the next version": .NET's `PseudoTerminal` is out. Everything copied here is released.
+- "running a CLI app, not running a physical terminal": the call starts a program. No terminal object is opened, passed or closed.
+- "the size thing": no call takes a size to start. `resize` exists for an app that shows the program in a window.
+- "How does rust deal with this?": see Precedent. Rust's own library has no terminal, and shares the person's with `status`.
+
+> We need to be an amazing choice for CLI apps. Think of the various needs of those before you design this
+
+- "the various needs": [ways.md](ways.md) has each one, from clig.dev, clap, and the command of the program that asked.
+
+> then design from first principles
+
+- `## Architecture` starts from what exists when a command runs.
+
+Earlier that day, quoting the proposal of a program that keeps agents running:
 
 > **The trade:** we own a terminal, and version 1 waits until PHP# can open one.
 >
 > Submit this to the php# board & get it triaged, shaped, modeled.
 
-- "own a terminal": a PHP# program starts Claude Code in one, reads it, writes to it and resizes it.
-- "version 1 waits": every step of that program has a call here, as its builder checked.
-
-On 12-25: "also submit the request to php# as we plan this".
+- "own a terminal": `startInTerminal` with `keepAt`. The app that asked for it lets its own holder go for this.
 
 ## Related requests
 
-- **12-18:** "I don't want php to be part of our stack". The calls are PHP#'s own, in its Rust runtime.
-- **12-26:** "we want to use BUN as a precedent, not dotnet". He said it about the command line, and the library stays with .NET.
-- **12-26:** "does this follow the system precedent we have for that system, does it track from first principles & is this clean? update it if not". Revision 3 copied Bun, which the library doesn't, so this one is redrawn.
+- "we want to use rust as our target numbers".
+- **12-18:** "I don't want php to be part of our stack". Each call is in PHP#'s Rust runtime.
+- **12-26:** "WHY TWO precedented systems". One is copied here: Rust.
 
 ## Problem
 
-A developer writes a program that keeps an agent running while its window closes, updates or crashes. It has to hold the agent's terminal, and hand it to the next holder. In PHP# it can't: `Process.start` gives pipes, and Claude Code finds no terminal.
+A developer writes a command line app in PHP#. It can't open `vim` or `git commit` for the person, because every program it starts finds pipes. `list -h` takes `-h` as a path. `list --force .` loses the path. It can't ask `Move it? [y/N]`. A program that keeps Claude Code running can't be written at all, and that one waits today.
 
 ### Cause
 
-1. `Process.start` opens three pipes.
-2. PHP's calls for the rest write into a variable they are given, and PHP# passes values alone.
+1. `Process.run` and `Process.start` always open three pipes.
+2. `Commands` splits the line without the types of the options, so a flag takes the next word.
+3. `Console` knows lines of text alone.
 
-**Root cause:** PHP#'s library follows .NET, which has no terminal and no way to hand one over.
-**Also causes:** a PHP# program can't listen on a socket, except as a web server. `ChildProcess.readOutputLine` stops every other call while it waits.
-**Proof:** `SystemProcess.sharp`, and a prototype in plain PHP that did each step.
+**Root cause:** each class was made for the one need that asked for it. None was drawn from what a command line app needs, and the library's Precedent, .NET, has no answer for a program in a terminal.
+**Also causes:** nothing else found.
+**Proof:** on release 0.24.223, a program started by `run` says "not a tty", and `list -h`, `-c 3`, `--`, `--version` and a repeated `--tag` each fail.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
 
-Agents keep working when the program around them crashes.
+People and agents get good tools written in PHP#, and agents keep working when the program around them crashes.
 
 ## Goal
 
-"version 1 waits until PHP# can open one"
+"make php# a great & fast CLI executor"
 
 ## Current state
 
-`Sharp.System` starts programs on pipes. `Sharp.IO.Console` reads whole lines. `Sharp.Net` has HTTP, mail and DNS.
+`Commands` reads long options and prints help. `Console` reads and writes lines. `Process` captures a program, or talks to it in text.
 
 ## Solution
 
-A terminal that a program opens and starts another one in, the bytes of its own console, and sockets whose local kind carries a terminal along.
+One way to start a program, where the starter says who gets its streams: the app, the person, or a terminal of the program's own. A `Console` that asks, shows progress and gives keys. And a command line that clap's users already know.
 
 ## Ways
 
-[ways.md](ways.md) compares .NET's shape, which is chosen, with Bun's and C's.
+[ways.md](ways.md) compares Rust's shape, which is chosen, with revision 6 and with a program that writes its own keeper. It also names what gives each need of a command line app.
 
 ## User's perspective
 
-- **They can** run any program that needs a terminal, show it in their own, hand it to another process, and test the code that does so.
-- **Stays:** `Process.run`, `Process.start` and all of `ChildProcess`.
-- **They give up** nothing.
+- **They can** do each line above, and test it without a process or a terminal.
+- **Stays:** each call of today.
+- **Changes:** a flag no longer takes the next word as its value, so `--force true` becomes `--force=true`. Wrong usage exits 2, not 1, as in clap. `write` leaves colors out of a file.
 
 ## UX
 
-A holder starts agents and keeps them. [holder.md](holder.md) has it whole.
+The app opens the person's editor:
 
 ```sharp
-private async void start(UnixStream builder, Ask ask)
-{
-    using terminal = this.process.openTerminal(new TerminalSize(100, 30));
-    const claude = this.process.startInTerminal(terminal, "claude", directory: ask.directory);
-    await builder.send(`${claude.id}\n`.toBytes(), terminal);
+const editor = this.environment.variable("EDITOR") ?? "vi";
+await this.process.status("sh", ["-c", `${editor} "$1"`, "sh", file]);
+```
 
-    while (await terminal.read() is Bytes output) {
-        await this.show(ask.id, output);
-    }
+It asks before it moves a file. The question shows as `Move it? [y/N]`:
+
+```sharp
+if (!await this.console.confirm("Move it?")) {
+    return ExitCode.success;
 }
 ```
 
-The builder keeps the copy it got. When the holder crashes, it sends that copy to the next one, which reads on. It asks Claude Code to draw its screen again:
+It keeps Claude Code running. The first start, a crash and an update run the same lines:
 
 ```sharp
-const kept = await this.keptBy(builder);
-this.process.open(kept.id).signal(PosixSignal.SIGCONT);
-await kept.terminal.write("continue\r".toBytes());
+const claude = await this.process.attach(socket)
+    ?? await this.process.startInTerminal("claude", directory: project, keepAt: socket);
+while (await claude.readBytes() is Bytes output) {
+    this.windows.send(output);
+}
+this.windows.end(await claude.wait());
 ```
 
-A viewer shows it in the developer's own terminal with `openRaw`, and follows the size of the window.
+It shows that program full screen in the person's terminal:
 
-What doesn't compile: a terminal sent over a network connection, one that nobody closes, and a program in a terminal asked for its pipes.
+```sharp
+using screen = this.console.openScreen();
+while (await screen.read() is Key|TerminalSize input) {
+    match (input) {
+        Key key => await claude.writeBytes(key.bytes),
+        TerminalSize size => await claude.resize(size),
+    };
+}
+```
+
+A second function writes `claude.readBytes()` to `console.writeBytes` meanwhile.
+
+The command line, with the options the struct declares:
+
+```text
+$ tool list -c 3 --force --tag a --tag b -- -odd-name
+$ tool lsit
+error: unrecognized command 'lsit'. Did you mean 'list'?
+$ tool completions zsh > ~/.zfunc/_tool
+```
 
 ## Architecture
 
+From nothing, four things exist when a command runs:
+
+- **The command line** is one typed value.
+- **A program** has a folder, an environment and three streams. Whoever starts it says where each goes.
+- **The person** has one terminal, and one program uses it at a time.
+- **A terminal** belongs to the program that runs in it. Its size belongs to the window that shows it, so starting needs none. It ends with its last holder, so a program that outlives the app needs another holder: the keeper, a small process of the runtime.
+
 ```diff
-  Sharp.IO
-    Console             lines of text
-+                       its bytes as they come, and the size of its window
-+   Stream              bytes in and out, and a close
-+   Terminal            a Stream with a size
   Sharp.System
-    ChildProcess        a program on pipes, now a ProcessHandle with pipes
-+   ProcessHandle       a program: its id, its signals and its end
-  Sharp.Net
-+   Sockets             listens and connects, on the network and on this computer
-  Sharp.Testing
-+   FakeTerminal, FakeStream, FakeSockets
+    Commands            reads the command line
++                       short options, --, lists, root, completions
+    Process             starts programs
++                       status, exec, startInTerminal, attach
+    ChildProcess        a program on pipes
++                       its bytes
++   TerminalProcess     a program in a terminal of its own
++   the keeper          internal: holds a program at a path
+  Sharp.IO
+    Console             the person: lines of text
++                       bytes, questions, progress, a Screen
++   Style               colors
 ```
 
-From first principles there are three things: a terminal, which is an open file with a size. A program, which is an id. A connection, which carries bytes. Each is one type, and whatever carries bytes is a `Stream`.
+`Sharp.System` owns programs, and `Sharp.IO` owns the person. A terminal of a program and the person's terminal are never one object. [system.md](system.md) says what the runtime does for each, what fails, and what was tried.
 
-### Who owns what
-
-- **A terminal lives while any process holds it.** Sending one gives the receiver a second hold, and each process closes its own. When the last one closes, the system tells the program with `SIGHUP`.
-- **A program lives by itself.** A process that has its id signals or kills it, whoever holds its terminal.
-- **One process reads.** A byte that one read is gone for the other, so a keeper only keeps its copy. Nothing reads until `read` is called.
-- **The started program gets the terminal and no other open file** of the program that started it.
-- **A connection belongs to the function `serve` gives it to,** and closes when that ends. An error in it ends that connection alone.
-
-### Waiting
-
-Each wait is the runtime's loop on kqueue or epoll, so 100 idle terminals work 0 seconds. `ChildProcess` moves to it too, and lets other calls go on.
-
-[system.md](system.md) says which calls of macOS and Linux do each step, what fails and how, and what was tried.
-
-The five questions:
-
-1. The library's one Precedent: .NET's base library, and Rust's standard library where .NET has no type.
-2. Yes. Each part below names its type there. Raw mode alone has none in either, and says so.
-3. The three things above.
-4. Yes, once the native build runs async methods side by side.
-5. Yes. Pipes and terminals are two needs.
-
-No decision is added. The library's Precedent stood in a list outside the repository, so it goes into both files below.
+[ways.md](ways.md) answers the five questions. No decision is added or replaced.
 
 ## Sharp.System, `sharp/composer/library/Sharp/System`
 
 ### Capabilities
 
 ```diff
-+- A PHP# developer can run a program in a terminal of its own. (not built)
-+- A PHP# developer can wait for many programs at once. (not built)
-+- A PHP# developer can send a signal to another program by its id, or kill it. (not built)
-+- A PHP# developer can turn the running program into another one, in the same terminal. (not built)
++- A PHP# developer can run a program in the person's own terminal, such as an editor.
++- A PHP# developer can start a program in a folder, with variables added or removed.
++- A PHP# developer can run a program in a terminal of its own.
++- A PHP# developer can keep that program running when the app crashes or updates.
++- A PHP# developer can turn the app into another program.
++- A PHP# developer can exchange plain bytes with a program.
++- A PHP# developer can write an app with one command and no name for it.
++- A PHP# developer can give an option a short name, a description, and many values.
++- A person can press Tab to complete a command of the app.
 ```
 
 ### Precedent
 
-```diff
-+ - The library: .NET's base library, and Rust's standard library where .NET has no type.
-+ - A program in a terminal: .NET's draft for version 12, `PseudoTerminal` and `Process.StartInPseudoTerminal`.
-+ - A program by its id: .NET 11's `SafeProcessHandle`, with `Open`, `ProcessId`, `Signal`, `Kill` and `WaitForExit`.
-+ - Turning into another program: Rust's `CommandExt::exec`.
-```
+Rust. Programs are `std::process`: `Command::status`, `Stdio` and `CommandExt::exec`. The command line is clap, with clap_complete. A program in a terminal is `portable-pty`, whose size defaults to 80 by 24.
+
+- Deviation: named parameters replace Rust's builder, because PHP# has them.
+- Deviation: `start` pipes unless told otherwise, because it does today.
+- Deviation: `status` lets Ctrl+C reach the program alone. In Rust the app ends under an open editor.
+- Deviation: the keeper. No crate has one, and `dtach` is the released program that does it: a path, and a program behind it.
 
 ### API
 
+Each call of `Process` that starts a program also ends with `string? directory = null, Map<string, string?> environment = [:]`. A variable set to `null` is removed.
+
 ```sharp
-public effect abstract class Process
-{
-    public abstract Terminal openTerminal(TerminalSize size);
-
-    public abstract ProcessHandle startInTerminal(
-        Terminal terminal,
-        string program,
-        List<string> arguments = [],
-        string? directory = null,
-        Map<string, string> environment = [:],
-    );
-
-    public abstract ProcessHandle open(int id);
-
-    public abstract never exec(string program, List<string> arguments = []);
-}
-
-public abstract class ProcessHandle
-{
-    public abstract int id { get; }
-    public abstract async void signal(PosixSignal signal);
-    public abstract async void kill();
-    public abstract async int? wait(Duration? timeout = null);   // its exit code
-}
-
-public synchronized class ChildProcess : ProcessHandle   // the rest as today
+// Process, beside exit, id and waitForSignal
+async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null);
+async int status(string program, List<string> arguments = []);
+ChildProcess start(string program, List<string> arguments = [],
+    Stdio stdin = Stdio.piped, Stdio stdout = Stdio.piped, Stdio stderr = Stdio.piped);
+never exec(string program, List<string> arguments = []);
+async TerminalProcess startInTerminal(string program, List<string> arguments = [],
+    string? keepAt = null);
+async TerminalProcess? attach(string keptAt);
 ```
 
-`wait` gives null for a program that another one started, because the system tells its exit code to the parent alone. `environment` adds to the program's own. `PosixSignal` gains `SIGCONT` and `SIGWINCH`, as .NET's has them. A signal that came since the last `waitForSignal` ends the next one at once.
+```sharp
+public enum Stdio { case piped; case inherit; case discard; }
+
+public synchronized class TerminalProcess
+{
+    async Bytes? readBytes();     // null once it ended
+    async void writeBytes(Bytes bytes);
+    async void resize(TerminalSize size);
+    async int wait();             // its exit code
+    async void kill();
+}
+```
+
+`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. `Stdio.discard` is Rust's `null`, which is a value in PHP#.
+
+```sharp
+// ChildProcess, beside today's calls
+async void writeBytes(Bytes bytes);
+async Bytes? readBytes();
+
+// Commands, beside add and run
+Commands(Environment environment, Console console, string? version = null);
+Commands root<TOptions : Object>(string description,
+    Function<ExitCode|Async<ExitCode>(TOptions)> handler);
+[Argument(string description = "")]
+[Option(string description = "", string? short = null)]
+```
+
+- `-c 3`, `-c3` and `--count=3` are one. `--` ends the options. A `bool` takes a value only after `=`. A `List` repeats.
+- `-h`, `--help`, `--version` and `completions <bash|zsh|fish>` are there in every app. Help shows an enum's values.
+- A name with a space, such as `"remote add"`, is a command under a command.
+- `root` runs when the line names no command.
 
 ### Depends on
 
-`Sharp.IO`, as today, now for `Terminal` too.
+`Sharp.IO`, as today, now for `TerminalSize` too.
 
 ## Sharp.IO, `sharp/composer/library/Sharp/IO`
 
 ### Capabilities
 
 ```diff
-+- A PHP# developer can read each key as it is typed, and follow the size of the window. (not built)
-+- A PHP# developer can read and write bytes on a program's standard input and output, also through a pipe. (not built)
++- A PHP# developer can color what the app writes, and a file gets it plain.
++- A PHP# developer can ask the person a yes or no, a text, a password, or a choice.
++- A PHP# developer can show how far a long job is.
++- A PHP# developer can use the whole terminal, and read each key and the window's size.
++- A PHP# developer can read and write plain bytes on the app's own input and output.
 ```
 
 ### Precedent
 
-```diff
-+ - The library: .NET's base library, and Rust's standard library where .NET has no type.
-+ - Bytes in and out: .NET's `Stream`.
-+ - A terminal: .NET's draft for version 12, `PseudoTerminal`, with `Resize`.
-+ - The window: .NET's `Console.WindowWidth` and `WindowHeight`.
-+ - Raw input: .NET's `Console.OpenStandardInput`.
-+   - Deviation: `openRaw` turns the terminal's own editing off until it is closed <- neither .NET nor Rust can, and Ctrl+C has to reach Claude Code.
-```
+Rust. Keys and the full screen are crossterm. The questions are dialoguer's `Confirm`, `Input`, `Password` and `Select`. Progress is indicatif, and colors are `console::style` with anstream.
+
+- Deviation: a `Key` also holds the bytes that were typed, so an app can pass it on. crossterm drops them.
 
 ### API
 
 ```sharp
-public effect abstract class Console
-{
-    public abstract Stream openRaw();
-    public abstract TerminalSize? windowSize();   // null where no window is
-}
+// Console, beside today's calls
+async Bytes? readBytes();
+void writeBytes(Bytes bytes);
+TerminalSize? size();             // null where no window is
+async bool confirm(string question, bool fallback = false);
+async string input(string question, string? fallback = null);
+async string password(string question);
+async T select<T>(string question, List<T> choices, Function<string(T)> label);
+Progress progress(string label, int? total = null);
+Screen openScreen();
+```
 
-public abstract class Stream : Disposable
+```sharp
+public abstract class Screen : Disposable
 {
-    public abstract async Bytes? read();          // null at the end
-    public abstract async void write(Bytes data);
-    public abstract void dispose();
+    async Key|TerminalSize|null read();     // null once the terminal is gone
+    void draw(string frame);
 }
-
-public abstract class Terminal : Stream
-{
-    public abstract void resize(TerminalSize size);
-}
-
+public abstract class Progress : Disposable { void advance(int by = 1); }
+public struct Key(Bytes bytes, string? name);           // "a", "up", "ctrl+c"
 public struct TerminalSize(int columns, int rows);
 ```
 
-On a pipe, `openRaw` reads and writes the same bytes and changes no mode.
+`Style` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`. Each takes a text and gives it with that style, as in `Style.green("done")`.
+
+- `write`, `writeLine` and `writeError` drop styles where their stream is no terminal, or `NO_COLOR` is set. `writeBytes` changes nothing.
+- A question without a terminal throws an `InvalidOperationException` that holds the question, so a script never hangs.
+- Questions and progress go to standard error, as in both crates, so a pipe gets the result alone.
+- A key the runtime doesn't know, such as a mouse report, has its bytes and no name.
 
 ### Depends on
 
 None changes.
-
-## Sharp.Net, `sharp/composer/library/Sharp/Net`
-
-### Capabilities
-
-```diff
- # Sharp.Net
- 
- ## Routes and answers
- - A PHP# developer can answer an address with a page, JSON, text, a file, a redirect or a status.
- - A PHP# developer can read an address, its query, a form or a JSON body into one type.
- - A PHP# developer can trust that a value the type refuses answers 400 and names each wrong field.
- - A PHP# developer can build a link from the same declaration that answers it.
- - A PHP# developer can put a group of addresses behind a filter, such as a sign-in.
- - A PHP# developer can answer every address that no route holds.
- - A PHP# developer can let the pages of another site call an address.
- 
- ## Visitors
- - A PHP# developer can sign a visitor in and out, and remember them.
- - A PHP# developer can sign in a second kind of user, such as an admin, beside the first.
- - A PHP# developer can end every sign-in of a user whose password changed.
- - A PHP# developer can decide what a signed-in user may do.
- - A PHP# developer can sign in a program with a bearer token.
- - A PHP# developer can send a link that resets a password or confirms an email address.
- - A PHP# developer can keep values for a visitor between requests.
- - A PHP# developer can read and write a cookie, and encrypt what it holds.
- - A PHP# developer can sign a link, so it can't be changed and ends in time.
- - A PHP# developer can trust that another site can't post a form in a visitor's name.
- - A PHP# developer can limit how often a client calls an address.
- - A PHP# developer can serve several tenants from one app.
- 
- ## Agents
- - A PHP# developer can let an agent call a method as an MCP tool.
- - A PHP# developer can give an MCP tool its own name.
- - A PHP# developer can answer an MCP tool's call with structured content, or with a refusal.
- - A PHP# developer can await in an MCP tool.
- - A PHP# developer can serve a base class's MCP tools beside a class's own.
- - A PHP# developer can get the JSON Schema of a type that holds itself.
- 
- ## Other servers
- - A PHP# developer can send a request to another server.
- - A PHP# developer can send a request to the exact address the app checked.
- - A PHP# developer can limit how long a request takes to connect.
- - A PHP# developer can choose whether a request follows redirects.
- - A PHP# developer can send an email.
- - A PHP# developer can look up a name in DNS.
- - A PHP# developer can read and build a URL, an IP address and an email address.
-+
-+## Sockets
-+- A PHP# developer can listen on a port, and connect to one. (not built)
-+- A PHP# developer can connect to a program on the same computer by a path, and listen on one. (not built)
-+- A PHP# developer can hand an open terminal to another program. (not built)
-```
-
-### Precedent
-
-```diff
-  - MCP tools: the official C# MCP SDK, `McpServerTool`.
-  - Requests to other servers: .NET's `HttpClient` on `SocketsHttpHandler`.
-+ - Connections: .NET's `TcpListener` and `TcpClient`, whose bytes are a `Stream`.
-+ - Serving each connection: Kestrel's `ConnectionHandler`. The connection closes when its function ends.
-+ - Handing over a terminal: Rust's `UnixListener` and `UnixStream`, with `SocketAncillary`. .NET has no such call on macOS and Linux.
-```
-
-### API
-
-```sharp
-public effect abstract class Sockets
-{
-    public abstract Listener<Stream> listenTcp(string host, int port);
-    public abstract async Stream connectTcp(string host, int port);
-    public abstract Listener<UnixStream> listenUnix(string path);
-    public abstract async UnixStream connectUnix(string path);
-}
-
-public abstract class Listener<T> : Disposable
-{
-    public abstract async void serve(Function<Async<void>(T)> each);
-    public abstract void dispose();
-}
-
-public abstract class UnixStream : Stream
-{
-    public abstract async void send(Bytes data, Terminal terminal);
-    public abstract async Received? receive();
-}
-
-public class Received : Disposable
-{
-    public Bytes data { get; }
-    public Terminal? terminal { get; }
-    public void dispose();
-}
-```
-
-`receive` gives the next bytes, and the terminal that came with them. Nothing of PHP#'s own stands in the bytes, so `connectUnix` also reaches Docker or an ssh agent. `listenUnix` lets the user's own programs in alone, and takes over the path of a listener that is gone.
-
-### Depends on
-
-`Sharp.IO`, for `Stream` and `Terminal`.
 
 ## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
 
 ### Capabilities
 
 ```diff
-+- A PHP# developer can test a program that uses a terminal or a socket, with no process and no port. (not built)
++- A PHP# developer can test an app that asks, draws, or starts programs, with no process and no terminal.
 ```
 
 ### Precedent
@@ -352,29 +303,9 @@ None changes: a fake for each effect, as `FakeProcess` is.
 
 ### API
 
-```sharp
-public class FakeStream : Stream
-{
-    public FakeStream(List<string> input = []);
-    public string written { get; }
-}
-
-public class FakeTerminal : Terminal
-{
-    public FakeTerminal(List<string> output = []);
-    public string written { get; }
-    public List<TerminalSize> sizes { get; }
-}
-
-public class FakeSockets : Sockets
-{
-    public void close();   // each `serve` ends, as when its listener is disposed
-}
-```
-
-- `FakeProcess` takes `terminals`, and `openTerminal` gives the next. `ran` holds each program, also one that `exec` turned into. `signals` and `killed` hold what a `ProcessHandle` was told, by id.
-- `FakeConsole` takes `raw` and `sizes`, for `openRaw` and `windowSize`.
-- `FakeSockets` joins a `connect` of the test with its `listen`, in memory. `send` carries a `FakeTerminal` along.
+- `FakeConsole` takes `answers` for questions, and `keys` and `size` for a `Screen`. `drawn` holds each frame.
+- `FakeProcess` takes `statuses`, `terminals` and `kept`. `ran` holds each program, also one of `status`, `startInTerminal` and `exec`.
+- `FakeTerminalProcess` takes `output` and an exit code. `written` and `sizes` hold what it was given.
 
 ### Depends on
 
@@ -382,38 +313,34 @@ None changes.
 
 ## Related work
 
-Decisions: 093, which leaves plain PHP files out of a project. Designs: `php-leaves-the-compiler/design.md` brings async methods to the native build, and this is built on it.
+Decisions: 093, which leaves plain PHP files out of a project.
+Designs: `php-leaves-the-compiler/design.md`, whose native build this is built on, and which makes an app start fast.
+Other projects: the program that keeps agents running calls `startInTerminal` and `attach`.
 
 ## Overlaps
 
-`a-test-counts-processor-seconds/design.md` notes each wait in the same loop.
+none
 
 ## Verification
 
-On macOS and Linux, in the native build:
+On macOS and Linux, in the native build, in PHP#'s library tests:
 
-- A test for each call, with a shell as the program.
-- The holder of [holder.md](holder.md) keeps 100 terminals. While they print nothing, it works 0 seconds in a minute.
-- The program it starts lists its open files, and finds the terminal alone.
-- After `wait` gave the exit code, `open` on the program's id fails. `wait` also ends while a program that was started inside holds the terminal.
-- `connectUnix` asks a running ssh agent for its keys.
-- A viewer that is ended with an exception leaves the shell with echo.
-- A program that ignores `SIGHUP` ends on `kill` from the second holder, and so does a shell while a command runs in it.
-- The test in [holder.md](holder.md) runs with fakes alone.
-- A binary frame comes through a pipe unchanged, while a socket is waited for.
+- `status("sh", ["-c", "tty"])` in a terminal names that terminal. Ctrl+C there ends the program, and the app goes on.
+- `less` fed through `start` with `stdout: Stdio.inherit` reads keys, and quitting it early ends the app's writes with an `IOException`.
+- The checks of the keeper in [system.md](system.md).
+- An app that ends with an exception while a `Screen` is open leaves the shell with echo.
+- `write(Style.red("x"))` into a pipe gives `x`.
+- A binary file goes through `readBytes` and `writeBytes` unchanged.
+- Each command line under `## UX`, and each one under Proof, gives what clap gives.
 
 ## Done when
 
-- A PHP# program runs `claude` in a new terminal, reads, writes and resizes it.
-- After `kill -9` of the first process, the second types in that terminal and reads the answer.
-- A program shows it in its own terminal in raw mode, and follows its size.
-- 100 terminals and sockets are waited for at once.
+- A PHP# app runs `claude` in a terminal of its own, and after `kill -9` of the app the next one types in it and reads the answer.
+- A PHP# app opens `vim` on a file, and reads what the person saved.
+- A PHP# app shows a running `claude` full screen and follows the window's size.
+- `tool list -h`, `-c 3`, `--`, `--version` and two `--tag` work.
 
 ## Revisions
 
-1. The first.
-2. A terminal takes signals and an end, `openRaw` works on a pipe, `exec` is added, and each new type has a fake. `TerminalSize` moved to `Sharp.IO`, so no two parts use each other.
-3. The wording of `signal` and `kill`.
-4. The library's own Precedent, .NET and then Rust, in place of Bun's. A terminal and the program in it are two things, all bytes go through one `Stream`, and `RawConsole`, `Connection` and `resized` are gone.
-5. A program that ended leaves the system's list.
-6. Each program is a `ProcessHandle`, with its end. `ChildProcess` is one with pipes. A local connection is a plain `Stream` that can take a terminal along, so `Message` is gone.
+- 7: redrawn from what a command line app needs, and from Rust. Revision 6 was refused: it copied a draft of .NET, opened a terminal with a size, and passed it over a socket.
+- 1 to 6: a terminal object, from Bun and then from .NET.
