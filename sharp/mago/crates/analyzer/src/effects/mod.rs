@@ -730,7 +730,10 @@ struct StoredEffects<'effects> {
     scopes: Vec<Arc<NamespaceScope>>,
     /// The place of each body's imports in `imports` and of its scope in `scopes`.
     contexts: Vec<(usize, usize)>,
-    solved: Cow<'effects, [Vec<(Item, Origin)>]>,
+    /// Each distinct item and cause once, which `solved` names by place: a large project's bodies hold each many times.
+    items: Vec<Item>,
+    causes: Vec<(Word, Word)>,
+    solved: Vec<Vec<StoredItem>>,
     function_values: Cow<'effects, [(FunctionValue, usize)]>,
     readonly_calls: Cow<'effects, [(ReadonlyCall, usize)]>,
     fixed_calls: Cow<'effects, [FixedCall]>,
@@ -741,6 +744,21 @@ struct StoredEffects<'effects> {
     transactions: Cow<'effects, [Transaction]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
     solved_from: Cow<'effects, [(FileId, [u8; 32])]>,
+}
+
+/// One item of a body's solve: the places of the item and of its cause, its origin's span, and the position of the
+/// callee it comes through with the place of that callee's item.
+type StoredItem = (u32, Span, u32, Option<(usize, u32)>);
+
+/// The place of `value` in `values`, which `places` finds, adding it when it is new.
+fn place_of<T>(value: T, values: &mut Vec<T>, places: &mut HashMap<T, u32>) -> u32
+where
+    T: Copy + Eq + std::hash::Hash,
+{
+    *places.entry(value).or_insert_with(|| {
+        values.push(value);
+        (values.len() - 1) as u32
+    })
 }
 
 /// A use of plain PHP no `extern` line declares, with the line it needs and the position of the body that makes it.
@@ -770,6 +788,24 @@ impl serde::Serialize for Effects {
     {
         let (imports, import_places) = shared(&self.imports);
         let (scopes, scope_places) = shared(&self.scopes);
+        let (mut items, mut item_places) = (Vec::new(), HashMap::default());
+        let (mut causes, mut cause_places) = (Vec::new(), HashMap::default());
+        let solved = self
+            .solved
+            .iter()
+            .map(|body| {
+                body.iter()
+                    .map(|(item, origin)| {
+                        (
+                            place_of(*item, &mut items, &mut item_places),
+                            origin.span,
+                            place_of(origin.cause, &mut causes, &mut cause_places),
+                            origin.via.map(|(callee, item)| (callee, place_of(item, &mut items, &mut item_places))),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
         let stored = StoredEffects {
             bodies: Cow::Borrowed(&self.bodies),
             names: Cow::Borrowed(&self.names),
@@ -777,7 +813,9 @@ impl serde::Serialize for Effects {
             imports,
             scopes,
             contexts: import_places.into_iter().zip(scope_places).collect(),
-            solved: Cow::Borrowed(&self.solved),
+            items,
+            causes,
+            solved,
             function_values: Cow::Borrowed(&self.function_values),
             readonly_calls: Cow::Borrowed(&self.readonly_calls),
             fixed_calls: Cow::Borrowed(&self.fixed_calls),
@@ -809,6 +847,29 @@ impl<'de> serde::Deserialize<'de> for Effects {
             imports.push(Arc::clone(import));
             scopes.push(Arc::clone(scope));
         }
+        let item = |at: u32| {
+            let unknown = || serde::de::Error::custom("a solved body names an item the stored effects don't hold");
+            stored.items.get(at as usize).copied().ok_or_else(unknown)
+        };
+        let solved = stored
+            .solved
+            .iter()
+            .map(|body| {
+                body.iter()
+                    .map(|&(own, span, cause, via)| {
+                        let unknown =
+                            || serde::de::Error::custom("a solved body names a cause the stored effects don't hold");
+                        let cause = stored.causes.get(cause as usize).copied().ok_or_else(unknown)?;
+                        let via = match via {
+                            Some((callee, carried)) => Some((callee, item(carried)?)),
+                            None => None,
+                        };
+
+                        Ok((item(own)?, Origin { span, cause, via }))
+                    })
+                    .collect::<Result<Vec<_>, D::Error>>()
+            })
+            .collect::<Result<Vec<_>, D::Error>>()?;
         let mut index = HashMap::default();
         for (position, body) in stored.bodies.iter().enumerate() {
             index.entry(*body).or_insert(position);
@@ -821,7 +882,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             imports,
             scopes,
             index,
-            solved: stored.solved.into_owned(),
+            solved,
             function_values: stored.function_values.into_owned(),
             readonly_calls: stored.readonly_calls.into_owned(),
             fixed_calls: stored.fixed_calls.into_owned(),
