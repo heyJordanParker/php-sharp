@@ -1387,8 +1387,9 @@ impl<'program> Front<'program> {
             hint => self.kind(method, hint).map(Some),
         };
         self.enter(outer);
+        let returns = self.returned_as_above(class, method.name.value, returns?)?;
 
-        Ok((parameters?, returns?))
+        Ok((parameters?, returns))
     }
 
     /// The class's place in the middle form, with its properties.

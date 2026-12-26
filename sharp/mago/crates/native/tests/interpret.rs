@@ -265,6 +265,8 @@ fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn
 interface Node
 {
     public function type(): string;
+
+    public function empty(): ?bool;
 }
 
 abstract class Leaf implements Node {}
@@ -279,6 +281,11 @@ final class Number extends Leaf
     public function type(): string
     {
         return 'Number';
+    }
+
+    public function empty(): bool
+    {
+        return $this->value === 0;
     }
 
     public function value(): int
@@ -332,12 +339,17 @@ class Printing
         return self::number($node);
     }
 
+    private static function emptiness(Node $node): string
+    {
+        return $node->empty() ? 'empty' : 'full';
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number);
         }
 
         return $out;
@@ -348,7 +360,7 @@ echo Printing::run(10), PHP_EOL;
     let mut output = Vec::new();
     mago_native::eval::run(text, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm9\n");
+    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm9full\n");
 
     Ok(())
 }
