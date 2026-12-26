@@ -4,6 +4,7 @@
 use mago_analyzer::smaller::literal;
 use mago_names::binding::Binding;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::ForOf;
@@ -14,8 +15,10 @@ use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
 
 use crate::issues;
+use crate::smt;
 use crate::translate::body::Body;
 use crate::translate::body::Kind;
+use crate::translate::body::element_type;
 use crate::translate::names;
 
 /// What a counting or summing loop adds to an int local: one, or a value, under the conditions on the element, each
@@ -70,15 +73,16 @@ impl Body<'_, '_> {
             locals.push(names::identifier(name.name.value()));
         }
 
+        if let ForOfTarget::Unpack(_) = for_of.target {
+            return refuse(self);
+        }
         let list = self.value(for_of.expression);
-        let list = match for_of.target {
-            ForOfTarget::Unpack(_) => format!("(Sharp.Map.entries {list})"),
-            ForOfTarget::Value(_) => list,
-        };
+        let r#type = self.checked.types().expression_type(for_of.expression);
+        let sort = self.sort_of(&element_type(r#type));
         let outer = std::mem::replace(&mut self.accumulators, accumulators);
         let mut sums: Vec<(String, Vec<String>)> = Vec::new();
         for (addition, local) in additions.iter().zip(locals) {
-            let Some(added) = self.added(&element, &list, addition) else {
+            let Some(added) = self.added((&element, &sort), for_of.span(), &list, addition) else {
                 self.accumulators = outer;
                 return refuse(self);
             };
@@ -97,35 +101,54 @@ impl Body<'_, '_> {
 
     /// The `Int` that `addition` adds over the elements of `list`, each named `element`, or `None` when a condition or
     /// the value it adds is no pure term.
-    fn added(&mut self, element: &str, list: &str, addition: &Addition) -> Option<String> {
+    fn added(
+        &mut self,
+        (element, sort): (&str, &str),
+        span: Span,
+        list: &str,
+        addition: &Addition,
+    ) -> Option<String> {
+        let start = self.reads_so_far();
         let mut conditions = Vec::new();
         for (condition, holds) in &addition.conditions {
             let (lines, condition) = self.nested(|body| body.value(condition));
             if !lines.is_empty() {
                 return None;
             }
-            conditions.push(if *holds { condition } else { format!("(!{condition})") });
+            conditions.push(if *holds { condition } else { format!("(not {condition})") });
         }
-        let filtered = match conditions.as_slice() {
-            [] => list.to_owned(),
-            _ => format!("(List.filter (fun {element} => {}) {list})", conditions.join(" && ")),
+        let amount = match addition.amount {
+            None if conditions.is_empty() => return Some(format!("(seq.len {list})")),
+            None => "1".to_owned(),
+            Some(amount) => {
+                if self.kind(self.checked.types().expression_type(amount)) != Kind::Int {
+                    return None;
+                }
+                let (lines, amount) = self.nested(|body| body.value(amount));
+                if !lines.is_empty() {
+                    return None;
+                }
+                amount
+            }
+        };
+        let captured = self.captured(start, span, element);
+        let term = if conditions.is_empty() {
+            amount
+        } else {
+            format!("(ite {} {amount} 0)", smt::all(&conditions))
+        };
+        let binders: Vec<String> = captured.iter().map(|(local, sort)| format!("({local} {sort})")).collect();
+        let passed: String = captured.iter().map(|(local, _)| format!(" {local}")).collect();
+        let define = |function: &str| {
+            format!(
+                "(define-fun-rec {function} ((«$list» (Seq {sort})) («$at» Int) {}) Int \
+                 (ite (>= «$at» (seq.len «$list»)) 0 (let (({element} (seq.nth «$list» «$at»))) \
+                 (+ {term} ({function} «$list» (+ «$at» 1){passed})))))",
+                binders.join(" ")
+            )
         };
 
-        let Some(amount) = addition.amount else {
-            return Some(match conditions.as_slice() {
-                [] => format!("(seq.len {list})"),
-                _ => format!("(List.countP (fun {element} => {}) {list} : Int)", conditions.join(" && ")),
-            });
-        };
-        if self.kind(self.checked.types().expression_type(amount)) != Kind::Int {
-            return None;
-        }
-        let (lines, amount) = self.nested(|body| body.value(amount));
-        if !lines.is_empty() {
-            return None;
-        }
-
-        Some(format!("(List.map (fun {element} => {amount}.toInt) {filtered}).sum"))
+        Some(smt::recursive(define, |function| format!("({function} {list} 0{passed})")))
     }
 
     /// The additions to locals of a counting or summing loop's body `statement`, under `conditions`, or `false` when

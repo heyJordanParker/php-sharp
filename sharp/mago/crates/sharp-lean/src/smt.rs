@@ -25,7 +25,7 @@ const PRELUDE: &str = "(set-logic ALL)
 (define-fun int.neg ((x Int)) (Res Int) (int.ofInt (- x)))
 (define-fun int.text ((x Int)) String
   (ite (>= x 0) (str.from_int x) (str.++ \"-\" (str.from_int (- x)))))
-(define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
+(define-fun-rec Sharp.join ((separator String) (list (Seq String)) (at Int)) String\n  (ite (>= at (seq.len list)) \"\"\n    (str.++ (ite (= at 0) \"\" separator) (seq.nth list at) (Sharp.join separator list (+ at 1)))))\n(define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
 (define-fun int.quot ((x Int) (y Int)) Int (ite (>= x 0) (div x y) (- (div (- x) y))))
 (define-fun int.div ((x Int) (y Int)) (Res Int)
   (ite (= y 0) (as thrown (Res Int)) (int.ofInt (int.quot x y))))
@@ -221,6 +221,31 @@ pub(crate) fn holds(term: &str, or: bool) -> String {
     format!("(match {term} (((ok holds) holds) (thrown {or})))")
 }
 
+/// The term `call` of the recursive function `define` makes of a name its own text gives, marked so the written question
+/// declares it before the text that calls it.
+pub(crate) fn recursive(define: impl Fn(&str) -> String, call: impl Fn(&str) -> String) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut hasher, define("").as_bytes());
+    let name = format!("«$lambda.{:x}»", std::hash::Hasher::finish(&hasher));
+
+    format!("\u{1}{}\u{2}{}", define(&name), call(&name))
+}
+
+/// `text` with each definition it marks on a line of its own before it, an inner one before the one that calls it.
+fn hoisted(text: &str) -> String {
+    let (mut rest, mut definitions) = (text.to_owned(), Vec::new());
+    while let Some(end) = rest.find('\u{2}') {
+        let Some(start) = rest[..end].rfind('\u{1}') else {
+            unreachable!("a marked definition has a start");
+        };
+        definitions.push(rest[start + 1..end].to_owned());
+        rest.replace_range(start..=end, "");
+    }
+    definitions.push(rest);
+
+    definitions.join("\n")
+}
+
 pub(crate) fn write(translation: &Translation) {
     let Some(folder) = std::env::var_os("SHARP_SMT") else {
         return;
@@ -228,8 +253,8 @@ pub(crate) fn write(translation: &Translation) {
     let folder = std::path::Path::new(&folder);
     let keys = |uses: &mut dyn Iterator<Item = &String>| uses.map(|key| quote(key)).collect::<Vec<_>>().join("\t");
     for declaration in &translation.declarations {
-        let text: Vec<&str> = declaration
-            .text
+        let hoisted_text = hoisted(&declaration.text);
+        let text: Vec<&str> = hoisted_text
             .lines()
             .take_while(|line| !["protected", "instance", "@[", "mutual"].iter().any(|lean| line.starts_with(lean)))
             .collect();
@@ -249,7 +274,7 @@ pub(crate) fn write(translation: &Translation) {
             law.proof.unmodeled.iter().map(|construct| format!("; refused: {}", construct.what)).collect();
         let cases: String =
             law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
-        let body = format!("{}\n{}\n{}", keys(&mut used.into_iter()), refused.join("\n"), quote(&cases));
+        let body = format!("{}\n{}\n{}", keys(&mut used.into_iter()), refused.join("\n"), quote(&hoisted(&cases)));
         let name = quote(&law.statement).replace('|', "");
         let _ = std::fs::write(folder.join(format!("{name}.law")), body);
     }

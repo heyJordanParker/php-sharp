@@ -141,6 +141,7 @@ pub(crate) struct Body<'body, 'program> {
     pub(super) reassigned_rest: Option<(Span, String)>,
     pub(super) lines: Vec<String>,
     temporaries: u32,
+    read: Vec<(u32, String, String)>,
     /// The sort of the value of the expression being translated.
     sort: String,
     /// The sort a `return` gives, of the method or the computed property being translated.
@@ -180,6 +181,7 @@ impl<'body, 'program> Body<'body, 'program> {
             unmodeled: Vec::new(),
             lines: Vec::new(),
             temporaries: 0,
+            read: Vec::new(),
             sort: "Bool".to_owned(),
             returns: UNKNOWN.to_owned(),
             nullable_locals: HashSet::default(),
@@ -972,16 +974,20 @@ impl<'body, 'program> Body<'body, 'program> {
                     );
                 }
                 let lean = names::identifier(name.name.value());
-                if self.nullable_locals.contains(&local.declaration.start.offset)
-                    && !self.checked.types().expression_type(expression).is_nullable()
-                {
+                let narrowed = self.nullable_locals.contains(&local.declaration.start.offset)
+                    && !self.checked.types().expression_type(expression).is_nullable();
+                let sort = self.sort_of(self.checked.types().expression_type(expression));
+                let sort = if narrowed { format!("(Option {sort})") } else { sort };
+                self.read.push((local.declaration.start.offset, lean.clone(), sort));
+                if narrowed {
                     format!("(val {lean})")
                 } else {
                     lean
                 }
             }
-            Some(Binding::This) => "this".to_owned(),
+            Some(Binding::This) => self.this(),
             Some(Binding::Member) => {
+                self.this();
                 self.field("this".to_owned(), word(self.class), word(name.name.value()), expression)
             }
             _ => {
@@ -2355,23 +2361,167 @@ impl<'body, 'program> Body<'body, 'program> {
             ("count", _) => format!("(seq.len {list})"),
             ("isEmpty", _) => format!("(= (seq.len {list}) 0)"),
             ("isNotEmpty", _) => format!("(> (seq.len {list}) 0)"),
-            ("join", Some(separator)) => format!("(Sharp.join {} {list})", self.value(separator.value())),
+            ("join", Some(separator)) => format!("(Sharp.join {} {list} 0)", self.value(separator.value())),
             ("map" | "filter" | "any" | "all", Some(argument)) => {
-                let Some((parameters, steps, body)) = self.lambda(argument.value()) else {
-                    return "default".to_owned();
-                };
-                if !steps.is_empty() {
-                    return self.monadic(&format!("List.{name}M"), (&parameters, &steps, &body), &list);
-                }
-                let function = format!("(fun {parameters} => {body})");
-                if name == "any" || name == "all" {
-                    return format!("(List.{name} {list} {function})");
-                }
-
-                format!("(List.{name} {function} {list})")
+                let element = self.sort_of(&element_type(self.checked.types().expression_type(call.object)));
+                self.over(&name, argument.value(), (&list, &element), None)
             }
             _ => unreachable!("LIST_MEMBERS holds only the members list_call translates, with their arguments"),
         }
+    }
+
+    /// `map`, `filter`, `any` or `all` of the lambda `expression` over `list`, whose elements are of the sort `element`:
+    /// a `Map`'s values, with its `keys` and their sort, or a `List`. `any` and `all` are quantified over the places,
+    /// and `map` and `filter` are each a recursive function of the place, which also takes each local the lambda reads.
+    fn over(
+        &mut self,
+        name: &str,
+        expression: &Expression,
+        (list, element): (&str, &str),
+        keys: Option<(&str, &str)>,
+    ) -> String {
+        let Expression::ArrowFunction(arrow) = expression else {
+            return self.unmodeled(expression.span(), "a function value that is no lambda".to_owned(), issues::LAMBDA);
+        };
+        let Some(parameter) = arrow.parameter_list.parameters.first() else {
+            return self.unmodeled(expression.span(), "a function value that is no lambda".to_owned(), issues::LAMBDA);
+        };
+        let parameter =
+            names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name));
+        let start = self.read.len();
+        let (steps, value) = self.code_term(arrow.expression);
+        let captured = self.captured(start, arrow.span(), &parameter);
+        let result = match name {
+            "map" => self.sort_of(self.checked.types().expression_type(arrow.expression)),
+            _ => "Bool".to_owned(),
+        };
+        let pure = steps.is_empty();
+        let body = if pure {
+            value
+        } else {
+            let mut lines = steps;
+            lines.push(smt::ret(&value));
+            smt::fold(&lines, &result)
+        };
+        let at = "«$at»";
+        let within = format!("(<= 0 {at}) (< {at} (seq.len {list}))");
+        let held = |term: &str| format!("(let (({parameter} (seq.nth {list} {at}))) {term})");
+        if name == "any" || name == "all" {
+            let (quantifier, join) = if name == "any" { ("exists", "and") } else { ("forall", "=>") };
+            let test = |term: &str| match join {
+                "and" => format!("({quantifier} (({at} Int)) (and {within} {}))", held(term)),
+                _ => format!("({quantifier} (({at} Int)) (=> (and {within}) {}))", held(term)),
+            };
+            if pure {
+                return test(&body);
+            }
+            let computed = format!("(forall (({at} Int)) (=> (and {within}) {}))", held(&format!("((_ is ok) {body})")));
+            let found = test(&format!("(= {body} (ok true))"));
+
+            return self.bind(format!("(ite {computed} (ok {found}) (as thrown (Res Bool)))"));
+        }
+
+        let kept = match (name, keys) {
+            ("map", _) => format!("(Seq {result})"),
+            (_, Some((_, key))) => format!("(Map {key} {element})"),
+            _ => format!("(Seq {element})"),
+        };
+        let returns = if pure { kept.clone() } else { format!("(Res {kept})") };
+        let nil = match keys {
+            Some((_, key)) if name == "filter" => {
+                format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {element})))")
+            }
+            _ => format!("(as seq.empty {kept})"),
+        };
+        let next = |test: &str, rest: &str| match keys {
+            _ if name == "map" => format!("(seq.++ (seq.unit {test}) {rest})"),
+            Some((keys, key)) => format!(
+                "(ite {test} (Map.mk (seq.++ (seq.unit (seq.nth {keys} {at})) (Map.keys {rest})) \
+                 (seq.++ (seq.unit {parameter}) (Map.values {rest}))) {rest})"
+            )
+            .replace("«$key»", key),
+            None => format!("(ite {test} (seq.++ (seq.unit {parameter}) {rest}) {rest})"),
+        };
+        let mut binders = vec![format!("(«$list» (Seq {element}))")];
+        let mut arguments = vec![list.to_owned()];
+        if let (Some((keys, key)), "filter") = (keys, name) {
+            binders.push(format!("(«$keys» (Seq {key}))"));
+            arguments.push(keys.to_owned());
+        }
+        binders.push(format!("({at} Int)"));
+        binders.extend(captured.iter().map(|(local, sort)| format!("({local} {sort})")));
+        let passed: Vec<&str> = captured.iter().map(|(local, _)| local.as_str()).collect();
+        let again = |function: &str| {
+            let mut parts = vec![function.to_owned(), "«$list»".to_owned()];
+            if keys.is_some() && name == "filter" {
+                parts.push("«$keys»".to_owned());
+            }
+            parts.push(format!("(+ {at} 1)"));
+            parts.extend(passed.iter().map(|local| (*local).to_owned()));
+            smt::apply(&parts)
+        };
+        let define = |function: &str| {
+            let rest = again(function);
+            let step = if pure {
+                next(&body, &rest)
+            } else {
+                let thrown = format!("(as thrown {returns})");
+                format!(
+                    "(match {body} (((ok «$test») (match {rest} (((ok «$rest») (ok {})) (thrown {thrown})))) \
+                     (thrown {thrown})))",
+                    next("«$test»", "«$rest»")
+                )
+            };
+            let step = step
+                .replace(&format!("(seq.nth {list} {at})"), &format!("(seq.nth «$list» {at})"))
+                .replace(
+                    &keys.map_or_else(String::new, |(keys, _)| format!("(seq.nth {keys} {at})")),
+                    &format!("(seq.nth «$keys» {at})"),
+                );
+            let done = if pure { nil.clone() } else { format!("(ok {nil})") };
+
+            format!(
+                "(define-fun-rec {function} ({}) {returns} (ite (>= {at} (seq.len «$list»)) {done} \
+                 (let (({parameter} (seq.nth «$list» {at}))) {step})))",
+                binders.join(" ")
+            )
+        };
+        let call = |function: &str| {
+            let mut parts = vec![function.to_owned()];
+            parts.extend(arguments.iter().cloned());
+            parts.push("0".to_owned());
+            parts.extend(passed.iter().map(|local| (*local).to_owned()));
+            smt::apply(&parts)
+        };
+        let applied = smt::recursive(define, call);
+
+        if pure { applied } else { self.bind(applied) }
+    }
+
+    /// The locals read since `start` that are declared outside `span` and are not `bound`, each once, with its sort.
+    pub(super) fn captured(&self, start: usize, span: Span, bound: &str) -> Vec<(String, String)> {
+        let mut captured: Vec<(String, String)> = Vec::new();
+        for (declared, name, sort) in &self.read[start..] {
+            let inside = *declared >= span.start.offset && *declared < span.end.offset && *declared != u32::MAX;
+            if !inside && name != bound && !captured.iter().any(|(known, _)| known == name) {
+                captured.push((name.clone(), sort.clone()));
+            }
+        }
+
+        captured
+    }
+
+    /// The number of locals read so far.
+    pub(super) fn reads_so_far(&self) -> usize {
+        self.read.len()
+    }
+
+    /// `this`, read as a local of the body's class.
+    fn this(&mut self) -> String {
+        let sort = self.named_sort(self.class);
+        self.read.push((u32::MAX, "this".to_owned(), sort));
+
+        "this".to_owned()
     }
 
     /// Whether `expression`'s value is a `Map`, null aside.
@@ -2423,18 +2573,11 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let map = self.value(call.object);
         if let ("filter" | "any", [argument]) = (name.as_str(), call.argument_list.arguments.as_slice()) {
-            let Some((parameters, steps, body)) = self.lambda(argument.value()) else {
-                return "default".to_owned();
-            };
-            if !steps.is_empty() {
-                let entries = format!("(Sharp.Map.entries {map})");
-                let entry = format!("(_, {parameters})");
-                let kept = self.monadic(&format!("List.{name}M"), (&entry, &steps, &body), &entries);
+            let (key, value) = map_types(self.checked.types().expression_type(call.object));
+            let (key, value) = (self.sort_of(&key), self.sort_of(&value));
+            let (keys, values) = (format!("(Map.keys {map})"), format!("(Map.values {map})"));
 
-                return if name == "filter" { format!("(Sharp.Map.ofList {kept})") } else { kept };
-            }
-
-            return format!("(Sharp.Map.{name} (fun {parameters} => {body}) {map})");
+            return self.over(&name, argument.value(), (&values, &value), Some((&keys, &key)));
         }
         let Some(arguments) = self.arguments(&call.argument_list, &[]) else {
             return "default".to_owned();
@@ -2493,40 +2636,6 @@ impl<'body, 'program> Body<'body, 'program> {
         joined.unwrap_or_else(|| {
             unreachable!("a method marked `LeanFunction(\"{lean}\")` takes an argument, as at {:?}", list.span())
         })
-    }
-
-    /// The name bound to `function` of a lambda over `list`, where `function` is Lean's list function of a monadic
-    /// lambda, as `List.filterM`, and the lambda takes `parameters`, binds `steps` and gives `body`. A `Map`'s `filter`
-    /// and `any` run it over the map's entries, since `ofList` of entries whose keys are distinct keeps their order.
-    fn monadic(&mut self, function: &str, (parameters, steps, body): (&str, &[String], &str), list: &str) -> String {
-        let temporary = self.fresh();
-        self.lines.push(format!("let {temporary} ← {function} (fun {parameters} => do"));
-        self.lines.extend(indented(steps, 4));
-        self.lines.push(format!("    pure {body}"));
-        self.lines.push(format!("  ) {list}"));
-
-        temporary
-    }
-
-    /// A lambda `map`, `filter`, `any` or `all` takes: its parameters' Lean names, the steps its body binds, and its
-    /// body's term. A body with no steps is a pure function, as `List.map` takes it, and one with steps, as a call of a
-    /// PHP# method or arithmetic that can overflow, runs in `M`, as `List.mapM` takes it.
-    fn lambda(&mut self, expression: &Expression) -> Option<(String, Vec<String>, String)> {
-        let Expression::ArrowFunction(arrow) = expression else {
-            self.unmodeled(expression.span(), "a function value that is no lambda".to_owned(), issues::LAMBDA);
-            return None;
-        };
-        let parameters: Vec<String> = arrow
-            .parameter_list
-            .parameters
-            .iter()
-            .map(|parameter| {
-                names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name))
-            })
-            .collect();
-        let (steps, body) = self.code_term(arrow.expression);
-
-        Some((parameters.join(" "), steps, body))
     }
 
     /// `object?.m(…)`, which calls `m` only when `object` is not null.
@@ -3536,7 +3645,7 @@ const MAP_MEMBERS: [(&str, usize); 9] = [
 
 /// The type of an element of a value of `collection`, a `List` or a `Map` type: a list's element type, or a map's value
 /// type, joined with the type of each element or value it is known to hold, as a literal's are.
-fn element_type(collection: &TUnion) -> TUnion {
+pub(super) fn element_type(collection: &TUnion) -> TUnion {
     let mut types: Vec<TAtomic> = Vec::new();
     for atomic in collection.types.iter() {
         let elements: Vec<&TUnion> = match atomic {
