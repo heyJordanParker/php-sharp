@@ -1,4 +1,5 @@
-//! A test of a named constant isn't flagged in a PHP# file, wherever it stands.
+//! A test of a named constant isn't flagged in a PHP# file, wherever it stands, nor is what a law claims, which the
+//! law's proof judges.
 
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
@@ -25,31 +26,32 @@ const DECIDED_TESTS: [&str; 12] = [
     "unreachable-match-default-arm",
 ];
 
-/// Returns `issues` without each decided test whose tested expression reads one of `constants`, the spans of the named
-/// constants the file reads. A constant is a setting somebody can change, so the code has to be right for each value.
-pub(crate) fn drop_tests_of_constants(
+/// Returns `issues` without each decided test a law states, and without each one whose tested expression reads one of
+/// `constants`, the spans of the named constants the file reads. A constant is a setting somebody can change, so the code
+/// has to be right for each value.
+pub(crate) fn drop_allowed_decided_tests(
     issues: IssueCollection,
     program: &Program<'_>,
     constants: &[Span],
 ) -> IssueCollection {
-    if constants.is_empty() {
+    if !issues.iter().any(is_decided_test) {
         return issues;
     }
 
     let mut tests = Vec::new();
     collect(Node::Program(program), constants, &mut tests);
 
-    issues.into_iter().filter(|issue| !is_decided_test_in(issue, &tests)).collect()
-}
-
-fn is_decided_test_in(issue: &Issue, tests: &[Span]) -> bool {
-    let decided = issue.code.as_deref().is_some_and(|code| DECIDED_TESTS.contains(&code));
     let inside = |at: Span| tests.iter().any(|test| (test.start..test.end).contains(&at.start));
 
-    decided && issue.primary_span().is_some_and(inside)
+    issues.into_iter().filter(|issue| !(is_decided_test(issue) && issue.primary_span().is_some_and(inside))).collect()
 }
 
-/// Adds to `tests` the span of each expression below `node` that is tested and reads one of `constants`.
+fn is_decided_test(issue: &Issue) -> bool {
+    issue.code.as_deref().is_some_and(|code| DECIDED_TESTS.contains(&code))
+}
+
+/// Adds to `tests` the span of each law below `node`, and of each expression that is tested and reads one of
+/// `constants`.
 fn collect(node: Node<'_, '_>, constants: &[Span], tests: &mut Vec<Span>) {
     let tested = match node {
         Node::Binary(binary) => vec![binary.span()],
@@ -58,6 +60,11 @@ fn collect(node: Node<'_, '_>, constants: &[Span], tests: &mut Vec<Span>) {
         Node::While(statement) => vec![statement.condition.span()],
         Node::DoWhile(statement) => vec![statement.condition.span()],
         Node::PatternMatch(expression) => match_tests(expression),
+        Node::Law(law) => {
+            tests.push(law.span());
+
+            return;
+        }
         _ => Vec::new(),
     };
 

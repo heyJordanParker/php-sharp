@@ -1738,12 +1738,12 @@ fn a_law_reads_a_machine_s_computed_property_through_each_case() {
 }
 
 /// Spec section 6: a plain class's computed property, written `=>` or with a `get` body, runs its body as a method of
-/// no arguments, so a law reads it, and one that calls a method, and tells a stored `raw` from a computed `Raw`.
+/// no arguments, so a law reads it, and one that calls a method, and tells a stored `raw` from a computed `rAw`.
 #[test]
 fn a_law_reads_a_class_s_computed_property() {
     let directory = lawful_project(&[(
         "app/Props/Meter.sharp",
-        "namespace App.Props;\n\npublic final class Meter\n{\n    public Meter(public int raw { get; }) { }\n\n    public int doubled => this.raw * 2;\n\n    public int Raw => this.raw * 2;\n\n    public int capped\n    {\n        get {\n            if (this.raw > 10) {\n                return 10;\n            }\n            return this.raw;\n        }\n    }\n\n    public int twice => this.helper();\n\n    public int helper() => this.raw + this.raw;\n\n    law doubledIsTwiceRaw(int raw) => new Meter(raw).doubled == raw * 2;\n    law upperRawIsDoubled(Meter m) => m.Raw == m.raw * 2;\n    law cappedAtTen(int raw) => new Meter(raw).capped <= 10;\n    law twiceCallsHelper(int raw) => new Meter(raw).twice == new Meter(raw).doubled;\n}\n",
+        "namespace App.Props;\n\npublic final class Meter\n{\n    public Meter(public int raw { get; }) { }\n\n    public int doubled => this.raw * 2;\n\n    public int rAw => this.raw * 2;\n\n    public int capped\n    {\n        get {\n            if (this.raw > 10) {\n                return 10;\n            }\n            return this.raw;\n        }\n    }\n\n    public int twice => this.helper();\n\n    public int helper() => this.raw + this.raw;\n\n    law doubledIsTwiceRaw(int raw) => new Meter(raw).doubled == raw * 2;\n    law upperRawIsDoubled(Meter m) => m.Raw == m.raw * 2;\n    law cappedAtTen(int raw) => new Meter(raw).capped <= 10;\n    law twiceCallsHelper(int raw) => new Meter(raw).twice == new Meter(raw).doubled;\n}\n",
     )]);
     let root = directory.path();
 
@@ -4414,12 +4414,12 @@ fn a_law_reaching_a_loop_that_reads_a_local_it_adds_to_is_refused() {
     );
 }
 
-/// PHP finds a property by its exact name, so a law knows a stored `raw` and a computed `Raw` apart.
+/// PHP finds a property by its exact name, so a law knows a stored `raw` and a computed `rAw` apart.
 #[test]
 fn a_law_knows_a_stored_field_from_a_computed_property_whose_name_differs_only_in_case() {
     let directory = lawful_project(&[(
         "app/Shared/Shape.sharp",
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int Raw => this.raw * 2;\n\n    law doubledHolds(Shape s) => s.Raw == s.raw * 2;\n}\n",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int rAw => this.raw * 2;\n\n    law doubledHolds(Shape s) => s.rAw == s.raw * 2;\n}\n",
     )]);
     let root = directory.path();
 
