@@ -7222,12 +7222,22 @@ internal interface Valued
     static bool operator ==(Valued a, Valued b) => a.cents == b.cents;
 }
 SHARP
+cat > app/Weighed.sharp <<'SHARP'
+namespace App;
+
+internal interface Weighed
+{
+    int grams { get; }
+    int hash();
+    static bool operator ==(Weighed a, Weighed b) => a.grams == b.grams;
+}
+SHARP
 cat > app/Parcel.sharp <<'SHARP'
 namespace App;
 
-internal class Parcel : Valued
+internal class Parcel : Valued, Weighed
 {
-    public Parcel(public int cents { get; }) {}
+    public Parcel(public int cents { get; }, public int grams { get; } = 100) {}
 
     public int hash() => this.cents;
 }
@@ -7307,6 +7317,8 @@ public class Commands
         this.console.writeLine(`${anyPair is int|[int, string]} ${anyTriple is int|[int, string]} ${anyRead != null ? anyRead[1] : "none"}`);
         Valued price = new Parcel(500);
         this.console.writeLine(`${price == new Parcel(500)} ${price != new Parcel(500)} ${price == new Parcel(7)}`);
+        Weighed weight = new Parcel(500);
+        this.console.writeLine(`${weight == new Parcel(500, 900)}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
         this.console.writeLine(`${Int.fromBytes((-2).toBytes())} ${Int.fromBytes(258.toBytes(ByteOrder.Little), ByteOrder.Little)}`);
         const read = Int.parse("-007f", 16).unwrap();
@@ -7333,6 +7345,7 @@ true false 2 2
 true true true
 true false a
 true false false
+false
 false true 2 5
 -2 258
 -127 0
