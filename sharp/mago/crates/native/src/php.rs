@@ -3185,6 +3185,9 @@ impl<'program> Front<'program> {
                 if let Some(read) = self.case_read(body, access)? {
                     return Ok(read);
                 }
+                if let Some(read) = self.child_property_read(body, access)? {
+                    return Ok(read);
+                }
                 let (object, class, index, property) = self.property(body, access)?;
                 if body.unset.contains(&index) {
                     return self.refuse(expression, "A property read before it is set");

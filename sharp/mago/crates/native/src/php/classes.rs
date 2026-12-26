@@ -443,6 +443,40 @@ impl Front<'_> {
         Ok(held.map(|[object, name]| (self.property_read(object, name, access), Type::Mixed)))
     }
 
+    /// The read of a property that the class a variable declares lacks and a class of its object may declare, which
+    /// the program finds while it runs.
+    pub(super) fn child_property_read(
+        &mut self,
+        body: &Body,
+        access: &Access<'_>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(property) = access else {
+            return Ok(None);
+        };
+        let (Expression::Variable(Variable::Direct(variable)), ClassLikeMemberSelector::Identifier(name)) =
+            (property.object, &property.property)
+        else {
+            return Ok(None);
+        };
+        let Some(&local) = body.names.get(variable.name).filter(|_| variable.name != b"$this") else {
+            return Ok(None);
+        };
+        let Some(class) = body.classes.get(local.0).copied().flatten() else {
+            return Ok(None);
+        };
+        if !self.is_interface(class) {
+            let id = self.use_class(class)?;
+            let declared = self.used[id.0].properties.iter().any(|held| held.name == name.value);
+            if declared || !self.extended(class) {
+                return Ok(None);
+            }
+        }
+        let object = boxed(Type::Object, mir::Expression::Local(local));
+        let name = mir::Expression::Text(name.value.to_vec());
+
+        Ok(Some((self.property_read(object, name, access), Type::Mixed)))
+    }
+
     /// Runs a write to the property of a value of any type: `=` where there is no operator, else the operator over what
     /// the property holds and the value, or 1 where `++` and `--` write none.
     pub(super) fn loose_write(

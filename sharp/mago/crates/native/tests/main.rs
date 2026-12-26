@@ -533,8 +533,13 @@ interface Node
     public function type(): string;
 }
 
-final class Number implements Node
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
 {
+    public string $unit = 'm';
+
     public function __construct(private int $value) {}
 
     public function type(): string
@@ -578,12 +583,17 @@ class Printing
         return $node->value();
     }
 
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
         }
 
         return $out;
@@ -599,7 +609,7 @@ class Printing
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm\n");
 
     Ok(())
 }
