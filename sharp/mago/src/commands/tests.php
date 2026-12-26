@@ -69,7 +69,8 @@ function test_took(array $started): array
 }
 
 pcntl_async_signals(true);
-pcntl_signal(SIGTERM, function () use (&$running, &$started) {
+// Sent by `sharp test` alone, at a test's limit, so a test and its program keep SIGTERM for themselves.
+pcntl_signal(SIGUSR2, function () use (&$running, &$started) {
     $stack = array_values(array_filter((new Exception())->getTrace(), fn ($step) => isset($step['file']) && $step['file'] !== __FILE__));
     echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)] + test_took($started)), "\n";
     exit(1);
