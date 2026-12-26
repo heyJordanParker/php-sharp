@@ -408,6 +408,51 @@ class Calls
 }
 
 #[test]
+fn a_package_s_exception_keeps_the_calls_it_was_made_in() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        return $calls->outer();
+    }
+
+    public function outer(): string
+    {
+        try {
+            self::fail();
+        } catch (RuntimeException $thrown) {
+            return $thrown->getTraceAsString() . ';' . count($thrown->getTrace());
+        }
+        return '';
+    }
+
+    public static function fail(): void
+    {
+        throw new RuntimeException('no');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "#0 Calls.php(14): Calls::fail()\n#1 Calls.php(8): Calls->outer()\n#2 Calls.php(7): Calls::run()\n#3 {main};3\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_calls_through_an_interface_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

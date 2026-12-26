@@ -4116,7 +4116,18 @@ impl<'program> Front<'program> {
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
-        if name == b"debug_backtrace" && arguments.len() <= 2 {
+        match (name.as_slice(), arguments.as_slice()) {
+            // What PHP's own exceptions keep of the calls they are made in, which no other code names.
+            (b"__sharptrace", []) => {
+                return Ok((mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new()), Type::Array));
+            }
+            (b"__sharptracetext", [trace]) => {
+                let trace = self.value_of(body, trace, Type::Array)?;
+                return Ok((mir::Expression::Runtime("sharp_trace_text", Type::Text, vec![trace]), Type::Text));
+            }
+            _ => {}
+        }
+        if name == b"debug_backtrace" && arguments.len() <= 2 && !self.script {
             // With no options PHP's are `DEBUG_BACKTRACE_PROVIDE_OBJECT`, and no limit.
             let mut passed = vec![mir::Expression::Int(1), mir::Expression::Int(0)];
             for (at, argument) in arguments.iter().enumerate() {
