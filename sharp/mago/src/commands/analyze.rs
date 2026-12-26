@@ -352,7 +352,7 @@ impl AnalyzeCommand {
                 let load = Phase::start("load");
                 let mut server = match loaded {
                     Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
-                    _ => restored_server(&configuration, &orchestrator, None)?,
+                    _ => restored_server(&configuration, &orchestrator, None)?.0,
                 };
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
@@ -371,7 +371,13 @@ impl AnalyzeCommand {
                     .values()
                     .any(|host| host.enabled)
                     .then(|| hosts_key(&configuration).to_vec());
-                let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                let (mut server, restored) = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                // With no analysis of the saved project, the pending text has no errors to compare with, so the project
+                // is compiled as it is saved first, which keeps that analysis for this check and each later one.
+                if !restored && stdin_override.is_some() {
+                    compile_with_hosts(&configuration, color_choice, true, true)?;
+                    server = restored_server(&configuration, &orchestrator, hosts.as_deref())?.0;
+                }
                 if let Some((name, content)) = stdin_override {
                     saved = Some(SavedIssues::of(&mut server, &name));
                     let database = server.database_mut();

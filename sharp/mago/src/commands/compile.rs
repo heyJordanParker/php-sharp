@@ -2281,7 +2281,8 @@ fn server_over(
 /// compile but the source files is current, so its first pass rechecks only what changed since: with the part of the
 /// extension hosts whose key is `hosts`, as [`hosted`] restores it, or without it. The compile keeps that analysis under
 /// the key of `configuration` without its extension hosts, and never writes it here. Each file whose status the
-/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed.
+/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed. Also gives whether
+/// it restored one, which no project has until this build of the checker has compiled it.
 ///
 /// # Errors
 ///
@@ -2290,7 +2291,7 @@ pub(crate) fn restored_server(
     configuration: &Configuration,
     orchestrator: &Orchestrator<'_>,
     hosts: Option<&[u8]>,
-) -> Result<Server, Error> {
+) -> Result<(Server, bool), Error> {
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
@@ -2311,13 +2312,14 @@ pub(crate) fn restored_server(
         server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
     let stamps = stamps_of(configuration, &root);
     stamps.load(server.database().files());
-    if let Some(record) = recorded.record
-        && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
-    {
-        restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?;
-    }
+    let restored = match recorded.record {
+        Some(record) if every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps) => {
+            restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?
+        }
+        _ => false,
+    };
 
-    Ok(server)
+    Ok((server, restored))
 }
 
 /// The [`restored_server`] of a compile that had nothing to do, over the listing that compile made, whose record held
@@ -2342,26 +2344,21 @@ pub(crate) fn restored_unchanged(
 }
 
 /// Gives `server` the analysis the compile of `record` kept in `compiled_folder`, when it kept one: with the part of the
-/// extension hosts whose key is `hosts`, or without it.
+/// extension hosts whose key is `hosts`, or without it. Gives whether it took it.
 fn restore_kept(
     server: &mut Server,
     configuration: &Configuration,
     compiled_folder: &Path,
     record: &Record,
     hosts: Option<&[u8]>,
-) -> Result<(), Error> {
-    if let Some(tree) = stored_analysis(compiled_folder) {
-        let store = objects(compiled_folder);
-        server.restore(
-            &store,
-            tree,
-            &analysis_key(configuration, record.marker),
-            hosts,
-            &CanonicalFolders::default(),
-        )?;
-    }
+) -> Result<bool, Error> {
+    let Some(tree) = stored_analysis(compiled_folder) else {
+        return Ok(false);
+    };
+    let store = objects(compiled_folder);
+    let key = analysis_key(configuration, record.marker);
 
-    Ok(())
+    Ok(server.restore(&store, tree, &key, hosts, &CanonicalFolders::default())?)
 }
 
 /// The analysis of the project with the extension hosts `started`, which runs after the compile into both folders and
