@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints what a web request costs on a PHP# release's image beside the servers it is judged against, each loaded the
-# same way on the same machine.
+# same way on the same machine, then what benchmark/cli.sh's command-line programs cost beside their Rust twins.
 #
 # Usage: benchmark/web.sh <image>, as `benchmark/web.sh ghcr.io/heyjordanparker/php-sharp:0.24.194`.
 #
@@ -21,7 +21,8 @@
 # the server's containers after a round minus before, over the requests served. Memory is the proportional set size of
 # every process in those containers, the largest seen while a further 2 seconds of load runs, so memory that processes
 # share counts once. It prints the medians of the 3 rounds, as one Markdown table. CPU time moves little with what else
-# the machine runs. Requests a second and p99 do, so compare them only between runs on a CI server.
+# the machine runs. Requests a second and p99 do, so compare them only between runs on a CI server. A command-line
+# program's row holds benchmark/cli.sh's CPU time, its best of 5 runs, and its peak resident memory.
 set -euo pipefail
 
 image=${1:?usage: benchmark/web.sh <image>}
@@ -181,11 +182,11 @@ measure() {
         fi
     done
     wait "$load"
-    printf '| %s | %s | %s | %s | %s | %s |\n' "$1" "$2" "$(median "${cpu_us[@]}")" "$(median "${per_second[@]}")" \
+    printf '| %s | %s | %s µs a request | %s | %s | %s |\n' "$1" "$2" "$(median "${cpu_us[@]}")" "$(median "${per_second[@]}")" \
         "$(median "${p99[@]}")" "$(awk -v kb="$memory" 'BEGIN { printf "%.1f", kb / 1024 }')"
 }
 printf '\nA web request on %s, %s CPUs for each server.\n\n' "$image" "$workers"
-printf '| Server | Page | CPU µs a request | Requests a second | p99 ms | Memory MB |\n'
+printf '| Server | Page or program | CPU time | Requests a second | p99 ms | Memory MB |\n'
 printf '| --- | --- | --- | --- | --- | --- |\n'
 
 containers=("$name-axum")
@@ -252,3 +253,14 @@ for setup in php-fpm FrankenPHP php-http; do
 done
 
 printf '| PHP#, native build | | | | | |\n'
+
+"$here/cli.sh" "$image" >"$work/cli.txt"
+awk '{
+    for (field = 4; field <= NF; field++) {
+        split($field, pair, "=")
+        value[pair[1]] = pair[2]
+    }
+    row = "| %s | command line: %s | %s ms a run | | | %.1f |\n"
+    printf row, "PHP#, php-http", $3, value["cpu_ms"], value["peak_rss_bytes"] / 1048576
+    printf row, "Rust", $3, value["rust_cpu_ms"], value["rust_peak_rss_bytes"] / 1048576
+}' "$work/cli.txt"
