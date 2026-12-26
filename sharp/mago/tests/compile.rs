@@ -785,6 +785,24 @@ final class RunsTheCheck implements Plugin
 (new Worker(new Extension('checks', 'Checks', '0.0.0', analyzerPlugins: [new RunsTheCheck()])))->run();
 "#;
 
+/// A check reads the class a page lowers to, which is longer than the page, so its report on the class points back into
+/// the page.
+#[test]
+fn a_check_that_reports_on_a_page_reports_at_the_page_s_line() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let directory = lawful_project(&[
+        ("app/Card.sharphtml", "<p>card</p>\n"),
+        ("app/Checks/AsksTheCompiler.sharp", CHECK_ASKING_THE_COMPILER),
+    ]);
+    let root = directory.path();
+    host_at(root, "checks", "app/Checks/host.php", HOST_OF_A_PHP_SHARP_CHECK);
+
+    let built = analyze_with_cache(root, tempfile::tempdir().unwrap().path());
+
+    assert!(built.status.success(), "{}", printed(&built));
+    assert!(printed(&built).contains("app/Card.sharphtml:1:1"), "{}", printed(&built));
+}
+
 /// A question to the compiler has no effect, so a check, which is pure, may ask every one.
 #[test]
 fn a_check_asks_the_compiler_every_question_and_runs_in_the_build() {
