@@ -241,6 +241,7 @@ impl Front<'_> {
         Ok(Some(mir::Class {
             name: Vec::new(),
             fields: Vec::new(),
+            late: Vec::new(),
             methods: Vec::new(),
             cases: Vec::new(),
             exception: None,
