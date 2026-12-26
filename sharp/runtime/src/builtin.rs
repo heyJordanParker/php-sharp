@@ -433,7 +433,7 @@ mod text {
         let valid = match filter {
             273 => filter::url(&text),
             274 => filter::email(&text),
-            275 => filter::ip(&text),
+            275 => filter::ip(&text, 0),
             _ => false,
         };
 
