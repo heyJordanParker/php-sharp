@@ -4204,7 +4204,7 @@ final class Absent
         $box = new Box();
         $seen = '';
         try {
-            $box->cache()->getPath(Box::noted($seen, 'argument'));
+            $box->cache()->getPath();
         } catch (\Error $error) {
             $seen .= $error->getMessage() . '|';
         }
