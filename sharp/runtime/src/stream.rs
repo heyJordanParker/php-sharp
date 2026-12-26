@@ -391,6 +391,28 @@ impl Stream {
         }
     }
 
+    /// PHP's `stream_get_line`: what comes before the next `ending`, which is taken too, or `most` bytes where none
+    /// stands in them. Nothing at the end of the stream.
+    pub fn stream_get_line(&mut self, most: usize, ending: &[u8]) -> Option<Vec<u8>> {
+        loop {
+            let held = &self.buffer[self.at..];
+            let searched = &held[..most.min(held.len())];
+            if !ending.is_empty()
+                && let Some(found) = memchr::memmem::find(searched, ending)
+            {
+                let line = self.take(found);
+                self.at += ending.len();
+
+                return Some(line);
+            }
+            if held.len() >= most || self.fill() == 0 {
+                let rest = self.take(most);
+
+                return (!rest.is_empty()).then_some(rest);
+            }
+        }
+    }
+
     /// PHP's `fread`: what is there, `length` bytes at most, `""` when nothing is.
     pub fn fread(&mut self, length: usize) -> Vec<u8> {
         if self.at == self.buffer.len() {
