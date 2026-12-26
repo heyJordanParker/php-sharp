@@ -2365,8 +2365,8 @@ land_ended_at_a_push_lands_on_the_next_run() {
     if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$new" || $held != "$new"$'\t'* || $held == *$'\n'* ]]; then
       echo "The land after one that ended $end didn't leave one land branch of $new: $held" >&2
       failed=1
-    elif [[ $printed != *"git push origin ${held##*refs/heads/}:master"* ]]; then
-      echo "sharp/bin/land didn't print the line that lands its branch: $printed" >&2
+    elif ! (cd "$folder/tree" && eval "${printed##*Once it passed: } --dry-run" > /dev/null 2>&1); then
+      echo "The line sharp/bin/land printed to land its branch doesn't run: $printed" >&2
       failed=1
     fi
   done
