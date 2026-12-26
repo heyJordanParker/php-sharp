@@ -3057,8 +3057,8 @@ impl<'program> Front<'program> {
             Expression::Clone(clone) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.cloned(body, expression, clone)?));
             }
-            Expression::Match(matched) if self.script => {
-                return Ok(mir::Statement::Evaluate(self.matched(body, matched)?));
+            Expression::Match(found) => {
+                return Ok(mir::Statement::Evaluate(self.matched(body, found)?.0));
             }
             Expression::Yield(yielded) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
@@ -3575,8 +3575,7 @@ impl<'program> Front<'program> {
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Construct(Construct::Empty(empty)) => self.empty(body, empty.value),
             Expression::Throw(throw) => self.thrown(body, throw.exception),
-            Expression::Clone(clone) => self.cloned(body, clone.object),
-            Expression::Match(found) => self.matched_value(body, found),
+            Expression::Clone(clone) if !self.script => self.copied(body, clone.object),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
                     return self.elvis(body, ternary.condition, ternary.r#else);
@@ -3607,7 +3606,7 @@ impl<'program> Front<'program> {
             Expression::PartialApplication(partial) if self.script => self.callable(body, expression, partial),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
-            Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
+            Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
