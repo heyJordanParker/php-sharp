@@ -643,7 +643,7 @@ mod stops {
             write(
                 root,
                 "tests/LoopTests.sharp",
-                "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class LoopTests\n{\n    [Test]\n    public void loops()\n    {\n        int n = 1;\n        while (n > 0) {\n            n = n % 7 + 1;\n        }\n        Expect.that(n == 0);\n    }\n}\n",
+                "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class LoopTests\n{\n    [Test]\n    public void loops()\n    {\n        int n = 1;\n        while (n > 0) {\n            n = n % 7 + 1;\n        }\n        Expect.that(false);\n    }\n}\n",
             );
 
             Self { install, project }
