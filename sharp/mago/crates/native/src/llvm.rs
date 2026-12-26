@@ -455,6 +455,7 @@ fn emit<'context>(
         "sharp_call_value",
         "sharp_call_spread",
         "sharp_spread",
+        "sharp_method_target",
         "sharp_property",
         "sharp_property_isset",
         "sharp_callable",
@@ -2985,6 +2986,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_print_backtrace"
                         | "sharp_spread"
                         | "sharp_call_spread"
+                        | "sharp_method_target"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
