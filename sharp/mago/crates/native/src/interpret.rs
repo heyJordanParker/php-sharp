@@ -6,7 +6,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
-mod callable;
+pub(crate) mod callable;
 mod generator;
 mod operators;
 mod write;
