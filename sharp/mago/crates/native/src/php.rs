@@ -87,6 +87,7 @@ pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
+pub use script::Made;
 pub use script::Script;
 use script::Writes;
 pub use script::lower_file;
@@ -146,6 +147,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        later: Vec::new(),
         hook: None,
         static_starts: Vec::new(),
         scoped: false,
@@ -429,6 +431,8 @@ struct Front<'program> {
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
     script: bool,
+    /// The classes of a text that are declared as their statements run.
+    later: Vec<usize>,
     /// The property whose hook is being written.
     hook: Option<Vec<u8>>,
     /// What a text writes to its static properties before it runs, for those that start as no word holds.
@@ -2055,6 +2059,7 @@ impl<'program> Front<'program> {
             Statement::Static(declared) if self.script => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Class(node) if self.script => written.extend(self.declare_now(node)),
             Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {

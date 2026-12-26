@@ -3146,7 +3146,8 @@ class Made
     {
         $refused = self::said('goto nowhere;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
-        $all = $refused . ' ' . $stopped;
+        $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
+        $all = $refused . ' ' . $stopped . ' ' . $twice;
         eval('echo $all, PHP_EOL;');
         return 0;
     }
@@ -3157,7 +3158,7 @@ class Made
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "error type\n0\n");
+    assert_eq!(compiled(&program)?, "error type error\n0\n");
 
     Ok(())
 }
@@ -5249,6 +5250,19 @@ fn a_text_jumps_to_a_label_and_out_of_two_loops() -> Result<(), Box<dyn std::err
         std::fs::write(&file, format!("<?php {refused}"))?;
         assert!(mago_native::eval::include(&file, false, &mut Vec::new()).is_err(), "{refused}");
     }
+
+    Ok(())
+}
+
+#[test]
+fn a_text_declares_a_class_as_its_statement_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-nested.php");
+    let text = "<?php function build() { class Inner { public $n = 4; public function n() { return $this->n; } } } \
+        echo class_exists('Inner') ? 'early ' : ''; build(); $one = new Inner(); echo $one->n();";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "4");
 
     Ok(())
 }

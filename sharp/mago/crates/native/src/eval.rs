@@ -35,6 +35,7 @@ use crate::mir::Program;
 use crate::mir::Type;
 use crate::php;
 use crate::php::Declaring;
+use crate::php::Made;
 use crate::php::Script;
 
 /// Runs `text` as PHP's `eval` does, writes what it prints to `output`, and gives what it returns.
@@ -174,7 +175,7 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
+    let Script { classes, functions, declared, made, interfaces, methods, variables, caught, later } = script;
     let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
@@ -183,6 +184,8 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     for (name, above) in &interfaces {
         names::declare_interfaces(name, above);
     }
+    let (then, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|one| later.contains(&one.0));
+    let (then_methods, methods): (Vec<_>, Vec<_>) = methods.into_iter().partition(|one| later.contains(&one.class));
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
             *identity = names::declare_interpreted(&held.name, parent, above);
@@ -197,13 +200,53 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     prepared.declared_as(identities);
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
+    declare_classes(&prepared, &program, made, methods);
+    if !later.is_empty() {
+        prepared.declares(declared_later(Rc::clone(&prepared), program, later, then, then_methods));
+    }
+
+    Ok(prepared)
+}
+
+/// What declares each class of `later` when its statement runs.
+fn declared_later(
+    prepared: Rc<Prepared>,
+    program: Program,
+    later: Vec<mir::ClassId>,
+    made: Vec<Made>,
+    methods: Vec<Declaring>,
+) -> crate::interpret::Later {
+    let declared = RefCell::new(HashSet::default());
+
+    Box::new(move |at| {
+        let class = *later.get(at)?;
+        let held = program.classes.get(class.0)?;
+        let (_, _, parent, above) = made.iter().find(|one| one.0 == class)?;
+        if !declared.borrow_mut().insert(at) {
+            let name = String::from_utf8_lossy(&held.name);
+            let message = format!("Cannot declare class {name}, because the name is already in use");
+            assert!(names::raise(b"error", &message), "{message}");
+
+            return None;
+        }
+        let identity = names::declare_interpreted(&held.name, parent, above);
+        names::declare_slots(&held.name, slots(held));
+        let own = made.iter().filter(|one| one.0 == class).cloned().collect();
+        let written = methods.iter().filter(|one| one.class == class).cloned().collect();
+        declare_classes(&prepared, &program, own, written);
+
+        Some((class.0, identity))
+    })
+}
+
+fn declare_classes(prepared: &Rc<Prepared>, program: &Program, made: Vec<Made>, methods: Vec<Declaring>) {
     for (class, constructor, ..) in made {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
         if let Some(constructor) = constructor {
             let maker = Maker {
-                prepared: Rc::clone(&prepared),
+                prepared: Rc::clone(prepared),
                 class: class.0,
                 fields: held.fields.len(),
                 constructor: constructor.0,
@@ -215,12 +258,10 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
-        let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
+        let declared = Declared { prepared: Rc::clone(prepared), function: function.0 };
         let visibility = visibility_of(visibility);
         names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
     }
-
-    Ok(prepared)
 }
 
 fn script_run(script: Script, output: &mut impl Write) -> Result<(Rc<Prepared>, Mixed), String> {

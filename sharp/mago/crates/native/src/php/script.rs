@@ -9,6 +9,7 @@ use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
@@ -47,6 +48,26 @@ use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
 
+/// Adds each class the file writes anywhere but at its top to the classes, and says where each is in them.
+fn find_nested<'program>(
+    node: Node<'program, 'program>,
+    unit: &Unit<'_, 'program>,
+    found: &mut Vec<Declared<'program>>,
+) -> Vec<usize> {
+    let mut nested = Vec::new();
+    if let Node::Statement(statement @ Statement::Class(class)) = node
+        && !found.iter().any(|held| {
+            held.unit == unit.place && held.full == unit.names.resolve(&class.name).unwrap_or(class.name.value)
+        })
+    {
+        nested.push(found.len());
+        find(std::slice::from_ref(statement), unit, found);
+    }
+    node.visit_children(&mut |child| nested.extend(find_nested(child, unit, found)));
+
+    nested
+}
+
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
 const GLOBALS: &[u8] = b"$GLOBALS";
@@ -67,6 +88,8 @@ pub struct Script {
     pub variables: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
+    /// The classes written inside a block or a function, each declared as its statement runs.
+    pub later: Vec<mir::ClassId>,
 }
 
 /// One step of a chain of entries and properties.
@@ -127,6 +150,7 @@ pub struct Compiled {
 pub type Writes = fn(&[u8]) -> (u32, u32);
 
 /// A method of a class a text declares.
+#[derive(Clone)]
 pub struct Declaring {
     pub class: mir::ClassId,
     pub name: Vec<u8>,
@@ -167,6 +191,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut names = Vec::new();
     let mut newlines = Vec::new();
     let mut statements: &[Statement<'_>] = &[];
+    let mut nested = Vec::new();
     for (place, (file, source)) in [(name, source), (BUILT_IN, THROWABLE)].into_iter().enumerate() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -175,6 +200,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: 0, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        if place == 0 {
+            nested = find_nested(Node::Program(program), &unit, &mut classes);
+        }
         find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -237,6 +265,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         caught: Vec::new(),
         lambdas: Vec::new(),
         free: Vec::new(),
+        later: nested,
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
@@ -282,12 +311,16 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
     }
     let caught = std::mem::take(&mut front.caught);
+    let mut later = Vec::new();
+    for class in front.later.clone() {
+        later.push(front.use_class(class)?);
+    }
     script.body.splice(0..0, std::mem::take(&mut front.static_starts));
     functions.insert(0, script);
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
-    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught })
+    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught, later })
 }
 
 impl Front<'_> {
@@ -333,6 +366,17 @@ impl Front<'_> {
         });
 
         Some((fields, held.collect(), properties))
+    }
+
+    /// Declares the class written inside a block or a function, as its statement runs.
+    pub(super) fn declare_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
+        let written = |class: &usize| self.classes[*class].class.is_some_and(|held| held.left_brace == node.left_brace);
+        let at = self.later.iter().position(written)?;
+        let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+        let passed = vec![super::boxed(mir::Type::Int, at)];
+        let declare = mir::Expression::Runtime("sharp_declare", mir::Type::Mixed, passed);
+
+        Some(mir::Statement::Evaluate(declare))
     }
 
     /// Writes what each method of a class the text declares runs.
