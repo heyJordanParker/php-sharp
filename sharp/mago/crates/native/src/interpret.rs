@@ -2103,7 +2103,7 @@ fn turns(
                 }
                 Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
                     let subject = value!(array).clone();
-                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
@@ -2161,7 +2161,7 @@ fn turns(
                         };
                         let line = str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
                         let subject = value!(array).clone();
-                        std_class::walk(&subject, from, key != NONE, file, line).map(|(next, found, held)| {
+                        std_class::walk(&subject, from, key != NONE, b"", (file, line)).map(|(next, found, held)| {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
                             }
