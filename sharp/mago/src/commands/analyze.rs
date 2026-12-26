@@ -79,6 +79,8 @@ use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
 use crate::commands::compile::hosts_key;
 use crate::commands::compile::is_package_file;
+use crate::commands::compile::keep_checked_analysis;
+use crate::commands::compile::restore_checked_analysis;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
 use crate::commands::fix::host_failure;
@@ -352,7 +354,7 @@ impl AnalyzeCommand {
                 let load = Phase::start("load");
                 let mut server = match loaded {
                     Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
-                    _ => restored_server(&configuration, &orchestrator, None)?,
+                    _ => restored_server(&configuration, &orchestrator, None)?.0,
                 };
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
@@ -371,8 +373,16 @@ impl AnalyzeCommand {
                     .values()
                     .any(|host| host.enabled)
                     .then(|| hosts_key(&configuration).to_vec());
-                let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                let (mut server, restored) = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
                 if let Some((name, content)) = stdin_override {
+                    // With no analysis a build kept, the errors of the saved project come from an analysis of it that
+                    // proves no law, kept for each later check and brought up to date by each.
+                    if !restored {
+                        restore_checked_analysis(&mut server, &configuration, hosts.as_deref())?;
+                        orchestrator.add_external_initialization_files(server.database_mut())?;
+                        analyze_again(&mut server, &orchestrator, hosts.clone())?;
+                        keep_checked_analysis(&server, &configuration)?;
+                    }
                     saved = Some(SavedIssues::of(&mut server, &name));
                     let database = server.database_mut();
                     match database.get_id(name.as_bytes()) {
@@ -396,18 +406,7 @@ impl AnalyzeCommand {
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);
-                let issues = match hosts {
-                    Some(hosts) => {
-                        server
-                            .analyze_with_hosts(
-                                orchestrator.get_analyzer_plugin_registry(),
-                                hosts,
-                                &CanonicalFolders::default(),
-                            )?
-                            .issues
-                    }
-                    None => server.analyze_changed()?.issues,
-                };
+                let issues = analyze_again(&mut server, &orchestrator, hosts)?;
                 let database = server.database();
                 let issues = issues
                     .into_iter()
@@ -633,6 +632,25 @@ impl SavedIssues {
             })
             .collect()
     }
+}
+
+/// Rechecks what changed since the analysis `server` holds, with the extension hosts whose key is `hosts` when the
+/// project enables any.
+fn analyze_again(
+    server: &mut Server,
+    orchestrator: &Orchestrator<'_>,
+    hosts: Option<Vec<u8>>,
+) -> Result<IssueCollection, Error> {
+    let result = match hosts {
+        Some(hosts) => server.analyze_with_hosts(
+            orchestrator.get_analyzer_plugin_registry(),
+            hosts,
+            &CanonicalFolders::default(),
+        )?,
+        None => server.analyze_changed()?,
+    };
+
+    Ok(result.issues)
 }
 
 fn lean_of(configuration: &Configuration) -> Result<Lean, Error> {

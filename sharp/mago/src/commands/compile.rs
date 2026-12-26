@@ -368,8 +368,20 @@ fn store_analysis(
     stored: Option<ObjectId>,
 ) -> Result<bool, Error> {
     make_hosts_folder(hosts_folder, root);
-    let path = compiled_folder.join(ANALYSIS);
-    let objects = objects(compiled_folder);
+
+    write_analysis(server, compiled_folder, key, marker, stored)
+}
+
+/// Stores the analysis `server` holds in `folder`, as [`store_analysis`] stores it in a `.sharp` folder.
+fn write_analysis(
+    server: &Server,
+    folder: &Path,
+    key: &[u8],
+    marker: i64,
+    stored: Option<ObjectId>,
+) -> Result<bool, Error> {
+    let path = folder.join(ANALYSIS);
+    let objects = objects(folder);
     let root = match server.persist(key, marker, &objects) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(false),
@@ -2281,7 +2293,8 @@ fn server_over(
 /// compile but the source files is current, so its first pass rechecks only what changed since: with the part of the
 /// extension hosts whose key is `hosts`, as [`hosted`] restores it, or without it. The compile keeps that analysis under
 /// the key of `configuration` without its extension hosts, and never writes it here. Each file whose status the
-/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed.
+/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed. Also gives whether
+/// it restored one, which no project has until this build of the checker has compiled it.
 ///
 /// # Errors
 ///
@@ -2290,7 +2303,7 @@ pub(crate) fn restored_server(
     configuration: &Configuration,
     orchestrator: &Orchestrator<'_>,
     hosts: Option<&[u8]>,
-) -> Result<Server, Error> {
+) -> Result<(Server, bool), Error> {
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
@@ -2311,13 +2324,60 @@ pub(crate) fn restored_server(
         server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
     let stamps = stamps_of(configuration, &root);
     stamps.load(server.database().files());
-    if let Some(record) = recorded.record
-        && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
-    {
-        restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?;
-    }
+    let restored = match recorded.record {
+        Some(record) if every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps) => {
+            restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?
+        }
+        _ => false,
+    };
 
-    Ok(server)
+    Ok((server, restored))
+}
+
+/// The folder in a `.sharp` folder that keeps the analysis a check of unsaved text made of the saved project, with no law
+/// proved, where no compile left one.
+const CHECKED: &str = "check";
+
+fn checked_folder(configuration: &Configuration) -> Result<PathBuf, Error> {
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+
+    Ok(root.join(unit::COMPILED_FOLDER).join(CHECKED))
+}
+
+/// Restores into `server` the analysis [`keep_checked_analysis`] kept of the project, with the part of the extension
+/// hosts whose key is `hosts`, or without it. Gives whether it took it.
+///
+/// # Errors
+///
+/// Returns the error of restoring the analysis.
+pub(crate) fn restore_checked_analysis(
+    server: &mut Server,
+    configuration: &Configuration,
+    hosts: Option<&[u8]>,
+) -> Result<bool, Error> {
+    let folder = checked_folder(configuration)?;
+    let Some(tree) = stored_analysis(&folder) else {
+        return Ok(false);
+    };
+    let key = analysis_key(configuration, 0);
+
+    Ok(server.restore(&objects(&folder), tree, &key, hosts, &CanonicalFolders::default())?)
+}
+
+/// Keeps the analysis `server` holds of the saved project for [`restore_checked_analysis`], so a later check of unsaved
+/// text compares with it. Its marker is older than every file, so a restore reads each vendor file again.
+///
+/// # Errors
+///
+/// Returns the error of making the folder, of locking it or of writing the analysis.
+pub(crate) fn keep_checked_analysis(server: &Server, configuration: &Configuration) -> Result<(), Error> {
+    let folder = checked_folder(configuration)?;
+    std::fs::create_dir_all(&folder).map_err(|error| store_error(error, IOAction::CreateFolder, &folder))?;
+    let _writing = mago_database::lock::exclusive(&folder.join(WRITE_LOCK))?;
+    write_analysis(server, &folder, &analysis_key(configuration, 0), 0, stored_analysis(&folder))?;
+
+    Ok(())
 }
 
 /// The [`restored_server`] of a compile that had nothing to do, over the listing that compile made, whose record held
@@ -2342,26 +2402,21 @@ pub(crate) fn restored_unchanged(
 }
 
 /// Gives `server` the analysis the compile of `record` kept in `compiled_folder`, when it kept one: with the part of the
-/// extension hosts whose key is `hosts`, or without it.
+/// extension hosts whose key is `hosts`, or without it. Gives whether it took it.
 fn restore_kept(
     server: &mut Server,
     configuration: &Configuration,
     compiled_folder: &Path,
     record: &Record,
     hosts: Option<&[u8]>,
-) -> Result<(), Error> {
-    if let Some(tree) = stored_analysis(compiled_folder) {
-        let store = objects(compiled_folder);
-        server.restore(
-            &store,
-            tree,
-            &analysis_key(configuration, record.marker),
-            hosts,
-            &CanonicalFolders::default(),
-        )?;
-    }
+) -> Result<bool, Error> {
+    let Some(tree) = stored_analysis(compiled_folder) else {
+        return Ok(false);
+    };
+    let store = objects(compiled_folder);
+    let key = analysis_key(configuration, record.marker);
 
-    Ok(())
+    Ok(server.restore(&store, tree, &key, hosts, &CanonicalFolders::default())?)
 }
 
 /// The analysis of the project with the extension hosts `started`, which runs after the compile into both folders and
