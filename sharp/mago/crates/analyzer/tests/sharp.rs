@@ -28352,6 +28352,30 @@ fn a_readonly_value_never_goes_where_a_writable_one_is_expected() {
     );
 }
 
+/// Spec sections 13 and 29: a static property is held to its declared type as an object's property is.
+#[test]
+fn a_static_property_takes_only_a_value_its_declared_type_allows() {
+    let courier = (
+        "app/Shop/Courier.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Courier\n{\n    public static Function<int()>? whenRun { get; set; } = null;\n\n    public static Courier? current { get; set; } = null;\n\n    private static Function<int()>? hidden = null;\n\n    public void fill(readonly Courier held)\n    {\n        Courier.whenRun = () => Chrono.now();\n        Courier.whenRun ??= () => Chrono.now();\n        Courier.hidden = () => Chrono.now();\n        Courier.current = held;\n    }\n\n    public Function<int()>? kept() => Courier.hidden;\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[courier, CLOCK_STUB, NOW]),
+        [
+            "app/Shop/Courier.sharp:15:27 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+            "app/Shop/Courier.sharp:16:29 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+            "app/Shop/Courier.sharp:17:26 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+        ]
+    );
+    assert_eq!(
+        messages(courier, &[CLOCK_STUB, NOW]),
+        [
+            "fill cannot store held in Courier.current: held is readonly, and a field or property keeps only a writable value."
+        ]
+    );
+}
+
 /// Spec section 13: through a readonly value only methods marked `readonly` run. A call of an unmarked one is an error
 /// that names the fix: the marker, when the method changes nothing in `this`, or the write that keeps it off.
 #[test]
