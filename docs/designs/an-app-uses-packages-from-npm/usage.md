@@ -11,10 +11,12 @@ written, because it is a choice
   which names a file uses                import ReactDayPicker.DayPicker;
   the type of an answer nobody can read  rules.parse<PartnerOrder>(row)
   a day or a moment                      Date or Instant, for a JavaScript Date
+  that a page runs in the browser        its first line, `@rendermode InteractiveWebAssembly`
 
 worked out, because there is one right answer, and shown by `sharp show <Name>`
   the names and types                    from the package's TypeScript types
   how it is packed                       from the package that draws it
+  that a test runs in the browser        from the calls it makes
 ```
 
 ## Using one
@@ -44,6 +46,8 @@ a handler of another     `onSelect` of `DayPicker` gives a `Date?`, and `pick` t
 type
 a package no page can    when it is added: `pg` needs Node's `fs`, and JavaScript runs in the browser only.
 run
+a page that says         `WeekPage` shows `WeekChart` in line 6, so it runs in the browser. Write
+nothing of the browser   `@rendermode InteractiveWebAssembly` as its first line.
 server code that calls   `Invoices` runs on the server, and `DateFns.format` runs in the browser only.
 one
 a secret in a page       `Payments.charge` reads a `Secret`, and `PayPage` runs in the browser. Map it, as

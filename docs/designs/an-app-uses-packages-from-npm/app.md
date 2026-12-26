@@ -63,6 +63,7 @@ frontend = { path = "frontend" }
 
 ```sharphtml
 @* app/Orders/OrderPage.sharphtml *@
+@rendermode InteractiveWebAssembly
 @import App.Components.Skeleton;
 @import App.Layout;
 @import Sharp.Time.Date;
@@ -221,6 +222,8 @@ export function WeekChart({ days }: { days: { name: string; orders: number }[] }
 ```
 
 ```sharphtml
+@* app/Orders/WeekPage.sharphtml *@
+@rendermode InteractiveWebAssembly
 @import Frontend.WeekChart;
 
 <WeekChart days=@this.week />
@@ -257,7 +260,27 @@ The developer nests them in Svelte, as Bits UI's own docs do:
 
 ## The tests
 
-A package runs in the browser, so a test meets it through a page. A test that calls `Delivery.due` itself doesn't build, and the error says to open the page that shows it.
+A test calls `Delivery.due` as it calls any method. `due` calls a package, so `sharp test` runs this class in its headless Chrome, and no page of the app opens:
+
+```csharp
+// tests/Orders/DeliveryDueTests.sharp
+namespace App.Orders;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Date;
+
+public class DeliveryDueTests
+{
+    [Test]
+    public void anOrderPaidOnFridayIsDueAWeekLater()
+    {
+        Expect.that(Delivery.due(new Date(2026, 12, 18)) == new Date(2026, 12, 25));
+    }
+}
+```
+
+What a visitor does is tested by clicking:
 
 ```csharp
 // tests/Orders/DeliveryTests.sharp

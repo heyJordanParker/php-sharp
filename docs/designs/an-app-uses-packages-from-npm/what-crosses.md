@@ -21,6 +21,8 @@ These lines go into `docs/spec.md` whole.
 - A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
 - A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
 - **A package runs in the browser only.** Server code that calls one, or calls a method that does, is a compile error that names the call. What stands in a page's markup and needs one is left out of the first HTML, and stands there once the package has loaded.
+- **A page that shows a tag of a package, or calls one, runs in the browser,** as one with `@onclick` does. Without `@rendermode InteractiveWebAssembly` as its first line it is a compile error, which names the place and the line to write. A component on the page counts too.
+- **A test that calls a package, or a method that does, runs in the headless Chrome of `sharp test`.** The build compiles its class to WebAssembly, and the tests of one class run in one page, one after another. Such a test may use what a page may use, so one that also reads the database is a compile error. Copied from Vitest's browser tests, which a new SvelteKit project has.
 - `sharp package add` and `sharp restore` pack a package for the browser, and run none of its code. One that needs a part of Node is refused there, by the name of that part.
 - **A test reaches no real server through a package.** A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and the server.
 - A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before.

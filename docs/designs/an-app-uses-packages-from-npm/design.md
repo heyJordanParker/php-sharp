@@ -31,7 +31,7 @@ The language owner, 12-24:
 
 > wait why do we have TWO precedented systems. How does Astro make the calls?
 
-- One: SvelteKit, which PHP#'s pages copy already. Astro calls a package from the server or from a separate `<script>`, so it is no Precedent here. `shaping.md` has both.
+- One: SvelteKit, which PHP#'s pages copy already. `shaping.md` says why Astro is none.
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
@@ -57,12 +57,13 @@ The language owner, 12-24:
 
 > and if our core plan is to use web assembly, what do those packages use?
 
-- JavaScript, as `### WebAssembly and JavaScript` says.
+- JavaScript, as their authors published it. The browser's own engine runs them beside `app.wasm`, in the same page.
 
 ## Related requests
 
-- **12-24:** "Those literally function in separate places & have completely different package machinery." The browser takes packages from npm. The server takes C, C++ and Rust, by `packages-in-other-languages`.
-- **12-18:** "no fucking wrappers should be required OBVIOUSLY". No component from npm needs a file of the developer's own, also one that works only inside another.
+- **12-24:** "Those literally function in separate places & have completely different package machinery." The browser's come from npm.
+- **12-25:** "Wait how do we know & differentiate frontend from backend shit?" By a page's first line, `@rendermode InteractiveWebAssembly`. A page that uses a package needs it.
+- **12-18:** "no fucking wrappers should be required OBVIOUSLY". No component from npm needs a file of the developer's own.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# compiles none.
 
 ## Problem
@@ -91,20 +92,20 @@ A view can load scripts.
 
 ## User's perspective
 
-- **They can** use a React, Svelte or Vue component, or any functions from npm, in a page, with the build checking each use.
+- **They can** use a React, Svelte or Vue component, or any functions from npm, in a page, with the build checking each use. A test calls such a function directly.
 - **They no longer** write glue or types.
 - **Stays:** an app without an npm package.
 - **They give up** what a package draws or works out in the first HTML: its place is empty until its JavaScript has loaded.
-- **They have no** npm on the server. A job that reads a partner's file checks it with PHP#'s own types.
+- **They have no** npm on the server. A job checks a partner's file with PHP#'s own types.
 
 ## UX
 
 The case from the Problem, on `app.md`:
 
 1. The developer runs `sharp package add npm:react-day-picker`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`.
-2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error.
+2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error, and so is a page without its `@rendermode` line.
 3. They save, and the calendar stands in the open page. A click on a day calls `pick` with that `Date`, in every time zone.
-4. They add Stripe's card field. Its script loads from Stripe and calls Stripe's servers, and the first payment works, with nothing to set.
+4. They add Stripe's card field. The first payment works, with nothing to set.
 
 UX.md: none.
 
@@ -142,18 +143,14 @@ stateDiagram-v2
   }
 ```
 
-### WebAssembly and JavaScript
-
-The app's own pages are WebAssembly. A package stays the JavaScript its author published, and the browser's own engine runs it beside `app.wasm`, in the same page. 
-
 ### From `sharp.toml` to the page
 
-[how-it-is-built.md](how-it-is-built.md) has each part. On the machine that builds the app, Bun installs and Vite packs, as in a SvelteKit project. `prototype/measured.md` has its cost.
+[how-it-is-built.md](how-it-is-built.md) has each part. A test that calls a package runs in the Chrome that `sharp test` starts for pages, which takes about 0.1 processor seconds for a test class. `prototype/measured.md` has each cost.
 
 The five questions:
 
 1. SvelteKit, whole, with the deviations under `### Precedent`.
-2. Yes. A page copies it already, and a package is what a page imports.
+2. Yes. A page copies it already.
 3. A package holds its version, types and peers itself.
 4. Yes, once the browser runs PHP#.
 5. Yes: one line and one import.
@@ -307,7 +304,7 @@ Decision, new:
 
 ### Depends on
 
-- What it uses today, Bun and Vite. `sharp restore` downloads them for a project with an npm package, to install and pack it. A published app holds neither.
+- What it uses today, and Bun and Vite, which install and pack on the machine that builds the app, as in a SvelteKit project. `sharp restore` downloads both for a project with an npm package.
 
 ## Related work
 
@@ -317,7 +314,7 @@ Decisions:
 
 Designs:
 
-- `packages-in-other-languages/design.md`: the server's packages. The code that writes their declarations writes these too.
+- `packages-in-other-languages/design.md`: the server's packages.
 - `a-page-runs-php-sharp-in-the-browser/design.md`: the pages, which this needs first.
 
 ## Overlaps
@@ -334,6 +331,7 @@ Designs:
 - Each mistake of `usage.md` gives its message, at the time it says.
 - `sharp run` of `app.md` takes a payment with Stripe's test card, also with the card that asks the buyer to confirm, and `sharp.toml` names no server.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
+- The test of `Delivery.due` in `app.md` passes and opens no page of the app. `WeekPage` without its first line stops the build.
 - A job that calls date-fns, and a job that calls a method that does, each stop the build. `sharp package add npm:pg` is refused, and names the part of Node.
 - The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp show`.
 - An app without an npm package builds to the same bytes as before.
@@ -341,5 +339,5 @@ Designs:
 
 ## Revisions
 
-- 19: SvelteKit is the one Precedent. Revision 18 named Astro for calls that Astro doesn't make.
-- 18: no JavaScript on the server.
+- 20: a package makes a page a browser page, and a test calls a package directly.
+- 19: SvelteKit is the one Precedent, and no JavaScript runs on the server.
