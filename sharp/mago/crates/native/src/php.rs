@@ -712,6 +712,7 @@ impl<'program> Front<'program> {
                     let (exception, cyclic, inherited) = (None, false, Vec::new());
                     let (parent, above, restricted) = (Vec::new(), Vec::new(), Vec::new());
                     return mir::Class {
+                        late: Vec::new(),
                         json: None,
                         writes: None,
                         value: None,
@@ -755,6 +756,7 @@ impl<'program> Front<'program> {
                 let restricted = self.restricted(used.declared);
 
                 mir::Class {
+                    late: Vec::new(),
                     json: None,
                     writes: None,
                     value: None,
@@ -1126,6 +1128,7 @@ impl<'program> Front<'program> {
 
     fn interfaces(&self) -> impl Iterator<Item = mir::Class> {
         (0..self.classes.len()).filter(|at| self.is_interface(*at)).map(|at| mir::Class {
+            late: Vec::new(),
             json: None,
             writes: None,
             value: None,
