@@ -22,7 +22,8 @@ declare(strict_types=1);
  * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
  * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
- * `rises`, which the SPEED job prints in the run's summary and Landed opens an issue for.
+ * `rises`, which the SPEED job prints in the run's summary and
+ * sharp/bin/land-push reads.
  *
  * It exits 1 when a rise passes its failing bar: a law counting more than LAW_FAILING_GROWTH times its heartbeats and
  * more than LAW_HEARTBEAT_NOISE above them, or the corpus, an edit's instructions or the peak resident set passing
