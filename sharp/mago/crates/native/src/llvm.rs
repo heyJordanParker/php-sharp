@@ -399,6 +399,7 @@ fn emit<'context>(
         kinds: Vec::new(),
         scopes: Vec::new(),
         kept: Vec::new(),
+        mark: 0,
         site: None,
         exception: &exception,
         literal,
@@ -409,30 +410,52 @@ fn emit<'context>(
         closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        let writer = Writer {
-            context,
-            module,
-            builder: context.create_builder(),
-            function: *value,
-            runtime,
-            functions: &functions,
-            counting: &counting,
-            classes: &classes,
-            declared: &program.classes,
-            objects: Vec::new(),
-            locals: Vec::new(),
-            kinds: Vec::new(),
-            scopes: Vec::new(),
-            kept: Vec::new(),
-            mark: 0,
-            site: None,
-            exception: &exception,
-            literal,
-            facts,
-            coroutine: None,
-            served: settings.is_some(),
-            closes,
-            closing: false,
+        writer(*value).write(function)?;
+    }
+    // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
+    // is called by name. `main` declares the names before anything else, since not every platform runs a list of
+    // constructors.
+    let mut names_declared = None;
+    let by_name = [
+        "sharp_eval",
+        "sharp_include",
+        "sharp_require",
+        "sharp_call_method",
+        "sharp_new_built_in",
+        "sharp_offset_get",
+        "sharp_offset_isset",
+        "sharp_offset_set",
+        "sharp_object_offset_set",
+        "sharp_iterator",
+        "sharp_offset_push",
+        "sharp_offset_unset",
+        "sharp_offset_count",
+        "sharp_call_value",
+        "sharp_property_set",
+        "sharp_unpack",
+    ];
+    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
+        let held = module.get_function(name);
+        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
+    });
+    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+        let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        let names = writer(constructor);
+        let shape = [pointer.into(); 6];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
+        let byte = context.i8_type();
+        let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
+        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
+        let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
+        let restricted: std::collections::BTreeMap<usize, u8> =
+            restricted.map(|(function, held)| (function.0, held)).collect();
+        // The visibility, with the high bit for a method that takes its object first.
+        let shape = |place: usize| {
+            let instance = wrappers.iter().any(|wrapper| wrapper.place == place && wrapper.instance);
+            let visibility = *restricted.get(&place).unwrap_or(&0);
+            byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
         };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
@@ -2785,6 +2808,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
+            Expression::Named(name, arguments) => self.named(name, arguments)?,
+            Expression::Address(local) => self.locals[local.0].into(),
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                let value = self.value(value)?;
+                let mark = self.kept.len();
+                self.keep(value);
+                self.statements(after)?;
+                self.kept.truncate(mark);
+                // After the text's variables are read back, what it threw goes on from here.
+                self.crossed()?;
+                value
+            }
             Expression::Leave(statement, kind) => {
                 // What the statement so far kept is released here, as a throw releases it.
                 let kept = self.kept.split_off(self.mark);
@@ -2797,7 +2833,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
-            Expression::Runtime(symbol, returns, arguments) => {
+            Expression::Given(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
                 self.kept.truncate(mark);

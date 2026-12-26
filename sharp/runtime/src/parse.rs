@@ -454,7 +454,7 @@ pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: Manua
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_parse_merge(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
     for (key, slot) in found.iter() {
-        let Key::Text(own) = key else { continue };
+        let Key::Text(own) = &*key else { continue };
         let mut joined = path.to_vec();
         joined.extend_from_slice(own);
         let joined = Text::new(joined);

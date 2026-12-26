@@ -393,7 +393,7 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_trim(text: Taken) -> Text {
+    pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
         Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
     }
 
@@ -433,7 +433,7 @@ mod text {
 
     /// PHP's `sprintf` of values that are no array and no object.
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_sprintf(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
+    pub extern "C" fn sharp_sprintf_values(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
         let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
 
         Text::new(quietly(|warn| format::sprintf(&format, &scalars(&values), warn)).unwrap_or_default())
