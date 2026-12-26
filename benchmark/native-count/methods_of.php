@@ -1,7 +1,7 @@
 <?php
 // For each `<place>.own` list in the folder, writes `<place>.methods`: "file class method" for each method of each class
 // of those files, without running any of it. A trait's method is listed once, in the first class of `<place>.sources`
-// that takes it from the trait, and not at all where no class does.
+// that takes it from the trait, and not at all where no class does. An abstract method is left out: it has nothing to build.
 
 /** The name a file writes, in full. */
 function full(string $name, string $namespace, array $imports): string
@@ -32,6 +32,7 @@ function declared(string $path): array
     $imports = [];
     $depth = 0;
     $pending = $held = $body = null;
+    $abstract = false;
     for ($i = 0; $i < count($tokens); $i++) {
         $token = $tokens[$i];
         $next = $tokens[$i + 1] ?? null;
@@ -51,8 +52,13 @@ function declared(string $path): array
                 $held = null;
             }
             $depth--;
+        } elseif ($token->is(T_ABSTRACT) && $held !== null && $depth === $body) {
+            $abstract = true;
         } elseif ($token->is(T_FUNCTION) && $held !== null && $depth === $body && $next?->is(T_STRING)) {
-            $held['methods'][] = $next->text;
+            if (!$abstract) {
+                $held['methods'][] = $next->text;
+            }
+            $abstract = false;
         } elseif ($token->is(T_USE) && $held !== null && $depth === $body) {
             for ($i++; !$tokens[$i]->is([';', '{']); $i++) {
                 if ($tokens[$i]->is($names)) {
