@@ -63,22 +63,30 @@ An agent's first guess is right, and it learns the order once.
 
 ## Solution
 
-Twelve commands change their form, by the one rule. A registry stands before a package's name, wherever a command takes one. Every command keeps what it does.
+Fourteen commands change their form, by the one rule. A registry stands before a package's name, wherever a command takes one. Every command keeps what it does.
 
 ## User's perspective
 
 - **They can** guess a command from one rule.
-- **Stays:** `new web`, `new console`, `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login`, `auth logout`, and `debug` with `cst`, `outline`, `machine`, `effects` and `extension`.
-- **They change,** also in scripts and CI, and the old form stops with the new one:
-  - the twelve commands marked below
+- **Stays:** `new web`, `new console`, `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login`, `auth logout`, and `debug` with `cst`, `outline`, `machine` and `effects`.
+- **They change,** also in scripts and CI, and each old form stops with the new one in its error:
+  - the fourteen commands marked below
   - `vendor/name:constraint` to `vendor/name@constraint`, because `:` now ends a registry
   - the option `--workspace <folder>` to `--project <folder>`
+  - `debug outline <path> --stdin-input` to `debug outline --stdin-input <path>`, as `build` and `format` take it
+- **They lose** the options of `debug cst` that fix code and filter errors, such as `--fix`, and its second name, `debug ast`. It prints a syntax tree, and `sharp build` finds and fixes errors.
 
 ## UX
 
 ```text
 $ sharp add package psr/log
 error: `sharp add package` is `sharp package add`. Run `sharp package add psr/log`.
+
+$ sharp package add psr/log:^3
+error: `psr/log:^3` is `psr/log@^3`. Run `sharp package add psr/log@^3`.
+
+$ sharp watch test
+error: `sharp watch` runs `run` or `build`. `sharp test` runs the tests an edit reaches.
 
 $ sharp package add npm:react-day-picker
 Added react-day-picker ^9 to sharp.toml.
@@ -106,7 +114,7 @@ sharp <part> <verb>        acts on one part of it                            pac
       <registry>:<name>@<constraint>   one package, wherever it comes from      npm:zod@4
 ```
 
-The arguments stand in `sharp/mago/src/commands/`. A form that is gone is one table, old to new, that the argument reader asks when it knows no such command.
+The arguments stand in `sharp/mago/src/commands/`. One table there holds each form that is gone, old to new. The argument reader asks it for a command, an option or a package's name that it can't read, and prints the new form. A package's name with a `/` before its `:` is Composer's old form, because no registry's name holds a `/`.
 
 The five questions:
 
@@ -234,7 +242,8 @@ No line changes.
 + - The commands: the .NET CLI since .NET 10. A verb acts on the project, as `build`. A part of the project comes before its verb, as `package add` and `tool run`.
 +   - Deviation: a registry stands before a package's name, as `npm:zod` in Deno, in every command that takes a package <- one command takes a package from every registry.
 +   - Deviation: `show`, `rename` and `move` name code <- gopls, below.
-+   - Deviation: `debug` and `auth` have no .NET command <- each follows the forms above, as a verb with its kinds and as a part with its verbs.
++   - Deviation: `debug`, `auth` and `extension` have no .NET command <- each follows the forms above.
++   - Deviation: `watch` takes `run` and `build`, and there `test` too <- `sharp test` runs only the tests an edit reaches.
 ```
 
 ### API
@@ -245,7 +254,7 @@ No line changes.
   - .sharp/, the compiled project the runtime reads.
 ```
 
-```diff title="The commands"
+```diff title="Every command and option"
   sharp new web|console <name>
 - sharp new key
 + sharp key create                              dotnet user-jwts create
@@ -255,15 +264,16 @@ No line changes.
 - sharp build --watch
 + sharp watch build                             dotnet watch build
   sharp run [--urls <url>] [--no-build] [<file> [<argument>...]]
-  sharp watch [--urls <url>] [<file> [<argument>...]]
+- sharp watch [--urls <url>] [<file> [<argument>...]]
++ sharp watch [run] [--urls <url>] [<file> [<argument>...]]                 dotnet watch, whose default is run
   sharp test [--all] [--filter <name>] [--no-run] [--test-timeout <seconds>] [--maximum-failed-tests <n>] [--output <level>]
   sharp format [<path>...] [--verify-no-changes] [--staged] [--stdin-input <path>]
   sharp publish [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
   sharp restore [--locked | --frozen]
   sharp convert <path>... [--dry-run]
 
-- sharp add package <name> [--feature <name>] [--npm | --crate | --go | --conda]
-+ sharp package add [<registry>:]<name>[@<constraint>] [--feature <name>]      dotnet package add
+- sharp add package <name> [--feature <name>]
++ sharp package add [<registry>:]<name>[@<constraint>] [--feature <name>]   dotnet package add
 - sharp remove package <name> [--feature <name>]
 + sharp package remove [<registry>:]<name> [--feature <name>]               dotnet package remove
 - sharp list package [--outdated | --vulnerable]
@@ -278,22 +288,34 @@ No line changes.
 - sharp task <name> [<argument>...]
 + sharp task run <name> [<argument>...]         dotnet tool run
 
-  sharp auth login|logout <host> [--token <token> | --username <name> --password <password>]
+  sharp auth login <host> [--token <token> | --username <name> --password <password>]
+  sharp auth logout <host>
   sharp migrations add <name>
   sharp database update [<migration>]
   sharp show <name> [--uses]
   sharp rename <name> <new name>
   sharp move <name> <namespace>
-  sharp debug cst|outline|machine|effects|extension
-- sharp debug list-files
-+ sharp debug files                             the kind alone, as the others
+
+- sharp debug cst <file> [--tokens | --names | --json] and 16 options of `build` for errors and fixes
++ sharp debug cst <file> [--tokens | --names | --json]
+- sharp debug outline <path>... [--json] [--stdin-input]
++ sharp debug outline [<path>...] [--json] [--stdin-input <path>]
+  sharp debug machine <name>
+  sharp debug effects <report>
+- sharp debug list-files [--zero-terminate]
++ sharp debug files [--zero-terminate]
+- sharp debug extension list [--json]
++ sharp extension list [--json]                 dotnet workload list
+- sharp debug extension validate
++ sharp extension validate
 - sharp completions <shell>
 + sharp completions script <shell>              dotnet completions script
+  sharp help [<command>]
 
   every command
 - --workspace <folder>
 + --project <folder>                            as .NET's
-  --threads <n>  --colors <when>  --no-extensions  --no-version-check
+  --threads <n>  --colors <when>  --no-extensions  --no-version-check  --help  --version
   --php-version <version>  --allow-unsupported-php-version
 ```
 
@@ -315,7 +337,7 @@ Designs:
 - `an-app-uses-packages-from-npm/design.md`: `npm:`.
 - `a-program-opens-pages-in-chrome/design.md`: `sharp package add sharp/browser`.
 
-Other projects: each that calls one of the twelve, in its scripts and its CI, changes the word.
+Other projects: each that calls one of the fourteen, in its scripts and its CI, changes the word.
 
 ## Overlaps
 
@@ -323,7 +345,7 @@ None.
 
 ## Verification
 
-- `sharp/mago/tests/sharp_command.rs`: each new form runs, and each old form exits 2 with the new one in its text.
+- `sharp/mago/tests/sharp_command.rs`: each new form runs, and each old command, option and package name exits 2 with the new one in its text. `watch test` names `sharp test`.
 - `sharp --help` prints the list of `### API`.
 
 ## Done when
@@ -333,5 +355,6 @@ None.
 
 ## Revisions
 
+- 3: every command's options are listed, from the program's own help. Each old form names the new one, options and `psr/log:^3` too. `watch run` works, and `extension` is a part of its own.
 - 2: `debug` and `auth` are reviewed, `project migrate` replaces `project convert`, a package keeps its registry in every command, each change stands in the user's part, and the hint about npm is gone.
 - 1: first version.
