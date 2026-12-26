@@ -1553,10 +1553,12 @@ pub fn writes(name: &[u8]) -> (u32, u32) {
         let (mut written, mut read) = (0, 0);
         for (place, parameter) in listed.trim_end_matches(')').split(", ").enumerate() {
             if parameter.contains('&') {
-                written |= 1 << place;
+                // A variadic one is each place from here on.
+                written |= if parameter.contains("...") { u32::MAX << place } else { 1 << place };
                 // `&$count=` is written alone, and `mixed &$output=` is read first where the call gives it.
                 let kept = !parameter.ends_with('=') || parameter.starts_with("mixed &");
-                read |= u32::from(kept) << place;
+                let places = if parameter.contains("...") { u32::MAX << place } else { 1 << place };
+                read |= if kept { places } else { 0 };
             }
         }
 
