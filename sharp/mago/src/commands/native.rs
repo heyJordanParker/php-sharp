@@ -63,6 +63,10 @@ pub struct NativeCommand {
     #[arg(long, value_name = "CLASS")]
     pub records: Option<String>,
 
+    /// The file whose class's `main` method the program runs in place of app/Commands.sharp, for `sharp/bin/spec`.
+    #[arg(long, value_name = "FILE")]
+    pub program: Option<String>,
+
     /// Writes the program that runs the project's tests, as `sharp test` reads it.
     #[arg(long)]
     pub tests: bool,
@@ -106,11 +110,17 @@ impl NativeCommand {
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
         let program = loop {
-            let tables =
-                match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings, self.tests) {
-                    Ok(tables) => tables,
-                    Err(message) => return Ok(refuse(&message)),
-                };
+            let tables = match front::Tables::new(
+                declared.clone(),
+                &used,
+                self.program.as_deref(),
+                self.records.as_deref(),
+                &bindings,
+                self.tests,
+            ) {
+                Ok(tables) => tables,
+                Err(message) => return Ok(refuse(&message)),
+            };
             let mut functions = Vec::new();
             let mut found = used.clone();
             for file in
