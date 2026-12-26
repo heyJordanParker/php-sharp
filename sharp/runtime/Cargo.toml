@@ -38,8 +38,10 @@ budget = []
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
+bytes = "1"
 crc-fast = "1"
 foldhash = { workspace = true }
+futures-core = "0.3"
 hashbrown = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
@@ -48,6 +50,8 @@ memchr = { workspace = true }
 mimalloc = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 unicode-normalization = "0.1.26"
 zmij = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
