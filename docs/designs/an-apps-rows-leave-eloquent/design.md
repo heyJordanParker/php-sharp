@@ -6,10 +6,10 @@ The language owner, 12-24:
 
 > okay, finish the laravel move & php# upgrades but orchestrate them effectively without too many useless slices & substeps; our builder agents can take ambitious work
 
-- **"finish the laravel move":** ten things a project's 87 entities do have no form in `Sharp.Data`. Each gets one here.
-- **"without too many useless slices":** all ten are one design and one build.
+- **"finish the laravel move":** eleven things a project's 87 entities do have no form in `Sharp.Data`. Each gets one here.
+- **"without too many useless slices":** all are one design and one build.
 
-[rows.md](rows.md) shows the ten as that project's orchestrator listed them, each with what an app writes and the rule behind it.
+[rows.md](rows.md) shows each as an app writes it, with its rule.
 
 ## Related requests
 
@@ -26,12 +26,12 @@ The fifth has a bug beneath it: a `scoped` database never closes its connection,
 
 ### Cause
 
-1. The developer reads `Sharp.Data` against 87 entities, and ten things they store or do have no form.
+1. The developer reads `Sharp.Data` against 87 entities, and eleven things they store or do have no form.
 2. The design that brought `DbContext` its queries and rules took its list from a count of one app's calls. It left `SavedChanges` out by name.
 
 **Root cause:** `Sharp.Data` copies Entity Framework Core one asked-for part at a time. Nobody compared the two whole, so each app that moves finds the next gap.
 **Also causes:** nothing else met, in the designs and on the Board.
-**Proof:** each of the ten is a part of Entity Framework Core, but the snapshot, which is PostgreSQL's.
+**Proof:** each is a part of Entity Framework Core, but the snapshot, which is PostgreSQL's.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
@@ -48,14 +48,16 @@ The build checks the app's queries and the rules on its rows only once the rows 
 - Every property with a setter is a column that the app writes.
 - A transaction is always serializable, and its body may use only `Database`, `Events` and `Clock`.
 - A rule runs before a save or before the commit.
+- A query that reads a tracked row again gives the object with its old values. So a row locked with `FOR UPDATE` can still show what it held before the lock.
 
 ## Solution
 
-`Sharp.Data` gets the ten forms, and `Precedent.md` lists every part of Entity Framework Core that PHP# leaves out. So the next app reads there what is missing, before it moves.
+`Sharp.Data` gets the eleven forms, and `Precedent.md` lists every part of Entity Framework Core that PHP# leaves out, from each page of its documentation: [left-out.md](left-out.md). So the next app reads there what is missing, before it moves.
 
 ## User's perspective
 
-- **They can** move each of the ten as it stands in their tables.
+- **They can** move each as it stands in their tables, and trust a row they locked.
+- **Changes:** a query that reads a tracked row again brings its newest values into the object. Until now the object kept its old ones.
 - **Stays:** every call and every column, but one. A struct with a backing type, as `struct Email : string`, is now one column, as the language stores it everywhere else. An app that has one names the old column: `[Column("email_value")]`.
 - **They give up** nothing.
 
@@ -72,7 +74,7 @@ public abstract class Integration { … }
 public class StripeIntegration : Integration { … }
 ```
 
-`data.integrations.toList()` gives each row as its own class. The other nine are as short, in [rows.md](rows.md).
+`data.integrations.toList()` gives each row as its own class. The others are as short, in [rows.md](rows.md).
 
 UX.md: none.
 
@@ -95,7 +97,8 @@ UX.md: none.
 +     the classes of its family, each with its own columns
 +     which columns the database computes
     DbContext          tracks entities and saves them
-+     entry, the rows that are marked, and a row read again
++     entry, and the rows that are marked
++     a query brings a tracked row's newest values into its object
 +     savedChanges after the rows are written, in the same transaction
     Database           runs transactions
 +     the isolation of the open one
@@ -151,7 +154,8 @@ No Decision is added.
   - A PHP# developer can run a rule on every save, and refuse the save.
 + - A PHP# developer can run a rule on what a save stored, and save again. (not built)
 + - A PHP# developer can run the rules of a row that has no changed column. (not built)
-+ - A PHP# developer can read an object's row again, after the database changed it. (not built)
++ - A PHP# developer can trust that a query gives each object its row's newest values. (not built)
++ - A PHP# developer can add up a column, or find its lowest and highest value, with a sum the build checks. (not built)
   - A PHP# developer can check the final state of a transaction, and refuse the commit.
   - A PHP# developer can start a checked query from SQL of their own.
   - A PHP# developer can see what a save changes.
@@ -173,8 +177,9 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
 + - `savedChanges` runs inside the transaction, takes what that save changed, and doesn't run after an empty save. There it always runs.
 + - A row set to `Modified` writes only the columns that differ. There it writes every column.
 + - `connectionOpened` runs once for each scope, because a `Database` keeps its connection for the scope. There a connection opens for each operation.
++ - A query brings a tracked row's newest values into its object, as `MergeOption.PreserveChanges` did in Entity Framework 6. There the object keeps its old ones.
 +
-+ Left out, until an app needs one: a table for each class of a family, owned types, a relation of many to many, two entities in one table, one entity in two tables, a key other than the primary one that a relation points at, a sequence, a value generator, `[ConcurrencyCheck]` and `[Timestamp]`, a property with no member in the class, loading a relation when it is read, several lists in one query, a split query, views and functions of the database.
++ ## Left out                              the text of left-out.md
 
 + A transaction's isolation copies .NET's `TransactionScope`. `readTransaction` is PostgreSQL's `REPEATABLE READ READ ONLY`.
 ```
@@ -196,12 +201,13 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
 ```
 
 ```diff
++ DbSet<T>: async TValue sum<TValue : int|float|Decimal>(Expression<Function<TValue?(T)>> selector)
++ DbSet<T>: async TValue? min<TValue>(…), async TValue? max<TValue>(…)
   DbContext: set<T>, saveChanges, onModelCreating, entries<T>
 + DbContext: EntityEntry<T> entry<T>(T entity)
   EntityEntry<T>: entity, property, properties
 - EntityEntry<T>: state { get; }
 + EntityEntry<T>: state { get; set; }     Added adds it, Deleted removes it, Unchanged takes its values as stored
-+ EntityEntry<T>: async void reload()
   PropertyEntry<V>: property, originalValue, isModified
   interface SaveChangesInterceptor : Interceptor
     async void savingChanges(DbContext context) uses Database, Events, Clock
@@ -237,6 +243,8 @@ What throws:
 a transaction that names another isolation than the open one     InvalidOperationException
 saveChanges or transaction inside readTransaction                InvalidOperationException
 saveChanges by savingChanges or transactionCommitting            InvalidOperationException, as today
+readTransaction inside a transaction at ReadCommitted            InvalidOperationException
+a query of a row whose column the app and another call changed    InvalidOperationException
 a row whose tag names no class of the family                     FormatException
 ```
 
@@ -393,25 +401,17 @@ None.
 
 ## Verification
 
-Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of the library:
-
-- **A family:** three classes in one table are stored, read as the base and as one of them, changed and removed. A row with an unknown tag throws.
-- **Columns:** an `Id<T>` as key, relation and filter. A computed value after an insert and an update. A `[NotMapped]` list builds and is in no statement.
-- **The connection:** `connectionOpened` runs once in each scope, before its first statement, and its value is gone in the next scope.
-- **Isolation:** two calls that raise one counter at `ReadCommitted` with `FOR UPDATE` both count. A `transaction` that asks for `Serializable` inside it throws.
-- **A read transaction:** a row that another call deletes between two reads is in both.
-- **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
-- **A marked row:** the rules run, and a column another call changed keeps its new value.
-- **A row read again:** the same object holds what a trigger wrote, and is unchanged.
+Each form has its `[Test]`s in the library, on SQLite, MySQL and PostgreSQL where the database has it. [rows.md](rows.md) lists them under `How each is tested`.
 
 ## Done when
 
 - The code of `rows.md` builds, and its tests pass on the three databases: `sharp test`.
 - `sharp migrations add` on it writes one table for the family, and no second migration after it.
-- 200 writers of one row, 50 at a time, are all stored at `ReadCommitted`. Today 25 are.
+- 200 writers of one row, 50 at a time, that each read it before they lock it, are all stored at `ReadCommitted`. Today 25 are at serializable.
 - The project that moves finds a form or a line of `Left out` for each of its 87 entities.
 
 ## Revisions
 
-2. A tenth form, `reload`.
+2. A tenth form: a saved row is read again.
+3. A query brings a row's newest values, so `reload` is gone. Sums. What `readTransaction` does in an open transaction. The whole list of what is left out.
 1. First version.
