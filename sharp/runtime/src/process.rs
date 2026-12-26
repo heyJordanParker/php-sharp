@@ -266,6 +266,40 @@ pub fn getpwuid(uid: i64) -> Option<Account> {
     })
 }
 
+/// One past the last signal of the system.
+#[cfg(target_os = "linux")]
+pub const SIGNALS: i64 = 65;
+#[cfg(not(target_os = "linux"))]
+pub const SIGNALS: i64 = 32;
+
+/// PHP's `pcntl_sigprocmask`: changes the signals the process blocks, and answers those it blocked before.
+///
+/// # Errors
+///
+/// Returns why the system refuses the change.
+pub fn sigprocmask(mode: i32, signals: &[i32]) -> std::io::Result<Vec<i32>> {
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: the call fills the set it is given.
+    unsafe { libc::sigemptyset(set.as_mut_ptr()) };
+    for &signal in signals {
+        // SAFETY: the set is initialized.
+        if unsafe { libc::sigaddset(set.as_mut_ptr(), signal) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let mut old = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: the first set is initialized, and the call fills the second.
+    if unsafe { libc::sigprocmask(mode, set.as_ptr(), old.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let blocked = |signal: &i32| {
+        // SAFETY: `sigprocmask` filled the set.
+        unsafe { libc::sigismember(old.as_ptr(), *signal) == 1 }
+    };
+
+    Ok((1..SIGNALS as i32).filter(blocked).collect())
+}
+
 /// PHP's `php_uname` of one of its modes.
 #[must_use]
 pub fn php_uname(mode: u8) -> Vec<u8> {
