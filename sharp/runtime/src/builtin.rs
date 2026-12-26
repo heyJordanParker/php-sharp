@@ -900,14 +900,6 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
     found.map(|at| list.change(|values| values.remove(at))).is_some()
 }
 
-/// Releases the object at an index the `List` has, which `List.remove` found there.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_drop_reference(list: &mut List<Reference>, index: usize) -> bool {
-    list.change(|values| values.remove(index));
-
-    true
-}
-
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
