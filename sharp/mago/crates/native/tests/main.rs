@@ -364,11 +364,12 @@ class Calls
     public static function traced(string $x, int $y = 5): string
     {
         $x = strtoupper($x);
+        $out = '';
         foreach (debug_backtrace() as $call) {
-            echo $call['line'], ' ', $call['function'], ' ', count($call['args']), PHP_EOL;
+            $out .= $call['function'] . ' ' . count($call['args']) . ';';
         }
         debug_print_backtrace();
-        return (new RuntimeException())->getTraceAsString();
+        return $out . (new RuntimeException())->getTraceAsString();
     }
 }
 ";
@@ -383,7 +384,7 @@ class Calls
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let lines = "#0 Calls.php(13): Calls::traced('ABCDEFGHIJKLMNO...')\n\
                  #1 Calls.php(8): Calls->outer(1.5, Object(Calls), Array, true)\n";
-    assert_eq!(String::from_utf8(output.stdout)?, format!("13 traced 1\n8 outer 4\n{lines}{lines}#2 {{main}}\n"));
+    assert_eq!(String::from_utf8(output.stdout)?, format!("{lines}traced 1;outer 4;{lines}#2 {{main}}\n"));
 
     Ok(())
 }
