@@ -135,7 +135,9 @@ impl<'translation> Declarations<'translation> {
 
         order.iter().any(|key| {
             let text = &self.made[key].text;
-            text.starts_with("(define-fun-rec") || listed.iter().any(|name| text.contains(name)) || calls_back(key)
+            text.starts_with("(define-fun-rec")
+                || listed.iter().any(|name| text.contains(name))
+                || (text.starts_with("(define-fun ") && calls_back(key))
         }) || listed.iter().any(|name| question.1.contains(name))
     }
 
@@ -192,7 +194,7 @@ fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, Str
         declared.extend(term::parse(&declarations.made[key].text)?);
     }
     let cases = term::parse(&cases)?;
-    let declared = tied(declared);
+    let declared = types_first(tied(declared));
 
     let mut defined: HashSet<&str> = HashSet::new();
     let mut named: HashSet<&str> = HashSet::new();
@@ -299,6 +301,26 @@ fn tied(declared: Vec<Term>) -> Vec<Term> {
     }
 
     tied
+}
+
+/// `declared` with its types first, each after the types its declaration names, since a type and the sealed family it
+/// is in use each other, and only one of the two declarations names the other.
+fn types_first(declared: Vec<Term>) -> Vec<Term> {
+    let is_type = |command: &Term| matches!(command.head(), Some("declare-sort" | "define-sort" | "declare-datatype"));
+    let (mut pending, rest): (Vec<Term>, Vec<Term>) = declared.into_iter().partition(is_type);
+    let mut ordered = Vec::with_capacity(pending.len() + rest.len());
+    while !pending.is_empty() {
+        let waiting: HashSet<&str> = pending.iter().filter_map(Term::declares).collect();
+        let ready = pending.iter().position(|command| {
+            let mut named = HashSet::new();
+            command.atoms(&mut named);
+            named.iter().all(|name| Some(*name) == command.declares() || !waiting.contains(name))
+        });
+        ordered.push(pending.remove(ready.unwrap_or(0)));
+    }
+    ordered.extend(rest);
+
+    ordered
 }
 
 /// Each name `text` writes between bars.
