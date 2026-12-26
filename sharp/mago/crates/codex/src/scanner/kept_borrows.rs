@@ -28,32 +28,32 @@ pub fn kept_borrows<'arena>(
     initializer: Option<&ConstructorInitializer<'arena>>,
     body: &'arena MethodBody<'arena>,
 ) -> Vec<(u32, Vec<Handed>)> {
-    let mut found = Kept { names, locals: HashMap::default(), kept: Vec::new() };
+    let mut walker = Kept { names, locals: HashMap::default(), found: Vec::new() };
     for (place, parameter) in parameters.parameters.iter().enumerate() {
         let place = place as u32;
         if parameter.is_promoted_property() {
-            found.kept.push((place, Vec::new()));
+            walker.found.push((place, Vec::new()));
         }
         let borrow = Borrow { origin: place, handed: Vec::new(), lambda: false };
-        found.locals.insert(parameter.variable.span.start.offset, vec![borrow]);
+        walker.locals.insert(parameter.variable.span.start.offset, vec![borrow]);
     }
     if let Some(initializer) = initializer {
         let constructor = if initializer.is_super() { Constructor::Super } else { Constructor::This };
         let arguments = initializer.argument_list.arguments.iter();
-        let handed = arguments_of(names, constructor, arguments, &|declaration| found.local(declaration));
-        found.keep(handed);
+        let handed = arguments_of(names, constructor, arguments, &|declaration| walker.local(declaration));
+        walker.keep(handed);
     }
     if let MethodBody::Concrete(block) = body {
-        found.walk_block(block, &mut ());
+        walker.walk_block(block, &mut ());
     }
 
-    found.kept
+    walker.found
 }
 
 struct Kept<'names, 'arena> {
     names: &'names ResolvedNames<'arena>,
     locals: HashMap<u32, Vec<Borrow>>,
-    kept: Vec<(u32, Vec<Handed>)>,
+    found: Vec<(u32, Vec<Handed>)>,
 }
 
 impl<'arena> Kept<'_, 'arena> {
