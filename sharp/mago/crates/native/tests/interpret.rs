@@ -8370,3 +8370,162 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn a_class_s_file_runs_before_a_compiled_call_of_the_class() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let tag = "<?php
+
+define('TAG_MARK', '!');
+class_alias(Tag::class, 'Label');
+
+class Tag
+{
+    public const END = '.';
+
+    public static function of(string $word): string
+    {
+        return $word . constant('TAG_MARK');
+    }
+}
+";
+    let made = b"<?php
+
+class Made
+{
+    public static function run(): string
+    {
+        $before = defined('TAG_MARK') ? 'defined' : 'none';
+        $said = Tag::of('a');
+
+        return $before . ' ' . $said . Tag::END . ' ' . (class_exists('Label') ? 'aliased' : 'no') . ' ' . get_class(new Tag());
+    }
+}
+";
+    std::fs::write(folder.path().join("Tag.php"), tag)?;
+    let file = folder.path().join("Tag.php").to_str().ok_or("the folder is not text")?.to_owned();
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let sources: [(&str, &[u8]); 2] = [("Made.php", made), (&file, tag.as_bytes())];
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "none a!. aliased Tag\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_class_takes_its_traits_methods_as_use_adapts_them() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+trait Loud
+{
+    public function say(): string
+    {
+        return 'LOUD ' . __FUNCTION__ . ' ' . __TRAIT__;
+    }
+
+    public function count(): int
+    {
+        static $count = 0;
+
+        return ++$count;
+    }
+}
+
+trait Soft
+{
+    public function say(): string
+    {
+        return 'soft ' . __FUNCTION__ . ' ' . self::class;
+    }
+
+    private function hidden(): string
+    {
+        return 'hidden';
+    }
+}
+
+class Voice
+{
+    use Loud, Soft {
+        Loud::say insteadof Soft;
+        Soft::say as protected whisper;
+        hidden as public shown;
+    }
+
+    public function both(): string
+    {
+        return $this->say() . ', ' . $this->whisper();
+    }
+}
+
+class Echoed
+{
+    use Loud;
+}
+
+class Made
+{
+    public static function run(): string
+    {
+        $voice = new Voice();
+        $first = $voice->count() . $voice->count() . (new Echoed())->count();
+
+        return $voice->both() . ', ' . $voice->shown() . ', ' . $first;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "LOUD say Loud, soft say Voice, hidden, 121\n");
+
+    Ok(())
+}
+
+/// PHP 8.5's fatal error for the same code.
+#[test]
+fn two_traits_that_give_one_method_stop_the_build_with_php_s_error() {
+    let source: &[u8] = b"<?php
+
+trait Loud { public function say() {} }
+trait Soft { public function say() {} }
+class Voice
+{
+    use Loud, Soft;
+
+    public static function run(): void {}
+}
+";
+    let refused = mago_native::php::lower(&[("Voice.php", source)], b"Voice", b"run", 0).map(|_| ());
+
+    assert_eq!(
+        refused.map_err(|error| error.construct),
+        Err("Trait method Soft::say has not been applied as Voice::say, because of collision with Loud::say")
+    );
+}
