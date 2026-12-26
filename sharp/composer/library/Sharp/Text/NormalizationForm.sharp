@@ -1,9 +1,0 @@
-namespace Sharp.Text;
-
-public enum NormalizationForm : int
-{
-    case C = 16;
-    case D = 4;
-    case KC = 32;
-    case KD = 8;
-}
