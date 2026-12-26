@@ -6731,7 +6731,18 @@ impl<'program, 'check> Front<'program, 'check> {
         body.tables.written("flatMap", 2, locals, gathered, written)
     }
 
-    /// The local or the field that holds the `List` `expression` reads.
+    /// Whether `expression` is a `List` of `List`s of `int`s, `float`s, `bool`s or `string`s.
+    fn holds_lists_of_values(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+
+        matches!(found, Some(Concrete::List(held)) if matches!(
+            held.as_ref(),
+            Concrete::List(value)
+                if matches!(value.as_ref(), Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+        ))
+    }
+
+    /// Where the `List` that `expression` reads is held.
     fn place(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         Ok(match expression.unparenthesized() {
             Expression::ConstantAccess(held) => match body.local(held.name.value()) {
@@ -6747,6 +6758,23 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 let (object, class, index, _) = self.field(body, access)?;
                 mir::Place::Field(object, class, index)
+            }
+            // A `List` of `int`s, `float`s, `bool`s or `string`s changes where it lies in the `List` that holds it.
+            Expression::ArrayAccess(access)
+                if self.is_list(body, access.array) && self.holds_lists_of_values(body, access.array) =>
+            {
+                let outer = self.place(body, access.array)?;
+                let list = self.expression(body, access.array)?;
+                let held = body.temporary(Type::Int);
+                let at = self.expression_as(body, access.index, Some(Type::Int))?;
+                let past = outside(held, at, list, mir::Binary::GreaterOrEqual);
+                let at = mir::Expression::Conditional(
+                    Box::new(past),
+                    Box::new(missing_index(held, Type::Int)),
+                    Box::new(mir::Expression::Local(held)),
+                );
+
+                mir::Place::Element(Box::new(outer), Box::new(at))
             }
             _ => return self.refuse(expression, "A write of other than a local or a field"),
         })
@@ -8777,6 +8805,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 let element = self.element_of(body, access.array)?;
                 // A write that reads the element first works out the list's object and the index once.
                 let (place, list) = match self.place(body, access.array)? {
+                    mir::Place::Element(..) => {
+                        return self.refuse(target, "A compound write of a `List` in a `List`");
+                    }
                     mir::Place::Local(local) => (mir::Place::Local(local), mir::Expression::Local(local)),
                     mir::Place::Field(object, class, field) => {
                         let kept = body.temporary(Type::Object);
@@ -9514,6 +9545,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     let count = Box::new(mir::Expression::Count(list.clone()));
                     let kept = self.walked(body, expression, b"reject", *list, element, Some(argument.value))?;
                     let written = match *place {
+                        mir::Place::Element(..) => {
+                            return self.refuse(expression, "`removeAll` on a `List` in a `List`");
+                        }
                         mir::Place::Local(local) => mir::Expression::Assign(local, Box::new(kept)),
                         mir::Place::Field(held, class, index) => {
                             mir::Expression::SetField(Box::new(held), class, index, Box::new(kept))
