@@ -81,7 +81,7 @@ impl Front<'_> {
                     }
                     _ => None,
                 });
-                let function = self.functions.iter().find(|function| {
+                let function = self.functions.iter().rev().find(|function| {
                     let span = function.span();
                     around(span.start.offset, span.end.offset)
                 });
