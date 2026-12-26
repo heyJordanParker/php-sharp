@@ -14,6 +14,7 @@ use memchr::memmem;
 use memchr::memrchr;
 use memchr::memrchr_iter;
 
+use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::value::Text;
@@ -294,10 +295,10 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
 #[must_use]
 pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
     if !(0..=255).contains(&value) {
-        warn(
-            "chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in \
+        warn(&format!(
+            "{DEPRECATION}chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in \
              the [0, 255] interval. The value used will be constrained using % 256",
-        );
+        ));
     }
 
     (value & 0xFF) as u8
