@@ -1,8 +1,0 @@
-namespace Sharp.Psr;
-
-import Psr.Container.NotFoundExceptionInterface;
-
-public class NotFoundException : InvalidOperationException, NotFoundExceptionInterface
-{
-    public NotFoundException(string message) : super(message) {}
-}
