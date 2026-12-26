@@ -1,3 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface CallableSignatureOverride : CallableSignatureProvider {}

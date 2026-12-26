@@ -1,5 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-import Sharp.Analysis.Syntax.NodeKind;
-
-public interface NodeAnalysisHook : TargetedAnalysisHook<NodeKind> {}
