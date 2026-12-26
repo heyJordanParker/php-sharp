@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::ffi::c_void;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -19,6 +20,7 @@ use sharp_runtime::console;
 use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::mixed::borrowed;
 use sharp_runtime::names;
 use sharp_runtime::names::Kind;
 use sharp_runtime::names::Member;
@@ -525,10 +527,22 @@ pub unsafe extern "C" fn sharp_include(
 
 /// What a function named by `(...)` in compiled PHP gives.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_callable(name: Text) -> Words {
+pub extern "C" fn sharp_callable(name: ManuallyDrop<Text>) -> Words {
     library::declare();
 
-    Words::new(callable::made(vec![Mixed::String(name)]))
+    Words::new(callable::made(vec![Mixed::String((*name).clone())], b""))
+}
+
+/// What a method named by `(...)` in compiled PHP gives, which calls it as the code of the class `from` may.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_callable_method(
+    holder: &sharp_runtime::value::Slot,
+    method: ManuallyDrop<Text>,
+    from: ManuallyDrop<Text>,
+) -> Words {
+    let named = vec![(*borrowed(holder)).clone(), Mixed::String((*method).clone())];
+
+    Words::new(callable::made(named, &from))
 }
 
 /// What a `require` in compiled PHP calls.

@@ -438,6 +438,7 @@ fn emit<'context>(
         "sharp_property",
         "sharp_property_isset",
         "sharp_callable",
+        "sharp_callable_method",
         "sharp_property_set",
         "sharp_unpack",
     ];

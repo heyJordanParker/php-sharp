@@ -7549,3 +7549,52 @@ class Lengths
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_method_named_by_three_dots_is_a_closure_that_may_call_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Marker
+{
+    private string $mark = '!';
+
+    private function marked(string $word): string
+    {
+        return $word . $this->mark;
+    }
+
+    private static function twice(string $word): string
+    {
+        return $word . $word;
+    }
+
+    public static function run(int $turns): string
+    {
+        $marker = new Marker();
+        $marked = $marker->marked(...);
+        $words = array_map(self::twice(...), ['a', 'b']);
+
+        return implode(',', array_map($marked, $words)) . ',' . $marked('c');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Marker.php", source)], b"Marker", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "aa!,bb!,c!\n");
+
+    Ok(())
+}
