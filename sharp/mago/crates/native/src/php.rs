@@ -880,7 +880,10 @@ impl<'program> Front<'program> {
                         (_, false) => 1,
                         (_, true) => 2,
                     };
-                    (property.name.to_vec(), visibility, property.declared_by.to_vec())
+                    let written = if self.may_be_unset(property) { property.written.clone() } else { Vec::new() };
+                    let (name, declared_by) = (property.name.to_vec(), property.declared_by.to_vec());
+
+                    mir::Property { name, visibility, declared_by, written }
                 });
                 let properties = properties.collect();
 
@@ -2193,7 +2196,7 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
-                if property.kind.0 == Type::Mixed && self.may_be_unset(&property) {
+                if self.storage(&property) == Type::Mixed && self.may_be_unset(&property) {
                     let object = Box::new(mir::Expression::Local(this));
                     let nothing = Box::new(unset::unwritten());
                     statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, nothing)));

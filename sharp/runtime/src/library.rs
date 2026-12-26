@@ -852,22 +852,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
     }),
     ("get_object_vars(object $object)", |a| {
-        let mut held = Array::default();
-        // A date and a zone have no property of their own to read.
-        if let Mixed::Object(object) = at(a, 0)
-            && let Some(shape) = names::shape(object)
-            && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
-        {
-            names::caller(|from, _| {
-                for property in shape.properties {
-                    if names::reaches(property.visibility, &property.declared_by, from) {
-                        held.insert(key(&written(property.name)), property.value);
-                    }
-                }
-            });
-        }
-
-        Ok(Mixed::Array(held))
+        Ok(Mixed::Array(names::caller(|from, _| object_vars(&at(a, 0), from))))
     }),
     ("get_mangled_object_vars(object $object)", |a| {
         let mut held = Array::default();
@@ -1467,6 +1452,30 @@ const READ_CALLER: &[&str] = &[
     "register_shutdown_function",
     "spl_autoload_register",
 ];
+
+/// PHP's `get_object_vars` for code of the class `from`, or of no class.
+fn object_vars(value: &Mixed, from: &[u8]) -> Array {
+    let mut held = Array::default();
+    // A date and a zone have no property of their own to read.
+    if let Mixed::Object(object) = value
+        && let Some(shape) = names::shape(object)
+        && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
+    {
+        for property in shape.properties {
+            if names::reaches(property.visibility, &property.declared_by, from) {
+                held.insert(key(&written(property.name)), property.value);
+            }
+        }
+    }
+
+    held
+}
+
+/// `get_object_vars` as compiled code calls it, which says what class it stands in.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_vars(word: u64, tag: u64, from: std::mem::ManuallyDrop<Text>) -> Words {
+    Words::new(Mixed::Array(object_vars(&crate::mixed::borrowed(&[word, tag]), &from)))
+}
 
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
 #[must_use]
