@@ -6747,6 +6747,9 @@ public class Commands
         List<Line> lines = [new Line(1), new Line(2), new Line(1)];
         const removed = lines.remove(new Line(1));
         this.console.writeLine(`${removed} ${lines.remove(new Line(3))} ${lines.count()} ${lines[0].number}`);
+        List<Map<string, int>> shelves = [["tea": 3, "pie": 7], ["jam": 1]];
+        const entries = shelves.flatMap(shelf => shelf);
+        this.console.writeLine(`${entries.count()} ${entries[1][0]} ${entries[2][1]}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
@@ -6765,6 +6768,7 @@ true false true
 true false false
 pair nine none
 true false 2 2
+3 pie 1
 -127 0
 é true
 OUTPUT
