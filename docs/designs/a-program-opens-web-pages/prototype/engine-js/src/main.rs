@@ -297,6 +297,23 @@ fn fonts() -> parley::FontContext {
     parley::FontContext { collection, source_cache: SourceCache::default() }
 }
 
+extern "C" fn where_it_is(mut isolate: v8::UnsafeRawIsolatePtr, kept: *mut std::ffi::c_void) {
+    let kept = unsafe { &*(kept as *const v8::Global<v8::Context>) };
+    let isolate = unsafe { v8::Isolate::ref_from_raw_isolate_ptr_mut_unchecked(&mut isolate) };
+    v8::scope!(handles, isolate);
+    let context = v8::Local::new(handles, kept);
+    let scope = &mut v8::ContextScope::new(handles, context);
+    if let Some(trace) = v8::StackTrace::current_stack_trace(scope, 12) {
+        for at in 0..trace.get_frame_count() {
+            let Some(frame) = trace.get_frame(scope, at) else { continue };
+            let name = frame.get_function_name(scope).map(|n| n.to_rust_string_lossy(scope)).unwrap_or_default();
+            let script = frame.get_script_name(scope).map(|n| n.to_rust_string_lossy(scope)).unwrap_or_default();
+            eprintln!("at {name} {script}:{}:{}", frame.get_line_number(), frame.get_column());
+        }
+    }
+    std::process::exit(3);
+}
+
 async fn open(mirror: &Arc<Mirror>, snapshot: &'static [u8], fonts: &parley::FontContext) -> Result<String, String> {
     let source = String::from_utf8_lossy(&mirror.read(&mirror.url).ok_or("no page")?).into_owned();
     let mut doc = HtmlDocument::from_html(&source, DocumentConfig {
@@ -316,6 +333,14 @@ async fn open(mirror: &Arc<Mirror>, snapshot: &'static [u8], fonts: &parley::Fon
         module_loader: Some(Rc::new(deno_core::NoopModuleLoader)),
         ..Default::default()
     });
+    if let Ok(seconds) = std::env::var("HANG") {
+        let kept = Box::into_raw(Box::new(runtime.main_context())) as usize;
+        let handle = runtime.v8_isolate().thread_safe_handle();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(seconds.parse().unwrap()));
+            handle.request_interrupt(where_it_is, kept as *mut std::ffi::c_void);
+        });
+    }
     if std::env::var_os("NOJS").is_none() {
         runtime.execute_script("start.js", "__start()").map_err(|e| e.to_string())?;
     } else {

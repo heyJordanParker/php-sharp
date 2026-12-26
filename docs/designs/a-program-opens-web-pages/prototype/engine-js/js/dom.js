@@ -6,7 +6,7 @@ import standards from "ext:engine/reflect.js";
 const web = (file) => core.loadExtScript(`ext:deno_web/${file}`);
 const event = web("02_event.js");
 const timers = web("02_timers.js");
-const { setTimeout: setTimer } = timers;
+const { setTimeout: setTimer, clearTimeout: clearTimer, setInterval: setRepeating, clearInterval: clearRepeating } = timers;
 const url = web("00_url.js");
 const streams = web("06_streams.js");
 const encoding = web("08_text_encoding.js");
@@ -190,6 +190,24 @@ class DOMTokenList {
   toString() { return this.value; }
 }
 
+// Live, as React empties an element by removing its first attribute until none is left
+function attributes(element) {
+  const names = () => op_attribute_names(element._i);
+  const one = (name) => name === undefined ? null : { name, localName: name, value: element.getAttribute(name), ownerElement: element };
+  const members = {
+    item: (i) => one(names()[i]),
+    getNamedItem: (name) => element.getAttributeNode(name),
+    *[Symbol.iterator]() { for (const name of names()) yield one(name); },
+  };
+  return new Proxy(members, {
+    get(target, key) {
+      if (key === "length") return names().length;
+      if (typeof key === "string" && /^\d+$/.test(key)) return one(names()[key]) ?? undefined;
+      return key in target ? target[key] : element.getAttributeNode(key) ?? undefined;
+    },
+  });
+}
+
 function rect(element) {
   const [x, y, width, height] = op_rect(element._i);
   return { x, y, width, height, top: y, left: x, right: x + width, bottom: y + height, toJSON() { return this; } };
@@ -212,7 +230,7 @@ class Element extends Node {
   getAttributeNode(name) { return this.hasAttribute(name) ? { name, value: this.getAttribute(name), ownerElement: this } : null; }
   removeAttributeNode(attribute) { this.removeAttribute(attribute.name); return attribute; }
   attachShadow() { const root = this.ownerDocument.createDocumentFragment(); root.host = this; return this.shadowRoot = root; }
-  get attributes() { return list(op_attribute_names(this._i).map((name) => ({ name, value: this.getAttribute(name) }))); }
+  get attributes() { return attributes(this); }
   get classList() { return this._classes ??= new DOMTokenList(this, "class"); }
   get className() { return this.getAttribute("class") ?? ""; }
   set className(value) { this.setAttribute("class", value); }
@@ -296,6 +314,24 @@ define("HTMLInputElement", {
   get form() { return this.closest("form"); },
 });
 define("HTMLTextAreaElement", { get value() { return this._value ?? this.textContent; }, set value(v) { this._value = String(v); } });
+define("HTMLSelectElement", {
+  get options() { return this.querySelectorAll("option"); },
+  get value() { const all = this.options; const one = all.find((o) => o._selected) ?? all.find((o) => o.hasAttribute("selected")) ?? all[0]; return one ? one.value : ""; },
+  set value(v) { for (const o of this.options) o._selected = o.value === String(v); },
+  get selectedIndex() { return this.options.findIndex((o) => o.value === this.value); },
+});
+define("HTMLOptionElement", { get value() { return this.getAttribute("value") ?? this.textContent; }, set value(v) { this.setAttribute("value", v); }, get selected() { return this._selected ?? this.hasAttribute("selected"); }, set selected(v) { this._selected = !!v; } });
+// An image loads when its bytes were recorded. Nothing decodes them, so its own size is 1 by 1.
+define("HTMLImageElement", {
+  get src() { const v = this.getAttribute("src"); return v === null ? "" : new url.URL(v, location.href).href; },
+  set src(v) {
+    this.setAttribute("src", v);
+    setTimer(() => { this._loaded = op_source(this.src) !== null; this.dispatchEvent(new Event(this._loaded ? "load" : "error")); }, 0);
+  },
+  get complete() { return this.getAttribute("src") === null || this._loaded !== undefined; },
+  get naturalWidth() { return this._loaded ? 1 : 0; },
+  get naturalHeight() { return this._loaded ? 1 : 0; },
+});
 define("HTMLScriptElement", {
   get text() { return this.textContent; }, set text(v) { this.textContent = v; },
   get src() { const v = this.getAttribute("src"); return v === null ? "" : new url.URL(v, location.href).href; }, set src(v) { this.setAttribute("src", v); },
@@ -305,6 +341,7 @@ define("HTMLElement", { get contentEditable() { return this.getAttribute("conten
 define("HTMLTemplateElement", { get content() { return this; } });
 
 class DocumentFragment extends Element {
+  constructor(token) { super(made); if (token !== made) { this._i = op_make(0, "div"); nodes.set(this._i, this); } }
   get nodeType() { return 11; }
   get nodeName() { return "#document-fragment"; }
 }
@@ -386,6 +423,27 @@ class MediaQueryList extends EventTarget {
   constructor(query) { super(); this.media = query; this.matches = matches(query); this.onchange = null; }
   addListener() {}
   removeListener() {}
+}
+
+// Each reports what it observes once, as laid out now. Later changes are not reported.
+const observer = (entry) => class {
+  constructor(callback) { this.callback = callback; this.pending = new Set(); }
+  observe(target) { this.pending.add(target); setTimer(() => { if (this.pending.delete(target)) this.callback([entry(target)], this); }, 16); }
+  unobserve(target) { this.pending.delete(target); }
+  disconnect() { this.pending.clear(); }
+  takeRecords() { return []; }
+};
+const ResizeObserver = observer((target) => {
+  const box = rect(target), size = [{ inlineSize: box.width, blockSize: box.height }];
+  return { target, contentRect: box, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
+});
+const IntersectionObserver = observer((target) => ({ target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: rect(target), intersectionRect: rect(target), rootBounds: null, time: performance.performance.now() }));
+class MutationObserver { observe() {} disconnect() {} takeRecords() { return []; } }
+function Image(width, height) {
+  const image = document.createElement("img");
+  if (width !== undefined) image.width = width;
+  if (height !== undefined) image.height = height;
+  return image;
 }
 
 function report(error) {
@@ -475,10 +533,10 @@ globalThis.__start = (scripts = true) => {
     TextEncoderStream: encoding.TextEncoderStream, TextDecoderStream: encoding.TextDecoderStream,
     MessageChannel: ports.MessageChannel, MessagePort: ports.MessagePort, structuredClone: clone.structuredClone,
     atob: base64.atob, btoa: base64.btoa, Performance: performance.Performance, performance: performance.performance,
-    setTimeout: setTimer, clearTimeout: timers.clearTimeout, setInterval: timers.setInterval, clearInterval: timers.clearInterval,
+    setTimeout: setTimer, clearTimeout: clearTimer, setInterval: setRepeating, clearInterval: clearRepeating,
     queueMicrotask: (f) => { Promise.resolve().then(f).catch(report); },
     requestAnimationFrame: (f) => setTimer(() => f(performance.performance.now()), 16),
-    cancelAnimationFrame: (id) => timers.clearTimeout(id),
+    cancelAnimationFrame: clearTimer,
     history: new History(), localStorage: new Storage(), sessionStorage: new Storage(),
     navigator: {
       userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
@@ -488,6 +546,7 @@ globalThis.__start = (scripts = true) => {
     scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, scrollTo: () => {}, scroll: () => {}, scrollBy: () => {},
     screen: { width: 1280, height: 720, availWidth: 1280, availHeight: 720 },
     matchMedia: (query) => new MediaQueryList(query),
+    Image, ResizeObserver, IntersectionObserver, MutationObserver,
     getComputedStyle: (element) => style(element),
     getSelection: () => null,
     reportError: report,

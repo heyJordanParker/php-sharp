@@ -64,11 +64,11 @@ if (mode === 'record') {
     if (!at) { missing.add(u.pathname); return new Response('', { status: 404 }) }
     return new Response(Bun.file(`${dir}/${at.file}`), { status: at.status, headers: { 'content-type': at.type } }) } })
   const local = url.replace(origin, `http://127.0.0.1:${srv.port}`)
-  const go = async () => {
+  const go = async probe => {
     const { targetId, s } = await open()
     const q = quiet(s); await send('Page.navigate', { url: local }, s); await Promise.race([q, Bun.sleep(15000)])
     await evaluate(s, 'new Promise(a=>requestAnimationFrame(()=>{document.body.offsetHeight;a()}))')
-    const dump = await evaluate(s, DUMP)
+    const dump = await evaluate(s, probe ?? DUMP)
     await send('Target.closeTarget', { targetId }); on.length = 0
     return dump
   }
@@ -77,6 +77,7 @@ if (mode === 'record') {
     const x = readFileSync(`/proc/${p}/stat`, 'utf8'), v = x.slice(x.lastIndexOf(')') + 2).split(' ')
     t += (+v[11] + +v[12]) * 10 } catch {} return t }
   const dump = await go(); writeFileSync(`${dir}/chrome.txt`, dump)
+  if (process.env.PROBE) console.log('probe', await go(process.env.PROBE))
   const n = +last, a = cpu(); for (let k = 0; k < n; k++) await go()
   console.log('chrome', dump.split('\n').length, 'lines, processor', ((cpu() - a) / n).toFixed(1), 'ms a page')
   if (missing.size) console.log('not recorded:', [...missing].slice(0, 5))
