@@ -8,20 +8,23 @@ The language owner, 12-26:
 >
 > following from first principles AND following a modern SYSTEM precedent
 
-- **"designed from first principles":** `The facts`.
 - **"ABSURDLY faster":** one process runs every test.
-- **"helping agents write correct code":** a failure names the edit and the first step that went differently, and a changed line that no test runs is named.
+- **"helping agents write correct code":** a failure names the edit and the first step that differs, and a changed line no test runs is named.
 - **"a modern SYSTEM precedent":** Datadog Test Optimization, whole.
 
 > also we need to know wait time separately AND number of cores
 >
 > also we need our test to, by default, have a log of what took how long at each point of the app so they can be mined & regressions found.
 
-- Each run is kept, with the work, the waiting, the threads and the cores of each test, and the work and waiting of each step in it.
+- Each run is kept, with the work, waiting, threads and cores of each test, and the work and waiting of each step.
 
 > No, my limits shouldn't get stricter, we need to track the number of threads as well.
 
-- The threads are in the record. `a-test-counts-processor-seconds/design.md` owns the limit.
+- The threads are kept too. `a-test-counts-processor-seconds/design.md` owns the limit of `sharp test`.
+
+> okay, but why would we fail because the machine was busy?
+
+- [own-runners.md](own-runners.md) ends that for PHP#'s own tests.
 
 > Also we need a more sophisticated testing suite than "run tests, forget everything immediately"
 
@@ -29,21 +32,19 @@ The language owner, 12-26:
 
 > Shit should be fast & not accumulate
 
-- A run goes a week after its last use, and a slowdown is named in every run until it is gone.
+- A run goes a week after its last use. A slowdown is named until it is gone.
 
 ## Related requests
 
 - **12-23:** "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something".
-- **12-26:** "we can STILL use seconds, milliseconds, and all metrics. They're just not CLOCK based".
-- **12-25:** "test output that's too rich can fill up agent context windows". A run that is fine prints one line.
 
 ## Problem
 
-An agent edits `Orders.refund`, and one of its tests now reads the database 41 times where it read it once. The tests pass, so `sharp test` prints that all is well. The same run on a project of 10,001 tests works 4.8 to 5.3 seconds for `--all`.
+An agent edits `Orders.refund`, and one of its tests now reads the database 41 times where it read it once. The tests pass, so `sharp test` prints that all is well. On 10,001 tests, `--all` works 4.8 to 5.3 seconds.
 
 ### Cause
 
-1. The agent isn't told, because `sharp test` forgets a run when it ends. It keeps only which tests passed.
+1. The agent isn't told, because `sharp test` keeps only which tests passed.
 2. 4 of the 5 seconds are PHP starting 11 more times, because PHP's engine runs one thread in a process.
 
 **Root cause:** `sharp test` copies .NET's test platform, which prints a report for a person and keeps none, and it runs on an engine that can't share a process.
@@ -53,7 +54,7 @@ An agent edits `Orders.refund`, and one of its tests now reads the database 41 t
 
 ## Why
 
-An agent learns from one run what its edit broke and what it slowed, and fixes it in the same turn.
+An agent learns what its edit broke and slowed, and fixes it in the same turn.
 
 ## Goal
 
@@ -61,21 +62,19 @@ An agent learns from one run what its edit broke and what it slowed, and fixes i
 
 ## Current state
 
-`sharp test` runs the tests an edit can reach, and prints those that failed. It keeps no times.
+`sharp test` prints the tests that failed, and keeps no times.
 
 ## Solution
 
-`sharp test` runs every test as a function inside one process, records each step the app takes, keeps every run, and compares each test an edit changed with its run on the default branch.
+`sharp test` runs every test as a function inside one process, records each step the app takes, keeps every run, and compares each test an edit changed with its run on the default branch, which it makes when nobody has.
 
 ## Ways
 
-Datadog Test Optimization, Go's test system and Bazel were compared in [ways.md](ways.md). Only Datadog keeps the steps of each run and finds a regression in them.
-
-Datadog leaves running the tests to each language's runner. PHP#'s own is one process, which the native build makes possible.
+[ways.md](ways.md) compares Datadog Test Optimization, Go's test system and Bazel. Only Datadog keeps the steps of each run and finds a regression in them. It leaves running the tests to each language, and PHP#'s own is one process.
 
 ## User's perspective
 
-- **They can** see which test their edit slowed and by which call, which changed line no test runs, and the steps of any test.
+- **They can** see which test their edit slowed and by which call, a changed line no test runs, and each test's steps.
 - **Stays:** every option of `sharp test`, which tests an edit runs, tests on a real database, and the limit of a test.
 - **They give up** nothing.
 
@@ -89,18 +88,20 @@ failed OrdersTests.refundsOnce (0.4 ms of work, 1 thread)
   Changed since it passed: Orders.refund (app/Orders.sharp:23)
   First step that differs: Database.query ran 2 times, was 1 (app/Orders.sharp:25)
 slower OrdersTests.lists and 3 more: Database.query ran 41 times, 1 on master (app/Orders.sharp:31)
+slower OrdersTests.finds: Database.query waited 2.0 s, 3 ms on master (app/Orders.sharp:44)
 untested app/Orders.sharp:27: no test runs this changed line
 ✘ 11 tests: 1 failed, 10 passed. 3 ms of work on 1 of 12 cores. Skipped 9,990.
+  Its tests waited 2.0 s, all of it in OrdersTests.finds.
 ```
 
-2. It fixes `refund` and tests line 27. `slower` prints again, though its tests don't run again:
+2. It fixes `refund` and `find`, and tests line 27. `slower` prints again, though its tests don't run:
 
 ```text
 slower OrdersTests.lists and 3 more: Database.query ran 41 times, 1 on master (app/Orders.sharp:31)
 ✔ 11 tests passed. 3 ms of work on 1 of 12 cores. Skipped 9,990.
 ```
 
-It prints until `list` is fixed or is on `master`. Then the last line stands alone.
+It prints until `list` is fixed or is on `master`.
 
 3. It asks where a test spends its time:
 
@@ -111,7 +112,13 @@ OrdersTests.lists                      1.9 ms of work, 3.1 ms waiting
     Database.query     app/Orders.sharp:31     0.2 ms, 3.1 ms waiting, 41 times (1 on master)
 ```
 
-`slower` and `untested` never fail a run. Their words are new to him.
+4. A test on a real database has no kept run of `master`:
+
+```text
+not compared: OrdersTests.imports. To compare it, run `sharp test` on master once.
+```
+
+`slower`, `untested` and `not compared` never fail a run. Their words are new to him.
 
 UX.md: "Run the tests" and "Run every test" take the lines above. "See a test's steps" is added.
 
@@ -127,23 +134,27 @@ UX.md: "Run the tests" and "Run every test" take the lines above. "See a test's 
 +     the recorder         one entry for each step
 -   .sharp/tests.json      which tests passed
 +   the record             every run, in one file for all checkouts of a project
-+   the comparison         each changed test beside its run on the default branch
++   the comparison         each changed test beside its run on the default branch, made when missing
 ```
 
 ### The facts
 
 - **What a test runs** is one hash of its code, its values and its bindings. The build owns it. A test that reaches no real effect and passed with a hash never runs with it again, in any checkout.
-- **What it is compared with** is its run on the code where the branch left the default branch, whoever made it. Git names that code, and a run holds git's id of each file it reached. Another agent's run on other code never fits.
-- **What a test did** is its steps: each call of a service, an effect, a route, a listener or a job. The run owns it. [record.md](record.md) says how it is kept and compared.
+- **What it is compared with** is its run on the code where the branch left the default branch. Git names that code.
+- **What a test did** is its steps: each call of a service, an effect, a route, a listener or a job. The run owns it, as [record.md](record.md) says.
 
 ### How a run is this fast
 
-An edit that reaches 11 tests works about 0.27 seconds, from 1.6 to 1.8 today. 10,001 tests work about 1.8, from 4.8 to 5.3. Real PHP# tests ran this way in one process, on parts still built for debugging. [loading.md](loading.md) says how, and [measured.md](measured.md) has each number.
+`sharp test` runs the optimized machine code the app ships. The loader sends each call between classes through the recorder, so nothing is compiled twice. Only test files compile without optimizing.
+
+An edit that reaches 11 tests works 0.25 seconds in all, and all 10,001 work 1.9. [loading.md](loading.md) has each part, and what a new computer pays once.
+
+PHP#'s own `.phpt` runners stop reading the clock first, as [own-runners.md](own-runners.md) says.
 
 ### The five questions
 
 1. **One Precedent?** Yes, Datadog's.
-2. **Does it hold for the whole Module?** Yes, and it replaces .NET's for tests. The command's words are Bun's, as for every command.
+2. **The whole Module?** Yes, in place of .NET's for tests. The command's words stay Bun's.
 3. **From first principles:** `The facts`.
 4. **Does today's Architecture support it?** No. PHP's engine needs a process per thread, so this ships on the native build.
 5. **One call for each action?** `sharp test` runs, and `sharp trace` reads.
@@ -267,10 +278,10 @@ An edit that reaches 11 tests works about 0.27 seconds, from 1.6 to 1.8 today. 1
 ```diff
 - - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
 + - How tests are recorded, skipped and compared: Datadog Test Optimization, where a test is a trace and each call in it a span.
-+   - Deviation: the record is a file on the developer's computer <- an agent reads it in the same turn.
++   - Deviation: the record is a file on the developer's computer <- an agent reads it at once.
 +   - Deviation: a slowdown is one more call, or more work <- Datadog reads a clock, so it waits for 100 runs.
-+   - Deviation: a test reaches definitions, not files <- an edit beside the one it uses doesn't run it.
-+   - Deviation: it runs the tests itself, all in one process <- Datadog leaves that to each language's runner.
++   - Deviation: a test reaches definitions, not files <- fewer tests run.
++   - Deviation: it runs the tests itself, all in one process <- Datadog has no runner.
 ```
 
 ### API
@@ -286,7 +297,7 @@ An edit that reaches 11 tests works about 0.27 seconds, from 1.6 to 1.8 today. 1
 
 ### Depends on
 
-What it uses today, and `sharp/runtime`.
+`sharp/runtime` is added.
 
 ## sharp-runtime, `sharp/runtime`
 
@@ -314,7 +325,7 @@ None changes. The recorder's steps are the spans of `sharp/mago`'s Precedent.
   - bionic's and StringZilla's memory functions on x86-64, and Arm Optimized Routines on arm64, which a program on musl links as `memcpy`, `memmove`, `memset` and `memcmp`.
   - unicode-normalization, the crate that answers `normalizer_normalize`.
   - libmbfl and php_unicode.c, the copies PHP's engine compiles in ext/mbstring.
-+ - The recorder: a step starts or ends, and a task waits or goes on.
++ - The recorder: a step starts or ends, and a task waits or goes on. Only the loader of tests calls it.
 + - The statics of the running test.
 ```
 
@@ -328,10 +339,10 @@ Decisions: [decision.md](decision.md) is added.
 
 Designs:
 
-- `php-leaves-the-compiler/design.md` ships first, because the tests run as native code.
-- `a-save-reads-what-the-edit-reaches/design.md` gives the 0.14 seconds of the check.
-- `a-test-counts-processor-seconds/design.md` ships first and alone, on today's engine. It owns the limit, so a correct change stops failing on a busy machine before PHP's engine goes.
-- `own-tests-in-php-sharp/design.md` moves PHP#'s own tests here, so PHP's `run-tests.php` and its limit by the clock go.
+- `php-leaves-the-compiler/design.md` ships first. Its one kind of build stays.
+- `a-save-reads-what-the-edit-reaches/design.md` gives the check's 0.14 seconds.
+- `a-test-counts-processor-seconds/design.md` ships first too, on today's engine, and owns the limit for projects.
+- `own-tests-in-php-sharp/design.md` moves PHP#'s own tests here.
 
 Other projects: none.
 
@@ -341,20 +352,21 @@ None.
 
 ## Verification
 
-- `sharp/mago/tests/sharp_command.rs`: the project of `## UX` prints those lines.
-- A second checkout of it runs no test, and still prints `slower`.
-- Another checkout runs other code of the same tests in between, and the lines of the first stay the same.
+- `sharp/mago/tests/sharp_command.rs`: the project of `## UX` prints those lines. A second checkout runs no test, and still prints `slower`, also while a third runs other code of the same tests.
+- A branch whose starting code nobody ran prints the same `slower`.
+- The app's classes in a test are byte for byte those `sharp build` links.
 - An app with C packages runs its tests in memory.
 - A week of 500 edits a day leaves under 60 MB.
 
 ## Done when
 
 - One edit in a project of 10,001 tests works under 0.3 seconds in all, build included, on the generated project and on a web app with a database.
-- All 10,001 work under 1 second.
+- `sharp test --all` works under 2 seconds in all for the 10,001, writing the run included.
 - `sharp trace` names the 41 queries of `OrdersTests.lists`.
-- `git grep tests.php` finds nothing.
+- `git grep tests.php` finds nothing, and what `own-runners.md` asks for holds.
 
 ## Revisions
 
 1. The first.
-2. Datadog Test Optimization is the Precedent, in Go's place. A test is compared with the default branch, and a slowdown is named until it is gone. Real PHP# tests ran natively. Kept runs have an end and a size. The limit ships first, on its own.
+2. Datadog is the Precedent, in Go's place. A slowdown is named until it is gone, and kept runs have an end.
+3. Tests run the code the app ships. A missing run of the default branch is made, and a longer wait is named. PHP#'s own runners stop reading the clock first.

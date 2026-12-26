@@ -16,35 +16,43 @@ no edit, so no test                      0.48 to 0.55 s
 
 ## PHP# tests as native code, in one process
 
-Real `[Test]` methods, each with an object, a lambda, `map` and `Expect.that`. The native compiler of `master` compiled them with `sharp debug native --tests`. A small C program that holds PHP#'s runtime loaded the object with LLVM's in-memory linker and called it. Mac Studio, 20 cores, load 8 to 14, three runs of each:
+1,000 real `[Test]` methods in 100 files, each with an object, a lambda, `map` and `Expect.that`. The native compiler of `master`, built for release, compiled them with `sharp debug native --tests`. A small program that holds PHP#'s runtime loaded the object with LLVM's in-memory linker and called it. Mac Studio, 20 cores, load 17, three runs of each, all 1,000 passed:
 
 ```text
-                                  10 tests    200 tests    1,000 tests
-optimized                         yes         yes          no
-loading the object, ms            1.2         12.6 to 13.5 96 to 99
-running and reporting them, ms    0.8 to 1.0  8.5 to 9.7   82 to 89
-passed                            10          200          1,000
+                                       runtime for release   runtime for debugging
+loading the object, ms                 101 to 108            103 to 107
+running and reporting them, ms         39                    84 to 86
+the same with each step recorded, ms   41 to 47              86 to 88
 ```
 
-- **All 10,001** are ten times the last column: about 1.8 seconds.
-- **The runtime was built for debugging,** with no optimizing, so running costs more here than it will.
-- **Compiling one file of 10 tests with its class** took 1.0 billion instructions, about 0.13 seconds, without optimizing. That is the difference between 21 and 1 files, by twenty. The compiler too was built for debugging. With `-O1` the same difference is 1.2 seconds a file.
-- **The runtime's variables of one thread work,** because the program that loads the tests holds the runtime.
+- **The recorder** was put in by that linker: it sent every call of the 1,300 methods of the app's and the test's classes through a stub. 6,000 calls from 4,000 places were recorded with their place and work. The object file was the same as without it.
+- **All 10,001** are ten times that column.
+
+## Compiling
+
+```text
+a test file of 10 tests, not optimized          0.14 s, 0.9 billion instructions
+the same, optimized                             1.1 s, 5.6 billion
+an app's class of 10 methods with loops         0.04 s not optimized, 0.10 s optimized
+```
+
+Each is the difference between a small and a large project, by the number of files. 84% of the compiler's time on the 100 test files is LLVM writing machine code.
 
 ## Keeping the runs
 
-A SQLite file with 10,001 tests, 12 steps and 12 files each, on a Mac with 12 cores:
+A SQLite file with 10,001 tests, 12 steps and 12 files each, on a Mac with 12 cores, with the steps and files of a run as one value each:
 
 ```text
-writing the first run of all tests            584 ms, 11 MB
-writing the run of one edit, 11 tests         1.05 ms
-finding the default branch's run of 200       15 ms
-after 3,500 edits, a week of 500 a day        48 MB
+writing the first run of all tests            245 to 263 ms, 9 MB
+writing the run of one edit, 11 tests         0.43 ms
+finding the default branch's run of 200       12 to 14 ms
+after 3,500 edits, a week of 500 a day        37 MB
 ```
 
-One reading of the time takes 0.2 microseconds, so a step costs about 0.4. The test with 41 queries pays 16 microseconds.
+One row for each step took 433 to 464 ms and 48 MB.
 
 ## Not measured
 
 - A web app. The native compiler refuses the web template's tests today, at a `lazy` property of a struct in `HttpRequest`. `php-leaves-the-compiler/design.md` ends that, and this design builds after it.
-- The recorder inside compiled code.
+- One object file for each class. The compiler writes one for the whole program today, and `php-leaves-the-compiler/design.md` splits it.
+- The recorder on a task that waits and goes on in another thread.
