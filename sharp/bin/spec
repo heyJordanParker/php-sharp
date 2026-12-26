@@ -1475,16 +1475,19 @@ function projects(string $root, string $folder): int
 
 /**
  * The entry file of an example's run as the Commands class of a console program, or null when the run is not a method
- * of a class of App. native() gives the program an Outcome class of its own, whose calls the compiler records.
+ * of a class of App or of a namespace in it. native() gives the program an Outcome class of its own, whose calls the
+ * compiler records. The entry's `uncaught` is the line whose claimed error no `catch` names, which ends the program.
  */
 function native_entry(array $file, array $claims): ?array
 {
     $class = substr(strrchr('\\' . $file['entry'], '\\'), 1);
+    $namespace = substr($file['entry'], 0, -strlen($class) - 1);
     $contents = $file['contents'];
-    if ($file['entry'] !== "App\\$class") {
+    if ($namespace !== 'App' && !str_starts_with($namespace, 'App\\')) {
         return null;
     }
-    $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
+    $contents = preg_replace('~^namespace App[\w.]*;~m', '$0 import Sharp.IO.Console;', $contents, 1);
+    $path = 'app' . str_replace('\\', '/', substr($namespace, strlen('App'))) . '/Commands.sharp';
     // A program builds no services, so an example class with a constructor of its own runs on the engine only.
     if (preg_match('~\b' . $class . '\s*\(~', $contents) === 1) {
         return null;
@@ -1493,11 +1496,17 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
     // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
-    // the message.
+    // the message. PHP# code names no `Error` to catch, so that one leaves the program, which reports it.
+    $uncaught = null;
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
-        static function (array $m) use ($claims): string {
+        static function (array $m) use ($claims, &$uncaught): string {
             $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            if ($class === 'Error') {
+                $uncaught ??= (int) $m[1];
+
+                return $m[2];
+            }
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
@@ -1511,7 +1520,7 @@ function native_entry(array $file, array $claims): ?array
         }
     }
 
-    return ['path' => 'app/Commands.sharp', 'contents' => $contents, 'names' => ['App\\Commands']] + $file;
+    return ['path' => $path, 'contents' => $contents, 'names' => ["$namespace\\Commands"], 'uncaught' => $uncaught] + $file;
 }
 
 /**
@@ -1625,8 +1634,8 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
         // engine.
         file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
-        $examples[$folder] = [$id, $example, $reads, $claims];
-        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
+        $examples[$folder] = [$id, $example, $reads, $claims, $entry['uncaught']];
+        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--program', $entry['path'], '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
     }
 
     $runs = [];
@@ -1640,9 +1649,13 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     }
     $same = [];
     $differ = [];
-    foreach (run_all($runs, $work) as $folder => [$stdout]) {
-        [$id, $example, $reads, $claims] = $examples[$folder];
-        $problems = check_run($example, $reads, native_outcomes($stdout, $claims));
+    foreach (run_all($runs, $work) as $folder => [$stdout, $stderr]) {
+        [$id, $example, $reads, $claims, $uncaught] = $examples[$folder];
+        $outcomes = native_outcomes($stdout, $claims);
+        if ($uncaught !== null && preg_match('~^error: (\w+): (.*)\n  at ~ms', $stderr, $m) === 1) {
+            $outcomes .= json_encode(['line' => $uncaught, 'kind' => 'threw', 'class' => $m[1], 'message' => $m[2], 'types' => [$m[1]]], JSON_THROW_ON_ERROR) . "\n";
+        }
+        $problems = check_run($example, $reads, $outcomes);
         if ($problems === []) {
             $same[] = $id;
         } else {
