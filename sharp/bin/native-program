@@ -133,6 +133,7 @@ PHP
 namespace App;
 
 import Sharp.IO.Console;
+extern Forms uses none;
 
 public class Commands
 {
