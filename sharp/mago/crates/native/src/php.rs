@@ -1970,6 +1970,10 @@ impl<'program> Front<'program> {
         if !self.scoped {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
         }
+        if !self.scoped && !self.script {
+            let named = block.statements.iter().map(Node::Statement);
+            reference::declare_superglobals(&mut body, named, &mut statements);
+        }
         let rest = if self.script {
             self.leading_globals(&mut body, block.statements.as_slice(), &mut statements)?
         } else {

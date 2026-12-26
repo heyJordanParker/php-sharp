@@ -6,6 +6,8 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+use std::os::unix::ffi::OsStringExt;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -154,6 +156,52 @@ pub fn found(key: &[u8]) -> Option<Shared> {
 
 pub fn keep(key: Vec<u8>, value: Shared) {
     HELD.with_borrow_mut(|held| held.insert(key, value));
+}
+
+/// What a superglobal of the name holds for the request, made by the first code that names it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_superglobal(name: ManuallyDrop<Text>) -> Shared {
+    found(&name).unwrap_or_else(|| {
+        let shared = Shared::new(first_of(&name));
+        keep(name.to_vec(), shared.clone());
+
+        shared
+    })
+}
+
+/// What a superglobal starts as in a program no web request runs.
+fn first_of(name: &[u8]) -> Mixed {
+    let text = |bytes: Vec<u8>| Mixed::String(Text::new(bytes));
+    let mut held = Array::new();
+    // `$_SESSION` is not there before a session starts.
+    if name == b"$_SESSION" {
+        return Mixed::Null;
+    }
+    if name == b"$_SERVER" || name == b"$_ENV" {
+        for (key, value) in std::env::vars_os() {
+            held.insert(key_of(&Text::new(key.into_vec())), text(value.into_vec()));
+        }
+    }
+    if name == b"$_SERVER" {
+        let arguments = crate::builtin::arguments();
+        let program = arguments.first().cloned().unwrap_or_default();
+        for key in [b"PHP_SELF".as_slice(), b"SCRIPT_NAME", b"SCRIPT_FILENAME"] {
+            held.insert(Key::Text(Text::new(key.to_vec())), text(program.clone()));
+        }
+        let mut all = Array::new();
+        for argument in arguments {
+            all.push(text(argument.clone()));
+        }
+        let count = i64::try_from(arguments.len()).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let seconds = i64::try_from(now.as_secs()).unwrap_or_default();
+        held.insert(Key::Text(Text::new(b"argv".to_vec())), Mixed::Array(all));
+        held.insert(Key::Text(Text::new(b"argc".to_vec())), Mixed::Int(count));
+        held.insert(Key::Text(Text::new(b"REQUEST_TIME".to_vec())), Mixed::Int(seconds));
+        held.insert(Key::Text(Text::new(b"REQUEST_TIME_FLOAT".to_vec())), Mixed::Float(now.as_secs_f64()));
+    }
+
+    Mixed::Array(held)
 }
 
 /// Lets go of every value, as PHP does when a request ends.

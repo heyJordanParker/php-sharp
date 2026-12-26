@@ -16,6 +16,7 @@ use super::UNTOLD;
 use super::Unit;
 use super::builtin;
 use super::full_name;
+use super::reference;
 use super::scope;
 use super::told_argument;
 use super::told_return;
@@ -217,6 +218,10 @@ impl Front<'_> {
         self.scoped = scope::runs_text(Node::Function(function));
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
+        } else {
+            let block = function.body.statements.as_slice();
+            reference::declare_shared(&mut body, block, &mut statements);
+            reference::declare_superglobals(&mut body, block.iter().map(Node::Statement), &mut statements);
         }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
