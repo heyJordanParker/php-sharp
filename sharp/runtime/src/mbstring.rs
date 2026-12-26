@@ -1735,16 +1735,16 @@ pub fn mb_language() -> &'static str {
 ///
 /// Returns PHP's `ValueError` for a language PHP does not know.
 pub fn mb_set_language(name: &[u8]) -> Result<(), ValueError> {
-    if language(name).is_none() {
-        return Err(ValueError(format!(
+    let found = language(name);
+    // PHP's language is neutral after one it does not know. The setting holds every language, so none is refused here.
+    let _held = ini::ini_set(b"mbstring.language", if found.is_some() { name } else { b"neutral" });
+
+    found.map(|_| ()).ok_or_else(|| {
+        ValueError(format!(
             "mb_language(): Argument #1 ($language) must be a valid language, \"{}\" given",
             printed(name)
-        )));
-    }
-    // The setting holds every language libmbfl knows, so none is refused here.
-    let _held = ini::ini_set(b"mbstring.language", name);
-
-    Ok(())
+        ))
+    })
 }
 
 /// PHP's `mb_http_output` with no name.
