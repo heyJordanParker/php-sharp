@@ -496,6 +496,87 @@ print 'hi';
     Ok(())
 }
 
+/// A compiled program evaluates a text that declares backed enums, and finds their cases by value.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_eval_finds_a_backed_enum_s_case_by_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Made
+{
+    public function run(): string
+    {
+        return eval('enum Level: int
+{
+    case Debug = 100;
+    case Info = 200;
+
+    public static function at(int $value): self
+    {
+        return self::from($value);
+    }
+}
+
+enum Color: string
+{
+    case Red = \'r\';
+    case Blue = \'b\';
+}
+
+class Levels
+{
+    private static function missing(mixed $value): string
+    {
+        try {
+            Level::from($value);
+
+            return \'found\';
+        } catch (\\ValueError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    private static function colored(string $value): string
+    {
+        try {
+            return Color::from($value)->name;
+        } catch (\\ValueError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = \'\';
+        for ($i = 0; $i < $turns; $i++) {
+            $none = Level::tryFrom($i + 5) === null ? \'none\' : \'some\';
+            $info = Level::tryFrom(200) === Level::Info ? \'info\' : \'other\';
+            $out = Level::from(100)->name . Level::at(200)->name . " $none $info " . self::missing(\'200\') . \' \'
+                . self::missing(7) . \' \' . self::colored(\'b\') . \' \' . self::colored(\'x\');
+        }
+
+        return $out;
+    }
+}
+return Levels::run(10);');
+    }
+
+    public static function start(int $n): int
+    {
+        return (new Made())->run() === 'DebugInfo none info found 7 is not a valid backing value for enum Level Blue "x" is not a valid backing value for enum Color' ? 1 : 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1\n");
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"

@@ -4,6 +4,7 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Instantiation;
@@ -15,6 +16,7 @@ use mago_syntax::cst::Variable;
 use super::Body;
 use super::Front;
 use super::Kind;
+use super::NEW;
 use super::Value;
 use super::boxed;
 use super::full_name;
@@ -162,7 +164,115 @@ fn is_plain(argument: &Argument<'_>) -> bool {
     matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())
 }
 
+/// What the front names the function a `from` of a backed enum runs, before the line and the file of the call.
+pub(super) const FOUND_CASE: &[u8] = b"->from ";
+
+/// What the front names the function a `tryFrom` of a backed enum runs.
+pub(super) const SOUGHT_CASE: &[u8] = b"->tryFrom";
+
 impl Front<'_> {
+    /// `from` or `tryFrom` of a backed enum, as the call of the function that finds the case, or none for any other
+    /// call.
+    pub(super) fn backed_case(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        class: usize,
+        member: &[u8],
+        arguments: &[Argument<'_>],
+    ) -> Result<Option<(mir::Expression, Option<Kind>)>, Unsupported> {
+        let found = member.eq_ignore_ascii_case(b"from");
+        if !found && !member.eq_ignore_ascii_case(b"tryFrom") {
+            return Ok(None);
+        }
+        let Some(kind) = self.backing(class)? else {
+            return Ok(None);
+        };
+        let [value] = self.arguments(arguments)?[..] else {
+            return self.refuse(expression, "A call of an enum's `from` with other than one value");
+        };
+        let value = self.value_of(body, value, kind)?;
+        let mut name = if found { FOUND_CASE } else { SOUGHT_CASE }.to_vec();
+        if found {
+            name.extend_from_slice(format!("{} {}", self.line_of(expression), self.file).as_bytes());
+        }
+        self.use_class(class)?;
+        let call = mir::Expression::Call(self.function_of(class, &name), vec![value]);
+        let given = if found { (Type::Object, Some(class)) } else { (Type::Mixed, None) };
+
+        Ok(Some((call, Some(given))))
+    }
+
+    /// The type of the values of a backed enum's cases, none for any other class.
+    fn backing(&mut self, class: usize) -> Result<Option<Type>, Unsupported> {
+        match self.cases_of(class).first().map(|case| &case.item) {
+            Some(EnumCaseItem::Backed(item)) => Ok(Some(self.value(&mut Body::default(), item.value)?.1)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The function that gives the case whose value its argument is. For any other value, one `tryFrom` runs gives
+    /// null, and one `from` runs throws PHP's `ValueError` at the call its name tells.
+    pub(super) fn case_of_value(&mut self, class: usize, function: &[u8]) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let Some(kind) = self.backing(class)? else {
+            return Err(self.unsupported("The value of a case that has none"));
+        };
+        let site = function.strip_prefix(FOUND_CASE);
+        let mut body = Body::default();
+        let held = body.temporary((kind, None));
+        let mut statements = Vec::new();
+        for (index, case) in self.cases_of(class).into_iter().enumerate() {
+            let EnumCaseItem::Backed(item) = &case.item else {
+                return Err(self.unsupported("The value of a case that has none"));
+            };
+            let (value, _) = self.value(&mut Body::default(), item.value)?;
+            let value_of_case = Box::new(mir::Expression::Local(held));
+            let case = mir::Expression::Case(id, index);
+            let case = if site.is_some() { case } else { boxed(Type::Object, case) };
+            statements.push(mir::Statement::If {
+                condition: mir::Expression::Binary(mir::Binary::Equal, kind, value_of_case, Box::new(value)),
+                then: vec![mir::Statement::Return(Some(case))],
+                otherwise: Vec::new(),
+            });
+        }
+        let Some(site) = site else {
+            statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
+            return Ok(self.written(class, function, 1, body, Some((Type::Mixed, None)), statements));
+        };
+        let (quote, written): (&[u8], _) = match kind {
+            Type::Int => (b"", mir::Expression::IntToText(Box::new(mir::Expression::Local(held)))),
+            _ => (b"\"", mir::Expression::Local(held)),
+        };
+        let rest = [quote, b" is not a valid backing value for enum ", self.classes[class].full].concat();
+        let message = vec![mir::Expression::Text(quote.to_vec()), written, mir::Expression::Text(rest)];
+        let message = mir::Expression::Join(message);
+        let line = site.split(|byte| *byte == b' ').next().and_then(|line| std::str::from_utf8(line).ok());
+        let line = line.and_then(|line| line.parse().ok()).unwrap_or(0);
+        // A text's exceptions are the engine's, made by their class's name.
+        if self.script {
+            let name = mir::Expression::Text(b"ValueError".to_vec());
+            let made = mir::Expression::Runtime("sharp_new", Type::Mixed, vec![name, boxed(Type::Text, message)]);
+            let file = boxed(Type::Text, mir::Expression::Text(self.file.as_bytes().to_vec()));
+            let passed = vec![made, file, boxed(Type::Int, mir::Expression::Int(i64::from(line)))];
+            let thrown = mir::Expression::Runtime("sharp_sited", Type::Mixed, passed);
+            statements.push(mir::Statement::Throw(thrown));
+            return Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements));
+        }
+        let Some(error) = self.class_named(b"ValueError") else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.made.insert(error);
+        let thrown = self.use_class(error)?;
+        let maker = self.function_of(error, &[NEW, b" ", site].concat());
+        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
+        let thrown = mir::Expression::New(thrown, maker, arguments);
+        let at = mir::Site { file: self.file.to_owned(), line };
+        statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
+
+        Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
+    }
+
     /// The call of the method the selector names on the first value, an object of no known method, with the others.
     pub(super) fn called_on(
         &mut self,

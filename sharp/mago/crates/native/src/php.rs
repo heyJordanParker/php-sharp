@@ -1883,6 +1883,9 @@ impl<'program> Front<'program> {
         if name.starts_with(set_hook::SET_HOOK) {
             return self.set_hook_function(class, name);
         }
+        if name.starts_with(classes::FOUND_CASE) || name == classes::SOUGHT_CASE {
+            return self.case_of_value(class, name);
+        }
         if name == scope::STATICS {
             return self.statics_start(class);
         }
@@ -2576,6 +2579,9 @@ impl<'program> Front<'program> {
             }
             mir::Expression::Call(function, _) => {
                 let (class, name) = self.called.get(function.0.checked_sub(self.first)?)?.clone();
+                if name.starts_with(classes::FOUND_CASE) {
+                    return Some(class);
+                }
                 let (held, method) = self.method_of(class, &name)?;
 
                 self.signature(held, method).ok()?.1?.1
@@ -3498,6 +3504,11 @@ impl<'program> Front<'program> {
                 .map(|index| mir::Item::Next(boxed(Type::Object, mir::Expression::Case(id, index))))
                 .collect();
             return Ok((mir::Expression::ArrayOf(cases), Some((Type::Array, None))));
+        }
+        if receiver.is_none()
+            && let Some(found) = self.backed_case(body, expression, class, name.value, list.arguments.as_slice())?
+        {
+            return Ok(found);
         }
         // A method the caller cannot reach goes to `__call` or `__callStatic`, as one the class lacks does.
         let reached = self.method_of(class, name.value).filter(|(held, method)| self.reaches(*held, method));
