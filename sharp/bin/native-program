@@ -1260,7 +1260,7 @@ diff access.output - <<'OUTPUT'
 private reached
 internal
 error: InvalidOperationException: Call to internal method App\Shop\Vault::peek() from App\Commands, outside namespace App\Shop
-  at :0
+  at app/Commands.sharp:17
 OUTPUT
 if ((ended == 0)); then
   echo "The native program reached a method its class may not call." >&2
@@ -1364,6 +1364,7 @@ cd delegates-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import App.Shop.Vault;
 import Sharp.IO.Console;
 import TypeError;
 
@@ -1414,6 +1415,25 @@ public class Commands
         const Base base = new Leaf();
         this.console.writeLine(base.content);
         this.console.writeLine(`${typeof(Leaf).fields().count()}`);
+        const vault = new Vault();
+        const size = typeof(Vault).fields()[0];
+        try { size.get(vault); }
+        catch (InvalidOperationException error) { this.console.writeLine(error.getMessage()); }
+        try { size.set(vault, 4); }
+        catch (InvalidOperationException error) { this.console.writeLine(error.getMessage()); }
+        const plain = typeof(Plain).fields()[0];
+        this.console.writeLine(`${plain.get(null) as int ?? 0}`);
+        plain.set(null, 9);
+        this.console.writeLine(`${Plain.total} ${plain.get(new Plain()) as int ?? 0}`);
+        const late = typeof(Late).fields()[0];
+        try { late.get(null); }
+        catch (InvalidOperationException error) { this.console.writeLine(error.getMessage()); }
+        try { late.set(null, 1); }
+        catch (InvalidOperationException error) { this.console.writeLine(error.getMessage()); }
+        this.console.writeLine(`${Late.count}`);
+        late.set(null, 2);
+        this.console.writeLine(`${late.get(null) as int ?? 0}`);
+        plain.set(null, "nine");
     }
 
     private string hidden() => "reached";
@@ -1451,6 +1471,36 @@ internal class Leaf : Base
     internal final override string content { get; set; } = "leaf";
 }
 SHARP
+mkdir app/Shop
+cat > app/Shop/Vault.sharp <<'SHARP'
+namespace App.Shop;
+
+public class Vault
+{
+    internal int size { get; set; } = 3;
+}
+SHARP
+cat > app/Plain.sharp <<'SHARP'
+namespace App;
+
+internal class Plain
+{
+    internal static int total { get; set; } = 5;
+}
+SHARP
+cat > app/Late.sharp <<'SHARP'
+namespace App;
+
+internal class Late
+{
+    internal static int count { get; set; } = 1;
+
+    static Late()
+    {
+        Late.count = 8;
+    }
+}
+SHARP
 cat > app/Audit.sharp <<'SHARP'
 namespace App;
 
@@ -1464,7 +1514,7 @@ internal class Audit
 }
 SHARP
 "$sharp" debug native "$project/delegates" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-diff <("$project/delegates") - <<'OUTPUT'
+diff <("$project/delegates" 2>&1) - <<'OUTPUT'
 reached
 reached
 3
@@ -1485,6 +1535,16 @@ true
 leaf
 leaf
 1
+Cannot access internal property App\Shop\Vault::$size from App\Commands, outside namespace App\Shop
+Cannot access internal property App\Shop\Vault::$size from App\Commands, outside namespace App\Shop
+5
+9 9
+`get` reads the storage of App\Late::$count, and the statics of App\Late have not run their initial values yet, which `get` never runs
+`set` writes the storage of App\Late::$count, and the statics of App\Late have not run their initial values yet, which `set` never runs
+8
+2
+error: TypeError: Cannot assign string to property App\Plain::$total of type int
+  at app/Commands.sharp:72
 OUTPUT
 echo "The native program's delegates and fields answered as the engine does."
 }
