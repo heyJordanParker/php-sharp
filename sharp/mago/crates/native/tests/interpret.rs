@@ -5152,6 +5152,9 @@ class Bag
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "none0 ada!?! 2 8\n");
 
+    Ok(())
+}
+
 #[test]
 fn a_text_runs_the_bitwise_operators_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::temp_dir().join("sharp-interpret-bitwise.php");
@@ -5203,6 +5206,52 @@ class Bits
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "7,2,3,24,3,-7,7,ab,0,48\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_null_coalesce_takes_the_right_side_where_there_is_no_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Box
+{
+    public ?string $word = null;
+    public int $size;
+    private static array $held = ['a' => 1];
+
+    public static function name(?string $name): string
+    {
+        return $name ?? 'none';
+    }
+
+    public static function run(int $turns): string
+    {
+        $box = new Box();
+        $list = ['x' => [1 => 'one']];
+
+        return Box::name(null) . Box::name('ada') . ($box->word ?? 'w') . ($box->size ?? 7) . ($list['x'][1] ?? 'no')
+            . ($list['y'][1] ?? 'no') . (self::$held['a'] ?? 2) . (self::$held['b'] ?? 2);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Box.php", source)], b"Box", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "noneadaw7oneno12\n");
 
     Ok(())
 }

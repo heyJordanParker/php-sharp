@@ -3834,7 +3834,7 @@ impl<'program> Front<'program> {
     }
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
-        if self.script && binary.operator.is_null_coalesce() {
+        if binary.operator.is_null_coalesce() {
             let left = match self.look(body, binary.lhs)? {
                 Some(left) => left,
                 None => self.value_of(body, binary.lhs, mir::Type::Mixed)?,
