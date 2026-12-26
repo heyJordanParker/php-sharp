@@ -166,6 +166,9 @@ struct FileState {
     parse_issues: IssueCollection,
     codebase_issues: IssueCollection,
     late_symbol_references: SymbolReferences,
+    /// What the file's analysis referenced, encoded, which its share of the reference graph is built from, or none
+    /// after a pass that passed over part of the file.
+    references: Option<Vec<u8>>,
     /// What the file's analysis read from the codebase, kept apart from the references it contributes: a read only
     /// decides when the file is analyzed again.
     reads: AnalysisReads,
@@ -887,6 +890,7 @@ struct HostedFile {
     parse_issues: Option<IssueCollection>,
     codebase_issues: Option<IssueCollection>,
     late_symbol_references: Option<SymbolReferences>,
+    references: Option<Option<Vec<u8>>>,
     reads: Option<AnalysisReads>,
     effect_summaries: Option<EffectSummaries>,
     package_errors: Option<IssueCollection>,
@@ -917,6 +921,7 @@ impl HostedFile {
             parse_issues: differing(&plain.parse_issues, &hosted.parse_issues),
             codebase_issues: differing(&plain.codebase_issues, &hosted.codebase_issues),
             late_symbol_references: differing(&plain.late_symbol_references, &hosted.late_symbol_references),
+            references: differing(&plain.references, &hosted.references),
             reads: differing(&plain.reads, &hosted.reads),
             effect_summaries: differing(&plain.effect_summaries, &hosted.effect_summaries),
             package_errors: differing(&plain.package_errors, &hosted.package_errors),
@@ -947,6 +952,7 @@ impl HostedFile {
         set(&mut state.parse_issues, self.parse_issues.as_ref());
         set(&mut state.codebase_issues, self.codebase_issues.as_ref());
         set(&mut state.late_symbol_references, self.late_symbol_references.as_ref());
+        set(&mut state.references, self.references.as_ref());
         set(&mut state.reads, self.reads.as_ref());
         set(&mut state.effect_summaries, self.effect_summaries.as_ref());
         set(&mut state.package_errors, self.package_errors.as_ref());
@@ -1099,7 +1105,9 @@ enum Pass {
 
 struct SelectiveAnalysisOutput {
     result: AnalysisResult,
-    native_symbol_references: SymbolReferences,
+    native_symbol_references: Shared<SymbolReferences>,
+    /// What the analysis of each file it analyzed referenced, encoded.
+    per_file_references: HashMap<FileId, Vec<u8>>,
     external_symbol_references: SymbolReferences,
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
@@ -1169,6 +1177,8 @@ pub struct Work {
     pub use_checks: usize,
     /// How many times a compile walked the cascade edges of the project.
     pub cascade_walks: usize,
+    /// How many times a pass merged its references into a copy of the whole reference graph.
+    pub reference_merges: usize,
     /// How many times the service named the codebase's declarations.
     pub declarations_names: usize,
     /// The name of each file whose compiled key a compile computed again, in the order it computed them.
@@ -3138,6 +3148,9 @@ impl IncrementalAnalysisService {
         if held.reads != state.reads {
             held.reads = state.reads;
         }
+        if held.references != state.references {
+            held.references = state.references;
+        }
         if held.package_errors != state.package_errors {
             held.package_errors = state.package_errors;
         }
@@ -3442,6 +3455,7 @@ impl IncrementalAnalysisService {
                     parse_issues: IssueCollection::default(),
                     codebase_issues: IssueCollection::default(),
                     late_symbol_references: SymbolReferences::new(),
+                    references: None,
                     reads: AnalysisReads::default(),
                     effect_summaries: EffectSummaries::none(),
                     project_issues: IssueCollection::default(),
@@ -3457,9 +3471,11 @@ impl IncrementalAnalysisService {
         self.declare_body_returns(&mut merged_codebase, |_| true, &HashSet::default());
         populate.end();
 
+        let previous_references = std::mem::take(&mut self.native_symbol_references);
         let SelectiveAnalysisOutput {
             result: analysis_result,
             native_symbol_references,
+            per_file_references,
             external_symbol_references,
             late_symbol_references,
             late_symbol_references_by_file,
@@ -3481,6 +3497,7 @@ impl IncrementalAnalysisService {
             &self.settings,
             &HashSet::default(),
             self.keeps_lowering_inputs,
+            |made, _| kept_when_equal(previous_references, made),
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = None;
@@ -3492,8 +3509,7 @@ impl IncrementalAnalysisService {
             kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
         self.late_symbol_references =
             kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-        self.native_symbol_references =
-            kept_when_equal(std::mem::take(&mut self.native_symbol_references), native_symbol_references);
+        self.native_symbol_references = native_symbol_references;
         self.lifecycle_issues = analysis_result.issues.clone();
         self.analysis_snapshots = snapshots.into_iter().map(|snapshot| (snapshot.file_id(), snapshot)).collect();
 
@@ -3512,6 +3528,11 @@ impl IncrementalAnalysisService {
                 state.late_symbol_references =
                     late_symbol_references_by_file.get(&file_id).cloned().unwrap_or_default();
                 state.reads = reads_by_file.remove(&file_id).unwrap_or_default();
+            }
+        }
+        for (file_id, references) in per_file_references {
+            if let Some(state) = self.file_states.get_mut(&file_id) {
+                state.references = Some(references);
             }
         }
         self.store_lowering_inputs(lowering_inputs);
@@ -4230,9 +4251,8 @@ impl IncrementalAnalysisService {
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
-            symbol_references.retain_references_from_files(&current_file_names);
-            self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
+            // What this pass records, apart from the graph, which takes it only where a file references something new.
+            let mut symbol_references = SymbolReferences::new();
 
             // Collect file names for file-level reference cleanup
             let changed_file_names: Vec<mago_word::Word> = new_file_scans
@@ -4240,8 +4260,6 @@ impl IncrementalAnalysisService {
                 .filter_map(|(file_id, _)| self.database.get(file_id).ok())
                 .map(|file| mago_word::word(&file.name))
                 .collect();
-
-            symbol_references.remove_body_references_for_symbols(&declared, &changed_file_names);
 
             let scanned_classes = scanned_class_likes(&new_file_scans);
             let safe_symbols: WordSet =
@@ -4251,13 +4269,14 @@ impl IncrementalAnalysisService {
                 &mut symbol_references,
                 safe_symbols,
                 HashSet::default(),
-                declared,
+                declared.clone(),
             );
             self.declare_body_returns(&mut merged_codebase, |_| true, &files_to_skip);
             populate.end();
             let SelectiveAnalysisOutput {
                 result: mut analysis_result,
                 native_symbol_references,
+                mut per_file_references,
                 external_symbol_references,
                 late_symbol_references,
                 mut late_symbol_references_by_file,
@@ -4279,6 +4298,19 @@ impl IncrementalAnalysisService {
                 &self.settings,
                 &files_to_skip,
                 self.keeps_lowering_inputs,
+                |made, same| {
+                    if same {
+                        return previous_native_symbol_references;
+                    }
+                    self.count(|work| work.reference_merges += 1);
+                    let mut merged = SymbolReferences::clone(&previous_native_symbol_references);
+                    merged.retain_references_from_files(&current_file_names);
+                    self.forget_inherits_of_changed_files(&mut merged, &new_file_scans);
+                    merged.remove_body_references_for_symbols(&declared, &changed_file_names);
+                    merged.extend(made);
+
+                    kept_when_equal(previous_native_symbol_references, merged)
+                },
             )?;
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
@@ -4290,8 +4322,7 @@ impl IncrementalAnalysisService {
                 kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
             self.late_symbol_references =
                 kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-            self.native_symbol_references =
-                kept_when_equal(previous_native_symbol_references, native_symbol_references);
+            self.native_symbol_references = native_symbol_references;
             self.lifecycle_issues = after_round(
                 std::mem::take(&mut self.lifecycle_issues),
                 std::mem::take(&mut analysis_result.issues),
@@ -4340,6 +4371,7 @@ impl IncrementalAnalysisService {
                     if state.late_symbol_references != late_symbol_references {
                         state.late_symbol_references = late_symbol_references;
                     }
+                    state.references = per_file_references.remove(&file_id);
                     if state.reads != reads {
                         state.reads = reads;
                     }
@@ -4366,6 +4398,7 @@ impl IncrementalAnalysisService {
                         parse_issues: IssueCollection::default(),
                         codebase_issues,
                         late_symbol_references,
+                        references: per_file_references.remove(&file_id),
                         reads: reads_by_file.remove(&file_id).unwrap_or_default(),
                         effect_summaries: EffectSummaries::none(),
                         project_issues: IssueCollection::default(),
@@ -4751,6 +4784,7 @@ impl IncrementalAnalysisService {
         let SelectiveAnalysisOutput {
             result: mut analysis_result,
             native_symbol_references,
+            per_file_references: _,
             external_symbol_references,
             late_symbol_references,
             mut late_symbol_references_by_file,
@@ -4772,6 +4806,7 @@ impl IncrementalAnalysisService {
             &settings,
             &files_to_skip,
             self.keeps_lowering_inputs,
+            |made, _| kept_when_equal(previous_native_symbol_references, made),
         )?;
         let mut per_file_call_targets = per_file_call_targets;
         let mut per_file_effect_summaries = per_file_effect_summaries;
@@ -4841,7 +4876,7 @@ impl IncrementalAnalysisService {
             kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
         self.late_symbol_references =
             kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-        self.native_symbol_references = kept_when_equal(previous_native_symbol_references, native_symbol_references);
+        self.native_symbol_references = native_symbol_references;
         self.lifecycle_issues = after_round(
             std::mem::take(&mut self.lifecycle_issues),
             std::mem::take(&mut analysis_result.issues),
@@ -4891,6 +4926,7 @@ impl IncrementalAnalysisService {
                 if state.late_symbol_references != late_symbol_references {
                     state.late_symbol_references = late_symbol_references;
                 }
+                state.references = None;
                 if state.reads != reads {
                     state.reads = reads;
                 }
@@ -4916,6 +4952,7 @@ impl IncrementalAnalysisService {
                     parse_issues: IssueCollection::default(),
                     codebase_issues,
                     late_symbol_references,
+                    references: None,
                     reads: reads_by_file.remove(&file_id).unwrap_or_default(),
                     effect_summaries: EffectSummaries::none(),
                     project_issues: IssueCollection::default(),
@@ -5298,6 +5335,7 @@ impl IncrementalAnalysisService {
         settings: &Settings,
         skip_files: &HashSet<FileId>,
         keep_lowering_inputs: bool,
+        fold: impl FnOnce(SymbolReferences, bool) -> Shared<SymbolReferences>,
     ) -> Result<SelectiveAnalysisOutput, OrchestratorError> {
         #[cfg(not(target_arch = "wasm32"))]
         const ANALYSIS_DURATION_THRESHOLD: Duration = Duration::from_secs(5);
@@ -5616,12 +5654,24 @@ impl IncrementalAnalysisService {
         let mut per_file_package_errors: HashMap<FileId, IssueCollection> = HashMap::default();
 
         let mut per_file_call_targets: HashMap<FileId, CallTargets> = HashMap::default();
+        let mut per_file_references: HashMap<FileId, Vec<u8>> = HashMap::default();
+        // Whether every file the pass analyzed referenced what it did before, so the graph holds it already.
+        let mut same_references = true;
+        let mut take_references = |file_id: FileId, references: &SymbolReferences| {
+            let encoded = encode_part(references)?;
+            let before = self.file_states.get(&file_id).and_then(|state| state.references.as_ref());
+            same_references &= before == Some(&encoded);
+            per_file_references.insert(file_id, encoded);
+
+            Ok::<_, OrchestratorError>(())
+        };
         let listing_session = std::cell::OnceCell::new();
         for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input, call_targets) in
             results
         {
             per_file_effect_summaries.insert(file_id, effect_summaries);
             if caller_files.contains(&file_id) {
+                take_references(file_id, &result.symbol_references)?;
                 aggregated_result.symbol_references.extend(result.symbol_references);
                 continue;
             }
@@ -5632,6 +5682,7 @@ impl IncrementalAnalysisService {
             if let Some(lowering_input) = lowering_input {
                 lowering_inputs.insert(file_id, lowering_input);
             }
+            take_references(file_id, &result.symbol_references)?;
             aggregated_result.symbol_references.extend(result.symbol_references);
             per_file_issues.insert(file_id, result.issues);
             per_file_parse_issues.insert(file_id, parse_issues);
@@ -5700,7 +5751,8 @@ impl IncrementalAnalysisService {
             late_symbol_references.extend(references.clone());
         }
 
-        let mut native_symbol_references = std::mem::take(&mut aggregated_result.symbol_references);
+        let native_symbol_references =
+            fold(std::mem::take(&mut aggregated_result.symbol_references), same_references);
         let references =
             SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);
 
@@ -5712,7 +5764,7 @@ impl IncrementalAnalysisService {
 
             let late_reconciler = (!late_symbol_references.is_empty())
                 .then(|| LateSymbolReferenceIssueReconciler::new(codebase, references));
-            let mut project_result = AnalysisResult::new(std::mem::take(&mut native_symbol_references));
+            let mut project_result = AnalysisResult::new(SymbolReferences::new());
             project_result.issues.extend(before_issues.iter().flatten().cloned());
             project_result.issues.extend(aggregated_result.issues.iter().cloned());
             for issues in per_file_issues.values().cloned() {
@@ -5738,14 +5790,12 @@ impl IncrementalAnalysisService {
             let after_issues = plugin_registry
                 .run_external_after_analysis_hooks(
                     &project_result,
-                    &external_symbol_references,
-                    &late_symbol_references,
+                    references,
                     &project_files,
                     codebase,
                     external_session.as_deref(),
                 )
                 .map_err(mago_analyzer::error::AnalysisError::from)?;
-            native_symbol_references = project_result.symbol_references;
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(start) = after_start {
                 tracing::trace!(
@@ -5782,6 +5832,7 @@ impl IncrementalAnalysisService {
         Ok(SelectiveAnalysisOutput {
             result: aggregated_result,
             native_symbol_references,
+            per_file_references,
             external_symbol_references,
             late_symbol_references,
             late_symbol_references_by_file,

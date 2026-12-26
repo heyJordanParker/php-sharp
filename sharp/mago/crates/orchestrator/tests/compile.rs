@@ -4788,3 +4788,32 @@ fn a_save_that_changes_only_a_visibility_reports_what_a_first_build_reports() {
         assert_eq!(found, messages(&fresh.analyze().expect("the analysis runs").issues), "{before:?} {after:?}");
     }
 }
+
+/// A save whose file references what it did before takes the reference graph as it is, and one that references
+/// something else merges into it, each with the errors of a clean compile.
+#[test]
+fn an_edit_that_references_what_it_did_merges_no_reference_graph() {
+    let cart = |body: &str| {
+        format!(
+            "namespace App;\n\npublic class Cart\n{{\n    private int rate() => 2;\n\n    public int total()\n    {{\n{body}    }}\n}}\n"
+        )
+    };
+    let files = |body: &str| project(&[("app/Cart.sharp", cart(body).as_str())]);
+    let mut earlier = analyzed(&files("        return this.rate();\n"));
+    compile(&mut earlier, empty_stamp);
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+
+    let edits =
+        [("\n        return this.rate();\n", 0), ("\n        return this.rate() + 1;\n", 0), ("        return 3;\n", 1)];
+    for (body, merges) in edits {
+        let edited = files(body);
+        let mut later = restored(&earlier, &objects, &edited);
+        let result = later.analyze_incremental(None).expect("the recheck runs");
+
+        assert_eq!(later.work().reference_merges, merges, "merges after {body:?}");
+        let clean = analyzed(&edited).analyze().expect("the clean analysis runs");
+        assert_eq!(messages(&result.issues), messages(&clean.issues), "errors after {body:?}");
+        earlier = later;
+    }
+}
