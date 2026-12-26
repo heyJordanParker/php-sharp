@@ -896,8 +896,9 @@ impl<'program> Front<'program> {
         parameters
             .map(|(parameter, kind)| {
                 let hint = parameter.hint.as_ref();
-                // A call by name passes values, so no value passes a parameter by reference.
-                if parameter.ampersand.is_some() {
+                // A call by name passes each value as it is, so none passes a parameter by reference, and none is gathered
+                // into a variadic one.
+                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None });

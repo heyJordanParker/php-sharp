@@ -79,15 +79,11 @@ impl Shared {
         Mixed::Object(self.0)
     }
 
-    /// The shared value a register keeps.
-    ///
-    /// # Safety
-    ///
-    /// `into_value` made the value.
+    /// The shared value a register keeps, or none where it holds another value.
     #[must_use]
-    pub unsafe fn of_value(value: &Mixed) -> Option<Self> {
+    pub fn of_value(value: &Mixed) -> Option<Self> {
         match value {
-            Mixed::Object(held) => Some(Self(held.clone())),
+            Mixed::Object(held) if held.has(&SHARED) => Some(Self(held.clone())),
             _ => None,
         }
     }
