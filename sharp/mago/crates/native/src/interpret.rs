@@ -1294,6 +1294,10 @@ fn turns(
                 ($result:expr) => {{
                     let returned = $result;
                     if throw::throwing() {
+                        // What ends the request is no exception a `catch` or a `finally` takes.
+                        if ending::exiting() {
+                            return Err(Fault::Ended);
+                        }
                         // It is taken here, so a call a `finally` makes sees none on its way out.
                         if let Some(exception) = names::thrown() {
                             // With no `try` open it stays on its way out, as it is.
@@ -1692,7 +1696,10 @@ fn turns(
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
                         (By::Silence, _) => Mixed::Int(ini::silence()),
-                        (By::Exit, _) => sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null)),
+                        (By::Exit, _) => {
+                            sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null));
+                            return Err(Fault::Ended);
+                        }
                         (By::Unsilence, _) => match given.as_slice() {
                             [Mixed::Int(was)] => {
                                 ini::unsilence(*was);

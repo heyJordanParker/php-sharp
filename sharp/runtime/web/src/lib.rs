@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
-use sharp_runtime::ending::{ENDED, set_ended, sharp_request_ended};
+use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
 use sharp_runtime::{budget, throw};
 use sharp_server::{App, Request, Serving, Settings};
@@ -99,6 +99,7 @@ pub unsafe extern "C" fn sharp_serve(
     let serving = Serving { listen, public: None, builds: None };
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
     budget::limit_to(limit, exhausted);
+    serve();
     c_int::from(
         sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
             != ExitCode::SUCCESS,
@@ -166,13 +167,23 @@ impl App for Program {
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };
         ANSWERING.set(false);
+        // What ends a request after `exit` is not an exception, and holds nothing to let go.
+        if exiting() {
+            std::mem::forget(thrown.take());
+        }
+        let (exhausted, timed_out) = (EXHAUSTED.replace(false), sharp_request_ended());
+        ENDED.with(|ended| set_ended(ended, false));
+        // PHP runs the shutdown functions of each request as it ends, with `exit` or without.
+        set_exiting(false);
+        sharp_runtime::handlers::sharp_shutdown();
+        sharp_runtime::throw::sharp_thrown();
+        set_exiting(false);
         let body = RESPONSE.take();
-        if EXHAUSTED.replace(false) {
-            ENDED.with(|ended| set_ended(ended, false));
+        if exhausted {
             eprintln!("error: Allowed memory size of {} bytes exhausted", self.limit);
             return end(500, PROBLEM, INTERNAL_ERROR);
         }
-        if sharp_request_ended() {
+        if timed_out {
             let seconds = SECONDS.get();
             let plural = if seconds == 1 { "" } else { "s" };
             eprintln!("error: Maximum execution time of {seconds} second{plural} exceeded");

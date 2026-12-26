@@ -87,7 +87,9 @@ pub extern "C" fn sharp_unhandled_match(value: &Slot) -> Words {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_exit(status: &Slot) -> Words {
-    handlers::exit(&borrowed(status))
+    handlers::exit(&borrowed(status));
+
+    Words::default()
 }
 
 /// PHP's `echo`, which writes a text to standard output, or to the output buffer the program opened.
