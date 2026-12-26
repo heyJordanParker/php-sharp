@@ -759,7 +759,7 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
             .unwrap_or_default();
         self.context.collector.report_with_code(
             IssueCode::UnshownCondition,
-            Issue::error(format!("`{written}` has a `when`, so it is called, never passed."))
+            Issue::warning(format!("`{written}` has a `when`, so it is called, never passed."))
                 .with_annotation(Annotation::primary(span).with_message("Passed as a value here."))
                 .with_help(format!("Call it in a lambda: ({parameters}) => {written}({parameters})")),
         );

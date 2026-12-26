@@ -9,7 +9,7 @@ public struct ReferenceOrigin
         public string? file { get; },
     ) {}
 
-    public static ReferenceOrigin fromSymbol(string|MemberIdentifier symbol) when !(symbol is string name && name.isEmpty()) =>
+    public static ReferenceOrigin fromSymbol(string|MemberIdentifier symbol) when symbol is not string shown || shown != "" =>
         symbol is string name && name.isEmpty()
             ? throw new ArgumentException("A reference source symbol cannot be empty.", "symbol")
             : new ReferenceOrigin(symbol, null);

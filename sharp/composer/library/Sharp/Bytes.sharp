@@ -30,7 +30,7 @@ public struct Bytes : string
 
     public int length() => global.strlen(this.data);
 
-    public Bytes slice(int start, int? end = null) when start >= 0 && start <= (end ?? this.length()) && (end ?? this.length()) <= this.length()
+    public Bytes slice(int start, int? end = null) when start >= 0 && (end == null ? start <= this.length() : start <= end && end <= this.length())
     {
         const stop = end ?? global.strlen(this.data);
         if (start < 0 || stop < start || stop > global.strlen(this.data)) {

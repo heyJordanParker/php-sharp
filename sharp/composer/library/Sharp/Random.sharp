@@ -23,7 +23,7 @@ public effect abstract class Random
         + `${hex.substring(16, 20)}-${hex.substring(20)}`;
     }
 
-    public string getString(string choices, int length) when choices != "" && length >= 0
+    public string getString(string choices, int length) when !choices.isEmpty() && length >= 0
     {
         if (choices == "") {
             throw new ArgumentException("Random.getString: `choices` is empty");

@@ -629,7 +629,7 @@ impl Path<'_, '_, '_> {
         };
         self.context.collector.report_with_code(
             IssueCode::UnshownCondition,
-            Issue::error(format!("still to show for the call {call}:\n       {written}"))
+            Issue::warning(format!("still to show for the call {call}:\n       {written}"))
                 .with_annotation(Annotation::primary(span).with_message("Called here."))
                 .with_help(help),
         );

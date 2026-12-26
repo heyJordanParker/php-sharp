@@ -16,7 +16,7 @@ public class ReferenceRegistry
         string|MemberIdentifier|ReferenceOrigin source,
         string|MemberIdentifier target,
         ReferenceKind kind = ReferenceKind.Body,
-    ) when !(source is string from && from.isEmpty()) && !(target is string to && to.isEmpty()) {
+    ) when (source is not string shownSource || shownSource != "") && (target is not string shownTarget || shownTarget != "") {
         if ((source is string from && from.isEmpty()) || (target is string to && to.isEmpty())) {
             throw new ArgumentException("Reference source and target symbols cannot be empty.");
         }
