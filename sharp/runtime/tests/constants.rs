@@ -2,10 +2,12 @@ use std::ffi::c_void;
 
 use sharp_runtime::defined;
 use sharp_runtime::library;
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::value::Key;
 
 /// Gives the number its context is.
 unsafe extern "C" fn number(context: *const c_void, _: *const Words, _: usize) -> Words {
@@ -93,4 +95,30 @@ fn a_function_runs_by_the_number_of_its_row() {
     assert_eq!(left.len(), 5);
     assert_eq!(library::row(b"&strlen"), None);
     assert_eq!(library::row(b"no_such_function"), None);
+}
+
+#[test]
+fn an_array_keeps_phps_internal_pointer() {
+    let held = |array: &Array| array.current().map(|(_, value)| value);
+    let is = |found: Option<Mixed>, wanted: i64| matches!(found, Some(Mixed::Int(value)) if value == wanted);
+    let mut array = Array::list([1, 2, 3].map(Mixed::Int));
+
+    assert!(is(held(&array), 1));
+    array.seek_last();
+    assert!(is(held(&array), 3));
+    array.forward();
+    assert!(held(&array).is_none());
+    array.backward();
+    assert!(held(&array).is_none());
+    array.push(Mixed::Int(4));
+    assert!(is(held(&array), 4));
+    array.rewind();
+    array.forward();
+    let copy = array.clone();
+    assert!(array.remove(&Key::Word(1)));
+    assert!(is(held(&array), 3));
+    assert!(is(held(&copy), 2));
+    array.backward();
+    array.backward();
+    assert!(held(&array).is_none());
 }
