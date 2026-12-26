@@ -1650,6 +1650,94 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_fixed_array_holds_a_set_number_of_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Slots
+{
+    private static function refused(\SplFixedArray $slots, mixed $at): string
+    {
+        try {
+            $slots[$at] = 1;
+
+            return 'written';
+        } catch (\Throwable $refused) {
+            return $refused->getMessage();
+        }
+    }
+
+    private static function appended(\SplFixedArray $slots): string
+    {
+        try {
+            $slots[] = 1;
+
+            return 'appended';
+        } catch (\Error $refused) {
+            return $refused->getMessage();
+        }
+    }
+
+    public static function run(int $turns): string
+    {
+        $slots = new \SplFixedArray(3);
+        $slots[0] = 'a';
+        $slots['1'] = 'b';
+        $seen = $slots->getSize() . \count($slots) . $slots[0] . $slots[1]
+            . (isset($slots[0]) ? ' set' : ' unset') . (isset($slots[2]) ? ' set' : ' unset')
+            . (isset($slots[9]) ? ' set' : ' unset') . ';';
+        foreach ($slots as $at => $value) {
+            $seen = $seen . $at . '=' . $value . ' ';
+        }
+        unset($slots[0]);
+        $seen = $seen . ($slots[0] === null ? 'gone' : 'kept') . ';' . self::refused($slots, -1) . ';'
+            . self::refused($slots, 3) . ';' . self::refused($slots, 'x') . ';' . self::appended($slots) . ';';
+        $slots->setSize(5);
+        $seen = $seen . $slots->getSize() . ($slots[4] === null ? 'null' : 'held');
+        $slots->setSize(2);
+        $from = \SplFixedArray::fromArray([2 => 'x', 4 => 'y']);
+        $listed = \SplFixedArray::fromArray([2 => 'x', 4 => 'y'], false);
+        $seen = $seen . $slots->getSize() . ';' . $from->getSize() . $from[4] . $listed->getSize() . $listed[0] . ';';
+        try {
+            \SplFixedArray::fromArray(['k' => 1]);
+        } catch (\InvalidArgumentException $named) {
+            $seen = $seen . $named->getMessage() . ';';
+        }
+        try {
+            new \SplFixedArray(-1);
+        } catch (\ValueError $short) {
+            $seen = $seen . $short->getMessage() . ';';
+        }
+
+        return $seen . \serialize($from) . \call_user_func('json_encode', $slots->toArray())
+            . ($from instanceof \ArrayAccess && $from instanceof \Countable ? ' array' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Slots.php", &source[..])], b"App\\Slots", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "33ab set unset unset;0=a 1=b 2= gone;Index invalid or out of range;Index invalid or out of range;Can\
+         not access offset of type string on SplFixedArray;[] operator not supported for SplFixedArray\
+         ;5null2;5y2x;array must contain only positive integer keys;SplFixedArray::__construct(): Argument #\
+         1 ($size) must be greater than or equal to 0;O:13:\"SplFixedArray\":5:{i:0;N;i:1;N;i:2;s:1:\"x\";i:3\
+         ;N;i:4;s:1:\"y\";}[null,\"b\"] array\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
