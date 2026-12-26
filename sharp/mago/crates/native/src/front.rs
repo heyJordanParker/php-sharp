@@ -3657,6 +3657,64 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(())
     }
 
+    /// The function the `[Import]` of the method whose name is at `name` names, in lowercase.
+    fn imported(&self, name: Span) -> Option<Vec<u8>> {
+        let mut methods = Node::Program(self.checked.program()).filter_map(|node| match node {
+            Node::Method(method) if method.name.span == name => Some(*method),
+            _ => None,
+        });
+        let mut attributes = methods.pop()?.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+        let import = attributes.find(|attribute| {
+            self.checked.names().get(&attribute.name).eq_ignore_ascii_case(b"Sharp\\Interop\\Import")
+        })?;
+        let Some(Expression::Literal(Literal::String(function))) =
+            import.argument_list.as_ref()?.arguments.first()?.value()
+        else {
+            return None;
+        };
+
+        Some(function.value?.to_ascii_lowercase())
+    }
+
+    /// The call of the function `name` with the method's `parameters`.
+    fn import(
+        &self,
+        body: &Body<'_>,
+        name: &[u8],
+        parameters: &FunctionLikeParameterList<'_>,
+        at: &MethodBody<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let given: Option<Vec<_>> = parameters
+            .parameters
+            .iter()
+            .map(|parameter| body.read(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name)))
+            .collect();
+        let Some(given) = given else {
+            return self.refuse(at, "A call of this PHP function or native");
+        };
+        if let [(list, Type::List(_))] = given.as_slice()
+            && name == b"array_unique"
+            && let Some(hint) = parameters.parameters.iter().next().and_then(|parameter| parameter.hint.as_ref())
+        {
+            let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+            if let Some(Concrete::List(element)) = self.written(hint, &scope)?.with(body.arguments)
+                && let element @ (Type::Int | Type::Text) = element.kind()
+                && let Some(walk) = body.tables.walk(b"toSet", element, None, None)
+            {
+                let set = Box::new(mir::Expression::Call(walk, vec![list.clone()]));
+
+                return Ok(mir::Expression::Keys(set, element));
+            }
+        }
+        let (values, types): (Vec<_>, Vec<_>) = given.into_iter().unzip();
+        match builtins::function(name, values.len()) {
+            Some(builtin) if builtin.parameters == types => {
+                Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values))
+            }
+            _ => self.refuse(at, "A call of this PHP function or native"),
+        }
+    }
+
     /// The class whose declaration holds the offset.
     fn enclosing(&self, offset: u32) -> Option<Vec<u8>> {
         let classes = Node::Program(self.checked.program()).filter_map(|node| match node {
@@ -5927,7 +5985,12 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     vec![mir::Statement::Return(Some(called))]
                 }
-                MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
+                MethodBody::Abstract(_) => match (self.imported(method.name_span), method.parameters) {
+                    (Some(function), Some(parameters)) => {
+                        vec![mir::Statement::Return(Some(self.import(&body, &function, parameters, code)?))]
+                    }
+                    _ => return self.refuse(code, "A method with no body"),
+                },
             },
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             Code::Value(value) => vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))],
