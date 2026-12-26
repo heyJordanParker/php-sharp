@@ -4851,3 +4851,16 @@ foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept()
 
     Ok(())
 }
+
+#[test]
+fn a_text_runs_the_bitwise_operators_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-bitwise.php");
+    let text = "<?php $a = 6; $b = '3'; echo $a | 1, ',', $a & 3, ',', $a ^ 5, ',', $a << 2, ',', $a >> 1, ',', ~$a, ',', \
+        $b | 4, ',', 'AB' | '  ', ',', 1 << 70, ','; $a |= 9; $a &= 13; $a ^= 1; $a <<= 3; $a >>= 1; echo $a;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "7,2,3,24,3,-7,7,ab,0,48");
+
+    Ok(())
+}
