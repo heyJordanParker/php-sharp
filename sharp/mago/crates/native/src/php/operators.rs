@@ -1,9 +1,13 @@
 //! PHP's `&`, `|`, `^`, `<<`, `>>` and `~` on values of any type.
 
 use mago_span::HasSpan;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
 
+use super::Body;
 use super::Front;
 use super::Value;
 use crate::front::Unsupported;
@@ -58,6 +62,35 @@ impl Front<'_> {
         }
 
         self.mixed(node, mixed, lhs, rhs)
+    }
+
+    /// What a chain of entries and properties of compiled code holds, or null where a step is not there, as `??` reads
+    /// one. None for what is no such chain.
+    pub(super) fn quiet_read(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (held, property) = match expression {
+            Expression::ArrayAccess(access) => (access.array, None),
+            Expression::Access(Access::Property(access)) => match &access.property {
+                ClassLikeMemberSelector::Identifier(name) => (access.object, Some(name.value)),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let held = match self.quiet_read(body, held)? {
+            Some(read) => read,
+            None => self.value_of(body, held, Type::Mixed)?,
+        };
+        let key = match (property, expression) {
+            (None, Expression::ArrayAccess(access)) => self.value_of(body, access.index, Type::Mixed)?,
+            (name, _) => super::boxed(Type::Text, mir::Expression::Text(name.unwrap_or_default().to_vec())),
+        };
+        let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+        let passed = vec![held, mir::Expression::Bool(property.is_some()), key, from];
+
+        Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))
     }
 
     pub(super) fn bitwise_not(&self, node: &impl HasSpan, value: Value) -> Result<Value, Unsupported> {
