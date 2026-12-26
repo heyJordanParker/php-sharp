@@ -40,6 +40,44 @@ thread_local! {
     static HANDLING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The handlers and shutdown functions one request has set. The autoloaders are the thread's, which every request
+/// loads by.
+#[derive(Default)]
+pub struct Handlers {
+    errors: Vec<(Mixed, i64)>,
+    exceptions: Vec<Mixed>,
+    shutting: bool,
+    shutdown: VecDeque<(Kept, Vec<Mixed>)>,
+    loading: Vec<Vec<u8>>,
+    last: Option<Reported>,
+    handling: bool,
+}
+
+/// Takes the running request's handlers off the thread.
+#[must_use]
+pub fn take() -> Handlers {
+    Handlers {
+        errors: ERRORS.take(),
+        exceptions: EXCEPTIONS.take(),
+        shutting: SHUTTING.take(),
+        shutdown: SHUTDOWN.take(),
+        loading: LOADING.take(),
+        last: LAST.take(),
+        handling: HANDLING.take(),
+    }
+}
+
+/// Gives the thread the handlers of the request that runs again.
+pub fn put(handlers: Handlers) {
+    ERRORS.set(handlers.errors);
+    EXCEPTIONS.set(handlers.exceptions);
+    SHUTTING.set(handlers.shutting);
+    SHUTDOWN.set(handlers.shutdown);
+    LOADING.set(handlers.loading);
+    LAST.set(handlers.last);
+    HANDLING.set(handlers.handling);
+}
+
 /// An error as PHP keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reported {

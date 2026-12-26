@@ -204,6 +204,26 @@ fn first_of(name: &[u8]) -> Mixed {
     Mixed::Array(held)
 }
 
+/// The values the statics and globals of one request hold. The places of the globals' names are the code's.
+pub struct Statics {
+    held: HashMap<Vec<u8>, Shared>,
+    globals: Vec<Global>,
+    in_function: bool,
+}
+
+/// Takes the running request's values off the thread.
+#[must_use]
+pub fn take() -> Statics {
+    Statics { held: HELD.take(), globals: GLOBALS.take(), in_function: IN_FUNCTION.replace(true) }
+}
+
+/// Gives the thread the values of the request that runs again.
+pub fn put(statics: Statics) {
+    HELD.set(statics.held);
+    GLOBALS.set(statics.globals);
+    IN_FUNCTION.set(statics.in_function);
+}
+
 /// Lets go of every value, as PHP does when a request ends.
 pub fn forget() {
     // Each table is empty before its values go, whose destructors may declare one again.
