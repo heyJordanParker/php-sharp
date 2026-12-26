@@ -115,8 +115,8 @@ fn a_wrong_task_in_sharp_toml_stops_every_command() {
         ),
         (
             "[tasks]\nseed = { cmd = \"true\", depends = [] }\n",
-            "sharp.toml's task `seed` has no key `depends`. It takes: args, clean-env, cmd, cwd, depends-on, \
-             description, env, inputs, outputs.",
+            "sharp.toml's task `seed` has no key `depends`. It takes: args, clean-env, cmd, cores, cwd, depends-on, \
+             description, env, inputs, limit, outputs.",
         ),
     ];
 
@@ -180,4 +180,72 @@ fn the_tasks_are_listed_without_the_hidden_ones() {
 
     let (code, stdout, stderr) = ran(project("").path(), &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "sharp.toml has no tasks.\n"), "{stderr}");
+}
+
+/// The `all cores`, `slowest core`, `waits` and `time` of the table's line that starts with `name`, in milliseconds.
+fn line(table: &str, name: &str) -> [u64; 4] {
+    let (_, rows) = table.split_once("all cores").unwrap_or_else(|| panic!("{table}"));
+    let line = rows.lines().find(|line| line.trim_start().starts_with(name)).unwrap_or_else(|| panic!("{table}"));
+    let columns: Vec<u64> = line
+        .split_ascii_whitespace()
+        .filter_map(|word| match word.strip_suffix("ms") {
+            Some(milliseconds) => milliseconds.parse().ok(),
+            None => word.strip_suffix('s')?.parse::<f64>().ok().map(|seconds| (seconds * 1000.0).round() as u64),
+        })
+        .collect();
+
+    columns.get(..4).and_then(|columns| columns.try_into().ok()).unwrap_or_else(|| panic!("{table}"))
+}
+
+#[test]
+fn a_task_says_what_each_step_worked_and_waited() {
+    let directory = project(
+        "[tasks]\n\
+         rest = \"sleep 1\"\n\
+         burn = { cmd = \"sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'\", depends-on = [\"rest\"] }\n",
+    );
+
+    let (code, _, stderr) = ran(directory.path(), &["burn"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("all cores   slowest core   waits    time\nburn, on 1 core"), "{stderr}");
+    let [all, rest, burn] = ["burn, on 1 core", "rest", "burn "].map(|name| line(&stderr, name));
+    assert!(rest[2] >= 900 && rest[0] < rest[2], "{stderr}");
+    assert!(burn[0] >= 100 && burn[2] < burn[0] / 4, "{stderr}");
+    for column in 0..4 {
+        assert_eq!(all[column], rest[column] + burn[column], "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_past_its_limit_is_ended_with_every_program_it_started() {
+    let directory = project(
+        "[tasks]\n\
+         slow = { cmd = \"sh -c 'sleep 600 & echo $! > started; wait'; echo went-on\", limit = \"500ms\" }\n\
+         after = { cmd = \"echo never\", depends-on = [\"slow\"] }\n",
+    );
+
+    let (code, stdout, stderr) = ran(directory.path(), &["after"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains("error: slow was ended at its limit of 500ms.\n"), "{stderr}");
+    assert!(stderr.contains("of 500ms, ended\n"), "{stderr}");
+    let started = std::fs::read_to_string(directory.path().join("started")).unwrap();
+    let alive = process::output(Command::new("ps").args(["-o", "stat=", "-p", started.trim()])).unwrap();
+    let state = String::from_utf8_lossy(&alive.stdout);
+    assert!(state.trim().is_empty() || state.starts_with('Z'), "the program still runs: {state}");
+}
+
+#[test]
+fn a_task_takes_its_cores_and_its_limit_only_as_a_number_and_a_time() {
+    for (key, message) in [
+        ("cores = 0", "a whole number above 0 as its `cores`"),
+        ("limit = 30", "a time such as \"500ms\", \"30s\" or \"5m\" as its `limit`"),
+        ("limit = \"soon\"", "a time such as \"500ms\", \"30s\" or \"5m\" as its `limit`"),
+    ] {
+        let directory = project(&format!("[tasks]\nseed = {{ cmd = \"true\", {key} }}\n"));
+
+        let (code, _, stderr) = ran(directory.path(), &["seed"]);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
 }
