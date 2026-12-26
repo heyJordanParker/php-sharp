@@ -32,7 +32,16 @@ $migration = fn (string $id, string $up, string $down = '') => [
         SHARP,
 ];
 $shelves = fn (string $id, string $action) => $migration($id, <<<UP
-    Shelves.create(schema);
+    schema.createTable("countries", (TableBuilder table) => {
+                    table.column<int>("id", generated: true);
+                    table.primaryKey(["id"]);
+                });
+                schema.createTable("authors", (TableBuilder table) => {
+                    table.column<int>("id", generated: true);
+                    table.column<string>("name", maxLength: 100);
+                    table.column<int?>("country_id");
+                    table.primaryKey(["id"]);
+                });
                 schema.createTable("books", (TableBuilder table) => {
                     table.column<int>("id", generated: true);
                     table.column<int?>("author_id");
@@ -40,32 +49,8 @@ $shelves = fn (string $id, string $action) => $migration($id, <<<UP
                     table.foreignKey(["author_id"], principalTable: "authors", principalColumns: ["id"], onDelete: ReferentialAction.$action);
                 });
     UP);
-$tables = <<<'SHARP'
-    namespace App.Migrations;
-
-    import Sharp.Data.MigrationBuilder;
-    import Sharp.Data.TableBuilder;
-
-    internal class Shelves
-    {
-        internal static void create(MigrationBuilder schema)
-        {
-            schema.createTable("countries", (TableBuilder table) => {
-                table.column<int>("id", generated: true);
-                table.primaryKey(["id"]);
-            });
-            schema.createTable("authors", (TableBuilder table) => {
-                table.column<int>("id", generated: true);
-                table.column<string>("name", maxLength: 100);
-                table.column<int?>("country_id");
-                table.primaryKey(["id"]);
-            });
-        }
-    }
-    SHARP;
 $actions = ['Cascade', 'SetNull', 'NoAction'];
-$files = ['app/Migrations/Shelves.sharp' => $tables]
-    + $migration('M2_Lengthen', 'schema.alterColumn<string>("authors", "name", maxLength: 200);',
+$files = $migration('M2_Lengthen', 'schema.alterColumn<string>("authors", "name", maxLength: 200);',
         'schema.alterColumn<string>("authors", "name", maxLength: 100);')
     + $migration('M3_Link', 'schema.addForeignKey("authors", ["country_id"], principalTable: "countries", principalColumns: ["id"]);')
     + $migration('M4_Unlink', 'schema.dropForeignKey("authors", "fk_authors_countries_country_id");')
