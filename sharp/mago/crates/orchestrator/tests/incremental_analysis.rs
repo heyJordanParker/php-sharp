@@ -5389,7 +5389,8 @@ fn a_widely_used_attribute_constructor_edit_prints_what_a_clean_compile_does() {
 
     let mut service = make_watch_service(&db);
     let initial = service.analyze().expect("Initial analysis failed.");
-    let codes: std::collections::BTreeSet<&str> = initial.issues.iter().filter_map(|issue| issue.code.as_deref()).collect();
+    let codes: std::collections::BTreeSet<&str> =
+        initial.issues.iter().filter_map(|issue| issue.code.as_deref()).collect();
     for code in [
         "async-not-awaited",
         "incompatible-async-modifier",

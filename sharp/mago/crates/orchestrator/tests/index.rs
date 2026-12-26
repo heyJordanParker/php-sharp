@@ -73,10 +73,7 @@ fn the_files_and_folders_a_save_compares_the_disk_with_are_the_newest_rows_of_ea
         Layer::of(&BTreeMap::from([(a.as_slice(), Some(third.as_slice())), (&b, None)])),
     ]);
 
-    assert_eq!(
-        index.stamps(),
-        BTreeMap::from([(b"app".as_slice(), stamp(1)), (b"app/A.sharp".as_slice(), stamp(3))])
-    );
+    assert_eq!(index.stamps(), BTreeMap::from([(b"app".as_slice(), stamp(1)), (b"app/A.sharp".as_slice(), stamp(3))]));
 }
 
 #[test]
