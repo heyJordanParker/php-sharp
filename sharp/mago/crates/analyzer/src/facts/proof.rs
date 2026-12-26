@@ -41,9 +41,10 @@ enum Holds {
 type Ways = Option<Vec<Vec<Holds>>>;
 
 /// A constant's value.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Value {
     Int(i128),
+    Float(f64),
     Bool(bool),
     Text(Vec<u8>),
     Null,
@@ -93,7 +94,10 @@ impl Path<'_, '_, '_> {
     /// The type of the value `term` gives, as far as the code and the codebase say.
     fn type_of(&self, term: &Term) -> Option<mago_codex::ttype::union::TUnion> {
         use mago_codex::ttype::get_int;
+        use mago_codex::ttype::get_list;
+        use mago_codex::ttype::get_mixed;
         use mago_codex::ttype::get_named_object;
+        use mago_codex::ttype::get_string;
 
         if let Some(found) = self.types.get(term) {
             return Some((**found).clone());
@@ -101,6 +105,10 @@ impl Path<'_, '_, '_> {
 
         match term {
             Term::Int(_) => Some(get_int()),
+            Term::Literal(written) if matches!(written.as_bytes().first(), Some(b'"' | b'\'' | b'`')) => {
+                Some(get_string())
+            }
+            Term::List(_) => Some(get_list(get_mixed())),
             Term::This => self.class.map(|class| get_named_object(class, None)),
             Term::Property { object, name } => {
                 let class = self.type_of(object).as_ref().and_then(class_of)?;
@@ -166,17 +174,42 @@ impl Path<'_, '_, '_> {
 
     /// Whether a class below `class` declares `method` again, so a call may run another.
     fn replaced(&self, class: Word, method: Word) -> bool {
+        self.replacements(class, method).is_none_or(|mut replacements| replacements.next().is_some())
+    }
+
+    /// The classes below `class` that declare `method` again, or None when `class` is unknown.
+    fn replacements(&self, class: Word, method: Word) -> Option<impl Iterator<Item = (Word, Word)> + '_> {
         let codebase = self.context.codebase;
-        let Some(class) = codebase.get_class_like(class) else {
-            return true;
-        };
+        let class = codebase.get_class_like(class)?;
         let key = class.method_key(method);
 
-        codebase.all_class_like_descendants.get(&class.name).is_some_and(|descendants| {
-            descendants
-                .iter()
-                .any(|below| codebase.get_class_like(*below).is_some_and(|below| below.methods.contains(&key)))
-        })
+        Some(
+            codebase
+                .all_class_like_descendants
+                .get(&class.name)
+                .into_iter()
+                .flatten()
+                .filter(move |below| codebase.get_class_like(**below).is_some_and(|below| below.methods.contains(&key)))
+                .map(move |below| (*below, key)),
+        )
+    }
+
+    /// What a call of `method` on `class` passes at `place` when it leaves it out, where every method it may run
+    /// gives the same plain default.
+    fn default_of(&self, class: Word, method: Word, place: usize) -> Option<Term> {
+        let codebase = self.context.codebase;
+        let run = declaring(self.context, class, method)?;
+        let given = |class: Word, method: Word| codebase.get_method(class, method)?.defaults.get(place)?.clone();
+        let default = given(run.get_class_name(), run.get_method_name())?;
+        if default.holds(&mut |part| matches!(part, Term::Unknown(_))) {
+            return None;
+        }
+        // `new` runs the constructor of the class it names.
+        let exact = method.as_bytes().eq_ignore_ascii_case(b"__construct");
+        let same =
+            exact || self.replacements(class, method)?.all(|(below, key)| given(below, key).as_ref() == Some(&default));
+
+        same.then_some(default)
     }
 
     /// `term` with each call of a method that is one expression, and that no class replaces, read as what it gives.
@@ -186,6 +219,25 @@ impl Path<'_, '_, '_> {
 
     fn normal_at(&self, term: &Term, depth: usize) -> Term {
         term.replaced(&mut |part| {
+            match part {
+                Term::Conditional { condition, then, otherwise } => {
+                    return match Self::value(&self.normal_at(condition, depth)) {
+                        Some(Value::Bool(holds)) => Some(self.normal_at(if holds { then } else { otherwise }, depth)),
+                        _ => None,
+                    };
+                }
+                Term::Binary { operator, left, right } if operator.as_bytes() == b"??" => {
+                    let value = self.normal_at(left, depth);
+                    if Self::value(&value) == Some(Value::Null) {
+                        return Some(self.normal_at(right, depth));
+                    }
+                    let present = Self::value(&value).is_some()
+                        || self.type_of(&value).is_some_and(|found| !found.is_nullable() && !found.is_mixed());
+
+                    return present.then_some(value);
+                }
+                _ => {}
+            }
             let Term::Call { object, class, name, arguments } = part else {
                 return None;
             };
@@ -200,7 +252,10 @@ impl Path<'_, '_, '_> {
             if depth >= INLINED {
                 return Some(kept());
             }
-            let Some((method, passed)) = self.method(object.as_ref(), *class, *name, &arguments) else {
+            if let Some(holds) = self.each_of_a_list(object.as_ref(), *name, &arguments, depth) {
+                return Some(Term::Literal(word(if holds { b"true".as_slice() } else { b"false".as_slice() })));
+            }
+            let Some((method, mut passed)) = self.method(object.as_ref(), *class, *name, &arguments) else {
                 return Some(kept());
             };
             let codebase = self.context.codebase;
@@ -212,6 +267,9 @@ impl Path<'_, '_, '_> {
             else {
                 return Some(kept());
             };
+            while let Some(default) = self.default_of(method.get_class_name(), method.get_method_name(), passed.len()) {
+                passed.push(default);
+            }
             let this = object.clone().unwrap_or(Term::Unknown(0));
             let given = inline.called_with(&this, &passed);
             if given.holds(&mut |part| matches!(part, Term::Unknown(_))) {
@@ -220,6 +278,27 @@ impl Path<'_, '_, '_> {
 
             Some(self.normal_at(&given, depth + 1))
         })
+    }
+
+    /// What `all` of a written list gives, where each element's test is constant.
+    fn each_of_a_list(&self, object: Option<&Term>, name: Word, arguments: &[Term], depth: usize) -> Option<bool> {
+        let (Some(Term::List(elements)), b"all", [Term::Lambda { level, body }]) = (object, name.as_bytes(), arguments)
+        else {
+            return None;
+        };
+        let mut all = true;
+        for element in elements {
+            let tested = body.replaced(&mut |part| match part {
+                Term::Bound { level: bound, place: 0 } if bound == level => Some(element.clone()),
+                _ => None,
+            });
+            let Some(Value::Bool(holds)) = Self::value(&self.normal_at(&tested, depth + 1)) else {
+                return None;
+            };
+            all &= holds;
+        }
+
+        Some(all)
     }
 
     /// Whether running `term`, a call read by [`Self::normal`], may write something.
@@ -251,6 +330,9 @@ impl Path<'_, '_, '_> {
                     b"true" => Some(Value::Bool(true)),
                     b"false" => Some(Value::Bool(false)),
                     b"null" => Some(Value::Null),
+                    [b'0'..=b'9', ..] => {
+                        std::str::from_utf8(written).ok()?.replace('_', "").parse().ok().map(Value::Float)
+                    }
                     [quote @ (b'"' | b'\'' | b'`'), text @ .., end]
                         if quote == end && !text.iter().any(|byte| matches!(byte, b'\\' | b'$')) =>
                     {
@@ -266,9 +348,43 @@ impl Path<'_, '_, '_> {
                         Value::Text(text) => Some(Value::Int(text.len() as i128)),
                         _ => None,
                     },
+                    (b"mb_strlen", [text, _]) => match Self::value(text)? {
+                        Value::Text(text) => Some(Value::Int(std::str::from_utf8(&text).ok()?.chars().count() as i128)),
+                        _ => None,
+                    },
+                    (b"str_contains", [text, part]) => match (Self::value(text)?, Self::value(part)?) {
+                        (Value::Text(text), Value::Text(part)) => {
+                            Some(Value::Bool(part.is_empty() || text.windows(part.len()).any(|window| window == part)))
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 }
             }
+            Term::Is { subject, pattern } => {
+                let value = Self::value(subject)?;
+                let (kind, negated) =
+                    pattern.as_bytes().strip_prefix(b"not ").map_or((pattern.as_bytes(), false), |kind| (kind, true));
+                let matches = match kind {
+                    b"null" => value == Value::Null,
+                    b"bool" => matches!(value, Value::Bool(_)),
+                    b"float" => matches!(value, Value::Float(_)),
+                    b"int" => matches!(value, Value::Int(_)),
+                    b"string" => matches!(value, Value::Text(_)),
+                    _ => return None,
+                };
+
+                Some(Value::Bool(matches != negated))
+            }
+            Term::Unary { operator, operand } => match (operator.as_bytes(), Self::value(operand)?) {
+                (b"!" | b"not", Value::Bool(value)) => Some(Value::Bool(!value)),
+                (b"-", Value::Float(value)) => Some(Value::Float(-value)),
+                _ => None,
+            },
+            Term::Conditional { condition, then, otherwise } => match Self::value(condition)? {
+                Value::Bool(holds) => Self::value(if holds { then } else { otherwise }),
+                _ => None,
+            },
             Term::Binary { operator, left, right } => {
                 let (left, right) = (Self::value(left)?, Self::value(right)?);
                 match (operator.as_bytes(), left, right) {
@@ -277,6 +393,13 @@ impl Path<'_, '_, '_> {
                     (b"+", Value::Int(left), Value::Int(right)) => left.checked_add(right).map(Value::Int),
                     (b"-", Value::Int(left), Value::Int(right)) => left.checked_sub(right).map(Value::Int),
                     (b"*", Value::Int(left), Value::Int(right)) => left.checked_mul(right).map(Value::Int),
+                    (b"%", Value::Int(left), Value::Int(right)) => left.checked_rem(right).map(Value::Int),
+                    (b"&&" | b"and", Value::Bool(left), Value::Bool(right)) => Some(Value::Bool(left && right)),
+                    (b"||" | b"or", Value::Bool(left), Value::Bool(right)) => Some(Value::Bool(left || right)),
+                    (b"<", Value::Float(left), Value::Float(right)) => Some(Value::Bool(left < right)),
+                    (b"<=", Value::Float(left), Value::Float(right)) => Some(Value::Bool(left <= right)),
+                    (b">", Value::Float(left), Value::Float(right)) => Some(Value::Bool(left > right)),
+                    (b">=", Value::Float(left), Value::Float(right)) => Some(Value::Bool(left >= right)),
                     (b"<", Value::Int(left), Value::Int(right)) => Some(Value::Bool(left < right)),
                     (b"<=", Value::Int(left), Value::Int(right)) => Some(Value::Bool(left <= right)),
                     (b">", Value::Int(left), Value::Int(right)) => Some(Value::Bool(left > right)),
@@ -546,6 +669,7 @@ impl Path<'_, '_, '_> {
         Self: TermOf<'arena>,
     {
         let codebase = self.context.codebase;
+        let name = method;
         let taken = takes(codebase, class, method);
         if taken.is_empty() {
             return;
@@ -579,12 +703,7 @@ impl Path<'_, '_, '_> {
 
                         term
                     }
-                    None => metadata
-                        .parameters
-                        .get(place)
-                        .and_then(|parameter| parameter.default_type.as_ref())
-                        .and_then(|default| default.type_union.get_single_literal_int_value())
-                        .map_or(Term::Unknown(span.start.offset), Term::Int),
+                    None => self.default_of(class, name, place).unwrap_or(Term::Unknown(span.start.offset)),
                 })
                 .collect();
             goals.push(condition.called_with(&this, &terms));

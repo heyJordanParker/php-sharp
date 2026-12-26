@@ -165,6 +165,9 @@ pub struct FunctionLikeMetadata {
     /// replace the method.
     pub inline: Option<Box<Term>>,
 
+    /// The default of each parameter of a PHP# method, in order, which a `when` reads where a call leaves it out.
+    pub defaults: Vec<Option<Term>>,
+
     /// Contains context information needed for resolving types within this function's scope
     /// (e.g., `use` statements, current namespace, class context). Often populated during analysis. Boxed, as about
     /// half of the function-likes have none.
@@ -289,6 +292,7 @@ impl FunctionLikeMetadata {
             uses: vec![],
             condition: None,
             inline: None,
+            defaults: Vec::new(),
             type_resolution_context: None,
             thrown_types: vec![],
             assertions: BTreeMap::new(),
