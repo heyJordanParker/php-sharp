@@ -701,7 +701,8 @@ fn guide_prints_a_topic_and_names_the_nearest_of_an_unknown_one() {
 
 #[test]
 fn a_failed_build_ends_with_the_pages_of_its_errors() {
-    let directory = workspace("namespace Demo;\n\npublic class Report\n{\n    public int total() => strlen(\"a\");\n}\n");
+    let directory =
+        workspace("namespace Demo;\n\npublic class Report\n{\n    public int total() => strlen(\"a\");\n}\n");
 
     let output = run(directory.path(), "build", &[]);
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
