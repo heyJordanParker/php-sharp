@@ -147,7 +147,7 @@ impl<'program> Front<'program, '_> {
 
             return Some(when(empty, none, unread));
         }
-        if declared.variadic || declared.is_async || declared.yields || declared.when_used {
+        if declared.is_async || declared.yields || declared.when_used {
             return None;
         }
 
@@ -264,12 +264,59 @@ impl<'program> Front<'program, '_> {
         let written_class = backslashed(&class.name);
         let called_by = String::from_utf8_lossy(&method.name).into_owned();
 
+        let mut locals = vec![Type::Object];
+        locals.extend(receiver.map(|_| Type::Object));
+        locals.push(Type::List(Element::Mixed));
+        let taken_by_function = locals.len();
+        // A `...` parameter takes the rest of the list, as one list of its own.
+        let mut gathered = Vec::new();
         let mut values = Vec::new();
         let mut missing = Vec::new();
         let mut wrong = Vec::new();
         for (position, (written, parameter)) in declared.parameters.iter().zip(&method.parameters).enumerate() {
             let taken = written.with(&[])?;
             let list = Box::new(mir::Expression::Local(list_local));
+            if declared.variadic && position + 1 == declared.parameters.len() {
+                let Concrete::List(element) = &taken else {
+                    return None;
+                };
+                let rest = mir::Local(locals.len());
+                locals.push(taken.kind());
+                let at = mir::Local(locals.len());
+                locals.push(Type::Int);
+                let next = || mir::Expression::Local(at);
+                let argument = mir::Expression::Index(list, Box::new(next()), Type::Mixed);
+                let (holds, value) = self.taken(tables, element, &argument)?;
+                let step = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(next()), Box::new(int(1)));
+                let type_named = written_in_messages(tables, element)?;
+                let message = vec![
+                    said(format!("{written_class}::{called_by}(): Argument #")),
+                    mir::Expression::IntToText(Box::new(step.clone())),
+                    said(format!(" must be of type {type_named}, ")),
+                    self.value_name(tables, &argument),
+                    said(" given"),
+                ];
+                let wrong_type = mir::Statement::If {
+                    condition: negated(holds),
+                    then: vec![mir::Statement::Evaluate(refused(Exception::Type, message, kind))],
+                    otherwise: Vec::new(),
+                };
+                let Type::List(held) = taken.kind() else {
+                    return None;
+                };
+                gathered = vec![
+                    mir::Statement::Set(rest, mir::Expression::List(held, Vec::new())),
+                    mir::Statement::Set(at, int(position)),
+                    mir::Statement::Loop {
+                        condition: compare(mir::Binary::Less, next(), count()),
+                        body: vec![wrong_type, mir::Statement::Append(mir::Place::Local(rest), value)],
+                        step: vec![mir::Statement::Set(at, step)],
+                        test_first: true,
+                    },
+                ];
+                values.push(mir::Expression::Local(rest));
+                continue;
+            }
             let argument = mir::Expression::Index(list, Box::new(int(position)), Type::Mixed);
             let (holds, value) = self.taken(tables, &taken, &argument)?;
             let spelled = String::from_utf8_lossy(&parameter.name).into_owned();
@@ -316,7 +363,9 @@ impl<'program> Front<'program, '_> {
             mir::Expression::IntToText(Box::new(count())),
             said("."),
         ];
-        checks.push((compare(mir::Binary::Greater, count(), int(most)), Exception::ArgumentCount, many));
+        if !declared.variadic {
+            checks.push((compare(mir::Binary::Greater, count(), int(most)), Exception::ArgumentCount, many));
+        }
         checks.extend(missing);
         checks.extend(wrong.into_iter().map(|(test, message)| (test, Exception::Type, message)));
         let mut statements = before;
@@ -325,6 +374,7 @@ impl<'program> Front<'program, '_> {
             then: vec![mir::Statement::Evaluate(refused(exception, message, kind))],
             otherwise: Vec::new(),
         }));
+        statements.extend(gathered);
 
         let signature = self.method_of(tables, instance, &method.name, Vec::new())?;
         let taken = receiver.map(mir::Expression::Local).into_iter().chain(values).collect();
@@ -340,15 +390,12 @@ impl<'program> Front<'program, '_> {
             _ => return None,
         });
 
-        let mut locals = vec![Type::Object];
-        locals.extend(receiver.map(|_| Type::Object));
-        locals.push(Type::List(Element::Mixed));
         let number = tables.number_function();
         tables.write_function(
             number,
             mir::Function {
                 name: format!("invoker${}", number.0).into_bytes(),
-                parameters: locals.len(),
+                parameters: taken_by_function,
                 locals,
                 returns: gives,
                 asynchronous: false,
