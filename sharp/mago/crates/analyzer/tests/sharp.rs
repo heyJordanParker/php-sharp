@@ -30102,6 +30102,26 @@ fn a_method_with_another_ones_code_is_refused_whatever_its_parameters_are_named(
 }
 
 #[test]
+fn two_migrations_that_create_the_same_table_are_not_refused() {
+    let base = (
+        "library/Sharp/Data/Migration.sharp",
+        "namespace Sharp.Data;\n\npublic abstract class Migration\n{\n    public abstract int up(int seed);\n}\n",
+    );
+    let lines = format!("int total = seed;\n        {}\n        return total;", sums().join("\n        "));
+    let migration = |name: &'static str, class: &str| {
+        let source = format!(
+            "import Sharp.Data.Migration;\n\npublic class {class} : Migration\n{{\n    public override int up(int seed)\n    {{\n        {lines}\n    }}\n\n    private string columnOf(string property) => property.trim().lowercase() + property.uppercase();\n}}\n"
+        );
+
+        shop(name, &source)
+    };
+    let first = migration("src/App/Shop/M1_Books.sharp", "M1_Books");
+    let second = migration("src/App/Shop/M2_Authors.sharp", "M2_Authors");
+
+    assert_eq!(repeated(&[base, first, second]), Vec::<String>::new());
+}
+
+#[test]
 fn a_method_that_differs_or_has_to_be_there_is_not_refused() {
     let code = "(string text) => text.trim().lowercase() + text.uppercase();";
     let other_type = shop(

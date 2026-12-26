@@ -13,7 +13,7 @@ use crate::context::Context;
 
 const WEB_ENTRY_FILE: &str = "app/Web.sharp";
 const MIGRATIONS_FOLDER: &str = "app/Migrations/";
-const MIGRATION: &str = "Sharp\\Data\\Migration";
+pub(crate) const MIGRATION: &str = "Sharp\\Data\\Migration";
 const HTTP_CONTEXT: &str = "Sharp\\Net\\HttpContext";
 
 /// Reports a class of a project that breaks the shape, at `at`.
