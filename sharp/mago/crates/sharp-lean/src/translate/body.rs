@@ -1435,7 +1435,7 @@ impl<'body, 'program> Body<'body, 'program> {
             }
             UnaryPrefixOperator::Not(_) => {
                 let operand = self.value(unary.operand);
-                format!("(!{operand})")
+                format!("(not {operand})")
             }
             UnaryPrefixOperator::Plus(_) => self.value(unary.operand),
             // `(string)` of an int is its decimal digits, as `Sharp/Lean/String.lean`'s `int.text` writes them.
