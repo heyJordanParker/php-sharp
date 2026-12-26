@@ -937,6 +937,7 @@ impl Builder {
             self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
             let globals = self.globals.clone();
             let written = self.written.clone();
+            let tied = self.tied.clone();
             self.fulls += 1;
             self.full = self.fulls;
             self.within = within;
@@ -962,6 +963,7 @@ impl Builder {
             });
             self.globals = globals;
             self.written = written;
+            self.tied = tied;
             match answer? {
                 Answer::Broken(_) => confirmed = true,
                 Answer::Proven => {}

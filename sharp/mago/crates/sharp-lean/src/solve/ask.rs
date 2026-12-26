@@ -164,7 +164,7 @@ pub(crate) fn ask(
     let asked: Vec<usize> = (0..last.len()).filter(|at| last[*at].head() == Some("check-sat")).collect();
     let definitions: Vec<Term> = written
         .iter()
-        .filter(|command| matches!(command.head(), Some("define-fun" | "define-fun-rec")))
+        .filter(|command| matches!(command.head(), Some("define-fun" | "define-fun-rec" | "declare-fun-rec")))
         .cloned()
         .collect();
     let written_cases = cases_of(&written);

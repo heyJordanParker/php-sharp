@@ -351,7 +351,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
             found
         })
         .collect();
-    let open: HashSet<Arc<str>> = named
+    let mut open: HashSet<Arc<str>> = named
         .iter()
         .flatten()
         .filter(|call| {
@@ -360,17 +360,50 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
         })
         .filter_map(|call| call.head().map(Arc::from))
         .collect();
+    // Methods that call each other are declared before any is defined, and open together: one left to the solver's own
+    // recursion would call a method that only the steps here define.
+    let tied: HashSet<Arc<str>> = commands
+        .iter()
+        .filter_map(|command| match (command.head(), command.items()) {
+            (Some("declare-fun-rec"), Some([_, Term::Atom(name), _, _])) => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut pending: Vec<Arc<str>> = open.iter().filter(|name| tied.contains(*name)).cloned().collect();
+    while let Some(name) = pending.pop() {
+        if let Some((_, body)) = recursive.get(&name) {
+            let mut named = HashSet::new();
+            body.atoms(&mut named);
+            for called in named {
+                if let Some(called) = tied.get(called)
+                    && open.insert(called.clone())
+                {
+                    pending.push(called.clone());
+                }
+            }
+        }
+    }
     let is_open = |name: &str| open.contains(name);
+    let declared = |name: &Arc<str>, rows: &Term, sort: &Term| {
+        let sorts = rows.items().into_iter().flatten().filter_map(|row| row.items()?.get(1).cloned()).collect();
+        Term::list(vec![Term::atom("declare-fun"), Term::Atom(name.clone()), Term::list(sorts), sort.clone()])
+    };
 
     let mut out = Vec::new();
     for (command, found) in commands.iter().zip(&named) {
+        if let (Some("declare-fun-rec"), Some([_, Term::Atom(name), rows, sort])) = (command.head(), command.items())
+            && open.contains(name)
+        {
+            out.push(declared(name, rows, sort));
+            continue;
+        }
         if let (Some("define-fun-rec"), Some([_, Term::Atom(name), rows, sort, body])) =
             (command.head(), command.items())
             && open.contains(name)
         {
-            let sorts = rows.items().into_iter().flatten().filter_map(|row| row.items()?.get(1).cloned()).collect();
-            let declared = vec![Term::atom("declare-fun"), Term::Atom(name.clone()), Term::list(sorts), sort.clone()];
-            out.push(Term::list(declared));
+            if !tied.contains(name) {
+                out.push(declared(name, rows, sort));
+            }
             out.push(Term::list(vec![Term::atom("define-fun"), step(name), rows.clone(), sort.clone(), body.clone()]));
             continue;
         }
