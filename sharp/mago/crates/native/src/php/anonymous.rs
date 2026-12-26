@@ -47,6 +47,7 @@ pub(super) fn find_anonymous<'program>(
         let name = [after, format!("@anonymous\0{number}").as_bytes()].concat();
         let name: &[u8] = arena.alloc_slice_copy(&name);
         found.push(Declared {
+            is_trait: false,
             traits: traits.collect(),
             file: unit.file,
             strict: unit.strict,

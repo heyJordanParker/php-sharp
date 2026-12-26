@@ -1,0 +1,162 @@
+//! A typed property the constructor may leave unset, which holds nothing until its first write, as PHP's does. An
+//! object or a `string` property says so itself: it is a null pointer. An `int`, `float`, `bool` or `array` property
+//! has no such word, so it is held as a value of any type, whose null is nothing.
+
+use std::rc::Rc;
+
+use mago_syntax::cst::Access;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::Statement;
+
+use super::Body;
+use super::CONSTRUCTOR;
+use super::Field;
+use super::Front;
+use super::boxed;
+use super::is_this;
+use crate::front::Unsupported;
+use crate::mir;
+use crate::mir::Type;
+
+/// The class of the runtime whose `of` throws what PHP does for a read of an unset property.
+const THROWER: &[u8] = b"SharpUninitialized";
+
+/// The name of the property the expression reads of `$this`.
+fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
+    let Expression::Access(Access::Property(access)) = expression else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+        return None;
+    };
+
+    is_this(access.object).then_some(name.value)
+}
+
+impl<'program> Front<'program> {
+    /// Whether the property may hold nothing: it has no default, its class's constructor writes it in no statement of
+    /// its own, and null is no value of its type.
+    pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
+        // No property has an empty name: such a field is the compiler's own, which it sets itself.
+        if field.name.is_empty() || field.default.is_some() || field.kind.0 == Type::Mixed {
+            return false;
+        }
+        let Some(class) = self.class_named(field.declared_by) else {
+            return false;
+        };
+        let Some(constructor) = self.find_method(class, CONSTRUCTOR) else {
+            return true;
+        };
+        let promoted = |parameter: &&mago_syntax::cst::FunctionLikeParameter<'_>| {
+            parameter.modifiers.iter().next().is_some() && parameter.variable.name.get(1..) == Some(field.name)
+        };
+        if constructor.parameter_list.parameters.iter().any(|parameter| promoted(&parameter)) {
+            return false;
+        }
+        let MethodBody::Concrete(block) = &constructor.body else {
+            return true;
+        };
+
+        !block.statements.iter().any(|statement| {
+            matches!(statement, Statement::Expression(statement)
+                if matches!(statement.expression, Expression::Assignment(assignment)
+                    if of_this(assignment.lhs) == Some(field.name)))
+        })
+    }
+
+    /// Whether such a property is held as a value of any type.
+    pub(super) fn boxed_unset(&self, field: &Field<'_>) -> bool {
+        !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
+    }
+
+    /// The type of the property's place in an object.
+    pub(super) fn storage(&self, field: &Field<'_>) -> Type {
+        if self.boxed_unset(field) { Type::Mixed } else { field.kind.0 }
+    }
+
+    /// The value of the property's type as its place holds it.
+    pub(super) fn stored(&self, field: &Field<'_>, value: mir::Expression) -> mir::Expression {
+        if self.boxed_unset(field) { boxed(field.kind.0, value) } else { value }
+    }
+
+    /// What a read of each property that is a null pointer while unset throws, by its place.
+    pub(super) fn unset_places(&self, fields: &[Rc<Field<'program>>]) -> Vec<(usize, String)> {
+        let held = |field: &Field<'_>| self.may_be_unset(field) && !self.boxed_unset(field);
+        let unset = fields.iter().enumerate().filter(|(_, field)| held(field));
+        unset
+            .map(|(index, field)| {
+                let name = String::from_utf8_lossy(&named(field)).into_owned();
+
+                (index, format!("Typed property {name} must not be accessed before initialization"))
+            })
+            .collect()
+    }
+
+    /// The value of the property, which throws PHP's `Error` where nothing was written to it.
+    pub(super) fn field_read(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        class: mir::ClassId,
+        index: usize,
+        field: &Field<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let read = |object| mir::Expression::Field(Box::new(object), class, index);
+        if matches!(object, mir::Expression::Statics(_)) || !self.may_be_unset(field) {
+            return Ok(read(object));
+        }
+        let Some(thrower) = self.class_named(THROWER) else {
+            return Err(self.unsupported("A read of a property that may be unset"));
+        };
+        let held = body.temporary((Type::Object, Some(self.used[class.0].declared)));
+        let local = mir::Expression::Local(held);
+        let thrown = vec![mir::Expression::Text(named(field))];
+        let thrown = mir::Expression::Call(self.function_of(thrower, b"of"), thrown);
+        let thrown = vec![mir::Statement::Evaluate(thrown)];
+        let (check, value) = if self.boxed_unset(field) {
+            let empty = mir::Expression::IsNull(Box::new(read(local.clone())));
+            let check = mir::Statement::If { condition: empty, then: thrown, otherwise: Vec::new() };
+
+            (check, mir::Expression::Cast(field.kind.0, Box::new(read(local))))
+        } else {
+            let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
+            let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
+
+            (check, read(local))
+        };
+        let before = vec![mir::Statement::Set(held, object), check];
+
+        Ok(mir::Expression::Around(before, Box::new(value), Vec::new()))
+    }
+
+    /// `unset($this->name)` of such a property, which holds nothing after it.
+    pub(super) fn field_unset(
+        &mut self,
+        body: &Body,
+        value: &Expression<'_>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let Some(name) = of_this(value) else {
+            return Ok(None);
+        };
+        if !body.names.contains_key(b"$this".as_slice()) {
+            return Ok(None);
+        }
+        let id = self.use_class(self.class)?;
+        let found = self.used[id.0].properties.iter().position(|field| field.name == name);
+        let Some(index) = found.filter(|index| self.may_be_unset(&self.used[id.0].properties[*index])) else {
+            return Ok(None);
+        };
+        let kind = self.storage(&self.used[id.0].properties[index]);
+        let this = Box::new(mir::Expression::Local(body.this()));
+        let unset = mir::Expression::SetField(this, id, index, Box::new(mir::Expression::Null(kind)));
+
+        Ok(Some(mir::Statement::Evaluate(unset)))
+    }
+}
+
+/// The property as PHP's messages write it, `Class::$name`.
+fn named(field: &Field<'_>) -> Vec<u8> {
+    [field.declared_by, b"::$", field.name].concat()
+}
