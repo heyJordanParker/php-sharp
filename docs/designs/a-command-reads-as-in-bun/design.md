@@ -81,7 +81,7 @@ Each command that Bun has takes Bun's form. A command or an option that Bun lack
 ## User's perspective
 
 - **They can** type what they type in a Bun project.
-- **Stays as it is:** `update`, `why`, `test`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `debug`, `completions` and `help`.
+- **Stays as it is:** `init`, `update`, `why`, `test`, `convert`, `show`, `rename`, `move`, `debug`, `completions` and `help`.
 - **Changes,** also in scripts and CI, and each old form stops with the new one in its error: each `-` line of `commands.md`.
 - **They lose** nothing they can do. `debug cst` prints a tree alone: `sharp fmt` fixes code, and `sharp check` reports errors.
 
@@ -110,7 +110,7 @@ UX.md: the sections of these commands take the new forms, and nothing else in th
 
 ```text
 sharp <verb> [options] [<what it acts on>]    add, install, run, test, build, check, fmt      bun add, bun test
-sharp <family> <verb>                         pm migrate, migrations add, key generate        bun pm migrate
+sharp <family> <verb>                         migrate create, key generate, debug outline     bun pm migrate
       <registry>:<name>@<version>             npm:zod@4                                       bun add npm:nanoid
 ```
 
@@ -120,7 +120,7 @@ The arguments stand in `sharp/mago/src/commands/`. One table there holds each fo
 
 **`sharp check` checks, and `sharp build` writes the app.** Today `sharp build <file>` checks that file and compiles nothing, so one word does two things. Bun has a word for each.
 
-**`sharp build` writes one executable, and that is what ships.** `php-leaves-the-compiler/design.md` makes it so: with no engine, no runtime reads a folder, and `publish` would write the same file again. What `publish` adds there moves into `build`: the links `bin/shop` and `bin/php`, and the image with `--container`. In Bun this is `bun compile`, and `sharp compile` is refused and names `sharp build`.
+**`sharp build` writes one executable, and that is what ships.** `php-leaves-the-compiler/design.md` makes it so: with no engine, no runtime reads a folder, and `publish` would write the same file again. What `publish` adds there moves into `build`: the links `bin/shop` and `bin/php`, and the image with `--image`. `sharp compile` is refused and names `sharp build`.
 
 The five questions:
 
@@ -245,16 +245,16 @@ No line changes.
 ```diff
 - - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
 + - The commands: Bun's command line. A command is a verb, its options, then what it acts on, and a package is `<registry>:<name>@<version>`.
-+   - Deviation: none of Bun's second names, such as `bun i` and `-t` <- one way to do each thing.
++   - Deviation: none of Bun's second names, such as `bun i` <- one way to do each thing.
 +   - Deviation: `sharp build` writes the executable, which is `bun compile` <- PHP# has no bundle, so one word is enough.
-+   - Deviation: `sharp init` is refused <- a project is a web or a console one, so `sharp create` asks which.
++   - Deviation: `sharp init` takes the folder's `composer.json`, and starts no empty project <- a project is a web or a console one, so `sharp create` asks which.
 +   - Deviation: `sharp run` takes `--hostname` <- a Bun app picks its host in its code, and a PHP# app gets it from outside.
 +   - Deviation: `install --skip-lockfile-check` <- it installs a lock that no longer fits, which Bun can't.
 +   - Deviation: `sharp run` alone starts the app, and `sharp run --help` lists the tasks <- a project has one app, which Bun's has to name.
 +   - Deviation: `sharp test` runs the tests an edit reaches, and `--all` runs every one <- Bun runs all, and `--changed` asks git.
 +   - Deviation: `sharp fmt` applies the fixes too, which is `bun lint --fix` <- PHP# has no linter beside its build.
-+   - Deviation: `build --container` and its options <- Bun builds no image.
-+   - Deviation: `convert`, `show`, `rename`, `move`, `debug`, `migrations`, `database` and `key generate` <- Bun has none of these. `login` and `logout` are words Bun reserves.
++   - Deviation: `build --image` and its options <- Bun builds no image.
++   - Deviation: `convert`, `show`, `rename`, `move`, `debug`, `migrate` and `key generate` <- Bun has none of these. `login` and `logout` are words Bun reserves.
 ```
 
 ### API
@@ -296,11 +296,12 @@ Other projects: each that calls a changed command, in its scripts and its CI, ch
 
 ## Done when
 
-- `git grep -nE 'sharp (add|remove|list) package|sharp (restore|init|new|watch|task|format|publish|auth)\b|--urls|--verify-no-changes'` finds only the table of old forms and its test.
+- `git grep -nE 'sharp (add|remove|list) package|sharp (restore|new|watch|task|format|publish|auth|migrations|database)\b|--container|--urls|--verify-no-changes'` finds only the table of old forms and its test.
 - An empty project takes `sharp add psr/log`, `list`, `outdated`, `audit`, `why psr/log`, `update`, `install --frozen-lockfile` and `remove psr/log`, in that order, each with exit 0.
 - A project with a task `seed` runs it with `sharp run seed`, and `sharp run --help` lists it.
 
 ## Revisions
 
-- 2: `build` writes the executable that ships, so `publish` and `--production` go. Every form that Bun lacks is named as a deviation. `key generate` prints the key. `--skip-lockfile-check` keeps `restore --frozen`. Three ways stand side by side.
+- 4: Six commands take the word that two fresh agents typed: `build --image`, `--watch run`, `-t`, `migrate create`, `migrate`, `init`.
+- 2: `build` writes the executable that ships, so `publish` and `--production` go.
 - 1: Bun is the Precedent. The design `every-command-names-its-thing-first`, which copied .NET 10, is refused.

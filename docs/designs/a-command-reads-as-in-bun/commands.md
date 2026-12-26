@@ -15,8 +15,7 @@
 - sharp list package --vulnerable
 + sharp audit                                                       bun audit
   sharp why [<registry>:]<name>                                     bun why
-- sharp init
-+ sharp pm migrate                                                  bun pm migrate
+  sharp init                                                        bun init
 - sharp auth login <host> [--token <token> | --username <name> --password <password>]
 + sharp login <host> [--token <token> | --username <name> --password <password>]
 - sharp auth logout <host>
@@ -33,13 +32,13 @@
 - sharp build [--watch] [--reporting-format <format>]
 - sharp publish [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
 + sharp build [--watch] [--reporting-format <format>]                                           bun compile
-+             [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
++             [--image [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
 - sharp run [--urls <url>] [--no-build] [<file> [<argument>...]]
 - sharp watch [--urls <url>] [<file> [<argument>...]]
 - sharp task [<name> [<argument>...]]
 + sharp run [--watch] [--port <port>] [--hostname <host>] [--no-build] [<task or file> [<argument>...]]   bun run, without --hostname
 - sharp test [--all] [--filter <name>] [--no-run] [--test-timeout <seconds>] [--maximum-failed-tests <n>] [--output <level>]
-+ sharp test [--all] [--test-name-pattern <pattern>] [--no-run] [--timeout <milliseconds>] [--bail[=<n>]] [--output <level>]   bun test
++ sharp test [--all] [-t | --test-name-pattern <pattern>] [--no-run] [--timeout <milliseconds>] [--bail[=<n>]] [--output <level>]   bun test
 - sharp format [<path>...] [--verify-no-changes] [--staged] [--stdin-input <path>]
 + sharp fmt [<path>...] [--check] [--staged] [--stdin-filepath <path>]                            bun fmt
   sharp convert <path>... [--dry-run]
@@ -49,8 +48,10 @@
   sharp show <name> [--uses]
   sharp rename <name> <new name>
   sharp move <name> <namespace>
-  sharp migrations add <name>
-  sharp database update [<migration>]
+- sharp migrations add <name>
++ sharp migrate create <name>
+- sharp database update [<migration>]
++ sharp migrate [--to <migration>]
 - sharp debug cst <file> [--tokens | --names | --json] and 13 options for errors and fixes
 + sharp debug cst <file> [--tokens | --names | --json]
 - sharp debug outline <path>... [--json] [--stdin-input]
@@ -71,6 +72,9 @@
 ```
 
 - **A registry's name is its key in `sharp.toml`:** `npm:`, `crate:`, `go:` and `conda:`. A name without one is Packagist's, as today. `sharp list` prints each package by this name, so what it prints can be typed.
+- **An option stands before or after its command,** as in Bun: `sharp --watch run` is `sharp run --watch`.
+- **`sharp init`** does what it does today: it writes `sharp.toml` from the `composer.json` in the folder. Where there is none, its error names `sharp create`.
+- **`sharp migrate`** applies each pending migration, and `--to` goes to one of them, as `database update <migration>` does today.
 - **`sharp check`** takes the whole project when no path is given.
 - **`--frozen-lockfile`** is today's `--locked`: it stops when `sharp.lock` no longer fits `sharp.toml`. **`--skip-lockfile-check`** is today's `--frozen`: it installs the lock as it stands.
 - **`--port` and `--hostname`** are the two parts of `--urls`, with the same defaults.
