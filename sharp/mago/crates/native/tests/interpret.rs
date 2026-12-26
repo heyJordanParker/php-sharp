@@ -8106,3 +8106,13 @@ echo $out;
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    mago_native::eval::run(include_bytes!("text/dates.php"), &mut output)?;
+    assert_eq!(String::from_utf8(output)?, include_str!("text/dates.out"));
+
+    Ok(())
+}
