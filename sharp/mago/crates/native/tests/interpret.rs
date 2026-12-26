@@ -5300,13 +5300,23 @@ class Deep
         $deep->seen["a"][] = $deep->seen["a"][0];
         $deep->seen["once"]["y"] ??= "first";
         $deep->seen["once"]["y"] ??= "second";
+        $deep->seen["n"]["x"]++;
+        $deep->seen["n"]["x"] += 5;
+        $deep->seen["n"]["x"]--;
+        $deep->seen["n"]["s"] .= "ab";
+        $deep->seen["n"]["s"] .= $deep->key("c");
+        $counts = ["a" => 1];
+        $counts["a"] += 2;
+        $counts["a"] *= 4;
+        $counts["a"]--;
+        $counts["b"]++;
         self::$made["list"][] = 1;
         $local = [[1]];
         $copy = $local;
         $local[0][] = 2;
         $local[1][0] = $local;
 
-        return json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
+        return json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
     }
 
     public static function start(string $text): int
@@ -5324,7 +5334,9 @@ class Deep
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let said = concat!(
-        r#"{"a":["one","two","one"],"keys":["b","c"],"b":{"c":{"d":2}},"once":{"y":"first"}}"#,
+        r#"{"a":11,"b":1}"#,
+        r#"{"a":["one","two","one"],"keys":["b","c","c"],"b":{"c":{"d":2}},"once":{"y":"first"},"#,
+        r#""n":{"x":5,"s":"abc"}}"#,
         r#"{"list":[1]}[[1]][[1,2],[[[1,2]]]]"#,
     );
     assert_eq!(compiled(&program)?, format!("{said}\n0\n"));
