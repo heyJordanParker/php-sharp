@@ -21,7 +21,8 @@ fi
 # ghcr.io, builds the tools image, tagged php-sharp-tools, which the Dockerfile copies the pinned tools from, then the
 # image here. Docker pulls an image of one architecture onto any server, so an amd64 image pulled on arm64 failed every
 # command with "Exec format error". No tag names the image but its hash, so two trees on one machine each run the image of their own Dockerfiles. The pull and the builds each run
-# again when the network fails them, as sharp/bin/network explains, and a failed build prints its output. The Dockerfile
+# again when the network fails them, as sharp/bin/network explains. Each build streams its steps' output, so curl's error
+# is in what sharp/bin/network reads: a quiet build named only the exit code, and a failed download ran once. The Dockerfile
 # has two targets: build, which every build runs in, and test, with no Lean, no Rust and no Go, which a job that
 # sets SHARP_IMAGE=test runs in, named php-sharp-linux-test.
 target="${SHARP_IMAGE:-build}"
@@ -42,9 +43,8 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
   if "$root/sharp/bin/network" docker pull --quiet "$published" > /dev/null \
     && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
     docker tag "$published" "$image"
-  elif ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools")" \
-    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker")"; then
-    printf '%s\n' "$build" >&2
+  elif ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools" > /dev/null \
+    || ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker" > /dev/null; then
     exit 1
   fi
   # A tree whose Dockerfile changed built or pulled a new image, so the images of its older hashes, the
