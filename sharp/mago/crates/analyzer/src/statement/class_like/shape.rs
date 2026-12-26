@@ -18,7 +18,7 @@ const HTTP_CONTEXT: &str = "Sharp\\Net\\HttpContext";
 
 /// Reports a class of a project that breaks the shape, at `at`.
 pub(crate) fn check_project_shape(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, at: Span) {
-    if !context.dialect.is_sharp() || !class.flags.is_application() || !class.flags.is_user_defined() {
+    if !context.dialect.is_sharp() || !class.flags.is_project() || !class.flags.is_user_defined() {
         return;
     }
     let file = String::from_utf8_lossy(&context.source_file.name).into_owned();
