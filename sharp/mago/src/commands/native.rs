@@ -469,7 +469,8 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
             break;
         }
         for file in &found {
-            named.read(file, false, &app);
+            // `Json.schema` reflects on the app's classes, so what its file calls is made as the app's own calls are.
+            named.read(file, file.name.ends_with(b"/JsonSchema.sharp"), &app);
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
