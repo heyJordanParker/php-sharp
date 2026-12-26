@@ -455,6 +455,10 @@ const NAME_OF_CASE: &[u8] = b"->name";
 const CONSTRUCTOR: &[u8] = b"__construct";
 /// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
 const NEW: &[u8] = b"new object";
+
+/// What starts the name of the function that holds the body of a method with `yield`. The class that declares it and
+/// the method's own name follow, each after a byte no PHP name has.
+const YIELDS: &[u8] = b"\x03yields\x03";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
@@ -567,6 +571,8 @@ struct Body {
     returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
+    /// Whether this is the body of a compiled method with `yield`.
+    suspends: bool,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
@@ -850,6 +856,11 @@ fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
 }
 
+/// The method's name, of the name a function of it goes by.
+fn body_of(name: &[u8]) -> &[u8] {
+    if name.starts_with(YIELDS) { name.rsplit(|byte| *byte == 3).next().unwrap_or(name) } else { name }
+}
+
 impl<'program> Front<'program> {
     /// The classes and the functions the functions written so far call, after them.
     fn program(
@@ -1046,7 +1057,7 @@ impl<'program> Front<'program> {
                 .iter()
                 .enumerate()
                 .filter(|(_, (class, ..))| classes.contains(class))
-                .map(|(place, (class, name, _))| (mir::FunctionId(self.first + place), *class, name.clone()))
+                .map(|(place, (class, name, _))| (mir::FunctionId(self.first + place), *class, body_of(name).to_vec()))
                 .collect();
             let mut taken = Vec::new();
             for (function, class, name) in written {
@@ -1670,6 +1681,10 @@ impl<'program> Front<'program> {
             hint => self.kind(method, hint).map(Some),
         };
         self.enter(outer);
+        // A call of a compiled method with `yield` gives a `Generator`, which the interpreter makes.
+        if !self.script && generator::yields(Node::Method(method)) {
+            return Ok((parameters?, Some((Type::Mixed, None))));
+        }
         let returns = self.returned_as_above(class, method.name.value, returns?)?;
 
         Ok((parameters?, returns))
@@ -2256,6 +2271,8 @@ impl<'program> Front<'program> {
             return self.never_loaded(class, name, missing);
         }
         let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
+        let (written_as, suspends) = (name, name.starts_with(YIELDS));
+        let name = body_of(name);
         let Some(method) = self.find_method(class, name) else {
             return Err(self.unsupported("A call of a method the class does not declare"));
         };
@@ -2298,7 +2315,12 @@ impl<'program> Front<'program> {
                 body.returned = self.script_classes(Some(&hint.hint))?;
             }
         }
-        let generator = self.script && generator::yields(Node::Method(method));
+        let yields = generator::yields(Node::Method(method));
+        if yields && !self.script && !suspends {
+            return self.generator(class, name, method, body, parameters, returns);
+        }
+        body.suspends = suspends;
+        let generator = yields;
         let returns = if generator { Some((Type::Mixed, None)) } else { returns };
         if generator {
             // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
@@ -2356,7 +2378,7 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A property the constructor may leave unset"));
         }
 
-        Ok(self.written(class, name, parameters, body, returns, statements))
+        Ok(self.written(class, written_as, parameters, body, returns, statements))
     }
 
     fn written(
@@ -2944,8 +2966,8 @@ impl<'program> Front<'program> {
                     loose = true;
                     boxed(Type::Object, object)
                 }
-                // An object of a class found while the program runs is walked as what it then is.
-                (made, Type::Mixed) if matches!(each.expression, Expression::Instantiation(_)) => {
+                // A value of any type, such as what a method with `yield` gives, is walked as what it then is.
+                (made, Type::Mixed) => {
                     loose = true;
                     made
                 }
@@ -3343,7 +3365,7 @@ impl<'program> Front<'program> {
             Expression::Match(found) => {
                 return Ok(mir::Statement::Evaluate(self.matched(body, found)?.0));
             }
-            Expression::Yield(yielded) if self.script => {
+            Expression::Yield(yielded) if self.script || body.suspends => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
             Expression::Construct(Construct::Print(print)) => {
@@ -3911,7 +3933,7 @@ impl<'program> Front<'program> {
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
-            Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
+            Expression::Yield(yielded) if self.script || body.suspends => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),

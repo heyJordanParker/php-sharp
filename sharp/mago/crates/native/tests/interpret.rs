@@ -8810,3 +8810,94 @@ echo $seen;
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_method_with_yield_gives_php_s_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Made
+{
+    private $base = 10;
+
+    private function counted(int $to, string $mark = '!'): Generator
+    {
+        for ($i = 0; $i < $to; $i++) {
+            $sent = yield $this->base + $i;
+            echo $sent, $mark;
+        }
+
+        yield 'last' => 'end';
+
+        return 'done';
+    }
+
+    private static function doubled(array $of)
+    {
+        foreach ($of as $key => $value) {
+            yield $key => $value * 2;
+        }
+    }
+
+    private function failing(): iterable
+    {
+        yield 1;
+        throw new RuntimeException('broke');
+    }
+
+    public static function run(): string
+    {
+        $made = new Made();
+        $seen = '';
+        foreach ($made->counted(2) as $key => $value) {
+            $seen .= \"$key=$value;\";
+        }
+        $generator = $made->counted(2, '?');
+        $seen .= $generator->current() . ';' . $generator->send('a') . ';' . $generator->key() . ';';
+        $generator->next();
+        $seen .= $generator->current() . ';';
+        $generator->next();
+        $seen .= $generator->getReturn() . ';';
+        foreach (self::doubled(['x' => 1, 'y' => 2]) as $key => $value) {
+            $seen .= \"$key$value;\";
+        }
+        try {
+            foreach ($made->failing() as $value) {
+                $seen .= \"$value;\";
+            }
+            $seen .= 'after;';
+        } catch (RuntimeException $error) {
+            $seen .= 'caught:' . $error->getMessage() . ';';
+        }
+        try {
+            $failing = $made->failing();
+            $failing->current();
+            $failing->next();
+            $seen .= 'quiet;';
+        } catch (RuntimeException $error) {
+            $seen .= 'called:' . $error->getMessage();
+        }
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "!!a??0=10;1=11;last=end;10;11;1;end;done;x2;y4;1;caught:broke;called:broke\n");
+
+    Ok(())
+}

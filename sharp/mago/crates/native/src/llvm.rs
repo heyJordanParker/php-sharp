@@ -470,6 +470,9 @@ fn emit<'context>(
         "sharp_new_of",
         "sharp_load_class",
         "sharp_clone_object",
+        "sharp_generator",
+        "sharp_suspend",
+        "sharp_suspend_pair",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
@@ -3128,6 +3131,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_print_backtrace"
                         | "sharp_load_class"
                         | "sharp_clone_object"
+                        | "sharp_generator"
+                        | "sharp_suspend"
+                        | "sharp_suspend_pair"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
@@ -3815,7 +3821,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let held = self.locals[array.0].into();
             let arguments =
                 [held, position.into(), keys.into(), value_out.into(), file.into(), line.into(), scope.into()];
-            self.called(function, &arguments)?.into_int_value()
+            let more = self.called(function, &arguments)?.into_int_value();
+            // An object's own `next` may throw, which the step has no place for.
+            self.crossed()?;
+            more
         } else {
             let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
             let arguments = [held.into(), position.into(), key_out.into(), value_out.into()];

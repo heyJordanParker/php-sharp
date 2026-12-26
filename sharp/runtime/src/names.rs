@@ -91,6 +91,12 @@ impl Words {
         Self { word: header as u64, tag: crate::mixed::OBJECT }
     }
 
+    /// The value, held once more, whose holder stays theirs.
+    #[must_use]
+    pub fn value(&self) -> Mixed {
+        (*self.lent()).clone()
+    }
+
     /// The value these words hold, whose holder stays theirs.
     pub(crate) fn lent(&self) -> std::mem::ManuallyDrop<Mixed> {
         crate::mixed::borrowed(&[self.word, self.tag])
