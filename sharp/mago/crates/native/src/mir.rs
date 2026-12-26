@@ -409,6 +409,8 @@ pub enum Exception {
     Type,
     /// PHP's `ArgumentCountError`.
     ArgumentCount,
+    /// PHP's `PDOException`, which a database's driver throws.
+    Database,
 }
 
 impl Exception {
@@ -424,7 +426,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 11] = [
+    pub const ALL: [Exception; 12] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -436,6 +438,7 @@ impl Exception {
         Exception::Error,
         Exception::Type,
         Exception::ArgumentCount,
+        Exception::Database,
     ];
 
     #[must_use]
@@ -452,6 +455,7 @@ impl Exception {
             Exception::Error => "Error",
             Exception::Type => "TypeError",
             Exception::ArgumentCount => "ArgumentCountError",
+            Exception::Database => "PDOException",
         }
     }
 }

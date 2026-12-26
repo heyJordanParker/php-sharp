@@ -29,11 +29,15 @@ pub extern "C" fn sharp_wait_over(time: i64) -> bool {
     over
 }
 
-/// Sleeps until the soonest time a paused call asked for.
+/// Sleeps until the soonest time a paused call asked for, or runs the database calls until one ends before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_wait() {
-    if let Some(soonest) = SOONEST.take() {
-        std::thread::sleep(Duration::from_nanos(soonest.saturating_sub(hrtime()).max(0).unsigned_abs()));
+    let longest =
+        SOONEST.take().map(|soonest| Duration::from_nanos(soonest.saturating_sub(hrtime()).max(0).unsigned_abs()));
+    if !crate::database::wait(longest)
+        && let Some(longest) = longest
+    {
+        std::thread::sleep(longest);
     }
 }
 
