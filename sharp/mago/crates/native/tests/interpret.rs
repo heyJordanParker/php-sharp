@@ -6328,7 +6328,7 @@ fn zz_bisect() {
         "echo (new DateTime())->format(DateTimeInterface::ATOM) !== '';",
         "echo DateTime::getLastErrors() === false;",
         "$e = DateTime::createFromFormat('Y', 'x') === false; echo DateTime::getLastErrors()['errors'][0];",
-        "$x = DateTime::createFromMutable(new DateTime()); echo 1;",
+        "$x = DateTimeImmutable::createFromMutable(new DateTime()); echo 1;",
         "echo DateTimeZone::UTC, DateTime::W3C;",
     ] {
         let mut output = Vec::new();
