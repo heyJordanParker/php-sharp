@@ -71,10 +71,10 @@ Fourteen commands change their form, by the one rule. A registry stands before a
 - **Stays:** `new web`, `new console`, `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login`, `auth logout`, and `debug` with `cst`, `outline`, `machine` and `effects`.
 - **They change,** also in scripts and CI, and each old form stops with the new one in its error:
   - the fourteen commands marked below
-  - `vendor/name:constraint` to `vendor/name@constraint`, because `:` now ends a registry
+    - `vendor/name:constraint` to `vendor/name@constraint`, as `dotnet package add Newtonsoft.Json@13.0.3`, because `:` now ends a registry, because `:` now ends a registry
   - the option `--workspace <folder>` to `--project <folder>`
   - `debug outline <path> --stdin-input` to `debug outline --stdin-input <path>`, as `build` and `format` take it
-- **They lose** the options of `debug cst` that fix code and filter errors, such as `--fix`, and its second name, `debug ast`. It prints a syntax tree, and `sharp build` finds and fixes errors.
+- **They lose** the options of `debug cst` that fix code and filter errors, such as `--fix`, and its second name, `debug ast`. It prints a syntax tree. `sharp build` finds errors, and `sharp format` applies the fixes.
 
 ## UX
 
@@ -355,6 +355,7 @@ None.
 
 ## Revisions
 
+- 5: `sharp format` applies fixes, and .NET's own `@` is named.
 - 3: every command's options are listed, from the program's own help. Each old form names the new one, options and `psr/log:^3` too. `watch run` works, and `extension` is a part of its own.
 - 2: `debug` and `auth` are reviewed, `project migrate` replaces `project convert`, a package keeps its registry in every command, each change stands in the user's part, and the hint about npm is gone.
 - 1: first version.
