@@ -1,6 +1,0 @@
-namespace App;
-
-public static class Codes
-{
-    public static int checkDigit(int code) => code % 7;
-}
