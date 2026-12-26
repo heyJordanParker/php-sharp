@@ -178,7 +178,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     if exception.line == 0
         && let Some(fatal) = crate::names::fatal(name.as_ref(), &held)
     {
-        crate::console::write(|output| output.write_all(fatal.as_bytes()));
+        crate::console::log(|output| output.write_all(fatal.as_bytes()));
         crate::handlers::sharp_shutdown();
         #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
         std::process::exit(255);

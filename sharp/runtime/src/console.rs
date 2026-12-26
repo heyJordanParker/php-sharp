@@ -17,13 +17,13 @@ use crate::Warn;
 pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
     // SAFETY: the caller's contract above.
     let text = unsafe { std::slice::from_raw_parts(text, length) };
-    write(|output| output.write_all(text));
+    log(|output| output.write_all(text));
 }
 
 /// Writes `value` to standard output in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_write_int(value: i64) {
-    write(|output| write!(output, "{value}"));
+    log(|output| write!(output, "{value}"));
 }
 
 thread_local! {
@@ -40,7 +40,7 @@ pub extern "C" fn sharp_console_begin_line() {
 /// Writes a newline, and sends the line on.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_end_line() {
-    write(|output| output.write_all(b"\n").and_then(|()| output.flush()));
+    log(|output| output.write_all(b"\n").and_then(|()| output.flush()));
     LINE.take();
 }
 
@@ -49,11 +49,41 @@ thread_local! {
     static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Writes to the innermost output buffer, or to standard output when there is none.
+thread_local! {
+    /// The response of the request this thread answers.
+    static PAGE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+/// Starts the response of a request, which holds what PHP writes until [`take_page`].
+pub fn begin_page() {
+    PAGE.set(Some(Vec::new()));
+}
+
+/// Ends the response of the request, and gives it.
+#[must_use]
+pub fn take_page() -> Vec<u8> {
+    PAGE.take().unwrap_or_default()
+}
+
+/// Writes what PHP writes: to the innermost output buffer, else to the response of the request this thread answers,
+/// else to standard output.
 pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+    buffered(true, written);
+}
+
+/// Writes what goes past the response, such as a line of `Console` or a warning: to the innermost output buffer, or to
+/// standard output.
+pub fn log(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+    buffered(false, written);
+}
+
+fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
     let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
         Some(buffer) => written(buffer),
-        None => written(&mut std::io::stdout().lock()),
+        None => PAGE.with_borrow_mut(|page| match page {
+            Some(page) if answers => written(page),
+            _ => written(&mut std::io::stdout().lock()),
+        }),
     });
     if written.is_err() {
         end("error: IOException: Console.writeLine: standard output is closed");

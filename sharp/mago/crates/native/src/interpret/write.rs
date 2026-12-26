@@ -1396,6 +1396,7 @@ impl Writer<'_> {
                     | By::Sited
                     | By::Value
                     | By::Silence
+                    | By::Exit
                     | By::Unsilence
                     | By::Callable
                     | By::Clone

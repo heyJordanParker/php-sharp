@@ -5,23 +5,24 @@
 //! [`SHARP_ENDING`], and asks [`sharp_request_ended`] once it isn't 0. A request that allocates while the process holds
 //! more than `heap-hard-limit` ends the same way.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
+// The interpreter's functions, which a program that evals calls.
+use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, throw};
+use sharp_runtime::{budget, console, throw};
 use sharp_server::{App, Request, Serving, Settings};
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
 type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
 
 thread_local! {
-    /// What the request this thread answers has written.
-    static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// Whether this thread is answering a request, and whether that request took the process past its memory budget.
     static ANSWERING: Cell<bool> = const { Cell::new(false) };
     static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
@@ -29,7 +30,7 @@ thread_local! {
     static SECONDS: Cell<i64> = const { Cell::new(0) };
 }
 
-/// Adds `length` bytes at `text` to the response.
+/// Adds `length` bytes at `text` to the response, as PHP's `echo` does: into an output buffer that is open.
 ///
 /// # Safety
 ///
@@ -38,13 +39,13 @@ thread_local! {
 pub unsafe extern "C" fn sharp_response_write(text: *const u8, length: usize) {
     // SAFETY: the caller's contract above.
     let text = unsafe { std::slice::from_raw_parts(text, length) };
-    RESPONSE.with_borrow_mut(|response| response.extend_from_slice(text));
+    console::write(|output| output.write_all(text));
 }
 
 /// Adds `value` to the response in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_response_write_int(value: i64) {
-    RESPONSE.with_borrow_mut(|response| response.extend_from_slice(value.to_string().as_bytes()));
+    console::write(|output| write!(output, "{value}"));
 }
 
 /// Ends the request this thread answers, which allocated past the memory budget. It runs inside an allocation.
@@ -160,7 +161,7 @@ impl App for Program {
 
     fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
-        RESPONSE.with_borrow_mut(Vec::clear);
+        console::begin_page();
         sharp_runtime::compiled::end_scopes();
         sharp_runtime::statics::forget();
         ANSWERING.set(true);
@@ -178,7 +179,7 @@ impl App for Program {
         sharp_runtime::handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
         set_exiting(false);
-        let body = RESPONSE.take();
+        let body = console::take_page();
         if exhausted {
             eprintln!("error: Allowed memory size of {} bytes exhausted", self.limit);
             return end(500, PROBLEM, INTERNAL_ERROR);
