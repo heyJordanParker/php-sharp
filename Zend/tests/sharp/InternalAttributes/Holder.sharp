@@ -6,4 +6,6 @@ internal class Holder
         [Marker]
         private string first,
     ) {}
+
+    public string held() => this.first;
 }
