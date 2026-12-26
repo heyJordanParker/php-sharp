@@ -7,9 +7,19 @@ use std::time::Duration;
 use crate::clock::hrtime;
 use crate::value::Text;
 
+/// A wait of at most the time it is given.
+type Pause = fn(Option<Duration>);
+
 thread_local! {
     /// The soonest time a paused call asked for since the last sleep.
     static SOONEST: Cell<Option<i64>> = const { Cell::new(None) };
+    /// What waits in place of the thread's sleep, for a program whose thread has other work meanwhile.
+    static PAUSE: Cell<Option<Pause>> = const { Cell::new(None) };
+}
+
+/// Makes this thread's [`sharp_wait`] call `pause`, with the longest it may wait.
+pub fn pause_with(pause: Pause) {
+    PAUSE.set(Some(pause));
 }
 
 /// The time `nanoseconds` from now.
@@ -34,6 +44,9 @@ pub extern "C" fn sharp_wait_over(time: i64) -> bool {
 pub extern "C" fn sharp_wait() {
     let longest =
         SOONEST.take().map(|soonest| Duration::from_nanos(soonest.saturating_sub(hrtime()).max(0).unsigned_abs()));
+    if let Some(pause) = PAUSE.get() {
+        return pause(longest);
+    }
     if !crate::database::wait(longest)
         && let Some(longest) = longest
     {

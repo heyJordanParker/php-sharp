@@ -821,6 +821,22 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
     held.is_some()
 }
 
+/// The scopes and holds of one call chain.
+#[derive(Default)]
+pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+
+/// Takes the running chain's scopes and holds off the thread.
+#[must_use]
+pub fn take_scopes() -> Scopes {
+    Scopes(SCOPES.take(), HELD_EMITS.take())
+}
+
+/// Gives the thread the scopes and holds of the chain that runs again.
+pub fn put_scopes(scopes: Scopes) {
+    SCOPES.set(scopes.0);
+    HELD_EMITS.set(scopes.1);
+}
+
 /// Ends every scope and hold, for a request that ended with no `finally` run.
 pub fn end_scopes() {
     SCOPES.with_borrow_mut(Vec::clear);
