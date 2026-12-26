@@ -133,13 +133,20 @@ pub(super) fn is_runtime_type(name: &[u8]) -> bool {
     let bare = name.strip_prefix(b"\\").unwrap_or(name);
     let interfaces = [
         b"ArrayAccess".as_slice(),
+        b"BackedEnum",
         b"Countable",
+        b"Generator",
         b"Iterator",
         b"IteratorAggregate",
         b"JsonSerializable",
+        b"OuterIterator",
         b"RecursiveIterator",
+        b"SeekableIterator",
+        b"SplObserver",
+        b"SplSubject",
         b"Stringable",
         b"Traversable",
+        b"UnitEnum",
     ];
 
     is_runtime_class(name) || interfaces.iter().any(|interface| bare.eq_ignore_ascii_case(interface))
