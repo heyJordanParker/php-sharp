@@ -4944,7 +4944,10 @@ fn compile_refuses_a_test_a_law_proves_and_writes_the_law() {
 
     let printed = printed(&output);
     assert!(!output.status.success(), "{printed}");
-    assert!(printed.contains("test-a-law-proves"), "{printed}");
+    assert!(
+        printed.contains("error[test-a-law-proves]: a law can prove this test, and it isn't written yet"),
+        "{printed}"
+    );
     assert!(printed.contains("law checks() => Codes.checkDigit(123456) == 4;"), "{printed}");
 }
 
