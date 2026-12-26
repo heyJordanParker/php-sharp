@@ -325,7 +325,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     let context = shared.or(own.as_ref()).ok_or("no context")?;
     let mut builder = build::Builder::new(context);
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
-    let first = setting("SHARP_Z3_FIRST", 600_000);
+    let first = setting("SHARP_Z3_FIRST", 25_000);
     let short = setting("SHARP_Z3_SHORT", 2_000_000);
     let most = setting("SHARP_Z3_RLIMIT", 600_000);
     parts.context += spent() - before;
