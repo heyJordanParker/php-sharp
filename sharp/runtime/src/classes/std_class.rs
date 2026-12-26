@@ -189,10 +189,10 @@ pub fn walk(
 
 /// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
 fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
-    let properties = names::shape(object)?.properties.into_iter().enumerate().skip(from);
-    let (at, property) = properties
-        .into_iter()
-        .find(|(_, property)| names::reaches(property.visibility, &property.declared_by, scope))?;
+    let mut properties = names::slots(object)?.properties.into_iter().enumerate().skip(from);
+    let (at, property) = properties.find(|(_, property)| {
+        property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
+    })?;
 
     Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
 }

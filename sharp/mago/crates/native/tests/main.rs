@@ -4344,3 +4344,57 @@ final class Restores
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_leaves_out_a_property_that_holds_nothing_yet() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Sparse
+{
+    public int $n;
+    public ?string $s;
+    public $u;
+    public int $k = 3;
+    public array $a;
+    public \stdClass $o;
+    public string $t;
+    public function each(): string { $seen = ''; foreach ($this as $k => $v) { $seen .= "$k;"; } return $seen; }
+    public function write(): void { $this->s = null; }
+}
+final class Unwritten
+{
+    public static function run(int $turns): string
+    {
+        $a = new Sparse();
+        $seen = $a->each() . implode(',', array_keys(get_object_vars($a))) . ' ' . json_encode($a) . ' ' . serialize($a);
+        $seen .= ' ' . var_export($a, true) . print_r($a, true) . implode(',', array_keys((array) $a));
+        ob_start();
+        var_dump($a);
+        $seen .= preg_replace('/#\d+/', '', ob_get_clean());
+        $a->write();
+        $seen .= $a->each() . json_encode($a) . ' ' . json_encode(unserialize(serialize(new Sparse())));
+        foreach ($a as $k => $v) {
+            $seen .= "$k;";
+            if ($k === 'u') { $a->t = 'now'; }
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Unwritten.php", &source[..])], b"App\\Unwritten", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "u;k;u,k {\"u\":null,\"k\":3} O:10:\"App\\Sparse\":2:{s:1:\"u\";N;s:1:\"k\";i:3;} \\App\\Sparse::__set_state(array(\n   'u' => NULL,\n   'k' => 3,\n))App\\Sparse Object\n(\n    [u] => \n    [k] => 3\n)\nu,kobject(App\\Sparse) (2) {\n  [\"n\"]=>\n  uninitialized(int)\n  [\"s\"]=>\n  uninitialized(?string)\n  [\"u\"]=>\n  NULL\n  [\"k\"]=>\n  int(3)\n  [\"a\"]=>\n  uninitialized(array)\n  [\"o\"]=>\n  uninitialized(stdClass)\n  [\"t\"]=>\n  uninitialized(string)\n}\ns;u;k;{\"s\":null,\"u\":null,\"k\":3} {\"u\":null,\"k\":3}s;u;k;t;\n");
+
+    Ok(())
+}

@@ -202,8 +202,10 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         let field = &self.used[id.0].properties[index];
-        let nothing =
-            if field.kind.0 == Type::Mixed { unwritten() } else { mir::Expression::Null(self.storage(field)) };
+        let nothing = match self.storage(field) {
+            Type::Mixed => unwritten(),
+            stored => mir::Expression::Null(stored),
+        };
         let this = Box::new(mir::Expression::Local(body.this()));
         let unset = mir::Expression::SetField(this, id, index, Box::new(nothing));
 
