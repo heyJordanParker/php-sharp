@@ -5,6 +5,7 @@
 
 mod ask;
 mod build;
+mod shown;
 mod term;
 
 use std::collections::BTreeMap;
@@ -374,22 +375,28 @@ pub(crate) fn check<'translation>(
         if outcome.slowest.all() > slowest.all() {
             slowest = outcome.slowest;
         }
-        for (((&law, ended), long), failing) in job.laws.iter().zip(outcome.laws).zip(outcome.long).zip(outcome.failing)
+        for ((((&law, ended), long), failing), goal) in
+            job.laws.iter().zip(outcome.laws).zip(outcome.long).zip(outcome.failing).zip(outcome.goals)
         {
             let law = laws[law];
+            // A case's place among the law's questions is a call's condition or a case of its body.
             let call = law.proof.asked_calls.iter().find(|(case, _)| Some(*case) == failing);
             let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
-            let at = issues.len();
-            match ended {
+            let case = failing.and_then(|at| {
+                let calls = law.proof.asked_calls.iter().filter(|(case, _)| *case < at).count();
+                law.proof.cases.get(at - calls)
+            });
+            let note = match ended {
                 Ended::Proven => {
                     proven += 1;
                     if let Some(digest) = digests.remove(&law.statement) {
                         proofs.insert(law.statement.clone(), (digest, long));
                     }
+                    continue;
                 }
                 Ended::Broken(values) => {
                     broken += 1;
-                    let why = match values {
+                    match values {
                         Some(values) if values.is_empty() => {
                             bare += 1;
                             "it takes no value".to_owned()
@@ -402,18 +409,22 @@ pub(crate) fn check<'translation>(
                             unshown += 1;
                             "no value of it is confirmed".to_owned()
                         }
-                    };
-                    issues.push((*translation, unproven(law, &why)));
+                    }
                 }
                 Ended::Unknown(why) => {
                     unknown += 1;
                     eprintln!("Z3 open: {why}");
-                    issues.push((*translation, unproven(law, &why)));
+                    "no small value breaks it, so it may be true: its proof body has to show this case".to_owned()
                 }
-            }
-            if let (Some(call), Some(issue)) = (call, issues.get_mut(at)) {
-                issue.1 = crate::issues::unshown_condition(law, call, None);
-            }
+            };
+            let after = failing.and_then(|at| law.proof.after.get(at));
+            let issue = match (call, case, after) {
+                (Some(call), ..) => crate::issues::unshown_condition(law, call, goal.as_deref()),
+                (None, Some(case), _) => crate::issues::unproven_case(law, case, &[], goal.as_deref()),
+                (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
+                (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
+            };
+            issues.push((*translation, issue.with_note(note)));
         }
     }
     std::fs::write(record, serde_json::to_vec(&proofs).map_err(io::Error::other)?)?;

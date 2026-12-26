@@ -116,6 +116,7 @@ impl Translator<'_, '_> {
             let mut body = Body::new(self.checked, self.reach, full, short.to_owned());
             let mut uses = vec![self.own_use(&claim, short.to_owned())];
             let mut closes = Vec::new();
+            let mut after = Vec::new();
             for (held, _) in &machine.invariants {
                 uses.push(self.own_use(&claim_of(&names::member(lean, held.name.value)), short.to_owned()));
             }
@@ -159,6 +160,7 @@ impl Translator<'_, '_> {
                     "(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) (= ({claim} (got {made})) (ok true)))))"
                 ));
                 closes.push(lines.join("\n"));
+                after.push(written_call(method));
             };
             for entry in machine.metadata.entry_points.iter().filter(|entry| entry.to.contains(case)) {
                 let Some(method) = machine.entry_point(entry.name) else {
@@ -180,7 +182,13 @@ impl Translator<'_, '_> {
                 name: String::from_utf8_lossy(law.name.value).into_owned(),
                 statement: key,
                 span: law.name.span,
-                proof: Proof { closes, uses, ..Proof::default() },
+                proof: Proof {
+                    closes,
+                    uses,
+                    after,
+                    claim: self.written_claim(law),
+                    ..Proof::default()
+                },
                 breaking: None,
                 broken: None,
                 test: None,
@@ -347,6 +355,14 @@ impl Translator<'_, '_> {
                 reassigned_rest: None,
             });
         }
+    }
+
+    /// An invariant's claim as PHP# writes it.
+    fn written_claim(&self, law: &LawNode) -> String {
+        let span = law.claim.span();
+        let claim = self.checked.file().contents().get(span.start.offset as usize..span.end.offset as usize);
+
+        claim.map(|claim| String::from_utf8_lossy(claim).into_owned()).unwrap_or_default()
     }
 
     /// `<machine>.«$shown»`, each value of `machine` as a trace writes it, spec section 20.2: its case, and each field

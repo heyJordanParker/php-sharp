@@ -69,6 +69,8 @@ pub(crate) struct Solved {
     pub(crate) laws: Vec<Ended>,
     /// The first case of each law that is not proven, counted among the law's own.
     pub(crate) failing: Vec<Option<usize>>,
+    /// What is still to show of that case, in PHP#.
+    pub(crate) goals: Vec<Option<String>>,
     pub(crate) slowest: Took,
     pub(crate) wall: f64,
     pub(crate) processor: f64,
@@ -166,6 +168,7 @@ pub(crate) fn ask(
         .cloned()
         .collect();
     let written_cases = cases_of(&written);
+    let printer = super::shown::Shown::new(&written);
     // A value found where a method is written out only a few calls deep is checked against the whole method.
     let shallow = commands.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
     parts.unfold += spent() - before;
@@ -249,7 +252,10 @@ pub(crate) fn ask(
                     }
                     _ => true,
                 };
-                shown = confirmed.then(|| values.clone());
+                let lines = values.split('\n').filter_map(|line| line.split_once(" = "));
+                let lines: Vec<String> =
+                    lines.map(|(name, value)| format!("{name} = {}", printer.value(value))).collect();
+                shown = confirmed.then(|| lines.join(", "));
                 took.confirm = spent() - before;
                 parts.confirm += spent() - before;
             }
@@ -276,6 +282,16 @@ pub(crate) fn ask(
         .map(|count| {
             let mine: Vec<_> = from.by_ref().take(*count).collect();
             mine.iter().position(|(answer, ..)| !matches!(answer, build::Answer::Proven))
+        })
+        .collect();
+    let mut first = 0;
+    let goals = counts
+        .iter()
+        .zip(&failing)
+        .map(|(count, failing)| {
+            let case = failing.and_then(|at| written_cases.get(first + at));
+            first += count;
+            case.and_then(|case| printer.goal(&case.iter().cloned().collect::<Vec<_>>()))
         })
         .collect();
     let mut next = answers.into_iter();
@@ -328,6 +344,7 @@ pub(crate) fn ask(
         long,
         laws: ended,
         failing,
+        goals,
         slowest,
         wall: wall.elapsed().as_secs_f64(),
         processor: spent() - started,
