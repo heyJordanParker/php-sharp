@@ -911,7 +911,7 @@ impl<'program> Front<'program> {
                 if parameter.ampersand.is_some() {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
-                    return Ok(mir::Taken { name, written, mask: Some(0), default: None });
+                    return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None });
                 }
                 let default = match &parameter.default_value {
                     Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
