@@ -248,7 +248,7 @@ Screen openScreen();
 ```sharp
 public abstract class Screen : Disposable
 {
-    async KeyEvent|TerminalSize|null read();     // null once the terminal is gone
+    async (KeyEvent|TerminalSize)? read();     // null once the terminal is gone
     void draw(string frame);
 }
 public abstract class Progress : Disposable { void advance(int by = 1); }
