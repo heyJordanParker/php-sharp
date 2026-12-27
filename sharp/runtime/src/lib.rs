@@ -26,6 +26,7 @@ pub mod ctype;
 pub mod cycles;
 pub mod date;
 pub mod defined;
+pub mod destructors;
 mod email;
 pub mod ending;
 pub mod file;

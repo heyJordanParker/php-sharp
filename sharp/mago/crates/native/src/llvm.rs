@@ -313,7 +313,7 @@ fn emit<'context>(
         .map(|class| {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
-            counting.class(&name, header, &class.fields, class.cyclic, class.numbered)
+            counting.class(&name, header, class)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program
@@ -1070,14 +1070,8 @@ impl<'context, 'module> Counting<'context, 'module> {
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(
-        &self,
-        name: &str,
-        before: u32,
-        fields: &[Type],
-        cyclic: bool,
-        numbered: bool,
-    ) -> Result<Layout<'context>, Failure> {
+    fn class(&self, name: &str, before: u32, class: &Class) -> Result<Layout<'context>, Failure> {
+        let (fields, cyclic, numbered) = (class.fields.as_slice(), class.cyclic, class.numbered);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
             layouts::exception(self.context)
@@ -1095,6 +1089,21 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
+        // An object whose `__destruct` holds on to it lives on, with all it holds.
+        if class.destructs {
+            let destruct = self.module.get_function("sharp_destruct").unwrap_or_else(|| {
+                let signature = self.context.bool_type().fn_type(&[pointer.into()], false);
+                self.module.add_function("sharp_destruct", signature, None)
+            });
+            let held_on = builder.build_call(destruct, &[held.into()], "")?.try_as_basic_value().basic();
+            let held_on = held_on.ok_or(Failure::new("nothing says whether an object is held on to"))?.into_int_value();
+            let (lives, dies) =
+                (self.context.append_basic_block(drop, "lives"), self.context.append_basic_block(drop, "dies"));
+            builder.build_conditional_branch(held_on, lives, dies)?;
+            builder.position_at_end(lives);
+            builder.build_return(None)?;
+            builder.position_at_end(dies);
+        }
         let exception = before == EXCEPTION_HEADER;
         // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
         let visit = if exception {

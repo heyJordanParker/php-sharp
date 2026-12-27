@@ -438,6 +438,8 @@ const NEW: &[u8] = b"new object";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
+const DESTRUCTOR: &[u8] = b"__destruct";
+
 struct Front<'program> {
     /// The file and the class of the function being written.
     file: &'program str,
@@ -864,6 +866,7 @@ impl<'program> Front<'program> {
                         cases,
                         exception,
                         cyclic,
+                        destructs: false,
                         numbered: false,
                         properties,
                         inherited,
@@ -930,6 +933,7 @@ impl<'program> Front<'program> {
                     cases,
                     exception,
                     cyclic,
+                    destructs: self.method_of(used.declared, DESTRUCTOR).is_some(),
                     numbered: true,
                     properties,
                     inherited,
@@ -1155,8 +1159,10 @@ impl<'program> Front<'program> {
                 let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
                 let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
                 // Text runs in the scope of the method that runs it, so it may call that class's private methods.
+                // A parent's private `__destruct` ends an object of a class below it too.
+                let reached = !private || name.eq_ignore_ascii_case(DESTRUCTOR);
                 let called =
-                    self.runs_text || self.computed || (!private && self.named.contains(&name.to_ascii_lowercase()));
+                    self.runs_text || self.computed || (reached && self.named.contains(&name.to_ascii_lowercase()));
                 if !abstracted && called {
                     let function = self.function_bound(held, name, declared);
                     let inherited = &mut self.used[place].inherited;
@@ -1380,6 +1386,7 @@ impl<'program> Front<'program> {
             value: None,
             name: self.classes[at].full.to_vec(),
             above: self.above(at),
+            destructs: false,
             interface: true,
             fields: Vec::new(),
             late: Vec::new(),
@@ -2382,6 +2389,14 @@ impl<'program> Front<'program> {
                 let message = mir::Expression::Cast(Type::Text, message);
                 statements.push(mir::Statement::Message(mir::Expression::Local(this), message));
             }
+        }
+
+        // Only an object whose constructor returned runs its `__destruct`, as PHP has it.
+        if self.method_of(class, DESTRUCTOR).is_some() {
+            self.named.insert(DESTRUCTOR.to_vec());
+            let object = vec![mir::Expression::Local(this)];
+            let armed = mir::Expression::Runtime("sharp_arm", Type::Mixed, object);
+            statements.push(mir::Statement::Evaluate(armed));
         }
 
         Ok(self.written(class, name, kinds.len() + 1, body, None, statements))
