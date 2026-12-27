@@ -1661,7 +1661,6 @@ final class Legacy
     public static function call(Work $work, \Sharp\Net\HttpContext $context): string
     {
         self::$context = $context;
-        error_log('DBG ' . readlink('/proc/thread-self') . ' ' . $_SERVER['REQUEST_URI']);
         if (isset($_GET['hold'])) {
             file_get_contents((string) $_GET['hold']);
         }
@@ -1767,7 +1766,6 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
 
     let written = server.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!(answered, [200; 8], "{written}");
-    panic!("{}", written.lines().filter(|line| line.starts_with("DBG") || line.contains("Fatal") ).map(|line| &line[..line.len().min(120)]).collect::<Vec<_>>().join("\n"));
     assert!(!written.contains("the request ran on"), "the client's request ends at its write: {written}");
     for (mut reader, writer) in held {
         drop(writer);
