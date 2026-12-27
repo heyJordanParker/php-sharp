@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: e79790d69d6c0872d42c9165a8d46d5791712829 */
+ * Stub hash: 4447ab78a7bba82d5ab16af7727ad0e5609bcbfd */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -382,6 +382,12 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_tool, 0, 1, IS_OB
 ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_graphHandler arginfo_Sharp_Internal_tool
+
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callFilter, 0, 3, Generator, 0)
+	ZEND_ARG_OBJ_INFO(0, filter, Closure, 0)
+	ZEND_ARG_TYPE_INFO(0, context, IS_OBJECT, 0)
+	ZEND_ARG_OBJ_INFO(0, next, Closure, 0)
+ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callTool, 0, 2, Generator, 0)
 	ZEND_ARG_OBJ_INFO(0, handler, Closure, 0)
@@ -829,6 +835,7 @@ ZEND_FUNCTION(Sharp_Internal_openScopeWith);
 ZEND_FUNCTION(Sharp_Internal_closeScope);
 ZEND_FUNCTION(Sharp_Internal_tool);
 ZEND_FUNCTION(Sharp_Internal_graphHandler);
+ZEND_FUNCTION(Sharp_Internal_callFilter);
 ZEND_FUNCTION(Sharp_Internal_callTool);
 ZEND_FUNCTION(Sharp_Internal_reportException);
 ZEND_FUNCTION(Sharp_Internal_endpoint);
@@ -1003,6 +1010,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeScope"), zif_Sharp_Internal_closeScope, arginfo_Sharp_Internal_closeScope, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "tool"), zif_Sharp_Internal_tool, arginfo_Sharp_Internal_tool, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "graphHandler"), zif_Sharp_Internal_graphHandler, arginfo_Sharp_Internal_graphHandler, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callFilter"), zif_Sharp_Internal_callFilter, arginfo_Sharp_Internal_callFilter, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "reportException"), zif_Sharp_Internal_reportException, arginfo_Sharp_Internal_reportException, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
