@@ -95,7 +95,7 @@ public struct JsonValue : JsonSerializable
                 global.JSON_UNESCAPED_SLASHES | global.JSON_UNESCAPED_UNICODE | global.JSON_UNESCAPED_LINE_TERMINATORS,
             );
 
-        return text is string written ? written : "FAILED";
+        return text as string ?? "NONE";
     }
 
     private static string units(string key)
