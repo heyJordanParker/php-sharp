@@ -1959,7 +1959,7 @@ impl Tables {
                             let Some(Concrete::Object(result)) = written.with(&[]) else {
                                 return Err(unheld());
                             };
-                            let id = classes.get(&result).map(|info| info.id).ok_or_else(|| format!("DBG class {result:?}"))?;
+                            let id = classes.get(&result).map(|info| info.id).ok_or_else(|| { let keys: Vec<String> = classes.keys().filter(|k| k.class.starts_with(b"sharp\\result")).map(|k| format!("{k:?}")).collect(); format!("DBG keys {keys:?}") })?;
                             let tag = templates
                                 .get(b"sharp\\result\\ok".as_slice())
                                 .and_then(|ok| match ok.cases.first() {
