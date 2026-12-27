@@ -238,6 +238,7 @@ jobs:
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.24.0.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
+            /sharp/engine-deps/nghttp2-1.72.0.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
             /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
@@ -523,6 +524,7 @@ jobs:
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.24.0.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
+            /sharp/engine-deps/nghttp2-1.72.0.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
             /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
