@@ -178,8 +178,10 @@ impl Shown {
             }
             ("ite", [condition, then, otherwise]) => {
                 let condition = reduce(condition);
-                let tests = condition.items().and_then(|items| items.first()?.items()).is_some()
-                    || matches!(condition.name(), Some("true" | "false"));
+                let tests = condition.name().is_some()
+                    || condition.items().is_some_and(|items| {
+                        items.first().is_some_and(|head| head.items().is_some() || head.name() == Some("not"))
+                    });
                 match tests.then(|| decided(&condition, known)).flatten() {
                     Some(true) => reduce(then),
                     Some(false) => reduce(otherwise),

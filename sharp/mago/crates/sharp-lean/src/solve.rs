@@ -647,6 +647,7 @@ pub(crate) fn check<'translation>(
             let is_call = |place: usize| law.proof.asked_calls.iter().any(|(case, _)| *case == place);
             let failed: HashSet<usize> = failing.iter().map(|failing| failing.at).collect();
             for Failing { at, ended, goal } in failing {
+                eprintln!("GOAL {goal:?}");
                 // A case that stands on a call whose condition is not shown says nothing more than that call does.
                 let mut before = (0..at).rev().take_while(|&place| is_call(place));
                 if !is_call(at) && before.any(|place| failed.contains(&place)) {
