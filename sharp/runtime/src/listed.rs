@@ -43,9 +43,15 @@ fn may_name(name: &[u8]) -> bool {
 ///
 /// # Panics
 ///
-/// Panics for flags that no `extract` here takes, and for a key that names `$this`, as PHP's `Error` does.
+/// Panics for flags that no `extract` here takes and for a key that names `$this` where the program has no compiled
+/// `Error`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_extract(data: Array, held: Array, flags: i64, prefix: Text) -> Array {
+pub extern "C" fn sharp_extract(
+    data: ManuallyDrop<Array>,
+    held: ManuallyDrop<Array>,
+    flags: i64,
+    prefix: ManuallyDrop<Text>,
+) -> Array {
     let mut written = Array::new();
     if flags & REFS != 0 || !(OVERWRITE..=IF_EXISTS).contains(&flags) {
         let message = format!("extract() with the flags {flags} is not answered yet");
@@ -58,7 +64,7 @@ pub extern "C" fn sharp_extract(data: Array, held: Array, flags: i64, prefix: Te
             Key::Word(number) => (number.to_string().into_bytes(), true),
         };
         let exists = !numbered && held.get(&key).is_some();
-        let prefixed = || [&*prefix, b"_", &name].concat();
+        let prefixed = || [&**prefix, b"_", &name].concat();
         let target = match flags {
             _ if numbered && !matches!(flags, PREFIX_ALL | PREFIX_INVALID) => None,
             SKIP => (!exists).then(|| name.clone()),
@@ -100,34 +106,30 @@ pub extern "C" fn sharp_extract_into(written: ManuallyDrop<Array>, name: Text, w
     }
 }
 
-/// PHP's `compact` of the names, each a name or an array of names, with its warning for one that no variable has.
-///
-/// # Panics
-///
-/// Panics for a value that names nothing, as PHP's `TypeError` does.
+/// PHP's `compact` of the names, each a name or an array of names, with its warning for one that no variable has and for
+/// a value that names nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_compact(held: Array, named: Array, file: Text, line: i64) -> Array {
+    let warn = |message: String| names::calling_at(&file, line, b"", b"", || names::warn(&message));
     let mut found = Array::new();
-    let mut waiting: Vec<Mixed> = named.iter().map(|(_, value)| value).collect();
-    waiting.reverse();
-    while let Some(value) = waiting.pop() {
-        match value {
-            Mixed::String(name) => match held.get(&key_of(&name)) {
-                Some(value) => found.insert(key_of(&name), value),
-                None => {
-                    let message = format!("compact(): Undefined variable ${}", String::from_utf8_lossy(&name));
-                    names::calling_at(&file, line, b"", b"", || names::warn(&message));
+    for (position, (_, argument)) in named.iter().enumerate() {
+        let mut waiting = vec![argument];
+        while let Some(value) = waiting.pop() {
+            match value {
+                Mixed::String(name) => match held.get(&key_of(&name)) {
+                    Some(value) => found.insert(key_of(&name), value),
+                    None => warn(format!("compact(): Undefined variable ${}", String::from_utf8_lossy(&name))),
+                },
+                Mixed::Array(inner) => {
+                    let from = waiting.len();
+                    waiting.extend(inner.iter().map(|(_, value)| value));
+                    waiting[from..].reverse();
                 }
-            },
-            Mixed::Array(inner) => {
-                let from = waiting.len();
-                waiting.extend(inner.iter().map(|(_, value)| value));
-                waiting[from..].reverse();
-            }
-            value => {
-                let given = names::type_name(&value);
-                let message = format!("compact(): Argument must be string or array of strings, {given} given");
-                assert!(names::raise(b"TypeError", &message), "{message}");
+                value => warn(format!(
+                    "compact(): Argument #{} must be string or array of strings, {} given",
+                    position + 1,
+                    names::type_name(&value)
+                )),
             }
         }
     }

@@ -9177,7 +9177,7 @@ class Listed
         $seen .= extract(['short' => 'p', 7 => 's'], EXTR_PREFIX_ALL, 'pre') . \";$pre_short;$pre_7;\";
         extract(['join' => 'o', 'nothing' => 1], EXTR_IF_EXISTS);
         $seen .= \"$join;\" . (isset($nothing) ? 'set' : 'unset') . ';';
-        foreach (compact('join', ['parts', 'late'], 'missing') as $name => $value) {
+        foreach (compact('join', ['parts', 'late'], 'missing', 1) as $name => $value) {
             $seen .= \"$name=$value,\";
         }
 
@@ -9213,7 +9213,7 @@ class Listed
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(
         compiled(&program)?,
-        "compact(): Undefined variable $missing;3;3;y;kept;1;3;l;kept;2;p;s;o;unset;join=o,parts=3,late=l,\n"
+        "compact(): Undefined variable $missing;compact(): Argument #4 must be string or array of strings, int given;3;3;y;kept;1;3;l;kept;2;p;s;o;unset;join=o,parts=3,late=l,\n"
     );
 
     Ok(())
@@ -9266,6 +9266,88 @@ class Kept
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "n;3;n;4\n");
+
+    Ok(())
+}
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_function_reads_the_arguments_its_caller_passed() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Counted
+{
+    public function __construct($first = 0)
+    {
+        echo 'new ', func_num_args(), ';';
+    }
+
+    public function take($a, $b = 2, $c = 3)
+    {
+        $seen = func_num_args() . ':' . implode(',', func_get_args());
+        $a = 'changed';
+
+        return $seen . ' ' . func_get_arg(0) . ';';
+    }
+
+    public static function none()
+    {
+        return func_num_args() . ':' . implode(',', func_get_args()) . ';';
+    }
+
+    public function many(int $head = 0, ...$tail)
+    {
+        return func_num_args() . ':' . implode(',', func_get_args()) . ';';
+    }
+
+    private function inner($x = null)
+    {
+        return func_num_args();
+    }
+
+    public static function run(): string
+    {
+        $made = new Counted();
+        $made = new Counted(1);
+        $seen = $made->take(1) . $made->take(1, 5) . $made->take(1, 2, 3, 4, 5);
+        $seen .= self::none() . self::none('p', 'q');
+        $seen .= $made->many() . $made->many(1) . $made->many(1, 2, 3);
+        $seen .= $made->take($made->inner()) . $made->take($made->inner(9), $made->inner());
+        $seen .= call_user_func([$made, 'take'], 'n') . call_user_func_array([$made, 'take'], [1, 2, 3, 4]);
+        try {
+            $made->past();
+        } catch (ValueError $error) {
+            $seen .= $error->getMessage();
+        }
+
+        return $seen;
+    }
+
+    public function past()
+    {
+        return func_get_arg(0);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Counted.php", source)], b"Counted", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "new 0;new 1;1:1 changed;2:1,5 changed;5:1,2,3,4,5 changed;0:;2:p,q;0:;1:1;3:1,2,3;1:0 changed;2:1,0 changed;1:n changed;4:1,2,3,4 changed;func_get_arg(): Argument #1 ($position) must be less than the number of the arguments passed to the currently executed function\n"
+    );
 
     Ok(())
 }
