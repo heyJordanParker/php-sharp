@@ -585,6 +585,10 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
             if file.name.ends_with(b"/SystemProcess.sharp") {
                 named.called.insert(b"sharp\\time\\duration".to_vec());
             }
+            // Help lists an enum's values through `EnumCase`, which no app names.
+            if file.name.ends_with(b"/CommandOption.sharp") {
+                named.called.insert(b"sharp\\enumcase".to_vec());
+            }
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
