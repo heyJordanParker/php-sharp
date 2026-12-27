@@ -446,6 +446,32 @@ fn compile_proves_a_machine_s_invariant_after_each_move_that_gives_its_case() {
     assert!(generation_file(&compiled(root, "app/Shop/OrderStatus.sharp")).is_some());
 }
 
+/// Spec section 28: a law holds wherever its code throws, so an invariant that throws for a value holds on it, as
+/// `cents + 1` does at int's largest value. A false invariant that can throw is still refused.
+#[test]
+fn an_invariant_holds_where_it_throws_and_a_false_one_that_can_throw_is_refused() {
+    let kept = |claim: &str| {
+        order_status("").replace("law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;", claim)
+    };
+
+    let holds = lawful_project(&[(
+        "app/Shop/OrderStatus.sharp",
+        &kept("law paidIsUnderItsNext(OrderStatus.Paid paid) => paid.cents + 1 > paid.cents;"),
+    )]);
+    let output = compile(holds.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+
+    let broken = lawful_project(&[(
+        "app/Shop/OrderStatus.sharp",
+        &kept("law paidIsAboveOne(OrderStatus.Paid paid) => paid.cents + 1 > 1;"),
+    )]);
+    let output = compile(broken.path());
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("paidIsAboveOne"), "{}", printed(&output));
+}
+
 /// Spec section 20.2: a move that breaks an invariant is refused with the moves that break it, the first the checker
 /// finds breadth-first from each entry point, on small values of each parameter.
 #[test]
