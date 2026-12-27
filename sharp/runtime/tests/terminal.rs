@@ -67,6 +67,16 @@ fn a_program_finds_a_terminal_of_80_by_24_that_can_be_resized() {
 }
 
 #[test]
+fn a_program_can_open_the_terminal_it_runs_in() {
+    let command = ["dd", "if=/dev/tty", "of=/dev/null", "count=0"].map(|word| word.as_bytes().to_vec()).to_vec();
+
+    let mut program = TerminalProcess::start(&Start { command, ..Start::default() }, None).unwrap();
+
+    let status = program.wait(LONG).unwrap().unwrap();
+    assert_eq!(libc::WEXITSTATUS(status), 0, "{}", rest(&mut program));
+}
+
+#[test]
 fn a_program_is_given_no_other_file_that_is_open() {
     let file = std::fs::File::open("/dev/null").unwrap();
     // A copy far above what the program opens itself, which stays open in a program started without care.
