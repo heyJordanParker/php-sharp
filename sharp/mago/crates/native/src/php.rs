@@ -2731,9 +2731,9 @@ impl<'program> Front<'program> {
             Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
             // The body's start already holds it.
             Statement::Global(global)
-                if global.variables.iter().all(|variable| {
-                    matches!(variable, Variable::Direct(variable) if body.globals.contains(variable.name))
-                }) => {}
+                if global.variables.iter().all(
+                    |variable| matches!(variable, Variable::Direct(variable) if body.globals.contains(variable.name)),
+                ) => {}
             _ => return self.refuse(statement, "This statement"),
         }
 

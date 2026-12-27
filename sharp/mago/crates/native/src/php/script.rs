@@ -971,7 +971,8 @@ impl<'program> Front<'program> {
             }
             // Every mention has to stand where a `global` of the name leads it, or it would read the global there.
             let led = nested.iter().filter(|(other, _)| other.name == name);
-            let led: usize = led.map(|(_, block)| block.iter().map(|one| mentions(Node::Statement(one), name)).sum::<usize>()).sum();
+            let led: usize =
+                led.map(|(_, block)| block.iter().map(|one| mentions(Node::Statement(one), name)).sum::<usize>()).sum();
             let all: usize = statements.iter().map(|one| mentions(Node::Statement(one), name)).sum();
             if led != all || body.names.contains_key(name) || body.shared.contains_key(name) || body.scope.is_some() {
                 return self.refuse(&statements[0], "A `global` of a variable the function has named");
