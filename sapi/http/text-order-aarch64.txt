@@ -1807,7 +1807,6 @@ php_pcre2_jit_stack_assign
 sqlite3_threadsafe
 register_class_SQLite3
 register_class_SQLite3Stmt
-Curl_resolver_global_init
 _type_dtor
 find_firstassertedcu
 _pcre2_study_8
@@ -2057,7 +2056,6 @@ _pcre2_memctl_malloc_8
 OnUpdateRecursionLimit
 Curl_ssl_init
 Curl_tls_keylog_open
-GetEnv
 register_class_CURLFile
 register_class_Uri_WhatWg_Url
 zend_register_internal_enum
@@ -2785,7 +2783,6 @@ zm_shutdown_zend_accelerator
 accel_shutdown
 zm_shutdown_miconv
 Curl_tls_keylog_close
-Curl_resolver_global_cleanup
 zm_shutdown_openssl
 virtual_cwd_shutdown
 zend_extension_shutdown

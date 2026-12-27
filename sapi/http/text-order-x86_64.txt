@@ -270,7 +270,6 @@ COMP_get_type
 OPENSSL_atexit
 register_class_SQLite3Stmt
 Curl_ssl_init
-Curl_resolver_global_init
 register_class_Uri_WhatWg_Url
 register_class_Uri_WhatWg_UrlValidationError
 OnUpdate_mbstring_detect_order
@@ -754,7 +753,6 @@ accel_reset_pcre_cache
 zm_shutdown_miconv
 zm_shutdown_mbstring
 zend_multibyte_restore_functions
-Curl_resolver_global_cleanup
 virtual_cwd_shutdown
 attr_free
 zend_extension_dtor
