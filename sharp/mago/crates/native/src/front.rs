@@ -8530,14 +8530,19 @@ impl<'program, 'check> Front<'program, 'check> {
         if self.class_of(body, value).is_some_and(|instance| {
             instance.arguments.is_empty() && instance.class.eq_ignore_ascii_case(self.checked.names().get(name))
         }));
+        // A built-in that gives `false` where it fails gives no value here, so a test of its `T|false` for `T` tests that
+        // it holds one.
+        let failed = self.checked.types().expression_type(value).is_falsable() && kind.is_counted();
         let names_it = its_class
+            || failed
             || matches!(hint, Hint::Integer(_) | Hint::String(_))
             || matches!(found, Some(Concrete::Nullable(held))
                 if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
         if !names_it {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
-        if !kind.is_maybe() && !(kind.is_counted() && (builtin_of(value).is_some() || self.may_be_null(body, value))) {
+        let gives_none = builtin_of(value).is_some() || failed || self.may_be_null(body, value);
+        if !kind.is_maybe() && !(kind.is_counted() && gives_none) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
         let held = body.temporary(kind);
