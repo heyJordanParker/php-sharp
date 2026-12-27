@@ -43,7 +43,7 @@ public final class Routes
             );
         }
         this.scope.cover(path.pattern);
-        if (this.answered || path.values(this.requestSegments) is null) {
+        if (this.answered || this.outside || path.values(this.requestSegments) is null) {
             return this;
         }
         if (this.context.request.method != HttpMethod.Get) {
