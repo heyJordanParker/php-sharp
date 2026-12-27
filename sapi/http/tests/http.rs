@@ -1661,7 +1661,7 @@ final class Legacy
     public static function call(Work $work, \Sharp\Net\HttpContext $context): string
     {
         self::$context = $context;
-        error_log('DBG ' . zend_thread_id() . ' ' . $_SERVER['REQUEST_URI']);
+        error_log('DBG ' . readlink('/proc/thread-self') . ' ' . $_SERVER['REQUEST_URI']);
         if (isset($_GET['hold'])) {
             file_get_contents((string) $_GET['hold']);
         }
