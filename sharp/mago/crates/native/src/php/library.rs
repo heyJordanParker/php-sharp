@@ -25,6 +25,7 @@ const FINDS: &[&[u8]] = &[
     b"class_parents",
     b"function_exists",
     b"interface_exists",
+    b"is_callable",
     b"method_exists",
     b"preg_replace_callback",
     b"preg_replace_callback_array",
