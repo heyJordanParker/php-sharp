@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use crate::classes::std_class;
+use crate::classes::weak_reference;
 use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -31,6 +32,7 @@ const PARAM_STR: i64 = 2;
 const PARAM_LOB: i64 = 3;
 
 const FETCH_DEFAULT: i64 = 0;
+const FETCH_LAZY: i64 = 1;
 const FETCH_ASSOC: i64 = 2;
 const FETCH_NUM: i64 = 3;
 const FETCH_BOTH: i64 = 4;
@@ -129,6 +131,8 @@ struct Query {
     bound: RefCell<Vec<(i64, Mixed, i64)>>,
     /// The row a `foreach` is on, and its number.
     current: RefCell<(Mixed, i64)>,
+    /// A `WeakReference` to the `PDORow` of the statement's rows, or null before there is one.
+    row: RefCell<Mixed>,
 }
 
 static DATABASE: Table = Table::built_in::<Rc<Database>>();
@@ -193,11 +197,128 @@ pub(crate) static ITERATOR_CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
-/// `$statement->queryString`, or none where the object is no statement or the name another.
+/// What a `PDORow` holds: its statement, whose current row it reads.
+struct Row(Reference);
+
+static ROW: Table = Table::built_in::<Row>();
+
+pub(crate) static ROW_CLASS: BuiltIn = BuiltIn {
+    name: b"PDORow",
+    table: &ROW,
+    make: made_by_hand,
+    methods: &[],
+    statics: &[],
+};
+
+unsafe extern "C" fn made_by_hand(_: *const c_void, _: *const Words, _: usize) -> Words {
+    exception("You may not create a PDORow manually", Mixed::Int(0), Mixed::Null);
+
+    Words::default()
+}
+
+/// The statement a `PDORow` reads, none for any other object.
+fn read_by(object: &Reference) -> Option<&Query> {
+    let row = object.held_by::<Row>(&ROW)?;
+
+    row.0.held_by::<Box<Query>>(&STATEMENT).map(|query| &**query)
+}
+
+/// The `PDORow` of the statement, which is one object as long as something holds it.
+fn lazy(query: &Query, statement: &Mixed) -> Mixed {
+    let held = weak_reference::target(&query.row.borrow());
+    let row = held.or_else(|| {
+        let Mixed::Object(statement) = statement else {
+            return None;
+        };
+        let row = Reference::built_in(&ROW, Row(statement.clone()));
+        *query.row.borrow_mut() = weak_reference::to(&row);
+
+        Some(row)
+    });
+
+    row.map_or(Mixed::Null, Mixed::Object)
+}
+
+/// The current row's column of the place, null once the rows are over.
+fn current_value(query: &Query, column: usize) -> Mixed {
+    if query.over.get() { Mixed::Null } else { value_of(query, column) }
+}
+
+/// The current row's column of the name or the place, null where there is none.
+fn column(query: &Query, key: &Mixed) -> Mixed {
+    let columns = 0..query.statement.columns();
+    let at = match key {
+        Mixed::Int(at) => usize::try_from(*at).ok().filter(|at| columns.contains(at)),
+        other => {
+            let name = text_of(other, &mut names::warn);
+            if name == b"queryString" {
+                return Mixed::text(&query.text);
+            }
+
+            let named = columns.clone().find(|&at| name_of(query, at) == name);
+            named.or_else(|| {
+                let at = std::str::from_utf8(&name).ok()?.parse().ok()?;
+
+                columns.contains(&at).then_some(at)
+            })
+        }
+    };
+
+    at.map_or(Mixed::Null, |at| current_value(query, at))
+}
+
+/// `$statement->queryString`, and every property of a `PDORow`. None for any other object or name.
 pub(crate) fn property(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    if let Some(query) = read_by(object) {
+        return Some(column(query, &Mixed::text(name)));
+    }
     let query = object.held_by::<Box<Query>>(&STATEMENT)?;
 
     (name == b"queryString").then(|| Mixed::text(&query.text))
+}
+
+/// What `$row[$key]` and `isset` of it answer, by the `ArrayAccess` method they ask for. None for any other object.
+pub(crate) fn offset(object: &Mixed, method: &[u8], values: &[&Mixed]) -> Option<Mixed> {
+    let Mixed::Object(object) = object else {
+        return None;
+    };
+    let query = read_by(object)?;
+    let key = values.first().copied().unwrap_or(&Mixed::Null);
+    let refused = |why: &str| {
+        assert!(names::raise(b"error", why), "{why}");
+        Mixed::Null
+    };
+
+    Some(match method {
+        b"offsetGet" => column(query, key),
+        b"offsetExists" => Mixed::Bool(!matches!(column(query, key), Mixed::Null)),
+        b"offsetSet" => refused("Cannot write to PDORow offset"),
+        _ => refused("Cannot unset PDORow offset"),
+    })
+}
+
+/// Throws PHP's `Error` for a write to a `PDORow`, and gives whether the object is one.
+pub(crate) fn refuses(object: &Reference, why: &str) -> bool {
+    let row = read_by(object).is_some();
+    if row {
+        assert!(names::raise(b"error", why), "{why}");
+    }
+
+    row
+}
+
+/// What `var_dump` and `print_r` show a `PDORow` to have. None for any other object.
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let query = read_by(object)?;
+    let property = |name: Vec<u8>, value| {
+        let (declared_by, visibility) = (b"PDORow".to_vec(), names::Visibility::Public);
+
+        names::Property { name, visibility, declared_by, value, unwritten: None }
+    };
+    let columns = (0..query.statement.columns()).map(|at| property(name_of(query, at), current_value(query, at)));
+    let text = property(b"queryString".to_vec(), Mixed::text(&query.text));
+
+    Some(std::iter::once(text).chain(columns).collect())
 }
 
 /// PHP's name of a SQLSTATE that SQLite's codes give.
@@ -507,6 +628,7 @@ fn prepared(database: &Rc<Database>, sql: Vec<u8>, function: &str) -> Option<Que
         changed: Cell::new(0),
         bound: RefCell::default(),
         current: RefCell::new((Mixed::Bool(false), 0)),
+        row: RefCell::new(Mixed::Null),
     })
 }
 
@@ -833,7 +955,7 @@ fn row(query: &Query, into: &Into, first: usize, function: &str) -> Option<Mixed
             Some(Mixed::Array(pair))
         }
         _ => {
-            let why = "PDO::FETCH_BOUND, PDO::FETCH_LAZY and PDO::FETCH_FUNC in fetch() are not answered yet";
+            let why = "PDO::FETCH_BOUND, PDO::FETCH_FUNC in fetch() and a foreach of PDO::FETCH_LAZY are not answered yet";
             assert!(names::raise(b"error", why), "{why}");
             None
         }
@@ -875,11 +997,20 @@ on_statement!(set_fetch_mode, |query: &Query, _, rest| {
     Mixed::Bool(fetch_as(query, rest, "PDOStatement::setFetchMode", 2))
 });
 
-on_statement!(fetch, |query: &Query, _, rest| {
+on_statement!(fetch, |query: &Query, object: &Mixed, rest| {
     let mut into = query.into.borrow().clone();
     let mode = int(rest.first(), FETCH_DEFAULT);
     if mode != FETCH_DEFAULT {
         into.mode = mode;
+    }
+    let mode = match into.mode & !FLAGS {
+        FETCH_DEFAULT => query.database.settings.get().fetch & !FLAGS,
+        mode => mode,
+    };
+    if mode == FETCH_LAZY {
+        let read = stepped(query, "PDOStatement::fetch");
+
+        return if read { lazy(query, object) } else { Mixed::Bool(false) };
     }
 
     row(query, &into, 0, "PDOStatement::fetch").unwrap_or(Mixed::Bool(false))
@@ -922,6 +1053,13 @@ fn all(query: &Query, arguments: &[Mixed]) -> Mixed {
         mode = into.mode;
     }
     into.mode = mode;
+    if mode & !FLAGS == FETCH_LAZY {
+        let why = "PDOStatement::fetchAll(): Argument #1 ($mode) PDO::FETCH_LAZY cannot be used with \
+                   PDOStatement::fetchAll()";
+        assert!(names::raise(b"valueerror", why), "{why}");
+
+        return Mixed::Null;
+    }
     let rest = arguments.get(1..).unwrap_or_default();
     let mut call = None;
     match mode & !FLAGS {

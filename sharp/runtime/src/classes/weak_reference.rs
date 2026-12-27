@@ -81,6 +81,21 @@ fn reference_to(value: &Mixed) -> Mixed {
     Mixed::Object(reference)
 }
 
+/// A `WeakReference` to the object, as `WeakReference::create` gives it.
+pub(crate) fn to(object: &Reference) -> Mixed {
+    reference_to(&Mixed::Object(object.clone()))
+}
+
+/// The object a `WeakReference` names, or none once it is freed.
+pub(crate) fn target(reference: &Mixed) -> Option<Reference> {
+    let Mixed::Object(reference) = reference else {
+        return None;
+    };
+    let referent = reference.held_by::<Box<Referent>>(&TABLE)?;
+
+    referent.object.borrow().as_ref().map(|object| Reference::clone(object))
+}
+
 unsafe extern "C" fn create(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: the call passes `count` values and gives one holder of each.
     let words = unsafe { std::slice::from_raw_parts(arguments, count) };

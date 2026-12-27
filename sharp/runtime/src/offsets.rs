@@ -11,6 +11,7 @@ use crate::handlers;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::classes::pdo;
 use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
@@ -20,6 +21,9 @@ use crate::value::Text;
 /// Calls the object's method, which takes another holder of the object and of each value, or throws PHP's `Error` for
 /// an object that has none.
 fn call(object: &Mixed, method: &[u8], values: &[&Mixed]) -> Mixed {
+    if let Some(answer) = pdo::offset(object, method, values) {
+        return answer;
+    }
     let class = names::class_of(object, b"");
     if !names::has_method(&class, method) {
         let message = format!("Cannot use object of type {} as array", String::from_utf8_lossy(&class));

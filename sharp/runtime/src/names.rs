@@ -575,6 +575,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&pdo::STATEMENT_CLASS);
     let above = names.listed(&[b"IteratorAggregate".to_vec(), b"Traversable".to_vec()]);
     names.classes.entry(folded(pdo::STATEMENT_CLASS.name)).or_default().above = above;
+    names.declare_built_in(&pdo::ROW_CLASS);
     names.declare_built_in(&pdo::ITERATOR_CLASS);
     let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
     names.classes.entry(folded(pdo::ITERATOR_CLASS.name)).or_default().above = above;
@@ -760,6 +761,9 @@ pub(crate) fn add(object: &Reference, name: &[u8], value: Mixed) -> bool {
 
 /// Removes a property a program added to the object. Gives false where the object's class is not a declared one.
 pub(crate) fn remove_added(object: &Reference, name: &[u8]) -> bool {
+    if pdo::refuses(object, "Cannot unset PDORow property") {
+        return true;
+    }
     let Some((_, added)) = added_of(object) else {
         return false;
     };
@@ -1198,6 +1202,9 @@ fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
+    if pdo::refuses(object, "Cannot write to PDORow property") {
+        return None;
+    }
     let value = date_time::set_interval_property(object, name, value)?;
     let Some((class, places)) = places(object) else {
         return Some(value);
@@ -1337,6 +1344,9 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
 /// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
 pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    if pdo::refuses(object, "Cannot write to PDORow property") {
+        return None;
+    }
     let value = date_time::set_interval_property(object, name, value)?;
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let found = names.interpreted_class(object).and_then(|(_, class)| {
@@ -2218,6 +2228,9 @@ fn entry_of(held: &Mixed, key: &Mixed) -> Mixed {
             let byte = at.and_then(|at| usize::try_from(at).ok()).and_then(|at| text.get(at));
 
             byte.map_or(Mixed::Null, |byte| Mixed::String(Text::new(vec![*byte])))
+        }
+        Mixed::Object(_) if pdo::offset(held, b"offsetGet", &[key]).is_some() => {
+            pdo::offset(held, b"offsetGet", &[key]).unwrap_or(Mixed::Null)
         }
         // An object's `ArrayAccess` says whether the entry is there, and then gives it.
         Mixed::Object(_) if has_method(&class_of(held, b""), b"offsetExists") => {

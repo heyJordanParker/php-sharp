@@ -46,6 +46,7 @@ pub(crate) fn shown(object: &crate::value::Reference) -> Option<Vec<crate::names
         .or_else(|| object_storage::shown(object))
         .or_else(|| fixed_array::shown(object))
         .or_else(|| heap::shown(object))
+        .or_else(|| pdo::shown(object))
 }
 
 /// What a `foreach` of an object of a built-in class that holds entries reaches from the position: the next position,
