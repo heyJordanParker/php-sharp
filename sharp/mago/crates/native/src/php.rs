@@ -615,6 +615,8 @@ struct Body {
     names: HashMap<Vec<u8>, mir::Local>,
     /// The variables every path to here has set. PHP reads one that is not set as null, which is not compiled.
     set: HashSet<Vec<u8>>,
+    /// The variables a `global` of a method's body names, which may be unset as a script's own.
+    globals: HashSet<Vec<u8>>,
     returns: Option<Kind>,
     /// The check the function's result runs, when it is held as a value of any type.
     checked: Option<u64>,
@@ -2889,6 +2891,11 @@ impl<'program> Front<'program> {
             Statement::Continue(on) => written.push(mir::Statement::Continue(self.loops_out(statement, on.level)?)),
             Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
             Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
+            // The body's start already holds it.
+            Statement::Global(global)
+                if global.variables.iter().all(
+                    |variable| matches!(variable, Variable::Direct(variable) if body.globals.contains(variable.name)),
+                ) => {}
             _ => return self.refuse(statement, "This statement"),
         }
 
@@ -3994,7 +4001,8 @@ impl<'program> Front<'program> {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
-                let set = self.dynamic() || body.set.contains(variable.name);
+                let global = body.globals.contains(variable.name);
+                let set = self.dynamic() || body.set.contains(variable.name) || global;
                 if let Some(&holder) = body.shared.get(variable.name)
                     && set
                 {
@@ -4009,7 +4017,7 @@ impl<'program> Front<'program> {
                 }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
-                    Some((local, _)) if self.interpreted() => Ok((defined(local), mir::Type::Mixed)),
+                    Some((local, _)) if self.interpreted() || global => Ok((defined(local), mir::Type::Mixed)),
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
                     // The code that runs a text may hold the variable.
                     None if self.dynamic() => {

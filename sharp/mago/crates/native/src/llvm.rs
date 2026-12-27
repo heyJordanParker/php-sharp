@@ -402,8 +402,10 @@ fn emit<'context>(
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
     let exception = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
-    // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
-    let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    // Only a paused body's `finally` and a `__destruct` run as an object is released, so only a program with one looks
+    // for what it threw.
+    let closes = program.classes.iter().any(|class| class.destructs)
+        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
