@@ -35,6 +35,13 @@ const NOTHING_TO_RUN: &str = "error: this project has no app/Web.sharp or app/Co
 /// The port a web app listens on while somebody develops, when nobody chose one, and the first one tried.
 const DEVELOPMENT_PORT: u16 = 3000;
 
+/// The check `sharp build` writes of each setting the code reads by a name it writes: it reads each into its type, and
+/// exits 1 for one that isn't, or in production for one that is missing.
+const SETTINGS_CHECK: &str = ".sharp/settings.php";
+
+/// The variable that tells the settings check which names the project's `.env` gave, separated by `,`.
+const FROM_ENVIRONMENT_FILE: &str = "SHARP_FROM_ENV_FILE";
+
 /// What a project starts: its web front controller under `php-http`, or a program under the engine.
 enum Program {
     Web,
@@ -107,6 +114,35 @@ impl App {
             program: Program::File { file: file.to_string_lossy().into_owned(), arguments: arguments.to_vec() },
             listen: None,
             environment: Vec::new(),
+        }
+    }
+
+    /// Runs the project's settings check before the app starts. The error is the code the check exits with, after it
+    /// printed what is wrong.
+    pub fn check_settings(&self) -> Result<(), ExitCode> {
+        if !self.root.join(SETTINGS_CHECK).is_file() {
+            return Ok(());
+        }
+        let mut command = self.install.program();
+        command
+            .arg(SETTINGS_CHECK)
+            .current_dir(&self.root)
+            .envs(self.environment.iter().map(|(name, value)| (name, value)))
+            .env(
+                FROM_ENVIRONMENT_FILE,
+                self.environment.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(","),
+            );
+        let status = process::spawn(&mut command).and_then(|mut child| child.wait());
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => {
+                Err(status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from))
+            }
+            Err(error) => {
+                eprintln!("error: sharp can't check the settings: {error}.");
+
+                Err(ExitCode::FAILURE)
+            }
         }
     }
 
@@ -335,6 +371,10 @@ impl RunCommand {
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }
+        }
+
+        if let Err(code) = app.check_settings() {
+            return Ok(code);
         }
 
         // The app takes the place of `sharp`, so a signal sent to `sharp`, as a container's stop sends it, reaches the app,

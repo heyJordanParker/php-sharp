@@ -48,6 +48,7 @@ use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Expression;
+use mago_text_edit::TextEdit;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;
@@ -2010,17 +2011,33 @@ fn report_unfixed_type_arguments(
         format!("Write the type {written_arguments} on {written_on}.")
     };
 
-    context.collector.report_with_code(
-        IssueCode::MissingTemplateParameter,
-        Issue::error(format!("Nothing fixes the type {unfixed_arguments} {unfixed_names} of the call to `{method_name}`."))
-            .with_annotation(
-                Annotation::primary(invocation.span).with_message(format!("`{method_name}` is called here")),
-            )
-            .with_note(
-                "A generic method call takes its type arguments from its arguments, from the ones it writes and from the declared type its result goes into.",
-            )
-            .with_help(help),
-    );
+    let issue = Issue::error(format!(
+        "Nothing fixes the type {unfixed_arguments} {unfixed_names} of the call to `{method_name}`."
+    ))
+    .with_annotation(Annotation::primary(invocation.span).with_message(format!("`{method_name}` is called here")))
+    .with_note(
+        "A generic method call takes its type arguments from its arguments, from the ones it writes and from the declared type its result goes into.",
+    )
+    .with_help(help);
+    // A setting is a text in the environment, so `string` is the type that reads one as it is.
+    if reads_a_setting(context, invocation)
+        && let InvocationArgumentsSource::ArgumentList(arguments) = invocation.arguments_source
+    {
+        let fix = TextEdit::insert(arguments.span().start.offset, "<string>");
+        context.collector.propose_with_code(IssueCode::MissingTemplateParameter, issue, |edits| edits.push(fix));
+    } else {
+        context.collector.report_with_code(IssueCode::MissingTemplateParameter, issue);
+    }
+}
+
+/// Whether the call is `Environment.require` or `Environment.variable`, of the class itself or of one that extends it.
+fn reads_a_setting(context: &Context<'_, '_>, invocation: &Invocation<'_, '_, '_>) -> bool {
+    matches!(
+        invocation.target.get_function_like_identifier(),
+        Some(FunctionLikeIdentifier::Method(class, method))
+            if matches!(method.as_bytes(), b"require" | b"variable")
+                && context.codebase.is_instance_of(*class, word("Sharp\\System\\Environment"))
+    )
 }
 
 /// Spec section 7: a PHP# spread of unknown length fills only a `...` parameter, as Kotlin spreads only into a `vararg`
