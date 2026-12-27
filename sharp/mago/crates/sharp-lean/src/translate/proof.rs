@@ -802,10 +802,6 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         for (parameter, held) in self.law.parameter_list.parameters.iter().zip(parameters) {
             let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
             let name = String::from_utf8_lossy(name);
-            if let Some(cases) = parameter.hint.as_ref().and_then(|hint| self.class_cases(scope, hint)) {
-                scopes = split(&scopes, held, &name, &cases);
-                continue;
-            }
             let Some(Hint::Identifier(identifier)) = &parameter.hint else {
                 continue;
             };
@@ -848,43 +844,6 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         }
 
         scopes
-    }
-
-    /// Each class a parameter of the hint `Class<F>` takes, spec section 25, by its constructor, with how PHP# names
-    /// it: `typeof(Counter.Done)`. `None` for any other hint, and for a family of one class.
-    fn class_cases(
-        &self,
-        scope: &Scope<'prover, 'program, 'ast, 'arena>,
-        hint: &Hint,
-    ) -> Option<Vec<(String, String)>> {
-        let resolved = self.checked.names();
-        let Hint::Generic(generic) = hint else {
-            return None;
-        };
-        let name = resolved.resolve(&generic.name).unwrap_or(generic.name.value);
-        let [Hint::Identifier(held)] = generic.type_arguments.arguments.as_slice() else {
-            return None;
-        };
-        if names::short_name(name) != "Class" || resolved.is_type_parameter(held) {
-            return None;
-        }
-        let family = word(resolved.get(held));
-        let classes = self.body(scope).classes(family).filter(|classes| classes.len() > 1)?;
-        let lean = names::member(&names::full_name(family.as_bytes()), b"$Class");
-        let short = names::short_name(family.as_bytes());
-        let sealed = self.reach.implementers(family).is_some();
-
-        Some(
-            classes
-                .iter()
-                .map(|(class, _)| {
-                    let plain = class.trim_matches(['«', '»']);
-                    let written = if sealed { plain.to_owned() } else { format!("{short}.{plain}") };
-
-                    (format!("{lean}.{class}"), format!("== typeof({written})"))
-                })
-                .collect(),
-        )
     }
 
     /// The split [`Proof::split`] holds: `cases «a» <;> ` for each parameter of the law whose declared type is an enum.

@@ -303,6 +303,9 @@ impl Shown {
     }
 
     fn write(&self, term: &Term) -> Option<Written> {
+        if let Some(class) = term.name().and_then(|name| self.type_of(name)) {
+            return Some(Written::new(class, PRIMARY));
+        }
         let Some(items) = term.items() else {
             return self.atom(term.name()?);
         };
@@ -440,6 +443,17 @@ impl Shown {
         }
 
         Some(Written::new(name.to_owned(), PRIMARY))
+    }
+
+    /// The class value `name` of a family, spec section 25, as PHP# writes it: `typeof(Counter.Done)`, or
+    /// `typeof(Waiting)` for an implementer of a sealed interface, which is a class of its own.
+    fn type_of(&self, name: &str) -> Option<String> {
+        let (family, member) = name.split_once(".$Class.")?;
+        let member = member.trim_matches(['«', '»']);
+        let (namespace, family) = family.rsplit_once('.').unwrap_or(("", family));
+        let own = self.fields.contains_key(&format!("mk.{namespace}.{member}"));
+
+        Some(if own { format!("typeof({member})") } else { format!("typeof({family}.{member})") })
     }
 
     /// The value the solver printed, as PHP# writes it, or as printed where PHP# has no expression for it.

@@ -1569,7 +1569,7 @@ fn a_false_law_over_the_classes_of_a_machine_s_cases_is_not_proven() {
     );
     assert!(
         printed(&output).contains(
-            "error[law-unproven]: law everyPairCloses is not proven\n = when from == typeof(ClassOfRepro.Open) && to == typeof(ClassOfRepro.Open), still to show: ClassOfRepro.closes(from, to)\n"
+            "error[law-unproven]: law everyPairCloses is not proven\n = still to show: ClassOfRepro.closes(from, to)\n = fails for: from = typeof(ClassOfRepro.Open), to = typeof(ClassOfRepro.Open)\n"
         ),
         "{}",
         printed(&output)
