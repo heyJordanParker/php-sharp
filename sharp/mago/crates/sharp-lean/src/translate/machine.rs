@@ -98,54 +98,32 @@ impl Translator<'_, '_> {
 
     /// The questions for a run of `steps`, an entry point and then moves, that ends in a value of the case `given` the
     /// invariant `claim` is false of, one for each length up to [`TRACE`], on small ints, spec section 20.2.
-    fn traces(
-        &self,
-        body: &mut Body<'_, '_>,
-        machine: &Machine<'_, '_, '_>,
-        claim: &str,
-        given: &str,
-        steps: &[(Option<Vec<u8>>, &Method, String)],
-    ) -> Vec<String> {
+    fn traces(lean: &str, claim: &str, given: &str, steps: &[TraceStep]) -> Vec<String> {
         (1..=TRACE)
             .map(|length| {
                 let mut lines = Vec::new();
                 for at in 1..=length {
                     lines.push(format!("(declare-const trace!pick{at} Int)"));
-                    lines.push(format!("(declare-const trace!state{at} {})", machine.lean));
-                    let mut ways = Vec::new();
-                    for (step, (from, method, call)) in steps.iter().enumerate() {
-                        if from.is_none() != (at == 1) {
+                    lines.push(format!("(declare-const trace!state{at} {lean})"));
+                    let mut ways = vec!["false".to_owned()];
+                    for (place, step) in steps.iter().enumerate() {
+                        if step.from.is_none() != (at == 1) {
                             continue;
                         }
-                        let mut facts = vec![format!("(= trace!pick{at} {step})")];
+                        let mut facts = vec![format!("(= trace!pick{at} {place})")];
                         let mut arguments = Vec::new();
-                        if let Some(from) = from {
+                        if let Some(from) = &step.from {
                             let before = format!("trace!state{}", at - 1);
-                            facts.push(format!("((_ is {}) {before})", machine.constructor(from)));
+                            facts.push(format!("((_ is {from}) {before})"));
                             arguments.push(before);
                         }
-                        for parameter in method.parameter_list.parameters.iter() {
-                            let name = parameter.variable.name;
-                            let name = String::from_utf8_lossy(name.strip_prefix(b"$").unwrap_or(name));
-                            let value = format!("trace!{at}!{step}!{name}");
-                            let r#type =
-                                parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
-                            lines.push(format!("(declare-const {value} {type})"));
-                            facts.extend(body.valid(parameter.hint.as_ref(), &value));
-                            if r#type.eq_ignore_ascii_case("int") {
-                                facts.push(format!("(<= (- 1) {value}) (<= {value} 1)"));
-                            }
-                            let cases = self.held_cases(machine, parameter.hint.as_ref());
-                            for (held, held_case) in &machine.invariants {
-                                if cases.contains(held_case) {
-                                    let test = machine.constructor(held_case.as_bytes());
-                                    let held_claim = claim_of(&names::member(machine.lean, held.name.value));
-                                    let held = smt::holds(&format!("({held_claim} {value})"), true);
-                                    facts.push(format!("(=> ((_ is {test}) {value}) {held})"));
-                                }
-                            }
+                        for parameter in &step.parameters {
+                            let value = format!("trace!{at}!{place}!{}", parameter.name);
+                            lines.push(format!("(declare-const {value} {})", parameter.r#type));
+                            facts.extend(parameter.facts.iter().map(|fact| fact.replace("trace!?", &value)));
                             arguments.push(value);
                         }
+                        let call = &step.call;
                         let made = if arguments.is_empty() {
                             call.clone()
                         } else {
@@ -154,7 +132,6 @@ impl Translator<'_, '_> {
                         facts.push(format!("((_ is ok) {made}) (= trace!state{at} (got {made}))"));
                         ways.push(format!("(and {})", facts.join(" ")));
                     }
-                    ways.push("false".to_owned());
                     lines.push(format!("(assert (or {}))", ways.join(" ")));
                 }
                 let kept = smt::holds(&format!("({claim} trace!state{length})"), true);
@@ -246,7 +223,39 @@ impl Translator<'_, '_> {
                     .push(format!("(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) {kept})))"));
                 closes.push(lines.join("\n"));
                 after.push(written_call(method));
-                steps.push((from.map(<[u8]>::to_vec), method, call.to_owned()));
+                let parameters = method
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        let name = parameter.variable.name;
+                        let name = String::from_utf8_lossy(name.strip_prefix(b"$").unwrap_or(name)).into_owned();
+                        let r#type =
+                            parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
+                        let value = "trace!?";
+                        let mut facts: Vec<String> = body.valid(parameter.hint.as_ref(), value).into_iter().collect();
+                        if r#type.eq_ignore_ascii_case("int") {
+                            facts.push(format!("(<= (- 1) {value}) (<= {value} 1)"));
+                        }
+                        let cases = self.held_cases(&machine, parameter.hint.as_ref());
+                        for (held, held_case) in &machine.invariants {
+                            if cases.contains(held_case) {
+                                let test = machine.constructor(held_case.as_bytes());
+                                let held_claim = claim_of(&names::member(lean, held.name.value));
+                                let held = smt::holds(&format!("({held_claim} {value})"), true);
+                                facts.push(format!("(=> ((_ is {test}) {value}) {held})"));
+                            }
+                        }
+
+                        TraceParameter { name, r#type, facts }
+                    })
+                    .collect();
+                steps.push(TraceStep {
+                    from: from.map(|from| machine.constructor(from)),
+                    method: String::from_utf8_lossy(method.name.value).into_owned(),
+                    parameters,
+                    call: call.to_owned(),
+                });
             };
             for entry in machine.metadata.entry_points.iter().filter(|entry| entry.to.contains(case)) {
                 let Some(method) = machine.entry_point(entry.name) else {
@@ -264,18 +273,10 @@ impl Translator<'_, '_> {
                     }
                 }
             }
-            let traces = self.traces(&mut body, &machine, &claim, &given, &steps);
+            let traces = Self::traces(lean, &claim, &given, &steps);
             let steps = steps
-                .iter()
-                .map(|(_, method, _)| {
-                    let parameters = method.parameter_list.parameters.iter();
-                    let names = parameters.map(|parameter| {
-                        let name = parameter.variable.name;
-                        String::from_utf8_lossy(name.strip_prefix(b"$").unwrap_or(name)).into_owned()
-                    });
-
-                    (String::from_utf8_lossy(method.name.value).into_owned(), names.collect())
-                })
+                .into_iter()
+                .map(|step| (step.method, step.parameters.into_iter().map(|parameter| parameter.name).collect()))
                 .collect();
             self.translation.laws.push(Law {
                 name: String::from_utf8_lossy(law.name.value).into_owned(),
@@ -713,6 +714,22 @@ impl Call {
 
         format!("(if {} then {step} else [])", kept.join(" && "))
     }
+}
+
+/// An entry point or a move as a trace takes it: the constructor it moves from, its method's name, its parameters and
+/// the call that makes the next value.
+struct TraceStep {
+    from: Option<String>,
+    method: String,
+    parameters: Vec<TraceParameter>,
+    call: String,
+}
+
+/// A parameter of a trace's step, with what holds of its value, written `trace!?`.
+struct TraceParameter {
+    name: String,
+    r#type: String,
+    facts: Vec<String>,
 }
 
 /// A machine whose invariants a translation proves, spec section 20.2: its declaration, its graph, each invariant with

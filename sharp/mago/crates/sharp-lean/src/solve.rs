@@ -347,16 +347,11 @@ fn barred(text: &str) -> Vec<String> {
 
 /// The shortest run of entry points and moves that breaks the invariant `law`, as its error writes it:
 /// `` `open() → Draft`, `pay(cents: 0) → Paid(cents: 0)` ``. None for another law, and where no short run breaks it.
-fn broken_by(declarations: &Declarations<'_>, law: &Law) -> Result<Option<String>, String> {
-    if law.proof.traces.is_empty() {
+fn broken_by(declarations: &Declarations<'_>, traces: Option<&Job>, law: &Law) -> Result<Option<String>, String> {
+    let Some(job) = traces else {
         return Ok(None);
-    }
-    let question = crate::smt::traces(law);
-    let (order, missing) = declarations.reached(&question.0, &question.1);
-    let cases = law.proof.traces.len();
-    let job =
-        Job { file: 0, laws: vec![0], questions: vec![question], order, missing, cases, firsts: vec![ask::LAST_STEPS] };
-    let solved = solve(declarations, &job, None)?;
+    };
+    let solved = solve(declarations, job, None)?;
     let Some(Ended::Broken(Some(values))) = solved.failing.into_iter().flatten().map(|failing| failing.ended).next()
     else {
         return Ok(None);
@@ -536,6 +531,20 @@ pub(crate) fn check<'translation>(
     let next = AtomicUsize::new(0);
     let solved = Mutex::new(Vec::new());
     let solving = Instant::now();
+    let traces: HashMap<&str, Job> = asked
+        .iter()
+        .flat_map(|(_, laws)| laws.iter())
+        .filter(|law| !law.proof.traces.is_empty())
+        .map(|law| {
+            let question = crate::smt::traces(law);
+            let (order, missing) = declarations.reached(&question.0, &question.1);
+            let cases = law.proof.traces.len();
+            let firsts = vec![ask::LAST_STEPS];
+            let job = Job { file: 0, laws: vec![0], questions: vec![question], order, missing, cases, firsts };
+
+            (law.statement.as_str(), job)
+        })
+        .collect();
     let declarations = &declarations;
     let shared = setting("SHARP_Z3_SHARED", 0) == 1;
     let workers = threads.max(1).min(jobs.len());
@@ -626,7 +635,8 @@ pub(crate) fn check<'translation>(
             if law.test.is_some() {
                 continue;
             }
-            if let Some(trace) = broken_by(declarations, law)? {
+            let trace = broken_by(declarations, traces.get(law.statement.as_str()), law).map_err(io::Error::other)?;
+            if let Some(trace) = trace {
                 issues.push((*translation, crate::issues::broken_invariant(law, &trace)));
                 continue;
             }
