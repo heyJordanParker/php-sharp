@@ -17,7 +17,6 @@ use common::compiling::LAWFUL_MONEY;
 use common::compiling::SHOP_MODULE;
 use common::compiling::analyze;
 #[cfg(unix)]
-use common::compiling::cache_with_runner;
 use common::compiling::command;
 use common::compiling::compile;
 use common::compiling::compile_lines;
@@ -223,18 +222,19 @@ fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
     assert!(printed(&output).contains(counted), "{}", printed(&output));
 }
 
-/// A generated module Lean rejected depends on what no record holds, so a compile that ends a law that way keeps no
-/// record: the next compile, with nothing changed, checks the law again and proves it.
+/// A law the solver gave up on is recorded nowhere, so the next compile, with nothing changed, checks it again and
+/// proves it.
 #[cfg(unix)]
 #[test]
 fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_changed() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
     let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-    let rejecting = cache_with_runner(lake.path(), "perl -pe 's/^open Sharp$/open Sharq/' | \"$real\" \"$@\"");
+    let limits = ["SHARP_Z3_EVERY_FIRST", "SHARP_Z3_SHORT", "SHARP_Z3_RLIMIT"];
+    let mut limited = command(root, "never");
+    limited.envs(limits.map(|limit| (limit, "1")));
 
-    let refused = process::output(command(root, "never").env("XDG_CACHE_HOME", &rejecting)).unwrap();
-    assert!(printed(&refused).contains("the checker translated the code it reaches wrongly"), "{}", printed(&refused));
+    let refused = process::output(&mut limited).unwrap();
+    assert!(printed(&refused).contains("is not proven"), "{}", printed(&refused));
     let output = compile(root);
 
     assert!(output.status.success(), "the law was not checked again: {}", printed(&output));
