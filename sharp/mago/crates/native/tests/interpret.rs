@@ -1559,6 +1559,7 @@ fn a_method_reads_and_writes_a_global_a_block_of_it_names() -> Result<(), Box<dy
     std::fs::write(
         &main_file,
         br#"<?php
+$said = '';
 $last = null;
 $count = 1;
 class Keeps
@@ -1567,9 +1568,10 @@ class Keeps
 
     public function __destruct()
     {
+        global $said;
         if ($this->id === 1) {
             global $last;
-            var_export($last);
+            $said .= var_export($last, true);
             $last = "one";
         }
         switch ($this->id) {
@@ -1582,7 +1584,7 @@ class Keeps
                 $count += 10;
                 break;
         }
-        echo " end {$this->id}\n";
+        $said .= " end {$this->id};";
     }
 }
 
@@ -1591,9 +1593,9 @@ class Reads
     public function __destruct()
     {
         global $never;
-        var_export($never);
-        global $last;
-        echo " $last\n";
+        $seen = var_export($never, true);
+        global $last, $said;
+        $said .= " $seen $last;";
     }
 }
 
@@ -1601,14 +1603,14 @@ new Keeps(1);
 new Keeps(2);
 new Keeps(3);
 new Reads();
-echo "$last $count\n";
+echo "$said $last $count\n";
 "#,
     )?;
     let mut output = Vec::new();
 
     mago_native::eval::include(&main_file, false, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, "NULL end 1\n end 2\n end 3\nNULL one\none 12\n");
+    assert_eq!(String::from_utf8(output)?, "NULL end 1; end 2; end 3; NULL one; one 12\n");
 
     Ok(())
 }
