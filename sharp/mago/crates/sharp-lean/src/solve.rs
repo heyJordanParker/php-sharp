@@ -127,7 +127,9 @@ impl<'translation> Declarations<'translation> {
                     return true;
                 }
                 if seen.insert(used) {
-                    pending.extend(self.made.get(used).into_iter().flat_map(|held| &held.uses).map(String::as_str));
+                    // Only a method calls: a type names its members, which is no call.
+                    let method = self.made.get(used).filter(|held| held.text.starts_with("(define-fun"));
+                    pending.extend(method.into_iter().flat_map(|held| &held.uses).map(String::as_str));
                 }
             }
             false
