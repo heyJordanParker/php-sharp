@@ -9,6 +9,7 @@ use crate::classes::std_class;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::resource::Resource;
+use crate::shared::Shared;
 use crate::stream;
 use crate::throw;
 use crate::value::Reference;
@@ -105,7 +106,8 @@ fn run(filter: &Mixed, data: Vec<u8>, closing: bool, function: &str) -> Option<V
         filter.clone(),
         Mixed::Resource(input.clone()),
         Mixed::Resource(output.clone()),
-        Mixed::Null,
+        // `$consumed`, which every filter takes by reference.
+        Shared::new(Mixed::Null).into_value(),
         Mixed::Bool(closing),
     ];
     let given = names::invoke_method(b"filter", passed, b"");
