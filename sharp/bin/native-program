@@ -10131,8 +10131,8 @@ OUTPUT
 # above it first, and a throw leaves it and each after it unset.
 static_values() {
 cd "$project"
-"$sharp" new console statics-app
-cd statics-app
+"$sharp" new console static-values-app
+cd static-values-app
 mkdir app/Shelf
 cat > app/Shelf/Trace.sharp <<'SHARP'
 namespace App.Shelf;

@@ -87,6 +87,34 @@ impl<'program> Front<'program, '_> {
         self.invoked(body, expression, found, values, None, spreads)
     }
 
+    /// `Class.name` read as a value: the invoker of the static method `name` of `instance`, of the type the read has,
+    /// or none where it is no static method.
+    pub(super) fn static_reference(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'program>,
+        instance: &Instance,
+        name: &[u8],
+    ) -> Option<mir::Expression> {
+        let tables = body.tables;
+        let methods = listed(tables, instance)?;
+        let (_, method) = methods.iter().find(|(_, method)| method.name == name && method.is_static())?;
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments)?;
+        let Concrete::Function(returns, parameters, effects) = &found else {
+            return None;
+        };
+        let wanted = Wanted {
+            spreads: false,
+            kind: found.kind(),
+            returns: returns.as_deref().cloned(),
+            parameters: parameters.clone(),
+            effects: effects.clone(),
+            text: dotted(&type_text(&tables.templates, &tables.interfaces, &found)?),
+        };
+
+        self.invoker_of(tables, instance, method, &wanted, self.declared_here(tables).map(Vec::as_slice))
+    }
+
     /// `method.createDelegate<TFunction>()` or `createInvoker` written in the app, whose class reaches the methods a call
     /// of its own would: what the `Method` gives of the fields of `method`, to the class the file declares.
     pub(super) fn invoker_of_app(

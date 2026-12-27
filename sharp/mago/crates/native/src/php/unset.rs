@@ -41,17 +41,19 @@ fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
     is_this(access.object).then_some(name.value)
 }
 
+/// Whether the selector names the constructor.
+fn calls_constructor(method: &ClassLikeMemberSelector<'_>) -> bool {
+    matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value.eq_ignore_ascii_case(CONSTRUCTOR))
+}
+
 impl<'program> Front<'program> {
     /// Whether the property may hold nothing: it has no default, null is no value of its type, and its class's
     /// constructor writes it in no statement of its own, or hands `$this` to other code before it does, which may read
     /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
-        // A property with no type starts as null, and a text's of any type reads null until it is set.
+        // A property with no type starts as null.
         if field.name.is_empty() || field.default.is_some() || field.written.is_empty() {
-            return false;
-        }
-        if field.kind.0 == Type::Mixed && self.script {
             return false;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -64,9 +66,7 @@ impl<'program> Front<'program> {
     /// Whether `__unserialize` or `__wakeup` of the class that declares the property, or of one below it, may leave it
     /// unset: `unserialize` runs them on an object no constructor ran on.
     fn restored_without(&self, declaring: usize, field: &Field<'_>) -> bool {
-        let below = (0..self.classes.len()).filter(|class| self.closure(*class).contains(&declaring));
-
-        below.into_iter().any(|class| {
+        self.below(declaring).into_iter().any(|class| {
             RESTORERS
                 .iter()
                 .any(|name| self.find_method(class, name).is_some() && self.left_unset_by(class, name, field))
@@ -89,6 +89,9 @@ impl<'program> Front<'program> {
             return true;
         };
 
+        // A parent's constructor that hands out `$this` may reach a method that reads the property.
+        let parent = self.parent_of(class).ok().flatten().and_then(|parent| self.method_of(parent, CONSTRUCTOR));
+        let parent_hands_out = parent.is_some_and(|(_, parent)| hands_out_this(Node::Method(parent)));
         for statement in block.statements.iter() {
             if let Statement::Expression(written) = statement
                 && let Expression::Assignment(assignment) = written.expression
@@ -96,10 +99,11 @@ impl<'program> Front<'program> {
             {
                 return hands_out_this(Node::Expression(assignment.rhs));
             }
-            // The parent's constructor alone is judged where it is called: most keep `$this` to themselves.
+            // A call of the parent's class is judged where it is called: most constructors keep `$this` to themselves.
             let above = matches!(statement, Statement::Expression(called)
             if matches!(called.expression, Expression::Call(Call::StaticMethod(call))
                 if matches!(call.class, Expression::Parent(_))
+                    && !(parent_hands_out && calls_constructor(&call.method))
                     && !call.argument_list.arguments.iter().any(|argument| {
                         hands_out_this(Node::Expression(argument.value()))
                     })));
@@ -116,9 +120,10 @@ impl<'program> Front<'program> {
         !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
     }
 
-    /// Whether the property's place holds [`unwritten`] until its first write. A text's number or array holds null.
+    /// Whether the property's place holds [`unwritten`] until its first write. A compiled object's place of a text or
+    /// an object holds no pointer instead.
     pub(super) fn holds_unwritten(&self, field: &Field<'_>) -> bool {
-        self.storage(field) == Type::Mixed && self.may_be_unset(field) && (field.kind.0 == Type::Mixed || !self.script)
+        self.may_be_unset(field) && (self.script || self.storage(field) == Type::Mixed)
     }
 
     /// The type of the property's place in an object.
@@ -179,7 +184,7 @@ impl<'program> Front<'program> {
             let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
 
             (check, read(local))
-        } else if self.boxed_unset(field) {
+        } else if self.boxed_unset(field) && !self.script {
             let empty = mir::Expression::IsNull(Box::new(read(local.clone())));
             let check = mir::Statement::If { condition: empty, then: thrown, otherwise: Vec::new() };
 
@@ -187,8 +192,12 @@ impl<'program> Front<'program> {
         } else {
             let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
             let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
+            let value = read(local);
+            // A text holds a number or an array of such a property as a value of any type.
+            let value =
+                if self.boxed_unset(field) { mir::Expression::Cast(field.kind.0, Box::new(value)) } else { value };
 
-            (check, read(local))
+            (check, value)
         };
         let before = vec![mir::Statement::Set(held, object), check];
 

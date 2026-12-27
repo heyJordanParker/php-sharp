@@ -98,6 +98,15 @@ struct Context {
 unsafe extern "C" {
     fn _Unwind_Backtrace(each: unsafe extern "C" fn(*mut Context, *mut c_void) -> c_int, passed: *mut c_void) -> c_int;
     fn _Unwind_GetIP(context: *mut Context) -> usize;
+    fn _Unwind_FindEnclosingFunction(address: *mut c_void) -> *mut c_void;
+}
+
+/// Calls `work` from a frame a walk of the stack finds a run of the interpreter by.
+#[inline(never)]
+pub(crate) fn entered(work: &mut dyn FnMut()) {
+    work();
+    // Code after the call keeps the frame on the stack while `work` runs.
+    std::hint::black_box(&work);
 }
 
 unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
@@ -109,9 +118,10 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     0
 }
 
-/// The functions of the program the thread is in, the innermost first, or `None` in a program with no table.
+/// The functions of the program the thread is in, the innermost first, with `None` where a run of the interpreter
+/// stands, or `None` in a program with no table.
 #[must_use]
-pub fn levels() -> Option<Vec<Level>> {
+pub fn levels() -> Option<Vec<Option<Level>>> {
     let traced = TRACED.get()?;
     let mut returns: Vec<usize> = Vec::new();
     // SAFETY: `each` reads `passed` as the list it is.
@@ -120,7 +130,13 @@ pub fn levels() -> Option<Vec<Level>> {
     let mut levels = Vec::new();
     for address in returns {
         // A frame holds where its call returns to, one past the call.
-        traced.at(address.saturating_sub(1), &mut levels);
+        let call = address.saturating_sub(1);
+        // SAFETY: the unwinder answers for any address, with null for one of no function.
+        let function = unsafe { _Unwind_FindEnclosingFunction(std::ptr::without_provenance_mut(call)) };
+        if function.addr() == entered as *const () as usize {
+            levels.push(None);
+        }
+        traced.at(call, &mut levels);
     }
 
     Some(levels)
@@ -128,7 +144,7 @@ pub fn levels() -> Option<Vec<Level>> {
 
 impl Traced {
     /// Adds the levels of the code at `address`, the function inlined deepest first.
-    fn at(&self, address: usize, levels: &mut Vec<Level>) {
+    fn at(&self, address: usize, levels: &mut Vec<Option<Level>>) {
         let after = self.functions.partition_point(|function| function.start as usize <= address);
         let Some(function) = after.checked_sub(1).and_then(|at| self.functions.get(at)) else {
             return;
@@ -146,7 +162,7 @@ impl Traced {
             let name = unsafe { std::slice::from_raw_parts(site.name, site.name_length as usize) };
             // SAFETY: as its file does.
             let file = unsafe { std::slice::from_raw_parts(site.file, site.file_length as usize) };
-            levels.push(Level { name, file, line: site.line, instance: site.instance != 0 });
+            levels.push(Some(Level { name, file, line: site.line, instance: site.instance != 0 }));
             next = Some(site.outer);
         }
     }

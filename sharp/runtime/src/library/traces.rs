@@ -1,6 +1,7 @@
 //! The calls a program is in: PHP's `debug_backtrace`, `debug_print_backtrace` and what an exception keeps. A program
 //! that reads the arguments of its calls keeps them as each function starts, and one that doesn't pays nothing.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 
@@ -8,6 +9,7 @@ use super::Function;
 use super::bytes;
 use super::given;
 use super::int;
+use crate::classes::fiber;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -48,14 +50,28 @@ struct Kept {
     start: usize,
 }
 
-/// What each running function keeps, the innermost last. The arguments stand in one list, so a call allocates nothing.
-struct Stack {
+/// What each function running on one stack keeps, the innermost last. The arguments stand in one list, so a call
+/// allocates nothing.
+pub(crate) struct Stack {
     functions: Vec<Kept>,
     arguments: Vec<Mixed>,
+    /// The runs of the interpreter on the stack.
+    runs: Vec<*const dyn Interpreted>,
+}
+
+impl Stack {
+    pub(crate) const fn new() -> Self {
+        Self { functions: Vec::new(), arguments: Vec::new(), runs: Vec::new() }
+    }
+
+    /// Exchanges it with what the running stack keeps, as a `Fiber` is switched into or left.
+    pub(crate) fn swap(&mut self) {
+        KEPT.with_borrow_mut(|kept| std::mem::swap(kept, self));
+    }
 }
 
 thread_local! {
-    static KEPT: RefCell<Stack> = const { RefCell::new(Stack { functions: Vec::new(), arguments: Vec::new() }) };
+    static KEPT: RefCell<Stack> = const { RefCell::new(Stack::new()) };
 }
 
 /// Keeps what the function that starts was called on, until it calls [`sharp_frame_leave`].
@@ -145,10 +161,7 @@ pub extern "C" fn sharp_trace() -> Array {
 /// PHP's `getTraceAsString` of what [`sharp_trace`] gave.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_trace_text(trace: ManuallyDrop<Array>) -> Text {
-    let mut written = text_of_frames(&trace);
-    written.extend(format!("#{} {{main}}", trace.len()).into_bytes());
-
-    Text::new(written)
+    Text::new(told(&trace))
 }
 
 fn thrown((class, why): (&'static [u8], String)) {
@@ -174,46 +187,114 @@ fn print(options: i64, limit: i64) -> Result<(), (&'static [u8], String)> {
 }
 
 struct Frame {
-    function: &'static [u8],
-    class: Option<&'static [u8]>,
-    file: &'static [u8],
+    function: Vec<u8>,
+    class: Option<Vec<u8>>,
+    file: Cow<'static, [u8]>,
     line: u64,
     instance: bool,
     /// The object and the arguments, where the program keeps them.
     kept: Option<(Mixed, Array)>,
 }
 
+/// A function the program is in and the line it is at, with the object and the arguments it keeps.
+pub struct Running {
+    pub name: Cow<'static, [u8]>,
+    /// Empty where it is one of PHP's own, which has no place.
+    pub file: Cow<'static, [u8]>,
+    pub line: u64,
+    pub instance: bool,
+    pub kept: Option<(Mixed, Array)>,
+}
+
+/// One run of the interpreter, whose functions no table of the program holds.
+pub trait Interpreted {
+    /// Adds the functions it is in, the innermost first.
+    fn running(&self, into: &mut Vec<Running>);
+}
+
+/// Does the work of a run of the interpreter, whose functions every trace taken meanwhile lists in the run's place.
+pub fn interpreting<T>(run: &dyn Interpreted, work: impl FnOnce() -> T) -> T {
+    // SAFETY: the run is taken off the list below, while it is still borrowed.
+    let run: *const dyn Interpreted = unsafe { std::mem::transmute::<&dyn Interpreted, &'static dyn Interpreted>(run) };
+    KEPT.with_borrow_mut(|kept| kept.runs.push(run));
+    let mut work = Some(work);
+    let mut done = None;
+    let mut call = || done = work.take().map(|work| work());
+    trace::entered(&mut call);
+    KEPT.with_borrow_mut(|kept| kept.runs.pop());
+
+    done.unwrap_or_else(|| unreachable!("the frame calls its work once"))
+}
+
+/// The functions running, the innermost first: those of the stack the program is on, then those of what resumed its
+/// `Fiber`. `None` where the program holds no table to read them from.
+pub(crate) fn running() -> Option<Vec<Running>> {
+    let levels = trace::levels()?;
+    // A run is asked for its functions outside the borrow, since it may make values whose release runs code.
+    let runs = KEPT.with_borrow(|kept| kept.runs.clone());
+    let mut runs = runs.into_iter().rev();
+    let mut kept = Vec::new();
+    let mut running: Vec<Running> = Vec::new();
+    KEPT.with_borrow(|held| {
+        let mut functions = held.functions.iter().rev().peekable();
+        let mut end = held.arguments.len();
+        for level in &levels {
+            kept.push(level.and_then(|level| {
+                let held_by = functions.next_if(|function| function.name == level.name)?;
+                let arguments = held.arguments.get(held_by.start..end).unwrap_or_default();
+                end = held_by.start;
+
+                Some((held_by.object.clone(), Array::list(arguments.iter().cloned())))
+            }));
+        }
+    });
+    for (level, kept) in levels.into_iter().zip(kept) {
+        match level {
+            Some(Level { name, file, line, instance }) => {
+                running.push(Running { name: name.into(), file: file.into(), line, instance, kept });
+            }
+            None => {
+                if let Some(run) = runs.next() {
+                    // SAFETY: a run stays on the list while it is borrowed, and it is on the stack being walked.
+                    unsafe { &*run }.running(&mut running);
+                }
+            }
+        }
+    }
+    fiber::resumers(&mut running);
+
+    Some(running)
+}
+
 /// The calls made, the last one first: each function the program is in, with the line it was called at. The outermost
 /// has no caller of the program's, and is not listed. `None` where the program holds no table to read them from.
 fn frames(limit: i64) -> Option<Vec<Frame>> {
-    let levels = trace::levels()?;
-    let mut frames = KEPT.with_borrow(|kept| {
-        let mut functions = kept.functions.iter().rev().peekable();
-        let mut end = kept.arguments.len();
-        let called = levels.iter().zip(levels.iter().skip(1));
-        called
-            .map(|(&Level { name, instance, .. }, &Level { file, line, .. })| {
-                let held = functions.next_if(|held| held.name == name).map(|held| {
-                    let arguments = kept.arguments.get(held.start..end).unwrap_or_default();
-                    end = held.start;
-
-                    (held.object.clone(), Array::list(arguments.iter().cloned()))
-                });
-                let (class, function) = match name.windows(2).position(|pair| pair == b"::") {
-                    Some(0) => (None, &name[2..]),
-                    Some(at) => (Some(&name[..at]), &name[at + 2..]),
-                    None => (None, name),
-                };
-
-                Frame { function, class, file, line, instance, kept: held }
-            })
-            .collect::<Vec<_>>()
-    });
+    let mut running = running()?.into_iter().peekable();
+    let mut frames = Vec::new();
+    while let Some(Running { name, instance, kept, .. }) = running.next() {
+        let Some(caller) = running.peek() else {
+            break;
+        };
+        let (class, function) = match name.windows(2).position(|pair| pair == b"::") {
+            Some(0) => (None, name[2..].to_vec()),
+            Some(at) => (Some(name[..at].to_vec()), name[at + 2..].to_vec()),
+            None => (None, name.into_owned()),
+        };
+        frames.push(Frame { function, class, file: caller.file.clone(), line: caller.line, instance, kept });
+    }
     if limit > 0 {
         frames.truncate(limit as usize);
     }
 
     Some(frames)
+}
+
+/// PHP's `getTraceAsString` of the trace an exception keeps.
+pub(crate) fn told(trace: &Array) -> Vec<u8> {
+    let mut written = text_of_frames(trace);
+    written.extend(format!("#{} {{main}}", trace.len()).into_bytes());
+
+    written
 }
 
 fn text(bytes: &[u8]) -> Mixed {
@@ -228,11 +309,14 @@ fn key(name: &[u8]) -> Key {
 fn listed(frames: Vec<Frame>, objects: bool, arguments: bool) -> Array {
     let listed = frames.into_iter().map(|frame| {
         let mut held = Array::new();
-        held.insert(key(b"file"), text(frame.file));
-        held.insert(key(b"line"), Mixed::Int(frame.line as i64));
-        held.insert(key(b"function"), text(frame.function));
+        // What one of PHP's own functions calls has no place.
+        if !frame.file.is_empty() {
+            held.insert(key(b"file"), text(&frame.file));
+            held.insert(key(b"line"), Mixed::Int(frame.line as i64));
+        }
+        held.insert(key(b"function"), text(&frame.function));
         let (object, kept) = frame.kept.map_or((Mixed::Null, None), |(object, kept)| (object, Some(kept)));
-        if let Some(class) = frame.class {
+        if let Some(class) = &frame.class {
             held.insert(key(b"class"), text(class));
             if objects && frame.instance && !matches!(object, Mixed::Null) {
                 held.insert(key(b"object"), object);
@@ -258,10 +342,15 @@ fn text_of_frames(frames: &Array) -> Vec<u8> {
         };
         let part = |name: &[u8]| frame.get(&key(name)).map(|held| bytes(&held)).unwrap_or_default();
         written.extend(format!("#{count} ").into_bytes());
-        written.extend(part(b"file"));
-        written.push(b'(');
-        written.extend(part(b"line"));
-        written.extend(b"): ");
+        let file = part(b"file");
+        if file.is_empty() {
+            written.extend(b"[internal function]: ");
+        } else {
+            written.extend(file);
+            written.push(b'(');
+            written.extend(part(b"line"));
+            written.extend(b"): ");
+        }
         written.extend(part(b"class"));
         written.extend(part(b"type"));
         written.extend(part(b"function"));

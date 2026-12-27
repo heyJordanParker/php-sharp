@@ -13,11 +13,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::Once;
 use std::sync::PoisonError;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use keyring::v1::Entry;
+use keyring_core::Entry;
 use mago_hash::HashMap;
 use serde::Deserialize;
 use serde::Serialize;
@@ -156,7 +157,7 @@ impl Logins {
             Place::Machine(file) => {
                 let written =
                     serde_json::to_string(login).map_err(|error| format!("sharp can't write it: {error}."))?;
-                if Entry::new(SERVICE, host).and_then(|entry| entry.set_password(&written)).is_ok() {
+                if entry(host).and_then(|entry| entry.set_password(&written)).is_ok() {
                     return Ok(None);
                 }
                 change(file, |logins| logins.insert(host.to_owned(), login.clone()))?;
@@ -176,7 +177,7 @@ impl Logins {
             Place::Nowhere => Ok(false),
             Place::Named(file) => change(file, |logins| logins.remove(host)).map(|removed| removed.is_some()),
             Place::Machine(file) => {
-                let forgotten = Entry::new(SERVICE, host).and_then(|entry| entry.delete_credential()).is_ok();
+                let forgotten = entry(host).and_then(|entry| entry.delete_credential()).is_ok();
                 let removed = change(file, |logins| logins.remove(host))?.is_some();
 
                 Ok(forgotten || removed)
@@ -203,8 +204,26 @@ fn is_loopback(host: &str) -> bool {
     host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
+/// The entry of `host`'s login in the system's keychain. A machine with none sets no store, so it gives an error.
+fn entry(host: &str) -> keyring_core::Result<Entry> {
+    static STORE: Once = Once::new();
+    STORE.call_once(|| {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new();
+        #[cfg(windows)]
+        let store = windows_native_keyring_store::Store::new();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let store = zbus_secret_service_keyring_store::Store::new();
+        if let Ok(store) = store {
+            keyring_core::set_default_store(store);
+        }
+    });
+
+    Entry::new(SERVICE, host)
+}
+
 fn kept(host: &str) -> Option<Login> {
-    let written = Entry::new(SERVICE, host).and_then(|entry| entry.get_password()).ok()?;
+    let written = entry(host).and_then(|entry| entry.get_password()).ok()?;
 
     serde_json::from_str(&written).ok()
 }

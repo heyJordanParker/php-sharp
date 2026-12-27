@@ -11,6 +11,8 @@ use inkwell::AtomicRMWBinOp;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
@@ -400,12 +402,14 @@ fn emit<'context>(
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
     let exception = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
-    // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
-    let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    // Only a paused body's `finally` and a `__destruct` run as an object is released, so only a program with one looks
+    // for what it threw.
+    let closes = program.classes.iter().any(|class| class.destructs)
+        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
-    let mut traces = trace::Traces::new(module);
+    let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
@@ -429,6 +433,7 @@ fn emit<'context>(
         kept: Vec::new(),
         mark: 0,
         site: None,
+        called_at: None,
         exception: &exception,
         literal,
         facts,
@@ -447,7 +452,6 @@ fn emit<'context>(
         written.located(0);
         written.write(function)?;
     }
-    traces.finish();
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
@@ -474,12 +478,19 @@ fn emit<'context>(
         "sharp_method_target",
         "sharp_property",
         "sharp_property_isset",
+        "sharp_new_of",
+        "sharp_load_class",
+        "sharp_clone_object",
+        "sharp_generator",
+        "sharp_suspend",
+        "sharp_suspend_pair",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
         "sharp_property_write",
         "sharp_unpack",
         "sharp_library_row",
+        "sharp_variable",
     ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
         let held = module.get_function(name);
@@ -509,8 +520,14 @@ fn emit<'context>(
         // What a name calls has its copy too, and a call on a run's thread picks it.
         let written = |function: &Function, shared: bool| -> Result<FunctionValue<'context>, Failure> {
             let value = declared::declared(context, module, function);
+            // What a wrapper inlines stays in a trace only where the wrapper says its own calls' places, and only
+            // the table of names calls one, which says none.
+            traces.declare(context, value, function);
+            let kept = context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+            value.add_attribute(AttributeLoc::Function, kept);
             let writer = writer(value);
             let writer = if shared { Writer { shared, counting: &atomic, ..writer } } else { writer };
+            writer.located(0);
             writer.write(function)?;
 
             Ok(value)
@@ -639,6 +656,16 @@ fn emit<'context>(
                 class.into(),
             ];
             builder.build_call(declare_method, &arguments, "")?;
+        }
+        // A class of a file that does more than declare is declared when its first use runs the file.
+        // Such a class's name ends in the file, after its second mark.
+        let loaded = |name: &[u8]| name.contains(&2) || name.split(|byte| *byte == 1).count() > 2;
+        if program.classes.iter().any(|class| loaded(&class.name)) {
+            let load = module.add_function("sharp_load_files", nothing.fn_type(&[pointer.into()], false), None);
+            let require = module
+                .get_function("sharp_require")
+                .unwrap_or_else(|| module.add_function("sharp_require", nothing.fn_type(&[], false), None));
+            builder.build_call(load, &[require.as_global_value().as_pointer_value().into()], "")?;
         }
         builder.build_return(None)?;
         names_declared = Some(constructor);
@@ -771,6 +798,8 @@ fn emit<'context>(
         None => status.const_zero(),
     };
     builder.build_return(Some(&code))?;
+
+    traces.finish();
 
     Ok(traces)
 }
@@ -1567,6 +1596,8 @@ struct Writer<'context, 'program, 'body> {
     mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
+    /// Where PHP's code makes the call by name whose value is being worked out.
+    called_at: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
@@ -1647,7 +1678,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.end_if_timed_out()?;
         // A paused body's calls are on no stack, so it keeps nothing.
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
-        self.name = &function.name;
+        self.name = trace::shown(function);
         let goes_on = self.statements(&function.body)?;
         match function.returns {
             _ if !goes_on => {}
@@ -1751,7 +1782,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Start(local) => self.start_reading(*local)?,
             Statement::Resume(local) => self.resume(*local)?,
             Statement::Line(site) => self.located(site.line),
-            Statement::Instance => {}
+            Statement::Instance | Statement::Shown(_) => {}
             Statement::Frame(object, arguments) if self.framed => self.enter_frame(object, arguments)?,
             Statement::Reframe(arguments) if self.framed => {
                 self.call_runtime("sharp_frame_again", &[])?;
@@ -2035,11 +2066,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Some(BasicValueEnum::StructValue(pair)) => {
                 let value = self.builder.build_extract_value(pair, 0, "")?;
                 let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+                self.place_call(thrown)?;
                 self.placed(thrown)?;
                 self.rethrow(thrown)?;
                 Ok(Some(value))
             }
             Some(thrown) => {
+                self.place_call(thrown.into_pointer_value())?;
                 self.placed(thrown.into_pointer_value())?;
                 self.rethrow(thrown.into_pointer_value())?;
                 Ok(None)
@@ -2227,8 +2260,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let fine = self.builder.build_is_null(thrown, "")?;
         self.builder.build_conditional_branch(fine, goes_on, raises)?;
         self.builder.position_at_end(raises);
+        self.place_call(thrown)?;
+        self.placed(thrown)?;
         self.raise(thrown)?;
         self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// Gives what a call by name of PHP's code threw, if anything, that code's file and line, where it has none.
+    fn place_call(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
+        let Some(site) = self.called_at else {
+            return Ok(());
+        };
+        let file = self.literal(site.file.as_bytes());
+        let line = self.context.i64_type().const_int(u64::from(site.line), false);
+        let function = self.module.get_function("sharp_place_thrown").unwrap_or_else(|| {
+            let taken = [thrown.get_type().into(), file.get_type().into(), line.get_type().into()];
+            let signature = self.context.void_type().fn_type(&taken, false);
+            self.module.add_function("sharp_place_thrown", signature, None)
+        });
+        self.builder.build_call(function, &[thrown.into(), file.into(), line.into()], "")?;
 
         Ok(())
     }
@@ -3173,6 +3225,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(exception)?;
                 message
             }
+            // Only a text holds these, and the interpreter runs every text.
+            Expression::Gave(_, expression) => return self.expression(expression),
+            Expression::Called(site, expression) => {
+                let outer = self.called_at.replace(site);
+                let value = self.expression(expression);
+                self.called_at = outer;
+                return value;
+            }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
                 let value = self.expression(expression);
@@ -3379,8 +3439,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
-            Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
-            Expression::Runtime("sharp_library_row", _, arguments) => self.row_called(arguments)?,
+            Expression::Runtime(symbol @ ("sharp_call_value" | "sharp_new_of"), _, arguments) => {
+                self.value_called(symbol, arguments)?
+            }
+            Expression::Runtime(symbol @ ("sharp_library_row" | "sharp_library_row_from"), _, arguments) => {
+                self.row_called(symbol, arguments)?
+            }
             Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
@@ -3436,6 +3500,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     *symbol,
                     "sharp_property_set"
                         | "sharp_property_write"
+                        | "sharp_property_remove"
                         | "sharp_unpack"
                         | "sharp_constant"
                         | "sharp_define"
@@ -3446,6 +3511,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"
                         | "sharp_debug_print_backtrace"
+                        | "sharp_load_class"
+                        | "sharp_clone_object"
+                        | "sharp_extract"
+                        | "sharp_generator"
+                        | "sharp_suspend"
+                        | "sharp_suspend_pair"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
@@ -3754,36 +3825,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(result)
     }
 
-    /// Calls what the first of the values is, a closure or a callable's name or pair, with the others.
-    fn value_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    /// Calls the runtime's function that takes the first of the values as what to call or make, with the others.
+    fn value_called(
+        &mut self,
+        symbol: &str,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
-        let result = self.called_by_name("sharp_call_value", None, values)?;
+        let result = self.called_by_name(symbol, None, values)?;
         self.crossed()?;
 
         Ok(result)
     }
 
-    /// Calls the function of the library's row the first value numbers, which takes the holder of each other one.
-    fn row_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    /// Calls the function of the library's row the first value numbers, which takes the holder of each other one. The
+    /// symbol that says its caller takes the two classes of it first.
+    fn row_called(
+        &mut self,
+        symbol: &str,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let Some((Expression::Int(number), arguments)) = arguments.split_first() else {
             return Err(Failure::new("a call of the library names no row"));
+        };
+        let callers = if symbol == "sharp_library_row_from" { 2 } else { 0 };
+        let Some((callers, arguments)) = arguments.split_at_checked(callers) else {
+            return Err(Failure::new("a call of the library names no caller"));
         };
         let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
         let (held, count) = self.held(values)?;
+        // The classes are texts of the program, which nothing releases.
+        let callers = self.values(callers)?;
+        self.kept.truncate(mark);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let row = self.context.i32_type();
         let integer = self.context.i64_type();
-        let function = self.module.get_function("sharp_library_row").unwrap_or_else(|| {
-            let taken = [row.into(), pointer.into(), integer.into()];
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> =
+            vec![row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
+        passed.extend(callers.iter().map(|class| BasicMetadataValueEnum::from(*class)));
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![row.into(), pointer.into(), integer.into()];
+            taken.extend(callers.iter().map(|class| BasicMetadataTypeEnum::from(class.get_type())));
             let signature = value_type(self.context, Type::Mixed).fn_type(&taken, false);
-            self.module.add_function("sharp_library_row", signature, None)
+            self.module.add_function(symbol, signature, None)
         });
-        let passed = [row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
         let result = self.called(function, &passed)?;
         self.crossed()?;
 
@@ -4039,6 +4129,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let cast = self.called(function, &[word.into(), tag.into()])?;
         self.release(value)?;
+        // An object's `__toString` runs, and throws.
+        if kind == Type::Text {
+            self.crossed()?;
+        }
 
         Ok(cast)
     }
@@ -4213,7 +4307,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let held = self.locals[array.0].into();
             let arguments =
                 [held, position.into(), keys.into(), value_out.into(), file.into(), line.into(), scope.into()];
-            self.called(function, &arguments)?.into_int_value()
+            let more = self.called(function, &arguments)?.into_int_value();
+            // An object's own `next` may throw, which the step has no place for.
+            self.crossed()?;
+            more
         } else {
             let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
             let arguments = [held.into(), position.into(), key_out.into(), value_out.into()];

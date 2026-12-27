@@ -9,7 +9,6 @@ use mago_native::link::System;
 use mago_native::mir::Expression;
 use mago_native::mir::Function;
 use mago_native::mir::FunctionId;
-use mago_native::mir::Part;
 use mago_native::mir::Program;
 use mago_native::mir::Statement;
 use mago_native::mir::Type;
@@ -33,7 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         body: vec![
             // The test's file is the script, as when PHP runs it.
             Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
-            Statement::WriteLine(vec![Part::Int(ran)]),
+            // What a shutdown function prints comes after this, so the program prints nothing of its own.
+            Statement::Evaluate(ran),
             Statement::Return(Some(Expression::Int(0))),
         ],
     };

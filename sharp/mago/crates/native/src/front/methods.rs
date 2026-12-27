@@ -18,6 +18,7 @@ use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
+use super::SELF;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
@@ -27,6 +28,7 @@ use super::members::classes;
 use super::members::declared_text;
 use super::members::thrown;
 use super::names_of;
+use super::names_self;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
@@ -73,6 +75,10 @@ enum Typed {
 }
 
 impl Method {
+    pub(super) fn is_static(&self) -> bool {
+        self.facts[0]
+    }
+
     /// Whether every class of the app may call it, declared by `class`: a public one, and an `internal` one of a class
     /// in the root namespace, which every namespace of the app is below.
     pub(super) fn reached(&self, class: &[u8]) -> bool {
@@ -195,6 +201,9 @@ impl<'program> Front<'program, '_> {
     }
 
     fn typed(&self, hint: Option<&Hint<'program>>, scope: &[Vec<u8>]) -> Typed {
+        if let Some(hint) = hint.filter(|hint| names_self(hint)) {
+            return Typed::Written(self.written(hint, &[scope, &[SELF.to_vec()]].concat()).ok());
+        }
         match hint.and_then(|hint| self.hint_text(hint)) {
             Some(text) => Typed::Named(text),
             None => Typed::Written(hint.and_then(|hint| self.written(hint, scope).ok())),
@@ -345,7 +354,8 @@ impl<'program> Front<'program, '_> {
 
         Ok(by_method(tables, PARAMETERS, gives, |instance, declaring, method| {
             let template = tables.templates.get(&instance.class)?;
-            let arguments = bound(&template.type_parameters, &instance.arguments)?;
+            let mut arguments = bound(&template.type_parameters, &instance.arguments)?;
+            arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
             let parameters = method.parameters.iter().zip(0..).map(|(parameter, position)| {
                 let kind = class_text(tables, &parameter.kind, &arguments)?;
                 let values = vec![
@@ -392,7 +402,8 @@ impl<'program> Front<'program, '_> {
 fn method_type_function(tables: &Tables) -> mir::FunctionId {
     by_method(tables, METHOD_TYPE, Type::Text, |instance, _, method| {
         let template = tables.templates.get(&instance.class)?;
-        let arguments = bound(&template.type_parameters, &instance.arguments)?;
+        let mut arguments = bound(&template.type_parameters, &instance.arguments)?;
+        arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
 
         class_text(tables, &method.returns, &arguments).map(mir::Expression::Text)
     })

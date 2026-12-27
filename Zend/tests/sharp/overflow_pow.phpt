@@ -41,15 +41,15 @@ function powCases(): void
     attempt(fn () => phpPower(2, -1));
     attempt(fn () => 2 ** -1);
 
-    attempt(fn () => Overflow::powProperty(new Cell(3037000499), 2));
+    attempt(fn () => CellOverflow::powProperty(new Cell(3037000499), 2));
     $counter = new Cell(3037000500);
-    attempt(fn () => Overflow::powProperty($counter, 2));
+    attempt(fn () => CellOverflow::powProperty($counter, 2));
     var_dump($counter->value);
-    attempt(fn () => Overflow::powLoose(new LooseCounter(3037000500), 2));
+    attempt(fn () => CellOverflow::powLoose(new LooseCounter(3037000500), 2));
     $counter = new Cell(2);
-    attempt(fn () => Overflow::powProperty($counter, -1));
+    attempt(fn () => CellOverflow::powProperty($counter, -1));
     var_dump($counter->value);
-    attempt(fn () => Overflow::powLoose(new LooseCounter(2), -1));
+    attempt(fn () => CellOverflow::powLoose(new LooseCounter(2), -1));
 
     attempt(fn () => Overflow::deadPower(2, 62));
     attempt(fn () => Overflow::deadPower(2, 63));
@@ -60,29 +60,29 @@ function powCases(): void
 powCases();
 --EXPECT--
 int(4611686018427387904)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 256
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 205
 int(-9223372036854775808)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 256
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 261
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 205
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 210
 int(9223372030926249001)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 267
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 342
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 349
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 216
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 205
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 205
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 274
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 281
 float(0.5)
 float(0.5)
 float(0.25)
 float(0.5)
 float(0.5)
 int(9223372030926249001)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 313
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 58
 int(3037000500)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 319
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 313
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 64
+Sharp\OverflowException: Integer raised to a negative power in CellOverflow.sharp on line 58
 int(2)
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 319
+Sharp\OverflowException: Integer raised to a negative power in CellOverflow.sharp on line 64
 int(2)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 325
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 325
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 307
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 262
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 262
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
