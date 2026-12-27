@@ -34,9 +34,16 @@ pub trait Server: Send + Sync + 'static {
 
     /// Ends the server, keeping what it holds.
     fn stop(&self);
+
+    /// Finds the server a session that is gone left running, so that [`Server::stop`] ends it.
+    fn take_over(&self) {}
 }
 
 impl Server for Box<dyn Server> {
+    fn take_over(&self) {
+        (**self).take_over();
+    }
+
     fn start(&self) -> io::Result<SocketAddr> {
         (**self).start()
     }
