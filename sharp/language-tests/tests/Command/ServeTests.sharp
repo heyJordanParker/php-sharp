@@ -12,6 +12,7 @@ import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Sharp.Time.Clock;
 import Sharp.Time.SystemClock;
+import Tests.BusyPostgres;
 import Tests.Projects;
 import Tests.Server;
 
@@ -32,6 +33,7 @@ public class ServeTests
     public ServeTests(
         private Projects projects,
         private Server server,
+        private Environment environment,
     ) {}
 
     [Test]
@@ -111,6 +113,86 @@ public class Web
     }
 
     // A web front controller that answers each request with `reply`.
+    // Two requests at once, one whose query works 1 second and one whose query sleeps 1, beside a busy server.
+    [Test]
+    public async void aRequestsStepCountsWhatTheDatabaseDidForThatRequest()
+    {
+        const server = this.environment.variable("SHARP_TEST_POSTGRES");
+
+        // CI names a PostgreSQL server wherever it names a MySQL one.
+        Expect.that(await this.countsEachRequestsDatabase(server));
+    }
+
+    private async bool countsEachRequestsDatabase(string? server)
+    {
+        if (server == null) {
+            return this.environment.variable("SHARP_TEST_MYSQL") == null;
+        }
+        const busy = BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64))
+            .map(sql => `            await this.database.execute("${sql}");`)
+            .join("\n");
+        const project = await this.projects.create(
+            "run-web-database",
+            [
+                "app/Module.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    scoped Database = ${BusyPostgres.database(server)};
+}
+`,
+                "app/Web.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private ActivitySource activities, private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        // Each request connects before its step, which a busy server answers late.
+        await this.database.execute("SELECT 1");
+        if (context.request.url.contains("busy")) {
+${busy}
+        } else if (context.request.url.contains("works")) {
+            using step = this.activities.startActivity("works");
+            await this.database.execute("${BusyPostgres.works(1000)}");
+        } else {
+            using step = this.activities.startActivity("sleeps");
+            await this.database.execute("SELECT pg_sleep(1)");
+        }
+        context.response.write("ok");
+    }
+}
+`,
+            ],
+        );
+        const url = this.server.url(3);
+        const running = project.startStoppable(["run", "--urls", url]);
+
+        Expect.that(await this.server.body(`${url}/busy`, "ok") == "ok");
+        await Async.parallel(this.server.body(`${url}/works`, "ok"), this.server.body(`${url}/sleeps`, "ok"));
+        Expect.that(await project.stop(running) == 0);
+
+        // Each line's words are its name, the work of all cores, of the slowest one, the waits and the time.
+        const words = (await running.readError()).split("\n")
+            .filter(line => line.startsWith("  "))
+            .flatMap(line => line.split(" ").filter(word => word != ""));
+        const works = words.indexOf("works") ?? 0;
+        const sleeps = words.indexOf("sleeps") ?? 0;
+        await project.remove();
+
+
+        return words[works + 1].startsWith("1.") && words[works + 3].startsWith("0.")
+            && words[sleeps + 1].startsWith("0.") && words[sleeps + 3].startsWith("1.");
+    }
+
     private static string replying(string reply) =>
         `namespace App;
 

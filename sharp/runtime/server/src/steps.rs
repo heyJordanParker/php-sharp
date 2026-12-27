@@ -2,8 +2,10 @@
 //!
 //! A request hands over each step as one line of fields apart by `\x1f`: the names of the steps it stands under and its
 //! own, apart by `\x1d`, then its cores, the work of all cores, that of the slowest one and the waits, each in
-//! nanoseconds, then its limit as the table prints it, empty for none.
+//! nanoseconds, then its limit as the table prints it, empty for none. A line of `by the clock` and why, apart by `\x1f`,
+//! is a database server whose time counts by the clock.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -21,15 +23,34 @@ struct Line {
 }
 
 static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+static BY_THE_CLOCK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// What starts the line of a database server counted by the clock.
+const CLOCK: &str = "by the clock\x1f";
 
 /// Adds the steps a request ran, as the module's comment writes them.
 pub fn record(steps: &[u8]) {
-    add(&mut LINES.lock().unwrap_or_else(PoisonError::into_inner), &String::from_utf8_lossy(steps));
+    let mut by_the_clock = BY_THE_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    for line in String::from_utf8_lossy(steps).lines() {
+        match line.strip_prefix(CLOCK) {
+            Some(why) => {
+                by_the_clock.insert(why.to_owned());
+            }
+            None => add(&mut lines, line),
+        }
+    }
 }
 
-/// The table of every step recorded, under `name`, or none when no request named a step.
+/// The table of every step recorded, under `name`, or none when no request named a step, and then each server counted
+/// by the clock, once.
 pub fn table(name: &str) -> Option<String> {
-    printed(&LINES.lock().unwrap_or_else(PoisonError::into_inner), name)
+    let mut table = printed(&LINES.lock().unwrap_or_else(PoisonError::into_inner), name)?;
+    for why in BY_THE_CLOCK.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        let _ = writeln!(table, "by the clock: {why}");
+    }
+
+    Some(table)
 }
 
 fn add(lines: &mut Vec<Line>, steps: &str) {
@@ -111,6 +132,16 @@ fn under(lines: &[Line], parent: &[String], rows: &mut Vec<(String, u64, u64, u6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_counted_by_the_clock_is_named_once_under_the_table() {
+        record(b"reply\x1f1\x1f0\x1f0\x1f2000000000\x1f\nby the clock\x1fPostgreSQL doesn't tell\n");
+        record(b"by the clock\x1fPostgreSQL doesn't tell\n");
+
+        let table = table("shop").expect("a request named a step");
+
+        assert!(table.ends_with("2.0s\nby the clock: PostgreSQL doesn't tell\n"), "{table}");
+    }
 
     #[test]
     fn the_steps_of_two_requests_are_one_table_under_the_project() {

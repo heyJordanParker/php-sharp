@@ -983,6 +983,12 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
 		}
 	}
 	int ready = poll(watched, (nfds_t) io, scheduler->unwinding ? 50 : sharp_scheduler_next_wait(scheduler));
+	/* A signal's handler runs between two opcodes, and a wait has none, so it runs here: `sharp test` asks a case at its
+	 * limit where it is while its query still runs. */
+	if (ready < 0 && errno == EINTR && !scheduler->unwinding && zend_interrupt_function != NULL
+			&& zend_atomic_bool_exchange_ex(&EG(vm_interrupt), false)) {
+		zend_interrupt_function(EG(current_execute_data));
+	}
 	if (ready > 0) {
 		for (size_t index = 0; index < io; index++) {
 			if (watched[index].revents == 0) {

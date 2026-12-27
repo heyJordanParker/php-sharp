@@ -1,0 +1,39 @@
+namespace Tests;
+
+// A PostgreSQL server the environment names as `connection|user|password`, as CI does, which a test keeps busy with
+// statements of its other processes.
+public static class BusyPostgres
+{
+    // The expression a module binds `Database` to the server with.
+    internal static string database(string server)
+    {
+        const arguments = server.split("|").map(part => `"${part}"`).join(", ");
+
+        return `new SystemPostgresDatabase(${arguments})`;
+    }
+
+    // The statements that keep `processes` other processes of the server busy for 30 seconds, also after their client is gone.
+    internal static List<string> busy(string server, int processes)
+    {
+        const named = server.split("|");
+        const database = named[0].split(";").filter(setting => setting.startsWith("dbname=")).join("");
+        const login = `${database} user=${named[1]} password=${named[2]}`;
+        const loop = "DO $d$ DECLARE till timestamptz := clock_timestamp() + interval '30 seconds'; "
+            + "BEGIN WHILE clock_timestamp() < till LOOP END LOOP; END $d$";
+
+        return [
+            "DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS dblink; EXCEPTION WHEN unique_violation THEN NULL; END $$",
+            `SELECT count(dblink_connect('busy' || one, '${login}') || dblink_send_query('busy' || one, $q$${loop}$q$)::text) `
+                + `FROM generate_series(1, ${processes}) one`,
+        ];
+    }
+
+    // A statement that works this long on a processor, however long that takes on the computer.
+    internal static string works(int milliseconds)
+    {
+        const used = "split_part(pg_read_file('/proc/self/schedstat', 0, 100), ' ', 1)::bigint";
+
+        return `DO $w$ DECLARE start bigint := ${used}; `
+            + `BEGIN WHILE ${used} - start < ${milliseconds * 1000000} LOOP END LOOP; END $w$`;
+    }
+}

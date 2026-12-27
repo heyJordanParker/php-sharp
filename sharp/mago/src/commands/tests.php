@@ -46,7 +46,7 @@ function test_cases(): array
 // What a test that ran past its limit was doing: the places in the project's own code, the innermost first.
 // What this process has used: the clock, the processor time of its threads and of the programs it reaped, and the time
 // it stood in line for a processor, each in nanoseconds.
-function test_used(): array
+function test_used(bool $running = false): array
 {
     $work = 0;
     foreach ([getrusage(), getrusage(1)] as $used) {
@@ -54,29 +54,44 @@ function test_used(): array
             + ($used['ru_utime.tv_usec'] + $used['ru_stime.tv_usec']) * 1_000;
     }
 
-    // What the database servers of the test's connections did counts as the test's own.
-    $servers = explode("\n", Sharp\Internal\serversUsed(true));
+    // What the database servers of the test's connections did counts as the test's own. With `$running`, a query that
+    // still runs is asked too.
+    $servers = explode("\n", Sharp\Internal\serversUsed(true, $running));
     [$served, $stood] = array_map('intval', explode(' ', $servers[0]));
 
-    return [hrtime(true), $work + $served, Sharp\Internal\timeInLine() + $stood, array_slice($servers, 1)];
+    return [hrtime(true), $work + $served, Sharp\Internal\timeInLine() + $stood, array_slice($servers, 1), $stood];
 }
 
 // A case's work, and what it takes on an idle computer: the clock without the time in line, where threads that work
-// side by side count once.
-function test_took(array $started): array
+// side by side count once. `stood` is the part of that line its database servers stood in.
+function test_took(array $started, bool $running = false): array
 {
-    [$clock, $work, $inLine, $unseen] = test_used();
+    [$clock, $work, $inLine, $unseen, $stood] = test_used($running);
     $work -= $started[1];
     $time = max(0, $clock - $started[0] - ($inLine - $started[2]));
 
-    return ['work' => $work, 'time' => $time, 'unseen' => $unseen];
+    return ['work' => $work, 'time' => $time, 'unseen' => $unseen, 'stood' => $stood - $started[4]];
 }
 
 pcntl_async_signals(true);
 // Sent by `sharp test` alone, at a test's limit, so a test and its program keep SIGTERM for themselves.
 pcntl_signal(SIGUSR2, function () use (&$running, &$started) {
+    // A case its servers kept waiting in line may still be under its limit, and runs on.
+    // Asking queues for a processor as the queries do, so the time it took counts as time in line.
+    static $case = null, $asking = 0;
+    if ($case !== $running) {
+        [$case, $asking] = [$running, 0];
+    }
+    $asked = hrtime(true);
+    $took = test_took($started, true);
+    $asking += hrtime(true) - $asked;
+    if ($took['stood'] > 0 && $took['time'] - $asking < (int) getenv('SHARP_TEST_LIMIT')) {
+        echo "\x1e", json_encode(['at' => $running, 'still' => true, 'stood' => $took['stood'] + $asking]), "\n";
+
+        return;
+    }
     $stack = array_values(array_filter((new Exception())->getTrace(), fn ($step) => isset($step['file']) && $step['file'] !== __FILE__));
-    echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)] + test_took($started)), "\n";
+    echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)] + $took), "\n";
     exit(1);
 });
 $mode = $_SERVER['argv'][1] ?? '';

@@ -4,7 +4,7 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 59] = [
+pub(crate) const SHARP_CLASSES: [&str; 60] = [
     "Sharp\\ArgumentException",
     "Sharp\\ArgumentOutOfRangeException",
     "Sharp\\Async",
@@ -60,6 +60,7 @@ pub(crate) const SHARP_CLASSES: [&str; 59] = [
     "Sharp\\SetMembers",
     "Sharp\\SystemRandom",
     "Sharp\\Tag",
+    "Sharp\\TimeoutException",
     "Sharp\\TupleElement",
     "Sharp\\TypeKind",
     "Sharp\\Visibility",
@@ -171,7 +172,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 20] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 192] = [
     "abs",
     "acos",
     "addcslashes",
@@ -214,6 +215,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
     "fclose",
     "feof",
     "fgets",
+    "file_get_contents",
     "filter_var",
     "floatval",
     "floor",
@@ -232,6 +234,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
     "getenv",
     "gethostname",
     "getmypid",
+    "getrusage",
     "gmdate",
     "gzcompress",
     "gzuncompress",
@@ -315,6 +318,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
     "random_int",
     "rawurldecode",
     "rawurlencode",
+    "register_shutdown_function",
     "rewind",
     "round",
     "rtrim",
@@ -353,6 +357,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
     "tmpfile",
     "trait_exists",
     "trim",
+    "unlink",
     "unpack",
     "unserialize",
     "urldecode",
@@ -398,11 +403,12 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 30] = [
 
 /// The standard effects, spec section 29: each `effect abstract` class of the standard library, which a bare name in
 /// `uses` names by default, as a bare name of `Sharp` names its class. Sorted.
-pub(crate) const STANDARD_EFFECTS: [&str; 19] = [
+pub(crate) const STANDARD_EFFECTS: [&str; 20] = [
     "Sharp\\Data\\Cache",
     "Sharp\\Data\\Database",
     "Sharp\\Data\\Locks",
     "Sharp\\Data\\PostgresDatabase",
+    "Sharp\\Diagnostics\\ActivitySource",
     "Sharp\\IO\\Console",
     "Sharp\\IO\\Files",
     "Sharp\\Interop\\PhpGlobals",
