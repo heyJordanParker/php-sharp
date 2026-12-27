@@ -342,7 +342,7 @@ static PHP_RSHUTDOWN_FUNCTION(http) {
 
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
-    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, PHP_RSHUTDOWN(http), NULL, PHP_VERSION,
     STANDARD_MODULE_PROPERTIES};
 
 /* The extensions the build's extensions.json lists, which http_extensions sets before the engine starts. */
