@@ -202,13 +202,8 @@ struct Row(Reference);
 
 static ROW: Table = Table::built_in::<Row>();
 
-pub(crate) static ROW_CLASS: BuiltIn = BuiltIn {
-    name: b"PDORow",
-    table: &ROW,
-    make: made_by_hand,
-    methods: &[],
-    statics: &[],
-};
+pub(crate) static ROW_CLASS: BuiltIn =
+    BuiltIn { name: b"PDORow", table: &ROW, make: made_by_hand, methods: &[], statics: &[] };
 
 unsafe extern "C" fn made_by_hand(_: *const c_void, _: *const Words, _: usize) -> Words {
     exception("You may not create a PDORow manually", Mixed::Int(0), Mixed::Null);
@@ -955,7 +950,8 @@ fn row(query: &Query, into: &Into, first: usize, function: &str) -> Option<Mixed
             Some(Mixed::Array(pair))
         }
         _ => {
-            let why = "PDO::FETCH_BOUND, PDO::FETCH_FUNC in fetch() and a foreach of PDO::FETCH_LAZY are not answered yet";
+            let why =
+                "PDO::FETCH_BOUND, PDO::FETCH_FUNC in fetch() and a foreach of PDO::FETCH_LAZY are not answered yet";
             assert!(names::raise(b"error", why), "{why}");
             None
         }

@@ -4,6 +4,7 @@
 use std::mem::ManuallyDrop;
 
 use crate::classes::array_object;
+use crate::classes::pdo;
 use crate::compiled::key;
 use crate::compiled::owned;
 use crate::console;
@@ -11,7 +12,6 @@ use crate::handlers;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
-use crate::classes::pdo;
 use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
