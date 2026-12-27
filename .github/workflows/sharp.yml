@@ -61,6 +61,7 @@ jobs:
       rust: ${{ steps.rust.outputs.version }}
       lean: ${{ steps.lean.outputs.changed }}
       version: ${{ steps.version.outputs.version }}
+      mac: ${{ steps.mac.outputs.line }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
       # a full checkout fetched all 36,443 files, 306.8 MB, in every job, 2.2 to 9.2 s of each checkout on staging run
@@ -111,6 +112,9 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # MAC_TESTS joins the group mac-1 on an odd run and mac-2 on an even one, and an expression divides no number.
+      - id: mac
+        run: echo "line=$((2 - GITHUB_RUN_NUMBER % 2))" >> "$GITHUB_OUTPUT"
       # A land push's changes start at the commit of master its branch started from, and a push to master's at the
       # commit it moved master from.
       - name: Find the commit this push's changes start at
@@ -1966,10 +1970,11 @@ jobs:
     needs: CHANGES
     if: github.event_name != 'pull_request'
     runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
-    # One Mac, first come, first served: every job that runs on it joins the group mac, where GitHub starts them in the
-    # order each began to wait, and queue: max keeps up to 100 waiting where the default cancels all but the newest.
+    # Two machines, first come, first served: every job that runs on them joins the group mac-1 or mac-2, where GitHub
+    # starts them one at a time in the order each began to wait, and queue: max keeps up to 100 waiting where the default
+    # cancels all but the newest. One group for both machines would run one job at a time.
     concurrency:
-      group: mac
+      group: mac-${{ needs.CHANGES.outputs.mac }}
       queue: max
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).

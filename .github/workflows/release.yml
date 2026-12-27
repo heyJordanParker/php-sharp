@@ -252,10 +252,10 @@ jobs:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     needs: [VERSION, crate_metadata]
-    # The Mac's build waits its turn in the group mac, as sharp.yml's MAC_TESTS explains, and each Linux build is in a
+    # The Mac's build waits its turn in the group mac-1, as sharp.yml's MAC_TESTS explains, and each Linux build is in a
     # group of its own.
     concurrency:
-      group: ${{ matrix.job.target == 'aarch64-apple-darwin' && 'mac' || format('{0}-{1}', github.run_id, matrix.job.target) }}
+      group: ${{ matrix.job.target == 'aarch64-apple-darwin' && 'mac-1' || format('{0}-{1}', github.run_id, matrix.job.target) }}
       queue: max
     permissions:
       actions: read
