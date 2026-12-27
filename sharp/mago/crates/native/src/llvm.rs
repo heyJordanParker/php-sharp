@@ -1098,7 +1098,7 @@ struct Layout<'context> {
     header: u32,
     fields: Vec<Type>,
     /// [`mir::Class::late`].
-    late: Vec<(usize, Option<usize>, String)>,
+    late: Vec<mir::Unset>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -4245,12 +4245,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: usize,
     ) -> Result<(), Failure> {
         let classes = self.classes;
-        let Some((_, flag, message)) = classes[class.0].late.iter().find(|(slot, ..)| *slot == index) else {
+        let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());
         };
+        let mir::Unset { flag, exception, ref message, .. } = *found;
         let unset = match flag {
             Some(flag) => {
-                let slot = self.slot(object.into_pointer_value(), class, *flag)?;
+                let slot = self.slot(object.into_pointer_value(), class, flag)?;
                 let kind = self.context.bool_type();
                 let set = self.builder.build_load(kind, slot, "")?.into_int_value();
 
@@ -4262,7 +4263,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
         self.let_go(object, lent)?;
-        let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
+        let exception = self.thrown(exception, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 
