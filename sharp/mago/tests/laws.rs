@@ -398,7 +398,7 @@ fn compile_proves_a_transition_law_over_an_enum_match() {
 fn a_law_reaches_an_enum_s_cases_in_declaration_order() {
     let level = |claim: &str| {
         format!(
-            "namespace App.Auth;\n\npublic enum Level\n{{\n    case Low;\n    case Mid;\n    case High;\n\n    public static Level lowest() => match (Level.cases()) {{\n        [Level first, ...List<Level> rest] => first,\n        default => Level.High,\n    }};\n\n    law lowestIsDeclaredFirst(int unused) => {claim};\n}}\n"
+            "namespace App.Auth;\n\npublic enum Level\n{{\n    case Low;\n    case Mid;\n    case High;\n\n    public static Level lowest() => Level.first(Level.cases());\n\n    public static Level first(List<Level> all) => match (all) {{\n        [Level first, ...List<Level> rest] => first,\n        default => Level.High,\n    }};\n\n    law lowestIsDeclaredFirst(int unused) => {claim};\n}}\n"
         )
     };
     let mut files =
@@ -1158,7 +1158,7 @@ fn a_law_reasons_about_a_type_test_inside_or_and_not() {
             "namespace App;\n\npublic machine Light\n{{\n    case Red(int at)\n    {{\n        public Light.Red answer(Signal signal, int now) => {answer};\n    }}\n\n    public static Light.Red enter(int at) => Light.Red(at);\n\n    {law}\n}}\n"
         )
     };
-    let lamp = "namespace App;\n\npublic machine Lamp\n{\n    case Off { public Lamp.On turnOn() => Lamp.On; }\n    final case On;\n    public static Lamp off() => Lamp.Off;\n    public bool known() => this is Lamp.Off or Lamp.On;\n    law offIsKnown() => Lamp.off().known();\n}\n";
+    let lamp = "namespace App;\n\npublic machine Lamp\n{\n    case Off { public Lamp.On turnOn() => Lamp.On; public Lamp.Broken smash() => Lamp.Broken; }\n    final case On;\n    final case Broken;\n    public static Lamp off() => Lamp.Off;\n    public bool known() => this is Lamp.Off or Lamp.On;\n    law offIsKnown() => Lamp.off().known();\n}\n";
     let count = "namespace App;\n\npublic class Count\n{\n    public static int few(List<int> xs) => xs is [] or [int] ? 1 : 2;\n    law oneIsFew(int x) => Count.few([x]) == 1;\n    law twoAreMany(int x) => Count.few([x, x]) == 2;\n}\n";
     let signals = |part: &str, light: String| {
         apart(
@@ -1738,12 +1738,12 @@ fn a_law_reads_a_machine_s_computed_property_through_each_case() {
 }
 
 /// Spec section 6: a plain class's computed property, written `=>` or with a `get` body, runs its body as a method of
-/// no arguments, so a law reads it, and one that calls a method, and tells a stored `raw` from a computed `Raw`.
+/// no arguments, so a law reads it, and one that calls a method, and tells a stored `raw` from a computed `rAw`.
 #[test]
 fn a_law_reads_a_class_s_computed_property() {
     let directory = lawful_project(&[(
         "app/Props/Meter.sharp",
-        "namespace App.Props;\n\npublic final class Meter\n{\n    public Meter(public int raw { get; }) { }\n\n    public int doubled => this.raw * 2;\n\n    public int Raw => this.raw * 2;\n\n    public int capped\n    {\n        get {\n            if (this.raw > 10) {\n                return 10;\n            }\n            return this.raw;\n        }\n    }\n\n    public int twice => this.helper();\n\n    public int helper() => this.raw + this.raw;\n\n    law doubledIsTwiceRaw(int raw) => new Meter(raw).doubled == raw * 2;\n    law upperRawIsDoubled(Meter m) => m.Raw == m.raw * 2;\n    law cappedAtTen(int raw) => new Meter(raw).capped <= 10;\n    law twiceCallsHelper(int raw) => new Meter(raw).twice == new Meter(raw).doubled;\n}\n",
+        "namespace App.Props;\n\npublic final class Meter\n{\n    public Meter(public int raw { get; }) { }\n\n    public int doubled => this.raw * 2;\n\n    public int rAw => this.raw * 2;\n\n    public int capped\n    {\n        get {\n            if (this.raw > 10) {\n                return 10;\n            }\n            return this.raw;\n        }\n    }\n\n    public int twice => this.helper();\n\n    public int helper() => this.raw + this.raw;\n\n    law doubledIsTwiceRaw(int raw) => new Meter(raw).doubled == raw * 2;\n    law upperRawIsDoubled(Meter m) => m.rAw == m.raw * 2;\n    law cappedAtTen(int raw) => new Meter(raw).capped <= 10;\n    law twiceCallsHelper(int raw) => new Meter(raw).twice == new Meter(raw).doubled;\n}\n",
     )]);
     let root = directory.path();
 
@@ -4048,7 +4048,7 @@ fn a_law_lambda_may_call_a_method_that_cannot_throw() {
         ),
         (
             "app/Kinds/Kinds.sharp",
-            "namespace App.Kinds;\n\npublic static class Kinds\n{\n    public static bool clashes(Color color) => Mood.cases().any(mood => mood.value == color.value);\n\n    public static bool same(Color color, Mood mood) => color.value == mood.value;\n\n    law noColorIsAMood() => Color.cases().filter(color => Mood.cases().filter(mood => mood.value == color.value).isNotEmpty()).isEmpty();\n\n    law noColorClashes() => Color.cases().filter(color => Kinds.clashes(color)).isEmpty();\n\n    law noColorReadsAsAMood() => Color.cases().filter(color => Mood.tryFrom(color.value) != null).isEmpty();\n\n    law noMoodIsThisColor(Color color) => Mood.cases().filter(mood => Kinds.same(color, mood)).isEmpty();\n\n    law aMapKeepsNoClash() => [\"a\": Color.Red, \"b\": Color.Blue].filter(color => Kinds.clashes(color)).isEmpty();\n\n    law aMapHasNoClash() => ![\"a\": Color.Red].any(color => Kinds.clashes(color));\n}\n",
+            "namespace App.Kinds;\n\npublic static class Kinds\n{\n    public static bool clashes(Color color) => Mood.cases().any(mood => Kinds.equal(mood.value, color.value));\n\n    public static bool same(Color color, Mood mood) => Kinds.equal(color.value, mood.value);\n\n    public static bool equal(string left, string right) => left == right;\n\n    law noColorIsAMood() => Color.cases().filter(color => Mood.cases().filter(mood => mood.value == color.value).isNotEmpty()).isEmpty();\n\n    law noColorClashes() => Color.cases().filter(color => Kinds.clashes(color)).isEmpty();\n\n    law noColorReadsAsAMood() => Color.cases().filter(color => Mood.tryFrom(color.value) != null).isEmpty();\n\n    law noMoodIsThisColor(Color color) => Mood.cases().filter(mood => Kinds.same(color, mood)).isEmpty();\n\n    law aMapKeepsNoClash() => [\"a\": Color.Red, \"b\": Color.Blue].filter(color => Kinds.clashes(color)).isEmpty();\n\n    law aMapHasNoClash() => ![\"a\": Color.Red].any(color => Kinds.clashes(color));\n}\n",
         ),
     ]);
     let root = directory.path();
@@ -4414,12 +4414,12 @@ fn a_law_reaching_a_loop_that_reads_a_local_it_adds_to_is_refused() {
     );
 }
 
-/// PHP finds a property by its exact name, so a law knows a stored `raw` and a computed `Raw` apart.
+/// PHP finds a property by its exact name, so a law knows a stored `raw` and a computed `rAw` apart.
 #[test]
 fn a_law_knows_a_stored_field_from_a_computed_property_whose_name_differs_only_in_case() {
     let directory = lawful_project(&[(
         "app/Shared/Shape.sharp",
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int Raw => this.raw * 2;\n\n    law doubledHolds(Shape s) => s.Raw == s.raw * 2;\n}\n",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int rAw => this.raw * 2;\n\n    law doubledHolds(Shape s) => s.rAw == s.raw * 2;\n}\n",
     )]);
     let root = directory.path();
 

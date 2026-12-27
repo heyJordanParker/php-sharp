@@ -11,6 +11,7 @@ use mago_analyzer::external::FileAnalysisSnapshot;
 use mago_analyzer::external::apply_refinements;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 use mago_analyzer::too_wide_members;
 use mago_analyzer::unused_classes;
 use mago_codex::metadata::CodebaseMetadata;
@@ -32,6 +33,8 @@ use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
+use mago_semantics::refuse_sharp_issues;
+use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
 use mago_word::WordSet;
@@ -267,6 +270,7 @@ impl AnalysisService {
             issues.extend(reported);
         }
 
-        Ok(issues)
+        let is_sharp = Dialect::of(&file).is_sharp();
+        Ok(refuse_sharp_issues(issues, |id| is_sharp && id == file.id, is_gone_from_sharp))
     }
 }

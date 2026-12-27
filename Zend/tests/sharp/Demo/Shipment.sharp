@@ -46,7 +46,7 @@ public class Shipment
 
     public static Stage fallback()
     {
-        return Stage.Default;
+        return Stage.DEFAULT;
     }
 
     public static Stage? find(string code)
