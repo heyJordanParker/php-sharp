@@ -1564,41 +1564,77 @@ pub(crate) fn method_declared(class: &[u8], method: &[u8]) -> Option<Reflected> 
 /// Whether `call_value` of it would call something where the running call is made, as PHP's `is_callable` asks.
 #[must_use]
 pub fn is_callable(value: &Mixed) -> bool {
-    caller(|from, called| {
-        let reached = |class: &[u8], method: &[u8], on_object: bool| {
-            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-            let key = names.named(class);
-            let magic: &[u8] = if on_object { b"__call" } else { b"__callstatic" };
-            // With no object, a method that takes one is not called.
-            let takes_object =
-                |held: &Class| held.methods.get(&folded(method)).is_some_and(|held| held.instance) && !on_object;
-            if names.classes.get(&key).is_some_and(takes_object) {
-                return false;
-            }
+    caller(|from, called| refused_callable(value, from, called).is_none())
+}
 
-            !matches!(names.method(&key, method, from, magic), Found::Refused(_))
-        };
-        let of_class = |class: &[u8], method: &[u8]| reached(&scope(class, from, called), method, false);
-        match value {
-            Mixed::Object(_) => reached(&class_of(value, b""), b"__invoke", true),
-            Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
-                Some(at) => of_class(&name[..at], &name[at + 2..]),
-                None => has_function(name),
-            },
-            Mixed::Array(pair) if pair.len() == 2 => {
-                let (Some(holder), Some(Mixed::String(method))) = (pair.get(&Key::Word(0)), pair.get(&Key::Word(1)))
-                else {
-                    return false;
-                };
-                match &holder {
-                    Mixed::Object(_) => reached(&class_of(&holder, b""), &method, true),
-                    Mixed::String(class) => of_class(class, &method),
-                    _ => false,
-                }
-            }
-            _ => false,
+/// PHP's warning of `self::`, `parent::` or `static::` at the start of a callable.
+pub fn deprecate_callable(value: &Mixed) {
+    let Mixed::String(name) = value else {
+        return;
+    };
+    for word in ["self", "parent", "static"] {
+        let scoped = name.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word.as_bytes()));
+        if scoped && name[word.len()..].starts_with(b"::") {
+            raise_error(handlers::E_DEPRECATED, &format!("Use of \"{word}\" in callables is deprecated"));
         }
-    })
+    }
+}
+
+/// Why code of the class `from`, where `static` means `called`, can't call the value, in PHP's words, or `None` where
+/// it can.
+#[must_use]
+pub fn refused_callable(value: &Mixed, from: &[u8], called: &[u8]) -> Option<String> {
+    let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let reached = |class: &[u8], method: &[u8], on_object: bool| {
+        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+        let key = names.named(class);
+        let magic: &[u8] = if on_object { b"__call" } else { b"__callstatic" };
+        let Some(held) = names.classes.get(&key) else {
+            return Some(format!("class \"{}\" not found", lossy(class)));
+        };
+        let name = if held.name.is_empty() { lossy(class) } else { lossy(&held.name) };
+        let found = held.methods.get(&folded(method));
+        // With no object, a method that takes one is not called.
+        if found.is_some_and(|found| found.instance) && !on_object {
+            return Some(format!("non-static method {name}::{}() cannot be called statically", lossy(method)));
+        }
+        if !matches!(names.method(&key, method, from, magic), Found::Refused(_)) {
+            return None;
+        }
+
+        Some(match found {
+            Some(found) => {
+                let visibility = if found.visibility == Visibility::Private { "private" } else { "protected" };
+                format!("cannot access {visibility} method {name}::{}()", lossy(method))
+            }
+            None => format!("class {name} does not have a method \"{}\"", lossy(method)),
+        })
+    };
+    let of_class = |class: &[u8], method: &[u8]| reached(&scope(class, from, called), method, false);
+    let no_function = |name: &[u8]| {
+        (!has_function(name)).then(|| format!("function \"{}\" not found or invalid function name", lossy(name)))
+    };
+    match value {
+        Mixed::Object(_) if has_method(&class_of(value, b""), b"__invoke") => None,
+        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+            Some(at) => of_class(&name[..at], &name[at + 2..]),
+            None => no_function(name),
+        },
+        Mixed::Array(pair) if pair.len() == 2 => {
+            let first = "first array member is not a valid class name or object";
+            let second = "second array member is not a valid method";
+            match (pair.get(&Key::Word(0)), pair.get(&Key::Word(1))) {
+                (Some(holder @ Mixed::Object(_)), Some(Mixed::String(method))) => {
+                    reached(&class_of(&holder, b""), &method, true)
+                }
+                (Some(Mixed::String(class)), Some(Mixed::String(method))) => of_class(&class, &method),
+                (Some(Mixed::Object(_) | Mixed::String(_)), _) => Some(second.to_owned()),
+                _ => Some(first.to_owned()),
+            }
+        }
+        Mixed::Array(_) => Some("array callback must have exactly two members".to_owned()),
+        _ => Some("no array or string given".to_owned()),
+    }
 }
 
 /// The class the class of the name extends, or nothing.

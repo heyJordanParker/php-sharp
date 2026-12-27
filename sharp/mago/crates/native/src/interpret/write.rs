@@ -1345,6 +1345,7 @@ impl Writer<'_> {
                 | "sharp_sited"
                 | "sharp_call_value"
                 | "sharp_callable"
+                | "sharp_from_callable"
                 | "sharp_exit"
                 | "sharp_silence"
                 | "sharp_unsilence"),
@@ -1379,6 +1380,7 @@ impl Writer<'_> {
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
                     "sharp_callable" => By::Callable,
+                    "sharp_from_callable" => By::FromCallable,
                     _ => By::Function,
                 };
                 let parts = match by {
@@ -1396,6 +1398,7 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::FromCallable
                     | By::Silence
                     | By::Exit
                     | By::Unsilence
