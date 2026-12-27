@@ -155,6 +155,8 @@ mod values;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
+/// The struct a `main` gives its exit code in.
+const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
 const DISPOSABLE: &[u8] = b"sharp\\disposable";
 
@@ -1689,12 +1691,13 @@ impl Tables {
                             equality_functions.push((function, written));
                         }
                     }
+                    let codes = gives_exit_code(method.returns.as_ref());
                     if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && (taken.parameters.is_empty() || entry == web::ENTRY)
-                        && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
+                        && (codes || matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int)))
                     {
-                        main = Some((function, taken.gives, taken.returns, method.is_static));
+                        main = Some((function, taken.gives, taken.returns, method.is_static, codes));
                     }
                     if tests && let Some(runs) = &method.test {
                         for argument in runs {
@@ -1889,7 +1892,7 @@ impl Tables {
         });
         let mut worker = None;
         let start = match entry_point {
-            Some((instance, (main, gives, returns, is_static))) => {
+            Some((instance, (main, gives, returns, is_static, codes))) => {
                 let mut container = Container {
                     bindings,
                     templates: &templates,
@@ -1919,10 +1922,20 @@ impl Tables {
                     receiver.push(mir::Expression::Call(context.id, vec![made]));
                 }
                 let call = mir::Expression::Call(main, receiver);
-                let mut start = match gives {
-                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
-                    None => start_of(call, returns),
+                let (mut called, mut given) = match gives {
+                    Some(gives) => (mir::Expression::Await(Box::new(call), gives), gives),
+                    None => (call, returns),
                 };
+                if codes {
+                    let code = Instance { class: EXIT_CODE.to_vec(), arguments: Vec::new() };
+                    let (class, field) = classes
+                        .get(&code)
+                        .and_then(|info| Some((info.id, info.fields.get(b"code".as_slice())?.0)))
+                        .ok_or_else(|| "The standard library's `ExitCode` holds no `code`.".to_owned())?;
+                    called = mir::Expression::Field(Box::new(called), class, field);
+                    given = Some(Type::Int);
+                }
+                let mut start = start_of(called, given);
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
@@ -3363,6 +3376,15 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     start.body = body;
 
     Ok(start)
+}
+
+/// Whether a method that returns `returns` gives an `ExitCode`, as `main` may, at once or once it is awaited.
+fn gives_exit_code(returns: Option<&Written>) -> bool {
+    match returns {
+        Some(Written::Class(class, _)) => class.eq_ignore_ascii_case(EXIT_CODE),
+        Some(Written::Async(gives)) => gives_exit_code(gives.as_deref()),
+        _ => false,
+    }
 }
 
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
