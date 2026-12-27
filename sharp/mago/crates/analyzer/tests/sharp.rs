@@ -1854,15 +1854,15 @@ fn a_local_passed_by_reference_to_a_php_method_changes_as_in_php() {
 
 #[test]
 fn unused_parameters_are_found_as_in_php() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int used, int unused, int _skipped)\n    {\n        return used;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int used, int unused,\n        int _skipped)\n    {\n        return used;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function total(int $used, int $unused, int $_skipped): int\n    {\n        return $used;\n    }\n}\n";
     let settings = || Settings { find_unused_parameters: true, ..settings() };
 
     let sharp_issues = issues_with(settings(), ("src/Demo/Report.sharp", sharp), &[]);
     let php_issues = issues_with(settings(), ("src/Demo/Report.php", php), &[]);
 
-    assert_eq!(sharp_issues, ["5:55 semantics", "5:39 unused-parameter"]);
-    // Spec section 24 warns that `_skipped` is no camel case name, where PHP names a parameter freely.
+    assert_eq!(sharp_issues, ["6:13 semantics", "5:39 unused-parameter"]);
+    // Spec section 24 refuses that `_skipped` is no camel case name, where PHP names a parameter freely.
     assert_eq!(codes(&sharp_issues[1..]), codes(&php_issues));
 }
 
@@ -5135,7 +5135,7 @@ fn an_operand_read_from_a_tested_property_says_properties_are_not_narrowed() {
 /// tests. PHP names its own type.
 #[test]
 fn a_loop_condition_that_never_holds_names_its_php_sharp_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count()\n    {\n        const n = 0;\n        while (n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count(int n)\n    {\n        if (n != 0) { return 1; }\n        while (n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function count(): int\n    {\n        $n = 0;\n        while ($n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let impossible = |analyzed| -> Vec<String> {
         worded(analyzed, &[]).into_iter().filter(|line| line.contains(" impossible-condition ")).collect()
@@ -5161,7 +5161,7 @@ fn a_loop_condition_that_never_holds_names_its_php_sharp_type() {
 /// truthiness. PHP keeps its truthy and falsy wording.
 #[test]
 fn a_condition_that_always_or_never_holds_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int never() { const off = false; if (off) { return 1; } return 0; }\n    public static int notNever() { const on = true; if (!on) { return 1; } return 0; }\n    public static int always() { const on = true; if (on) { return 1; } return 0; }\n    public static int notAlways() { const off = false; if (!off) { return 1; } return 0; }\n    public static int ternary() { const on = true; const off = false; return (on ? 1 : 2) + (off ? 1 : 2); }\n    public static bool logical(bool flag) { const on = true; const off = false; return (off && flag) || (on || flag); }\n    public static int loops() { const on = true; const off = false; while (off) { return 1; } while (!on) { return 2; } while (on) { return 3; } return 0; }\n    public static int negatedLoop() { const off = false; while (!off) { return 4; } return 0; }\n    public static bool otherwise(bool flag) { const off = false; return off || flag; }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int never(bool off) { if (off) { return 0; } if (off) { return 1; } return 0; }\n    public static int notNever(bool on) { if (!on) { return 0; } if (!on) { return 1; } return 0; }\n    public static int always(bool on) { if (!on) { return 0; } if (on) { return 1; } return 0; }\n    public static int notAlways(bool off) { if (off) { return 0; } if (!off) { return 1; } return 0; }\n    public static int ternary(bool on, bool off) { if (!on || off) { return 0; } return (on ? 1 : 2) + (off ? 1 : 2); }\n    public static bool logical(bool flag, bool on, bool off) { if (!on || off) { return false; } return (off && flag) || (on || flag); }\n    public static int loops(bool on, bool off) { if (!on || off) { return 0; } while (off) { return 1; } while (!on) { return 2; } while (on) { return 3; } return 0; }\n    public static int negatedLoop(bool off) { if (off) { return 0; } while (!off) { return 4; } return 0; }\n    public static bool otherwise(bool flag, bool off) { if (off) { return false; } return off || flag; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function never(): int { $off = false; if ($off) { return 1; } return 0; }\n    public static function notNever(): int { $on = true; if (!$on) { return 1; } return 0; }\n    public static function always(): int { $on = true; if ($on) { return 1; } return 0; }\n    public static function notAlways(): int { $off = false; if (!$off) { return 1; } return 0; }\n    public static function ternary(): int { $on = true; $off = false; return ($on ? 1 : 2) + ($off ? 1 : 2); }\n    public static function logical(bool $flag): bool { $on = true; $off = false; return ($off && $flag) || ($on || $flag); }\n    public static function loops(): int { $on = true; $off = false; while ($off) { return 1; } while (!$on) { return 2; } while ($on) { return 3; } return 0; }\n    public static function negatedLoop(): int { $off = false; while (!$off) { return 4; } return 0; }\n    public static function otherwise(bool $flag): bool { $off = false; return $off || $flag; }\n}\n";
 
     assert_eq!(
@@ -5214,7 +5214,7 @@ fn a_condition_that_always_or_never_holds_speaks_of_its_bool() {
 /// `false`. PHP keeps its own wording.
 #[test]
 fn a_null_or_type_check_that_always_or_never_holds_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int isNull(int x) { while (x == null) { return 1; } return 0; }\n    public static int notNull(int x) { while (x != null) { return 1; } return 0; }\n    public static int known(int? x) { if (x == null) { while (x != null) { return 1; } } return 0; }\n    public static int other() { const on = true; while (on == false) { return 1; } return 0; }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int isNull(int x) { while (x == null) { return 1; } return 0; }\n    public static int notNull(int x) { while (x != null) { return 1; } return 0; }\n    public static int known(int? x) { if (x == null) { while (x != null) { return 1; } } return 0; }\n    public static int other(bool on) { if (!on) { return 0; } while (on == false) { return 1; } return 0; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function isNull(int $x): int { while ($x === null) { return 1; } return 0; }\n    public static function notNull(int $x): int { while ($x !== null) { return 1; } return 0; }\n    public static function known(?int $x): int { if ($x === null) { while ($x !== null) { return 1; } } return 0; }\n    public static function other(): int { $on = true; while ($on === false) { return 1; } return 0; }\n}\n";
     let checks = |analyzed| -> Vec<String> {
         worded(analyzed, &[]).into_iter().filter(|line| line.contains("-type-comparison ")).collect()
@@ -5248,7 +5248,7 @@ fn a_comparison_that_always_or_never_holds_speaks_of_its_bool() {
         "src/Lib/Store.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Store\n{\n    public static function off(): false { return false; }\n}\n",
     );
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static bool same() { const a = 1; return a != 1; }\n    public static bool other() { const a = 1; return a != 2; }\n    public static bool less() { return Store.off() < 1; }\n    public static int order() { return Store.off() <=> 1; }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static bool same() { return 1 != 1; }\n    public static bool other() { return 1 != 2; }\n    public static bool less() { return Store.off() < 1; }\n    public static int order() { return Store.off() <=> 1; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Store;\n\nclass Report\n{\n    public static function same(): bool { $a = 1; return $a != 1; }\n    public static function other(): bool { $a = 1; return $a != 2; }\n    public static function less(): bool { return Store::off() < 1; }\n    public static function order(): int { return Store::off() <=> 1; }\n}\n";
     let comparisons = |analyzed| -> Vec<String> {
         worded(analyzed, &[store])
@@ -5286,7 +5286,7 @@ fn a_comparison_that_always_or_never_holds_speaks_of_its_bool() {
 /// wording. An arm an earlier arm already handles is an error of its own, with no warning beside it.
 #[test]
 fn a_match_arm_that_never_or_always_matches_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string twice(int x) => match (x) { 1 => \"one\", 1 => \"again\", default => \"other\" };\n    public static string never() => match (3) { 1 => \"one\", default => \"other\" };\n    public static string always() => match (true) { true => \"yes\", default => \"no\" };\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string twice(int x) => match (x) { 1 => \"one\", 1 => \"again\", default => \"other\" };\n    public static string never() => match (3) { 1 => \"one\", default => \"other\" };\n    public static string always() => match (true) { true => \"yes\", false => \"no\", default => \"none\" };\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function twice(int $x): string { return match ($x) { 1 => 'one', 1 => 'again', default => 'other' }; }\n    public static function always(): string { return match (true) { true => 'yes', default => 'no' }; }\n}\n";
     let arms = |analyzed| -> Vec<String> {
         worded(analyzed, &[])
@@ -5318,7 +5318,7 @@ fn a_fallback_on_a_missing_key_speaks_of_its_bool() {
         "src/Lib/Store.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Store\n{\n    /** @return array{a: int} */\n    public static function shape(): array { return ['a' => 1]; }\n}\n",
     );
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static int missing() { const m = Store.shape(); return m[\"b\"] ?? 0; }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static int missing() { return Store.shape()[\"b\"] ?? 0; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Store;\n\nclass Report\n{\n    public static function missing(): int { $m = Store::shape(); return $m['b'] ?? 0; }\n}\n";
     let checks = |analyzed| -> Vec<String> {
         worded(analyzed, &[store])
@@ -21736,26 +21736,28 @@ fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
     );
 }
 
-/// Spec section 13: a `readonly` that can't matter warns, as Rust's `unused_mut` does, and the code compiles: before
-/// `int` and before a `List<int>`, on a static method, and in `is` and `as`.
+/// Spec section 13: a `readonly` that can't matter is refused: before `int` and before a `List<int>`, on a static
+/// method, and in `is` and `as`.
 #[test]
-fn a_readonly_that_cannot_matter_warns() {
+fn a_readonly_that_cannot_matter_is_refused() {
     let sharp = (
         "src/Demo/Counts.sharp",
         "namespace Demo;\n\ninternal class Counts\n{\n    public static int first(readonly int number) => number;\n\n    public static int count(readonly List<int> numbers) => numbers.count();\n\n    public static int none() readonly => 0;\n\n    public static bool listed(Any? value) => value is readonly List<int>;\n\n    public static List<int>? held(Any? value) => value as readonly List<int>;\n}\n",
     );
 
-    assert_eq!(compile_errors(sharp, &[]), Vec::<String>::new());
+    assert_eq!(
+        compile_errors(sharp, &[]),
+        [
+            "An `int` never changes, so `readonly` changes nothing: write `int`.",
+            "A static method has no `this` to keep readonly: remove `readonly`.",
+            "`is` keeps a value readonly: write `is List<int>`.",
+            "`as` keeps a value readonly: write `as List<int>`.",
+        ]
+    );
     assert_eq!(
         warnings(sharp, &[]),
         [
-            "5:29 semantics",
-            "9:30 semantics",
-            "11:55 semantics",
-            "13:59 semantics",
             "7:29 incompatible-readonly-modifier",
-            "11:55 incompatible-readonly-modifier",
-            "13:59 incompatible-readonly-modifier",
         ]
     );
 }
