@@ -272,9 +272,9 @@ function openScopeWith(object $value, string $type): int {}
 
 function closeScope(int $scope): void {}
 
-function mcpTools(object $tools): array {}
+function tool(\Closure $handler): ?object {}
 
-function callTool(object $tools, string $name, mixed $argument): \Generator {}
+function callTool(\Closure $handler, mixed $argument): \Generator {}
 
 function reportException(\Throwable $thrown): void {}
 

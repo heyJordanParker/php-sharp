@@ -1,16 +1,33 @@
 namespace Sharp.Net;
 
-/// The routes written side by side in one chain or one group, and the OpenAPI paths that cover them.
+/// The routes written side by side in one chain or one group, the OpenAPI paths that cover them, and the tools an MCP
+/// server among them serves.
 internal final class RouteScope
 {
     private List<string> documents = [];
     private List<DescribedRoute> routes = [];
+    private List<ServedTool> served = [];
+
+    public List<ServedTool> tools => this.served;
 
     public List<DescribedRoute> covered(string document) => this.documents.contains(document) ? this.routes : [];
 
     public void cover(string document)
     {
         this.documents.add(document);
+    }
+
+    public void serve(ServedTool tool)
+    {
+        const same = this.served.firstOrNull((ServedTool each) => each.row.name == tool.row.name);
+        if (same is null) {
+            this.served.add(tool);
+        } else if (same.row.method != tool.row.method) {
+            throw new InvalidOperationException(
+                `\`${same.row.method}\` and \`${tool.row.method}\` are both the tool \`${tool.row.name}\` of one MCP server: ` +
+                    "give one another name in its `[McpTool]`",
+            );
+        }
     }
 
     public void describe(DescribedRoute route)

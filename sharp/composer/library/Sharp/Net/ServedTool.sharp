@@ -1,0 +1,11 @@
+namespace Sharp.Net;
+
+/// One tool of an MCP server: what its method's `[McpTool]` says, what the method gives, and the values its route fixes.
+internal struct ServedTool
+{
+    internal ServedTool(
+        internal McpToolRow row { get; },
+        internal Class<Any?> answer { get; },
+        internal Map<string, Any?> defaults { get; },
+    ) {}
+}

@@ -1175,21 +1175,21 @@ function openScopeWith(object $value, string $type): int {}
 function closeScope(int $scope): void {}
 
 /**
- * The MCP tools of `$tools`'s class, as `mago compile` writes them into the registry: for each method marked
- * `[McpTool]`, its tool's name, its description and the class of the struct it takes. The standard library's
- * `Mcp` reads it.
+ * The MCP tool `$handler`'s method is: a `Sharp\Net\McpToolRow` of its name, description, the class of the struct it
+ * takes, its method and the handler, or null when the method isn't marked `[McpTool]`. `Sharp\Net\Routes` calls it for
+ * each handler beside `.mcp`.
  *
- * @return list<\Sharp\Net\McpToolRow>
+ * @return ?\Sharp\Net\McpToolRow
  */
-function mcpTools(object $tools): array {}
+function tool(\Closure $handler): ?object {}
 
 /**
- * Calls the method of `$tools` whose tool is named `$name` with `$argument`, directly, and returns the `Async` of what it
- * gives. The standard library's `Mcp` runs it for `tools/call`.
+ * Calls a tool's `$handler` with `$argument` and returns the `Async` of what it gives. The standard library's `Mcp`
+ * runs it for `tools/call`.
  *
  * @return \Sharp\Async<mixed>
  */
-function callTool(object $tools, string $name, mixed $argument): \Generator {}
+function callTool(\Closure $handler, mixed $argument): \Generator {}
 
 /**
  * Reports `$thrown` as a throw that escapes a web request's `main` is reported. The standard library's `Mcp` runs it for
