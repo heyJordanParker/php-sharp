@@ -3,7 +3,9 @@ namespace Sharp.Net;
 /// Answers `__schema` and `__type`, the fields a GraphQL client reads a server's types from.
 internal final class GraphIntrospection
 {
-    internal GraphIntrospection(private GraphSchema schema) {}
+    internal GraphIntrospection(
+        private GraphSchema schema,
+    ) {}
 
     internal Any? field(GraphSelection selection)
     {
@@ -26,17 +28,18 @@ internal final class GraphIntrospection
             return "__Schema";
         }
         if (field.name == "types") {
-            return this.schema.types.keys().toList().map(
-                (string name) => this.type(new GraphRef("NAMED", name, null), field),
-            );
+            return this
+                .schema
+                .types
+                .keys()
+                .toList()
+                .map((string name) => this.type(new GraphRef("NAMED", name, null), field));
         }
         if (field.name == "queryType") {
             return this.type(new GraphRef("NAMED", "Query", null), field);
         }
         if (field.name == "mutationType") {
-            return this.schema.types.has("Mutation")
-                ? this.type(new GraphRef("NAMED", "Mutation", null), field)
-                : null;
+            return this.schema.types.has("Mutation") ? this.type(new GraphRef("NAMED", "Mutation", null), field) : null;
         }
         if (field.name == "directives") {
             return ["skip", "include"].map((string name) => this.directive(name, field));
@@ -79,12 +82,20 @@ internal final class GraphIntrospection
         }
         if (field.name == "fields") {
             return named != null && named.kind == "OBJECT"
-                ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__Field", field))
+                ? named
+                    .fields
+                    .values()
+                    .toList()
+                    .map((GraphMember each) => this.member(each, "__Field", field))
                 : null;
         }
         if (field.name == "inputFields") {
             return named != null && named.kind == "INPUT_OBJECT"
-                ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__InputValue", field))
+                ? named
+                    .fields
+                    .values()
+                    .toList()
+                    .map((GraphMember each) => this.member(each, "__InputValue", field))
                 : null;
         }
         if (field.name == "interfaces") {
@@ -92,14 +103,20 @@ internal final class GraphIntrospection
         }
         if (field.name == "possibleTypes") {
             return named != null && named.kind == "UNION"
-                ? named.variants.values().toList().map(
-                    (string name) => this.type(new GraphRef("NAMED", name, null), field),
-                )
+                ? named
+                    .variants
+                    .values()
+                    .toList()
+                    .map((string name) => this.type(new GraphRef("NAMED", name, null), field))
                 : null;
         }
         if (field.name == "enumValues") {
             return named != null && named.kind == "ENUM"
-                ? named.values.keys().toList().map((string name) => this.named("__EnumValue", name, field))
+                ? named
+                    .values
+                    .keys()
+                    .toList()
+                    .map((string name) => this.named("__EnumValue", name, field))
                 : null;
         }
         if (field.name == "specifiedByURL") {
@@ -119,9 +136,11 @@ internal final class GraphIntrospection
             if (field.name == "type") {
                 answered[field.alias] = this.type(member.type, field);
             } else if (field.name == "args") {
-                answered[field.alias] = member.arguments.values().toList().map(
-                    (GraphMember each) => this.member(each, "__InputValue", field),
-                );
+                answered[field.alias] = member
+                    .arguments
+                    .values()
+                    .toList()
+                    .map((GraphMember each) => this.member(each, "__InputValue", field));
             } else {
                 answered[field.alias] = this.common(kind, member.name, member.description, field.name);
             }
@@ -142,7 +161,8 @@ internal final class GraphIntrospection
 
     private Any? directive(string name, GraphSelection selection)
     {
-        const condition = new GraphMember("if", new GraphRef("NON_NULL", "", new GraphRef("NAMED", "Boolean", null)), [:], null);
+        const condition =
+            new GraphMember("if", new GraphRef("NON_NULL", "", new GraphRef("NAMED", "Boolean", null)), [:], null);
         Map<string, Any?> answered = [:];
         for (const field of GraphSelection.merged(selection.fields, ["__Directive"])) {
             if (field.name == "args") {

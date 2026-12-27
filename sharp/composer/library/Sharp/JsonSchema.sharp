@@ -93,26 +93,30 @@ internal static class JsonSchema
             for (const parameter of constructor.parameters()) {
                 const property = type.property(parameter.name);
                 covered.add(parameter.name);
-                members.add(new JsonMember(
-                    JsonSchema.keyOf(parameter.attributeData<Key>(), parameter.name),
-                    parameter.type,
-                    JsonSchema.textOf(parameter.attributeData<Description>()) ?? JsonSchema.textOf(
-                        property?.attributeData<Description>() ?? [],
+                members.add(
+                    new JsonMember(
+                        JsonSchema.keyOf(parameter.attributeData<Key>(), parameter.name),
+                        parameter.type,
+                        JsonSchema.textOf(parameter.attributeData<Description>()) ?? JsonSchema.textOf(
+                            property?.attributeData<Description>() ?? [],
+                        ),
+                        !parameter.isOptional && !parameter.type.isNullable(),
                     ),
-                    !parameter.isOptional && !parameter.type.isNullable(),
-                ));
+                );
             }
         }
         for (const field of type.fields()) {
             if (field.isStatic || covered.contains(field.name)) {
                 continue;
             }
-            members.add(new JsonMember(
-                JsonSchema.keyOf(type.property(field.name)?.attributeData<Key>() ?? [], field.name),
-                field.type,
-                JsonSchema.textOf(type.property(field.name)?.attributeData<Description>() ?? []),
-                !field.hasDefaultValue && !field.type.isNullable(),
-            ));
+            members.add(
+                new JsonMember(
+                    JsonSchema.keyOf(type.property(field.name)?.attributeData<Key>() ?? [], field.name),
+                    field.type,
+                    JsonSchema.textOf(type.property(field.name)?.attributeData<Description>() ?? []),
+                    !field.hasDefaultValue && !field.type.isNullable(),
+                ),
+            );
         }
 
         return members;
@@ -149,11 +153,8 @@ internal static class JsonSchema
     /// The type whose values a struct over one value holds, or null.
     internal static string? backingOf(Class<Any?> type) => Internal.backingType(type) as string;
 
-    private static Map<string, Any?> describeFamily(
-        Class<Any?> type,
-        string at,
-        Map<string, string> around,
-    ) {
+    private static Map<string, Any?> describeFamily(Class<Any?> type, string at, Map<string, string> around)
+    {
         const key = JsonSchema.keyOf(type.attributeData<Tag>(), "type");
         List<Map<string, Any?>> alternatives = [];
         for (const variant of JsonSchema.variantsOf(type)) {

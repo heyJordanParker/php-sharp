@@ -10,7 +10,10 @@ import Sharp.Time.Instant;
 /// The types of a GraphQL server, read from what the handlers of its routes take and give.
 internal final class GraphSchema
 {
-    internal Map<string, GraphType> types { get; private set; } = [:];
+    internal Map<string, GraphType> types {
+        get;
+        private set;
+    } = [:];
     private Map<string, Class<Any?>> classes = [:];
 
     internal static GraphSchema of(Map<string, GraphRoute> routes)
@@ -56,19 +59,19 @@ internal final class GraphSchema
     {
         if (owner.kind == "UNION") {
             for (const selection of selections) {
-                if (selection.name != "__typename" && !selection.conditions.any(
-                    (string condition) => owner.variants.values().toList().contains(condition),
-                )) {
+                if (
+                    selection.name != "__typename"
+                    && !selection.conditions.any(
+                        (string condition) => owner.variants.values().toList().contains(condition),
+                    )
+                ) {
                     return `Cannot query field "${selection.name}" of the union "${owner.name}": `
-                        + "spread a fragment on one of its types.";
+                    + "spread a fragment on one of its types.";
                 }
             }
             for (const variant of owner.variants.values()) {
-                const problem = this.problem(
-                    this.named(variant),
-                    GraphSelection.merged(selections, [owner.name, variant]),
-                    of,
-                );
+                const problem =
+                    this.problem(this.named(variant), GraphSelection.merged(selections, [owner.name, variant]), of);
                 if (problem != null) {
                     return problem;
                 }
@@ -143,9 +146,7 @@ internal final class GraphSchema
         if (type.kind == "LIST") {
             const item = type.of ?? type;
 
-            return value is List<Any?> items
-                ? items.map((Any? each) => this.answered(item, each, selection))
-                : value;
+            return value is List<Any?> items ? items.map((Any? each) => this.answered(item, each, selection)) : value;
         }
         const named = this.named(type.name);
         if (named.kind == "ENUM") {
@@ -160,9 +161,10 @@ internal final class GraphSchema
         if (value is not Map<string, Any?> object || !named.isComposite) {
             return value;
         }
-        const concrete = named.kind == "UNION"
-            ? this.named(named.variants.get(object.get(named.tagKey) as string ?? "") ?? "")
-            : named;
+        const concrete =
+            named.kind == "UNION"
+                ? this.named(named.variants.get(object.get(named.tagKey) as string ?? "") ?? "")
+                : named;
         Map<string, Any?> answered = [:];
         for (const field of GraphSelection.merged(selection.fields, [concrete.name, ...concrete.unions])) {
             const member = concrete.fields.get(field.name);
@@ -175,8 +177,9 @@ internal final class GraphSchema
     }
 
     private static bool same(Any? backing, Any? value) =>
-        backing is string text ? value is string other && other == text : backing is int number && value is int found
-            && found == number;
+        backing is string text
+            ? value is string other && other == text
+            : backing is int number && value is int found && found == number;
 
     internal GraphType named(string name) =>
         this.types.get(name) ?? throw new InvalidOperationException(`GraphQL: no type \`${name}\``);

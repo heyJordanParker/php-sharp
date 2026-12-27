@@ -140,13 +140,8 @@ internal final class GraphDocument
             const name = this.take(":") ? this.name() : first;
             const arguments = this.arguments();
             const kept = this.kept();
-            const selection = new GraphSelection(
-                first,
-                name,
-                arguments,
-                under,
-                this.peek() == "{" ? this.selections([]) : [],
-            );
+            const selection =
+                new GraphSelection(first, name, arguments, under, this.peek() == "{" ? this.selections([]) : []);
             if (kept) {
                 selections.add(selection);
             }
@@ -215,8 +210,10 @@ internal final class GraphDocument
             if (directive != "skip" && directive != "include") {
                 throw new FormatException(`Unknown directive "@${directive}".`);
             }
-            const condition = this.arguments().get("if") as bool
-                ?? throw new FormatException(`"@${directive}" takes \`if\`, a Boolean.`);
+            const condition =
+                this.arguments().get("if") as bool ?? throw new FormatException(
+                    `"@${directive}" takes \`if\`, a Boolean.`,
+                );
             kept = kept && condition == (directive == "include");
         }
 

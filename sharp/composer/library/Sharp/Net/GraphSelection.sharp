@@ -27,13 +27,10 @@ internal struct GraphSelection
             if (same.name != selection.name) {
                 throw new FormatException(`Two fields answer under "${selection.alias}".`);
             }
-            merged[selection.alias] = new GraphSelection(
-                same.alias,
-                same.name,
-                same.arguments,
-                same.conditions,
-                [...same.fields, ...selection.fields],
-            );
+            merged[selection.alias] = new GraphSelection(same.alias, same.name, same.arguments, same.conditions, [
+                ...same.fields,
+                ...selection.fields,
+            ]);
         }
 
         return merged.values().toList();
