@@ -608,7 +608,7 @@ public class Commands
         label = this.labelled(new Label("here"));
         label?.put("kept");
         string text = label?.text ?? "nobody";
-        this.console.writeLine(`label ${words} ${text} ${label?.words[0] ?? "nobody"}`);
+        this.console.writeLine(`label ${words} ${text} ${label?.words.getOrNull(0) ?? "nobody"}`);
         string? name = null;
         this.console.writeLine(name ?? "unnamed");
         name = this.named("Ada");
@@ -1228,9 +1228,11 @@ internal class Node
         this.named[child.name] = child;
     }
 
-    public void answer(Function<string() uses none> call)
+    public Function<string() uses none> answer(Function<string() uses none> call)
     {
         this.call = call;
+
+        return this.call;
     }
 
     public Node after() => this.next ?? this;
@@ -7001,7 +7003,7 @@ internal class Cursor : Disposable
 {
     public Cursor(
         private Console console,
-        private Journal journal,
+        Journal journal,
     ) {}
 
     public void dispose() => this.console.writeLine("cursor closed");
