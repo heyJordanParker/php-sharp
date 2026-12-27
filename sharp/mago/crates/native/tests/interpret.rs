@@ -8501,8 +8501,13 @@ class Outside
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    let expected =
-        concat!(r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#, "\n0\n",);
+    // PHP's is_callable deprecates `self::` and `static::` in a name. A compiled program names no file or line yet.
+    let expected = concat!(
+        "\nDeprecated: Use of \"self\" in callables is deprecated in  on line 0\n",
+        "\nDeprecated: Use of \"static\" in callables is deprecated in  on line 0\n",
+        r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#,
+        "\n0\n",
+    );
     assert_eq!(compiled(&program)?, expected);
 
     Ok(())
