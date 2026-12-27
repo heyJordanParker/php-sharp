@@ -452,7 +452,9 @@ fn method_value_runs(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
     let class_name = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
     let callee = (class_name, metadata.original_name);
 
-    Some(if is_import(metadata) {
+    Some(if let Some(effect) = effect_class(codebase, class).filter(|_| is_native(metadata)) {
+        Runs::Declared { callee, effects: vec![Effect::Class(effect)], calls_out: true }
+    } else if is_import(metadata) {
         Runs::Declared { callee, effects: import_effects(metadata), calls_out: !metadata.uses.is_empty() }
     } else if let Some(effect) = held_effect(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
         Runs::Declared { callee, effects: vec![Effect::Class(effect)], calls_out: false }
@@ -1900,6 +1902,14 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         } else {
             (receiver_roots, held, roots, arguments_held)
         };
+        // A static `extern` method's body is native, so the method of a class behind an effect has that effect.
+        if let Some(effect) = effect_class(codebase, class).filter(|_| is_native(metadata)) {
+            self.summary.effects.push((Effect::Class(effect), span, cause));
+            self.summary.calls_out.get_or_insert((span, cause));
+
+            return;
+        }
+
         // An `[Import]` method is the plain PHP function it names, with the effects its `uses` states, spec section 23.
         if is_import(metadata) {
             for effect in &metadata.uses {
@@ -2917,6 +2927,16 @@ fn held_effect(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
 /// Whether `method` is the plain PHP function its `[Import]` attribute names, spec section 23.
 fn is_import(method: &FunctionLikeMetadata) -> bool {
     method.attributes.iter().any(|attribute| attribute.name.as_bytes() == mago_names::IMPORT.as_bytes())
+}
+
+/// Whether `method` is a PHP# `static extern` method, whose body is native.
+fn is_native(method: &FunctionLikeMetadata) -> bool {
+    method.flags.is_sharp()
+        && method
+            .method_metadata
+            .as_ref()
+            .is_some_and(|method| method.is_static && !method.has_body && !method.is_abstract)
+        && !is_import(method)
 }
 
 /// The effects `method`, a method without a PHP# body, lists after `uses`.
