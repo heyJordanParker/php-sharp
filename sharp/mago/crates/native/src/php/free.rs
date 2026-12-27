@@ -223,9 +223,13 @@ impl Front<'_> {
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
+        }
+        // A widened parameter takes a local of its own, after the ones the parameters are passed in.
+        for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         self.declare_unsettled(&mut body, &mut statements);
+        self.declare_named(&mut body, Node::Function(function), &mut statements);
         let named = function.name.value;
         self.open_arguments(&mut body, Node::Function(function), named, &function.parameter_list, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
@@ -234,7 +238,7 @@ impl Front<'_> {
             body.told = told_return(full, hint);
         }
         self.scoped = scope::runs_text(Node::Function(function));
-        self.unsettle_listed(Node::Function(function));
+        self.unsettle_listed(Node::Function(function))?;
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
         } else {

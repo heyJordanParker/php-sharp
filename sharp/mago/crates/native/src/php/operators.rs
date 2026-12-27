@@ -53,16 +53,15 @@ pub(super) fn binary_of(operator: &BinaryOperator<'_>) -> Option<mir::Binary> {
     })
 }
 
-/// What `+=` and its like combine with, or none for `.=`. A text alone divides there. No value for an operator that
-/// combines nothing.
-pub(super) fn compound(operator: &AssignmentOperator, script: bool) -> Option<Option<mir::Binary>> {
+/// What `+=` and its like combine with, or none for `.=`. No value for an operator that combines nothing.
+pub(super) fn compound(operator: &AssignmentOperator) -> Option<Option<mir::Binary>> {
     Some(match operator {
         AssignmentOperator::Addition(_) => Some(mir::Binary::Add),
         AssignmentOperator::Subtraction(_) => Some(mir::Binary::Subtract),
         AssignmentOperator::Multiplication(_) => Some(mir::Binary::Multiply),
         AssignmentOperator::Modulo(_) => Some(mir::Binary::Remainder),
         AssignmentOperator::Concat(_) => None,
-        _ => Some(assigned_of(operator).filter(|operator| script || *operator != mir::Binary::Divide)?),
+        _ => Some(assigned_of(operator)?),
     })
 }
 

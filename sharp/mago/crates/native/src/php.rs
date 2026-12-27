@@ -601,6 +601,8 @@ struct Body {
     suspends: bool,
     /// What a function that reads its arguments was passed.
     passed: Option<arguments::Passed>,
+    /// The variables that code reads by name and that the method never names itself.
+    named_variables: Option<mir::Local>,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
@@ -2318,9 +2320,13 @@ impl<'program> Front<'program> {
                 }
                 statements.push(mir::Statement::Set(local, checked));
             }
+        }
+        // A widened parameter takes a local of its own, after the ones the parameters are passed in.
+        for parameter in method.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         self.declare_unsettled(&mut body, &mut statements);
+        self.declare_named(&mut body, Node::Method(method), &mut statements);
         let named = method.name.value;
         self.open_arguments(&mut body, Node::Method(method), named, &method.parameter_list, &mut statements);
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
@@ -2351,7 +2357,7 @@ impl<'program> Front<'program> {
             body.named = method.name.value.to_vec();
         }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
-        self.unsettle_listed(Node::Method(method));
+        self.unsettle_listed(Node::Method(method))?;
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
         }
@@ -3413,6 +3419,15 @@ impl<'program> Front<'program> {
                 return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
             }
             Expression::Assignment(assignment)
+                if !self.script
+                    && !self.scoped
+                    && assignment.operator.is_assign()
+                    && let Expression::Variable(variable @ (Variable::Indirect(_) | Variable::Nested(_))) =
+                        assignment.lhs =>
+            {
+                return self.named_write(body, variable, assignment.rhs);
+            }
+            Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
                     && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>
             {
@@ -3439,7 +3454,7 @@ impl<'program> Front<'program> {
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
-                    _ => match operators::compound(&assignment.operator, self.script) {
+                    _ => match operators::compound(&assignment.operator) {
                         Some(operator) => Some(operator),
                         None => return self.refuse(expression, "This assignment"),
                     },
@@ -3702,6 +3717,9 @@ impl<'program> Front<'program> {
         if self.script && operators::loose(operator) {
             return self.loose_operator(node, operator, lhs, rhs);
         }
+        if operator == mir::Binary::Divide {
+            return self.mixed(node, MixedOperator::Divide, lhs, rhs);
+        }
         if !matches!(
             operator,
             mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
@@ -3807,6 +3825,11 @@ impl<'program> Front<'program> {
             },
             Expression::Array(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::LegacyArray(array) => self.array_of(body, expression, array.elements.iter()),
+            Expression::Variable(variable @ (Variable::Indirect(_) | Variable::Nested(_)))
+                if !self.script && !self.scoped =>
+            {
+                self.named_read(body, expression, variable)
+            }
             Expression::ArrayAccess(access) => {
                 if let Some(held) = self.untyped(body, access.array)? {
                     let key = self.value_of(body, access.index, Type::Mixed)?;
