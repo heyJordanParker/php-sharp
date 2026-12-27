@@ -152,6 +152,10 @@ mod tasks;
 mod type_of;
 mod values;
 
+/// PHP's `WeakMap`, which compiled code holds as the object sharp/runtime makes.
+const WEAK_MAP: &[u8] = b"weakmap";
+/// The class of PHP#'s that holds one, whose keys compiled code numbers.
+const SHARP_WEAK_MAP: &[u8] = b"sharp\\weakmap";
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
@@ -2304,6 +2308,23 @@ impl Tables {
             named.extend(fields.chain(methods).filter_map(|written| written.with(&[])));
         }
 
+        // A key of a `WeakMap` has a number, which its free reports to the maps that hold it.
+        for instance in classes.keys().filter(|instance| instance.class == SHARP_WEAK_MAP) {
+            let key = match instance.arguments.first() {
+                Some(Concrete::Object(key)) if templates.contains_key(&key.class) => Some(&key.class),
+                // An interface or `Object` takes an object of any class.
+                _ => None,
+            };
+            for (held, info) in &classes {
+                let lineage = inheritance::lineage(&templates, &held.class);
+                if key.is_none_or(|key| lineage.iter().any(|class| class.key == *key))
+                    && let Some(layout) = layouts.get_mut(info.id.0)
+                    && layout.exception.is_none()
+                {
+                    layout.numbered = true;
+                }
+            }
+        }
         let mut tables = Self {
             named,
             makes_generic,
@@ -5031,6 +5052,18 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Some(Concrete::Map(Box::new(key), Box::new(value)));
         }
+        // `T|Async<T>` is held as its `Async`.
+        if let [left, right] = found.types.as_ref() {
+            for (given, waited) in [(left, right), (right, left)] {
+                if let TAtomic::Object(TObject::Named(object)) = waited
+                    && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
+                    && let Some([gives]) = object.type_parameters.as_deref()
+                    && gives.types.as_ref() == std::slice::from_ref(given)
+                {
+                    return Some(Concrete::Async(Some(Box::new(self.concrete(gives, arguments)?))));
+                }
+            }
+        }
         if let Some(object) = found.get_single_named_object()
             && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
         {
@@ -5055,6 +5088,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 .map(|parameter| self.concrete(parameter, arguments))
                 .collect::<Option<Vec<_>>>()?;
             let class = object.name.as_bytes().to_ascii_lowercase();
+            if class == WEAK_MAP {
+                return Some(Concrete::Value(Type::Object));
+            }
             // No member of `Expression<F>` names its `F`, so each one is the one class.
             let types = if class == EXPRESSION { Vec::new() } else { types };
 
@@ -5149,6 +5185,53 @@ impl<'program, 'check> Front<'program, 'check> {
             Concrete::Object(instance) => Some(instance),
             _ => None,
         }
+    }
+
+    /// Whether the checker types the expression as PHP's `WeakMap`.
+    fn is_weak_map(&self, expression: &Expression<'_>) -> bool {
+        // A class's name is no value, so the checker gives it no type.
+        if let Expression::ConstantAccess(name) = expression.unparenthesized()
+            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class | Binding::TypeParameter { .. }))
+        {
+            return false;
+        }
+        if matches!(expression, Expression::Identifier(_) | Expression::GenericClass(_)) || names_global(expression) {
+            return false;
+        }
+        let found = self.checked.types().expression_type(expression);
+
+        found.get_single_named_object().is_some_and(|object| object.name.as_bytes().eq_ignore_ascii_case(WEAK_MAP))
+    }
+
+    /// A call of a method of PHP's `WeakMap`, which `Sharp.WeakMap` makes.
+    fn weak_map(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        map: &Expression<'_>,
+        method: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let (symbol, gives, parameters): (_, _, &[Type]) = match method {
+            b"offsetExists" => ("sharp_weak_map_has", Type::Bool, &[Type::Object]),
+            b"offsetGet" => ("sharp_weak_map_get", Type::Mixed, &[Type::Object]),
+            b"offsetSet" => ("sharp_weak_map_set", Type::Bool, &[Type::Object, Type::Mixed]),
+            b"offsetUnset" => ("sharp_weak_map_remove", Type::Bool, &[Type::Object]),
+            b"count" => ("sharp_weak_map_count", Type::Int, &[]),
+            _ => return self.refuse(expression, "This method of `WeakMap`"),
+        };
+        let held = self.expression_as(body, map, Some(Type::Object))?;
+        let mut values = self.arguments(body, expression, arguments, parameters, None, &[])?;
+        values.insert(0, held);
+        let called = mir::Expression::Runtime(symbol, gives, values);
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+
+        Ok(match found {
+            Some(found) if gives == Type::Mixed && found.kind() != Type::Mixed => {
+                mir::Expression::Unboxed(found.kind(), Box::new(called))
+            }
+            _ => called,
+        })
     }
 
     /// What the program holds of the class. For one `tables` does not hold yet, it notes the use and gives what the
@@ -6491,6 +6574,10 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
             Hint::Parenthesized(inner) => self.written(inner.hint, scope)?,
+            // `T|Async<T>` is held as its `Async`: a lambda that lands there gives one that is ready to run.
+            Hint::Union(union) if self.given_or_async(union.left, union.right, scope).is_some() => {
+                Written::Async(self.given_or_async(union.left, union.right, scope).map(Box::new))
+            }
             // A union of classes holds an object of one of them.
             Hint::Union(union) if self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope) => {
                 Written::Value(Type::Object)
@@ -6592,12 +6679,32 @@ impl<'program, 'check> Front<'program, 'check> {
                     .collect::<Result<Vec<_>, _>>()?;
 
                 let class = self.checked.names().get(&generic.name).to_ascii_lowercase();
+                if class == WEAK_MAP {
+                    return Ok(Written::Value(Type::Object));
+                }
                 let arguments = if class == EXPRESSION { Vec::new() } else { arguments };
 
                 Written::Class(class, arguments)
             }
             Hint::Object(_) => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
+        })
+    }
+
+    /// The `T` that the two sides of a union write, one as itself and the other as `Async<T>`.
+    fn given_or_async(&self, left: &Hint<'_>, right: &Hint<'_>, scope: &[Vec<u8>]) -> Option<Written> {
+        let pairs = [(left, right), (right, left)];
+
+        pairs.into_iter().find_map(|(given, waited)| {
+            let Hint::Generic(generic) = waited else {
+                return None;
+            };
+            if generic.name.value != b"Async" || generic.type_arguments.arguments.len() != 1 {
+                return None;
+            }
+            let held = self.written(generic.type_arguments.arguments.iter().next()?, scope).ok()?;
+
+            (self.written(given, scope).ok()? == held).then_some(held)
         })
     }
 
@@ -9466,6 +9573,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let Expression::Parenthesized(value) = instantiation.class {
                     return self.new_of_value(body, expression, value.expression, instantiation);
                 }
+                if self.is_weak_map(expression) {
+                    return Ok(mir::Expression::Runtime("sharp_weak_map", Type::Object, Vec::new()));
+                }
                 let sharps = |instance: Instance| exception_of(&instance.class).is_some();
                 if self.class_of(body, expression).is_some_and(sharps) {
                     return self.thrown(body, expression);
@@ -10286,6 +10396,11 @@ impl<'program, 'check> Front<'program, 'check> {
         subject: &Expression<'_>,
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
+        // Compiled code holds a `T|Async<T>` as the `Async<T>` alone, so a test could not tell which it was given.
+        let tested = self.checked.types().expression_type(subject);
+        if tested.types.len() > 1 && matches!(self.concrete(tested, body.arguments), Some(Concrete::Async(_))) {
+            return self.refuse(subject, "A type test of a `T|Async<T>`");
+        }
         let kind = body.locals[held.0];
         if kind == Type::Mixed && !matches!(pattern, Pattern::Parenthesized(_) | Pattern::Not(_) | Pattern::Binary(_)) {
             return self.any_pattern(body, held, subject, pattern);
@@ -11196,6 +11311,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.refuse(expression, "A call on a `Number` after `?.`");
             }
             return self.number_member(body, expression, object, name.value, Some(arguments));
+        }
+        if let Some(object) = object
+            && self.is_weak_map(object)
+        {
+            return self.weak_map(body, expression, object, name.value, arguments);
         }
         if let Some(object) = object
             && names_global(object)
@@ -13003,8 +13123,18 @@ impl<'program, 'check> Front<'program, 'check> {
         if parameter_list.parameters.len() != taken.len() {
             return self.refuse(expression, "A lambda that leaves parameters out");
         }
+        // A lambda that gives a `T` where a `T|Async<T>` is read is compiled as an `async` one.
+        let ready = match &code {
+            Lambda::Value(value) if !is_async && returns == Some(Type::Async) => self
+                .concrete(self.checked.types().expression_type(value), body.arguments)
+                .filter(|given| !matches!(given, Concrete::Async(_))),
+            _ => None,
+        };
+        let is_async = is_async || ready.is_some();
         // An `async` lambda gives its `Async`, and its body returns what that gives.
-        let returns = if is_async {
+        let returns = if let Some(ready) = ready {
+            Some(ready.kind())
+        } else if is_async {
             let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
             let Some(Concrete::Function(Some(found), ..)) = found else {
                 return self.refuse(expression, "An `async` lambda of a type that is no function");

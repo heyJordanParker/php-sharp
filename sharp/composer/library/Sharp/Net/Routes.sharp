@@ -139,7 +139,7 @@ public final class Routes
 
             return this;
         }
-        if (!methods.contains(this.context.request.method)) {
+        if (!methods.any((HttpMethod each) => each == this.context.request.method)) {
             this.elsewhere = true;
             this.refuse();
 

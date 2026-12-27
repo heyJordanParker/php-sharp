@@ -3448,6 +3448,64 @@ OUTPUT
 echo "The native program's numbers ran as expected."
 }
 
+library_calls() {
+# PHP's functions the standard library calls with no function of compiled code's own, and `WeakMap`.
+cd "$project"
+"$sharp" new console calls-app
+cd calls-app
+printf 'namespace App;\n\ninternal class Key {}\n' > app/Key.sharp
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.Url;
+import Sharp.Text.Html;
+import Sharp.WeakMap;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string written(int|float value) => `${value}`;
+
+    private static void fill(WeakMap<Key, string> names, Key kept)
+    {
+        names.set(kept, "one");
+        names.set(kept, "two");
+        names.set(new Key(), "gone");
+    }
+
+    public void main()
+    {
+        const WeakMap<Key, string> names = new WeakMap();
+        const kept = new Key();
+        this.console.writeLine(`${names.get(kept) ?? "none"} ${names.containsKey(kept)} ${names.count()}`);
+        Commands.fill(names, kept);
+        this.console.writeLine(`${names.get(kept) ?? "none"} ${names.containsKey(kept)} ${names.count()}`);
+        this.console.writeLine(`${names.remove(kept)} ${names.remove(kept)} ${names.count()}`);
+        this.console.writeLine(Html.escape("<a b='c'>&</a>"));
+        this.console.writeLine(Url.decode("a%20b+c"));
+        this.console.writeLine(Url.buildQuery(["a b": 1, "c": ["d", "e"]]));
+        this.console.writeLine(`${this.written(1.5)} ${this.written(2.0)} ${this.written(3)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/calls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/calls" > calls.out
+diff - calls.out <<'OUTPUT'
+none false 0
+two true 1
+true false 0
+&lt;a b=&#039;c&#039;&gt;&amp;&lt;/a&gt;
+a b c
+a+b=1&c%5B0%5D=d&c%5B1%5D=e
+1.5 2 3
+OUTPUT
+echo "The native program called PHP's functions and held a WeakMap's entries."
+}
+
 members() {
 # The methods of `string` and `List`, which the standard library writes in PHP#, and a program's own extension.
 mkdir -p "$project/members/app"
@@ -10635,7 +10693,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
