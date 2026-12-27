@@ -1071,6 +1071,12 @@ pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usiz
     list.set(index, Held(unsafe { value.read() }));
 }
 
+/// Adds each value of `more` to the list the slot holds, which holds each one too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyDrop<List<Held>>) {
+    list.change(|values| values.extend_from_slice(&more));
+}
+
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {

@@ -1,7 +1,11 @@
+use sharp_runtime::mixed::Mixed;
 use sharp_runtime::value::Closure;
+use sharp_runtime::value::Held;
 use sharp_runtime::value::List;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
+use sharp_runtime::value::sharp_list_add_mixed;
+use sharp_runtime::value::sharp_list_extend_mixed;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
@@ -41,6 +45,29 @@ fn a_list_holds_its_texts_until_its_last_holder_goes() {
     drop(list);
     assert_eq!((held.holders(), held.len()), (1, 2));
     drop(held);
+    assert_eq!(text.holders(), 1);
+}
+
+#[test]
+fn a_list_of_any_values_takes_the_values_of_another_and_holds_them_too() {
+    let text = Text::new(b"a".to_vec());
+    let mut list = List::<Held>::new(Vec::new());
+    let mut more = List::<Held>::new(Vec::new());
+    for value in [Mixed::String(text.clone()), Mixed::Int(2)] {
+        let slot = value.into_slot();
+        // SAFETY: the list becomes the holder of the value the slot holds.
+        unsafe { sharp_list_add_mixed(&mut more, &raw const slot) };
+    }
+
+    let more = ManuallyDrop::new(more);
+    // SAFETY: the function only borrows the list, and the test drops it below.
+    sharp_list_extend_mixed(&mut list, unsafe { std::ptr::read(&raw const more) });
+    let more = ManuallyDrop::into_inner(more);
+
+    assert_eq!((list.len(), more.len(), text.holders()), (2, 2, 3));
+    drop(more);
+    assert_eq!((list.len(), text.holders()), (2, 2));
+    drop(list);
     assert_eq!(text.holders(), 1);
 }
 
