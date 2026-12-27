@@ -11,14 +11,15 @@
 <!-- example decision-032-chosen: statements alone 6-7
 bool isAdmin = true;
 bool isOwner = false;
+private int stored() => 0;
 -->
 ```csharp
-const READ = 1;
-const WRITE = 2;
-let permissions = READ | WRITE;               // compiles
-if (permissions & WRITE != 0) { … }           // compiles: means (permissions & WRITE) != 0
-if ((permissions & WRITE) != 0) { … }         // compiles: the same meaning
-if (permissions & WRITE) { … }                // compile error: int is not bool
+const canRead = 1;
+const canWrite = 2;
+let permissions = this.stored() | canRead | canWrite;               // compiles
+if (permissions & canWrite != 0) { … }           // compiles: means (permissions & canWrite) != 0
+if ((permissions & canWrite) != 0) { … }         // compiles: the same meaning
+if (permissions & canWrite) { … }                // compile error: int is not bool
 const shown = isAdmin | isOwner;              // compile error: | takes int; write ||
 ```
 

@@ -16,7 +16,7 @@ Line shipping = new Line();
 Any? payload = ["paid"];
 -->
 ```csharp
-const page = new PaginatedList<Order>(rows);
+Any? page = new PaginatedList<Order>(rows);
 if (page is PaginatedList<Order>) { … }       // compiles; runs: true, read from the type argument new wrote
 
 List<Line> lines = legacy.lines();            // plain PHP returned it: every element is checked here, once
