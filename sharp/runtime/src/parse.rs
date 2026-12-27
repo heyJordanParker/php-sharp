@@ -3,8 +3,8 @@
 
 use std::mem::ManuallyDrop;
 
-use crate::number;
 use crate::mixed::Mixed;
+use crate::number;
 use crate::number::float_text;
 use crate::value::Key;
 use crate::value::Keyed;

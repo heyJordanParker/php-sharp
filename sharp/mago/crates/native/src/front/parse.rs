@@ -459,7 +459,9 @@ impl Front<'_, '_> {
                 written.body.push(errors.merge(WALK, local(found), local(PATH)));
                 written.body.push(give(nothing(kind)));
             }
-            Concrete::List(element) => self.read_elements(tables, errors, element, None, sealed, lax, &expected, written)?,
+            Concrete::List(element) => {
+                self.read_elements(tables, errors, element, None, sealed, lax, &expected, written)?
+            }
             Concrete::Map(key, value) if key.kind() == Type::Text => {
                 self.read_elements(tables, errors, value, Some(read.kind()), sealed, lax, &expected, written)?;
             }

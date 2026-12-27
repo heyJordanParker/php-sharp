@@ -131,6 +131,7 @@ mod any;
 mod assignable;
 mod attributes;
 mod awaits;
+mod commands;
 mod conditions;
 mod constants;
 mod create;
@@ -146,7 +147,6 @@ mod lists;
 mod members;
 mod methods;
 mod parse;
-mod commands;
 mod processes;
 mod reflect;
 mod request;
@@ -11445,8 +11445,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let closure = mir::Local(0);
         let mut locals = vec![Type::Object];
         locals.extend(&taken);
-        let mut values =
-            vec![mir::Expression::Field(Box::new(mir::Expression::Local(closure)), class, 0)];
+        let mut values = vec![mir::Expression::Field(Box::new(mir::Expression::Local(closure)), class, 0)];
         values.extend((1..locals.len()).map(|index| mir::Expression::Local(mir::Local(index))));
         let call = called.call(values);
         let statement = match returns {
