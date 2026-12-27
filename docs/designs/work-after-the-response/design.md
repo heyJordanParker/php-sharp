@@ -40,22 +40,13 @@ An app whose `main` writes the response itself calls `context.response.finish()`
 **Root cause:** `Sharp.Net` was given one way to work after the response, `finish()`, which needs the caller to be the one who writes the response. `Routes` then took the writing away from the app, and nobody gave the app the moment after it.
 
 **Proof:** `Routes.dispatch` in `sharp/composer/library/Sharp/Net/Routes.sharp`, and the two measurements above.
+**Measured for the stop:** on 0.24.223, a request that `exit` ended inside plain PHP, called from a running `async` member, left the next four requests answering 200. After the jump, none of four answered. `exit` skips `finally` and `using`, so the stop is the timeout's and not that one.
 
 ## Solution
 `context.response.onCompleted(callback)` keeps an `async` callback for this request. Once the client has the whole response, the server awaits each callback, inside the request's scope. It is ASP.NET Core's `HttpResponse.OnCompleted`, with its order and its rule on a callback that throws.
 
 ## Ways
-| What is wanted | `onCompleted` | `finish(response)` in a filter | a job on a queue |
-|---|---|---|---|
-| The visitor has the whole page before the work starts | yes | yes | yes |
-| Every filter outside still sees and changes the response | yes | no | yes |
-| The work reaches the request's `scoped` services | yes | yes | no |
-| The app needs no second process | yes | yes | no |
-| It is the Precedent's call | yes | no | no |
-| An app that writes its own response keeps `finish()` | yes | yes | yes |
-
-- `finish(response)` sends the page before the outer filters returned, so a header or a cookie one of them adds is lost.
-- A job runs in a worker, in a scope of its own.
+`onCompleted` won over `finish(response)` in a filter, which loses what an outer filter adds, and over a job on a queue, which needs a second process. [ways.md](ways.md) compares them.
 
 ## User's perspective
 A developer writes the callback where the work belongs, in a filter, a handler or `main`. The visitor no longer waits. Nothing is given up: `finish()` stays as it is.
@@ -79,7 +70,7 @@ The visitor gets the page at once. `views.record` runs after it.
 - **A callback that adds another** has it run too, next.
 - **A handler that throws**: the visitor gets the 500, or the 400 of a refused request, and then the callbacks run.
 - **A test**: `TestServer.send` returns after the callbacks ran, so the test reads what they recorded.
-- **A visitor who left early**: the callbacks still run.
+- **A visitor who left early** stops the handler at its next flush, in every request, with a callback or without. That is so today. New is how it stops: its `finally` blocks run and its `using` values are disposed, as when a `timeout` ends a call. Then the callbacks run.
 - **`Process.exit`, a fatal error, or the request's time limit** ends the request, and no further callback runs. A callback counts toward the request's time limit, as work after `finish()` does today.
 
 UX.md: none.
@@ -111,17 +102,14 @@ flowchart TB
 - **`HttpResponseWriter`** owns the list of callbacks, because the response is what completes. A new `internal static async void complete(HttpContext context)` finishes the response and awaits the callbacks. With an empty list it does nothing.
 - **`sharp_run_program`** in `ext/sharp/sharp.c` calls `complete` once, after the route's dispatch, inside the scope. It is the one function both `php-http` and `TestServer` run a front controller through, so an app without `Routes` and a test get the same.
 - **The host, `sapi/http/http_sapi.c`**, decides today what a throw answers only after the scope has ended. It has to decide that before `complete`, so `finish` sends the 500 or the 400 and never a half-written 200. The answer to a throw is then made in one place, for a request with callbacks and one without.
-- **A client that is gone** ends the request today at its next flush. Once a callback is kept, that flush drops its bytes and the request goes on, as ASP.NET Core's does.
+- **A client that is gone** stops the handler at its next flush, in every request. Today that flush is a `zend_bailout`, which jumps out of the program: no `finally` runs, nothing is disposed, and no code of the app could follow. The flush will throw the stop that ends a call at its `timeout`, `zend_throw_graceful_exit`. It unwinds to `sharp_run_program`, which calls `complete`. The driver passes it through every call that runs, as it passes the end of `Process.exit`, so a `timeout` around the write doesn't take it for its own end.
+- **Plain PHP keeps its rule:** a request that called `ignore_user_abort(true)` runs on.
 
 The rule for the boundary: the library holds the order and the errors, the host holds the sending. The native web server therefore needs one call to `complete` and nothing of its own.
 
 No check refuses anything.
 
-1. **One Precedent:** yes, ASP.NET Core. Kestrel's `ProcessRequests` ends the response, then runs `FireOnCompleted`, then disposes the context.
-2. **Each Module's Precedent holds:** yes. `Sharp.Net` already takes `HttpContext`, `IHttpResponseBodyFeature` and the route groups from it.
-3. **From first principles:** two facts, the callbacks of a request and whether its response ended. Each stands once, in the writer and in the host.
-4. **Does today's Architecture support it:** all but the answer to a throw, which moves as said above.
-5. **One simple call:** yes, `onCompleted`.
+[ways.md](ways.md) answers the five questions.
 
 Data and files: none added. Decisions: none.
 
@@ -173,7 +161,10 @@ Data and files: none added. Decisions: none.
 ```
 
 ### Precedent
-The web server and its routes copy ASP.NET Core. One deviation: ASP.NET Core also has an overload that takes a state object, for callers that avoid a closure. PHP# has the closure alone, so there is one way.
+The web server and its routes copy ASP.NET Core. Two deviations:
+
+- **A gone client stops the handler at its next flush.** ASP.NET Core lets the handler run on, drops what it writes, and tells it through `RequestAborted`, which each handler has to pass on. PHP# stops it today, and a streamed page that never ends relies on that. `one-method-answers-every-client` has the same rule: a client that leaves ends the method, and its `finally` blocks run.
+- **One form of the call.** ASP.NET Core also has an overload that takes a state object, for callers that avoid a closure. PHP# has the closure alone, so there is one way.
 
 ### API
 `HttpResponseWriter`, whole. No other type of the Module changes.
@@ -196,7 +187,7 @@ The web server and its routes copy ASP.NET Core. One deviation: ASP.NET Core als
 Decisions: none
 Designs:
 - [One method answers every client](../one-method-answers-every-client/design.md) changes how `Routes` maps. It leaves `dispatch` as the one end of a request, so the two meet in no line.
-- [A fatal error ends with its request](../a-fatal-error-ends-with-its-request/design.md) decides what a fatal error answers. This design leaves that as it is.
+- [A fatal error ends with its request](../a-fatal-error-ends-with-its-request/design.md) decides what a fatal error answers, and puts the driver's state back after a jump. This design leaves both. A client that leaves no longer causes such a jump.
 
 Other projects: the app registers its recording with `onCompleted`.
 
@@ -204,14 +195,12 @@ Other projects: the app registers its recording with `onCompleted`.
 `finish()` and `onCompleted` both let work run after the response. ASP.NET Core has both, as `CompleteAsync` and `OnCompleted`, for two callers: the one who writes the response ends it, and anyone else waits for its end. `HttpResponseWriter` owns both.
 
 ## Verification
-- **The library:** a language test with `TestServer` registers two callbacks in a filter. It expects the newest first, a `scoped` service that is the same object as in the handler and not yet disposed, and the second callback after the first one threw.
-- **The host:** a test in `sapi/http/tests` serves an app whose callback waits on a second request. The client has the whole response before the callback goes on. The same holds for a handler that throws, which answers 500.
-- **A gone client:** the same test closes its connection during a flushed response, and the callback still runs.
-- **Cost:** the processor time of a request with no callback, before and after, in the host's load test. It stays the same.
+[verification.md](verification.md) names each test: the library's, the host's, the gone client's and the cost.
 
 ## Done when
 - In an app served by `sharp run`, a filter keeps a callback that takes 400 ms. `curl -w '%{time_total}'` gives the page with status 200 in under 20 ms, and the callback's line is in the log after it.
 - `sharp test` passes a test that reads what the callback recorded, right after `send`.
 
 ## Revisions
+- 2: a gone client stops every request the same way, with its `finally` blocks run. In revision 1 a kept callback let the handler run on.
 - 1: the first.
