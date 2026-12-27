@@ -33,6 +33,7 @@ use mago_syntax::cst::Variable;
 use mago_syntax::error::ParseError;
 use mago_syntax::parser::parse_file_content;
 
+use super::BARE;
 use super::Attribute;
 use super::BUILT_IN;
 use super::Body;
@@ -598,6 +599,13 @@ impl<'program> Front<'program> {
             self.made.insert(class);
             self.function_of(class, NEW)
         });
+        // What runs a text's class with no constructor, as a compiled class declares it too.
+        if constructor.is_some() && self.classes[class].enumeration.is_none() {
+            let declared_by = self.classes[class].full.to_vec();
+            let function = self.function_of(class, BARE);
+            let name = BARE.to_vec();
+            methods.push(Declaring { class: id, name, function, visibility: 0, instance: false, declared_by });
+        }
         let parent = self.parent_of(class)?.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
         made.push((id, constructor, parent, self.above(class)));
         let mut seen = HashSet::default();
