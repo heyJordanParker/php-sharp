@@ -519,7 +519,6 @@ impl Front<'_, '_> {
             // The elements are read into a `List`, from their text or as objects, whose values the `Set` then takes.
             Concrete::Set(element) if from.text && typed(read) || !matches!(**element, Concrete::Value(_)) => {
                 let list = self.reader(tables, &Concrete::List(element.clone()), false, from)?;
-                let shape = any_shape(&Concrete::Set(element.clone())).ok_or(UNREAD)?;
                 let listed = written.local(Type::List(element.kind().element()));
                 let out = written.local(kind);
                 let found = written.local(Type::Table { text: true, values: mir::Element::Counted });
@@ -548,6 +547,7 @@ impl Front<'_, '_> {
 
                     return Ok(());
                 }
+                let shape = any_shape(&Concrete::Set(element.clone())).ok_or(UNREAD)?;
                 let array = any_shape(&Concrete::List(element.clone())).ok_or(UNREAD)?;
                 let boxed = mir::Expression::Collected(array, Box::new(local(listed)));
                 let fits = mir::Expression::Parsed(shape, Box::new(boxed), out, found);
