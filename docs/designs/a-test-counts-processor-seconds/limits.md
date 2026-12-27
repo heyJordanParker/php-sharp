@@ -16,7 +16,7 @@ release, on 8 cores           239.9s          38.9s    2.8s   41.7s
 
 ## A step
 
-At its limit, each program, call and query it started is ended first, so none writes on. Then its next loop turn, call or wait throws a `TimeoutException` that names the step and the limit, and its `using` and `finally` run. A program that doesn't catch it exits 1, and a web request answers 500.
+At its limit, each program, call and query it started is ended first, so none writes on. Then its next loop turn, call or wait throws a `TimeoutException` that names the step and the limit, and its `using` and `finally` run. A program that doesn't catch it exits 101, and a web request answers 500.
 
 ## When
 
