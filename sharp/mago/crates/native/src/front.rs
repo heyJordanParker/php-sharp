@@ -4876,11 +4876,15 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let instance = Instance { class: class.clone(), arguments: Vec::new() };
         let constructor = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new())?;
-        if constructor.parameters.len() != arguments.len() {
+        // The `new` writes each parameter up to the first it leaves to its own default.
+        let required = constructor.parameters.len().checked_sub(constructor.optional.len())?;
+        if arguments.len() < required || arguments.len() > constructor.parameters.len() {
             return None;
         }
+        let left = constructor.optional.get(arguments.len() - required..)?;
         let arguments = arguments
             .iter()
+            .chain(left)
             .zip(&constructor.parameters)
             .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
             .collect::<Option<_>>()?;
