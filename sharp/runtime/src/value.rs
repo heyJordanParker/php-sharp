@@ -184,7 +184,9 @@ pub(crate) unsafe fn body_of<'object, T>(object: NonNull<Header>) -> &'object mu
     unsafe { &mut object.cast::<Object<T>>().as_mut().body }
 }
 
-/// The body of an object of one of PHP's built-in classes, which PHP numbers as any object.
+/// The body of an object of one of PHP's built-in classes, which PHP numbers as any object. Its number is read right
+/// after the header, so it comes first.
+#[repr(C)]
 struct Numbered<T> {
     number: Number,
     held: T,
