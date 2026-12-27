@@ -7,5 +7,6 @@
 5. A law that calls a method on an interface without laws is refused, with a PHP# class and with a plain PHP class behind it.
 6. The facts of every question, without its claim, have a value that meets them, so no law is proven from a contradiction.
 7. cvc5 answers the question of each of those laws, and of each false twin, the same as Z3 once, before this ships.
+   The questions are the ones `sharp` asks when this ships.
    The Mac and Linux builds prove the same laws, with the same step counts.
 8. A clean machine with the install alone proves a law, on each platform: CI's `ARCHIVE`.

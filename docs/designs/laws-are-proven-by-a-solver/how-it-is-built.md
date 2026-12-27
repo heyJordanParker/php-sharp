@@ -9,13 +9,17 @@
 
 ## Time and load
 
-The prototype in `sharp`, on the large project's 830 laws, on Linux with 32 threads, `--threads 20`, at a load of 30 to 120, which raises every number:
+The prototype in `sharp`, a release build, on the large project's 830 laws, on Linux with 32 threads, at a load of 34 to 108, which raises every number:
 
-- **First build, round 1 at 600,000 steps:** 1.4 processor seconds, 0.26 s of waiting, 2.19 GB at the build's peak.
-- **First build, round 1 at 25,000 steps:** 1.9 processor seconds.
-- **A save of one true law:** 0.08 to 0.14 processor seconds. The law that takes 583,786 steps: 0.26 when round 1 has 600,000, and 0.82 when it has 25,000.
-- **A save of one false law:** median 0.085. Over 0.3: 1 of the 830 in one run and 3 in the other, the slowest 0.31 and 0.44, nearly all of it in round 2.
+- **First build, three runs:** 1.91, 2.11 and 2.03 processor seconds. 0.16 to 0.23 of it is the translation, and the rest is Z3. The wait is 0.38, 0.46 and 0.60 s, on 4.4, 4.1 and 3.1 cores.
+- **A save of one true law:** the slowest takes 0.19 to 0.20 processor seconds, and 0.10 to 0.11 on the Mac.
+- **A save of one false law:** 4 to 6 of the 830 take over 0.3, the slowest 0.5 to 0.9, and 0.46 to 0.47 on the Mac. Before the search for smaller values had a limit, the slowest took 3.4.
+- **What that limit costs:** of 734 places that print values, 32 print others, 21 of them longer and 8 shorter.
 - **Lean, the same build:** 203 processor seconds and 31 s of waiting, at a load of 31 to 100. The 135.5 of the design is the middle of three runs at a load of 8 to 26.
+
+- **The tests:** 212 of 212 law tests pass. Three changed their text: 2 print other values that also break the law or a class as `typeof`, and 1 asks a claim that Z3 can't finish either.
+- **Memory, all processes of a first build summed, two builds each:** 2,540 and 2,543 MB with Lean, 2,435 and 2,382 with Z3. The code as it is now peaks at 2,110 to 2,210 MB, and 1.7 to 1.8 GB of it stands before the laws start.
+- **The Mac:** each of the 830 laws and each false twin ends as on Linux, with the same steps: 1,423,925 for the true ones and 6,454,788 for the false ones. It was given the questions Linux had written. CI's Mac build translates them itself.
 
 **One solver for each group of up to 16 cases.** One solver kept for each thread saves 0.2 processor seconds. But then a law's step count depends on what that thread asked before, and the false laws took over 4 minutes in place of 3 seconds.
 
