@@ -1710,7 +1710,15 @@ pub unsafe extern "C" fn sharp_arguments(
             }
         }
     }
-    let holds = count.min(total);
+    let gathers = parameters.last().and_then(|held| held.first()).is_some_and(|name| name.starts_with("..."));
+    let from = total.saturating_sub(1);
+    let holds = if gathers && given.len() > from {
+        let rest = given.split_off(from);
+        given.push(Mixed::Array(Array::list(rest)));
+        total
+    } else {
+        count.min(total)
+    };
     given.truncate(holds);
     given.resize(total, Mixed::Null);
     for (at, value) in given.into_iter().enumerate() {

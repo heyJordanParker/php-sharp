@@ -9523,3 +9523,47 @@ class Named
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_closure_gathers_the_arguments_of_a_variadic_parameter() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Gathered
+{
+    public static function run(): string
+    {
+        $all = function (...$parameters) {
+            return count($parameters) . ':' . implode(',', $parameters) . ';';
+        };
+        $after = function ($first, $second = 's', ...$rest) {
+            return \"$first$second \" . count($rest) . implode('', $rest) . ';';
+        };
+        $seen = $all() . $all(1) . $all(1, 2, 3);
+        $seen .= $after('a') . $after('a', 'b') . $after('a', 'b', 'c', 'd');
+        $list = [4, 5, 6];
+        $seen .= $all(...$list) . $after(...$list);
+
+        return $seen . call_user_func_array($all, ['x', 'y']);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Gathered.php", source)], b"Gathered", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "0:;1:1;3:1,2,3;as 0;ab 0;ab 2cd;3:4,5,6;45 16;2:x,y;\n");
+
+    Ok(())
+}
