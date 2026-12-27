@@ -5,7 +5,7 @@ import Sharp.System.ChildProcess;
 import Sharp.System.PosixSignal;
 import Sharp.Time.Duration;
 
-public synchronized class FakeChildProcess : ChildProcess
+public class FakeChildProcess : ChildProcess
 {
     public List<string> written {
         get;

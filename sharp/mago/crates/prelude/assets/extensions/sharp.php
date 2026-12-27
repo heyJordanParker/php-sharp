@@ -1250,7 +1250,7 @@ function terminalAttach(string $path): mixed {}
 
 function childDeadline(int $nanoseconds): int {}
 
-function childReady(mixed $child, int $awaited, int $deadline): bool {}
+function childReady(mixed $child, int $awaited, int $number): bool {}
 
 function childResize(mixed $child, int $columns, int $rows): ?string {}
 
@@ -1258,7 +1258,9 @@ function childSignal(mixed $child, int $signal): ?string {}
 
 function childReadChunk(mixed $child): ?string {}
 
-function childWrite(mixed $child, string $text): ?string {}
+function childQueue(mixed $child, string $text): int {}
+
+function childWritten(mixed $child, int $count): ?string {}
 
 function childCloseInput(mixed $child): ?string {}
 

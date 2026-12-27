@@ -4,7 +4,8 @@ import Sharp.Bytes;
 import Sharp.Internal;
 import Sharp.Time.Duration;
 
-extern Internal.childWrite uses Process;
+extern Internal.childQueue uses Process;
+extern Internal.childWritten uses Process;
 extern Internal.childCloseInput uses Process;
 extern Internal.childDeadline uses Process;
 extern Internal.childReady uses Process;
@@ -16,7 +17,7 @@ extern Internal.childWait uses Process;
 extern Internal.childSignal uses Process;
 extern Internal.childKill uses Process;
 
-public synchronized class SystemChildProcess : ChildProcess
+public class SystemChildProcess : ChildProcess
 {
     internal SystemChildProcess(
         private Any child,
@@ -24,14 +25,14 @@ public synchronized class SystemChildProcess : ChildProcess
 
     public override async void writeInput(string text)
     {
-        if (Internal.childWrite(this.child, text) is string why) {
+        if (this.write(text) is string why) {
             throw new IOException(`ChildProcess.writeInput: ${why}`);
         }
     }
 
     public override async void writeInputBytes(Bytes bytes)
     {
-        if (Internal.childWrite(this.child, bytes.data) is string why) {
+        if (this.write(bytes.data) is string why) {
             throw new IOException(`ChildProcess.writeInputBytes: ${why}`);
         }
     }
@@ -100,6 +101,15 @@ public synchronized class SystemChildProcess : ChildProcess
         if (Internal.childSignal(this.child, SystemProcess.number(signal)) is string why) {
             throw new IOException(`ChildProcess.signal: ${why}`);
         }
+    }
+
+    // Waits for the program to take the text, and answers why it can't.
+    private string? write(string text)
+    {
+        const written = Internal.childQueue(this.child, text);
+        Internal.childReady(this.child, 4, written);
+
+        return Internal.childWritten(this.child, written);
     }
 
     public override async void kill()

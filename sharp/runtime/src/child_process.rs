@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Seek;
 use std::io::Write;
@@ -48,6 +49,7 @@ use crate::value::Slot;
 use crate::value::Text;
 use crate::waits::sharp_wait_over;
 use crate::waits::want;
+use crate::waits::want_write;
 
 /// How often a paused call looks whether what it waits for has happened.
 const TURN: i64 = 1_000_000;
@@ -99,6 +101,14 @@ pub(crate) struct Started {
     /// Whether its output ended.
     ended: bool,
     code: Option<i64>,
+    /// What was written and the program has not taken yet, each write behind the one before.
+    queued: Vec<u8>,
+    /// How many written bytes the program took.
+    taken: i64,
+    /// Why it takes no more.
+    broken: Option<String>,
+    /// Whether the input closes once it took all that waits.
+    closing: bool,
 }
 
 enum Of {
@@ -437,6 +447,9 @@ fn start(mut command: Command, streams: [Stream; 3]) -> std::io::Result<Started>
     }
     let mut child = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn()?;
     let ending = i32::try_from(child.id()).map_err(std::io::Error::other).and_then(pty::ending)?;
+    if let Some(input) = &child.stdin {
+        pty::nonblocking(input.as_raw_fd())?;
+    }
     let piped = Piped { input: child.stdin.take(), output: child.stdout.take(), child, errors: file, group, ending };
 
     Ok(Started::of(Of::Piped(Box::new(piped))))
@@ -501,7 +514,16 @@ fn readable(descriptor: RawFd) -> bool {
 
 impl Started {
     fn of(of: Of) -> Self {
-        Self { of, received: Vec::new(), ended: false, code: None }
+        Self {
+            of,
+            received: Vec::new(),
+            ended: false,
+            code: None,
+            queued: Vec::new(),
+            taken: 0,
+            broken: None,
+            closing: false,
+        }
     }
 
     /// Takes one piece of the output that is there, without waiting, and says whether it did or the output ended.
@@ -606,15 +628,79 @@ impl Started {
         (!self.received.is_empty()).then(|| std::mem::take(&mut self.received))
     }
 
-    /// Types or writes the bytes, or answers why it can't.
-    fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        match &mut self.of {
-            Of::Piped(piped) => match &mut piped.input {
-                None => Err("the input is closed".to_owned()),
-                Some(input) => input.write_all(bytes).map_err(|_| "the program closed its input".to_owned()),
-            },
-            Of::Terminal(terminal) => terminal.write(bytes).map_err(|error| error.to_string()),
+    /// Puts the bytes behind what the program has not taken yet, and gives the count of taken bytes that holds them
+    /// all, or -1 where its input takes none.
+    fn queue(&mut self, bytes: &[u8]) -> i64 {
+        let closed = matches!(&self.of, Of::Piped(piped) if piped.input.is_none() || self.closing);
+        if closed {
+            self.broken = Some("the input is closed".to_owned());
         }
+        if closed || self.broken.is_some() {
+            return -1;
+        }
+        self.queued.extend_from_slice(bytes);
+
+        self.taken.saturating_add_unsigned(self.queued.len() as u64)
+    }
+
+    /// Gives the program what it takes of the waiting bytes, without waiting for it.
+    fn push(&mut self) {
+        while !self.queued.is_empty() && self.broken.is_none() {
+            let written = match &mut self.of {
+                Of::Piped(piped) => match piped.input.as_mut().map(|input| input.write(&self.queued)) {
+                    Some(Ok(written)) => Ok(written),
+                    Some(Err(error))
+                        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        Ok(0)
+                    }
+                    _ => Err("the program closed its input".to_owned()),
+                },
+                Of::Terminal(terminal) => terminal.try_write(&self.queued).map_err(|error| error.to_string()),
+            };
+            match written {
+                Ok(0) => break,
+                Ok(written) => {
+                    self.queued.drain(..written);
+                    self.taken = self.taken.saturating_add_unsigned(written as u64);
+                }
+                Err(why) => {
+                    self.queued.clear();
+                    self.broken = Some(why);
+                }
+            }
+        }
+        if self.queued.is_empty()
+            && self.closing
+            && let Of::Piped(piped) = &mut self.of
+        {
+            piped.input = None;
+        }
+    }
+
+    /// Whether the program took the first `count` bytes written to it, or takes no more. Its output is read
+    /// meanwhile, so one that answers as it reads never stops.
+    fn took(&mut self, count: i64) -> bool {
+        self.push();
+        if count < 0 || self.taken >= count || self.broken.is_some() {
+            return true;
+        }
+        if !self.ended && self.fill() {
+            // A call that reads it may have asked before this took the output, so it asks again at once.
+            sharp_wait_over(hrtime());
+        }
+        match &self.of {
+            Of::Piped(piped) => {
+                piped.input.as_ref().map(AsRawFd::as_raw_fd).into_iter().for_each(want_write);
+                piped.output.as_ref().map(AsRawFd::as_raw_fd).into_iter().for_each(want);
+            }
+            Of::Terminal(terminal) => {
+                terminal.types_on().into_iter().for_each(want_write);
+                terminal.waits_on(false).into_iter().for_each(want);
+            }
+        }
+
+        false
     }
 
     fn signal(&mut self, signal: i32) -> Result<(), String> {
@@ -744,22 +830,38 @@ pub unsafe extern "C" fn sharp_child_resize(child: *const Slot, columns: i64, ro
     })
 }
 
-/// Why the text can't be written, or null once it is.
+/// Puts the text behind what was written before, and gives the number [`sharp_child_ready`] waits for.
 ///
 /// # Safety
 ///
 /// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_child_write(child: *const Slot, text: ManuallyDrop<Text>) -> Option<Text> {
+pub unsafe extern "C" fn sharp_child_queue(child: *const Slot, text: ManuallyDrop<Text>) -> i64 {
     // A program that closed its input refuses the write with a signal, unless it is ignored.
     // SAFETY: ignoring a signal installs no handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
 
     // SAFETY: the caller's contract above.
-    reason(unsafe { of_started(child, |started| started.write(&text)) })
+    unsafe { of_started(child, |started| started.queue(&text)) }.unwrap_or(-1)
 }
 
-/// Closes a piped input, or types Ctrl+D in a terminal.
+/// Why the program never took all of the write that gave `count`, or null once it did.
+///
+/// # Safety
+///
+/// As [`sharp_child_resize`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_child_written(child: *const Slot, count: i64) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    reason(unsafe {
+        of_started(child, |started| match &started.broken {
+            Some(why) if count < 0 || started.taken < count => Err(why.clone()),
+            _ => Ok(()),
+        })
+    })
+}
+
+/// Closes a piped input once the program took all that waits, or types Ctrl+D in a terminal behind it.
 ///
 /// # Safety
 ///
@@ -768,34 +870,39 @@ pub unsafe extern "C" fn sharp_child_write(child: *const Slot, text: ManuallyDro
 pub unsafe extern "C" fn sharp_child_close_input(child: *const Slot) -> Option<Text> {
     // SAFETY: the caller's contract above.
     reason(unsafe {
-        of_started(child, |started| match &mut started.of {
-            Of::Piped(piped) => {
-                piped.input = None;
-
-                Ok(())
+        of_started(child, |started| {
+            if matches!(started.of, Of::Piped(_)) {
+                started.closing = true;
+            } else {
+                started.queued.push(4);
             }
-            Of::Terminal(terminal) => terminal.write(&[4]).map_err(|error| error.to_string()),
+            started.push();
+
+            Ok(())
         })
     })
 }
 
-/// Whether what `awaited` numbers is there, or `deadline` passed, of which a negative number sets none.
+/// Whether what `awaited` numbers is there. For a write, `number` is what [`sharp_child_queue`] gave, and otherwise the
+/// time the wait is over by, of which a negative number sets none.
 ///
 /// # Safety
 ///
 /// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_child_ready(child: *const Slot, awaited: i64, deadline: i64) -> bool {
+pub unsafe extern "C" fn sharp_child_ready(child: *const Slot, awaited: i64, number: i64) -> bool {
     let awaited = match awaited {
         0 => Awaited::Line,
         1 => Awaited::Chunk,
         2 => Awaited::AllOutput,
-        _ => Awaited::Exit,
+        3 => Awaited::Exit,
+        // SAFETY: the caller's contract above.
+        _ => return unsafe { of_started(child, |started| started.took(number)) }.unwrap_or(true),
     };
     // SAFETY: the caller's contract above.
     let ready = unsafe { of_started(child, |started| started.ready(awaited)) }.unwrap_or(true);
 
-    ready || (deadline >= 0 && sharp_wait_over(deadline))
+    ready || (number >= 0 && sharp_wait_over(number))
 }
 
 /// # Safety

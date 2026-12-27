@@ -6,7 +6,7 @@ import Sharp.Time.Duration;
 
 extern Internal.childResize uses Process;
 
-public synchronized class SystemTerminalProcess : TerminalProcess
+public class SystemTerminalProcess : TerminalProcess
 {
     private SystemChildProcess child;
 

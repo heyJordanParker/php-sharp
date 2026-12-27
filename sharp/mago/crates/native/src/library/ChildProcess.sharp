@@ -3,7 +3,7 @@ namespace Sharp.System;
 import Sharp.Bytes;
 import Sharp.Time.Duration;
 
-public synchronized abstract class ChildProcess
+public abstract class ChildProcess
 {
     public abstract async void writeInput(string text) uses Process;
 

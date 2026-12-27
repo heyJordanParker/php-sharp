@@ -500,6 +500,36 @@ impl TerminalProcess {
         }
     }
 
+    /// Types what the terminal takes of the bytes without waiting, and answers how many it took. A keeper takes all.
+    ///
+    /// # Errors
+    ///
+    /// As [`write`](Self::write).
+    pub fn try_write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Held::Here(here) = &mut self.held else {
+            return self.write(bytes).map(|()| bytes.len());
+        };
+        // SAFETY: the call reads the bytes it is given the length of.
+        let written = unsafe { libc::write(here.terminal.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+        if let Ok(written) = usize::try_from(written) {
+            return Ok(written);
+        }
+        let error = Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
+            _ => Err(error),
+        }
+    }
+
+    /// The descriptor that is writable once the terminal takes more.
+    #[must_use]
+    pub fn types_on(&self) -> Option<RawFd> {
+        match &self.held {
+            Held::Here(here) => Some(here.terminal.as_raw_fd()),
+            Held::Kept(_) => None,
+        }
+    }
+
     /// Sets the size of the terminal.
     ///
     /// # Errors

@@ -22,48 +22,66 @@ thread_local! {
     static SOONEST: Cell<Option<i64>> = const { Cell::new(None) };
     /// What waits in place of the thread's sleep, for a program whose thread has other work meanwhile.
     static PAUSE: Cell<Option<Pause>> = const { Cell::new(None) };
-    /// The descriptors whose being readable may end a paused call's wait, since the last sleep.
-    static WANTED: RefCell<Vec<RawFd>> = const { RefCell::new(Vec::new()) };
+    /// The descriptors whose being readable or writable may end a paused call's wait, since the last sleep.
+    static WANTED: RefCell<Vec<(RawFd, Interest)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Has the next sleep end once `descriptor` is readable.
 pub(crate) fn want(descriptor: RawFd) {
-    WANTED.with_borrow_mut(|wanted| wanted.push(descriptor));
+    WANTED.with_borrow_mut(|wanted| wanted.push((descriptor, Interest::READABLE)));
 }
 
-/// Waits until a descriptor a paused call asked for is readable, a database call of this thread ends, or `longest`
+/// Has the next sleep end once `descriptor` takes more.
+pub(crate) fn want_write(descriptor: RawFd) {
+    WANTED.with_borrow_mut(|wanted| wanted.push((descriptor, Interest::WRITABLE)));
+}
+
+/// Waits until a descriptor a paused call asked for is ready, a database call of this thread ends, or `longest`
 /// passes. The thread's loop watches them on kqueue or epoll, so a wait does no work.
 pub fn waited(longest: Option<Duration>) -> impl Future<Output = ()> {
     let mut wanted = WANTED.take();
-    wanted.sort_unstable();
-    wanted.dedup();
+    wanted.sort_unstable_by_key(|&(descriptor, _)| descriptor);
+    // The loop watches a descriptor once, for all that is asked of it.
+    wanted.dedup_by(|next, kept| {
+        let same = next.0 == kept.0;
+        if same {
+            kept.1 = kept.1.add(next.1);
+        }
+
+        same
+    });
 
     async move {
         if wanted.is_empty() {
             return database::waited(longest).await;
         }
-        let watched: Vec<AsyncFd<RawFd>> = wanted
+        let watched: Vec<(AsyncFd<RawFd>, Interest)> = wanted
             .into_iter()
-            // SAFETY: each descriptor belongs to a program a paused call holds, and no call runs while this one sleeps,
-            // so it stays open until the watch is dropped.
-            .filter_map(|fd| unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.ok())
+            .filter_map(|(descriptor, interest)| {
+                // SAFETY: each descriptor belongs to a program a paused call holds, and no call runs while this one
+                // sleeps, so it stays open until the watch is dropped.
+                let watched = unsafe { AsyncFd::register_with_interest(descriptor, interest) }.ok()?;
+
+                Some((watched, interest))
+            })
             .collect();
         // One the loop can't watch is asked again at once.
         if watched.is_empty() {
             return;
         }
-        let readable = std::future::poll_fn(|context| {
-            if watched.iter().any(|descriptor| descriptor.poll_read_ready(context).is_ready()) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
+        let ready = std::future::poll_fn(|context| {
+            let ready = watched.iter().any(|(descriptor, interest)| {
+                interest.is_readable() && descriptor.poll_read_ready(context).is_ready()
+                    || interest.is_writable() && descriptor.poll_write_ready(context).is_ready()
+            });
+
+            if ready { Poll::Ready(()) } else { Poll::Pending }
         });
         if longest.is_none() && !database::is_running() {
-            return readable.await;
+            return ready.await;
         }
         tokio::select! {
-            () = readable => {}
+            () = ready => {}
             () = database::waited(longest) => {}
         }
     }

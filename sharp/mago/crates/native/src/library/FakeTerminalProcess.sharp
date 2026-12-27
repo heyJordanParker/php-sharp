@@ -6,7 +6,7 @@ import Sharp.System.TerminalProcess;
 import Sharp.System.TerminalSize;
 import Sharp.Time.Duration;
 
-public synchronized class FakeTerminalProcess : TerminalProcess
+public class FakeTerminalProcess : TerminalProcess
 {
     public List<TerminalSize> sizes {
         get;
