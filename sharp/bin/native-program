@@ -8813,7 +8813,7 @@ public class Commands
 
     private string first(Label label)
     {
-        for (const held in this.held(label)) {
+        for (const held of this.held(label)) {
             return held.same(label);
         }
         return "";
