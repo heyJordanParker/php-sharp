@@ -1612,8 +1612,10 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
     // SAFETY: the caller's contract, of which these are the first two.
     let scope = taken(unsafe { passed(arguments, 2) });
     let (class, called) = (bytes(&scope[0]), bytes(&scope[1]));
-    // SAFETY: the caller's contract, of which the rest follows.
-    names::calling_in(&class, &called, || unsafe { ran(row, arguments.add(2), count - 2, writes) })
+    // SAFETY: the caller's contract, of which the rest follows the two names.
+    let rest = unsafe { arguments.add(2) };
+    // SAFETY: the caller's contract.
+    names::calling_in(&class, &called, || unsafe { ran(row, rest, count - 2, writes) })
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
