@@ -19,6 +19,7 @@ use crate::plugin::context::HookContext;
 use crate::plugin::hook::ExpressionHookResult;
 use crate::plugin::hook::HookResult;
 use crate::plugin::provider::Provider;
+use crate::utils::expression::get_bare_name_variable_id;
 use crate::utils::names::namespace_function_name;
 
 /// A call of a function by its name, as [`FunctionCallHook`] sees it.
@@ -42,7 +43,10 @@ impl<'ast, 'arena> NamedCall<'ast, 'arena> {
         call: &'ast Call<'arena>,
     ) -> Option<Self> {
         let (name, argument_list) = match call {
-            Call::Function(FunctionCall { function: Expression::Identifier(identifier), argument_list }) => {
+            // A PHP# local or `this` called by its name, as `log("x")` calls a local `log`, runs no function.
+            Call::Function(FunctionCall { function: Expression::Identifier(identifier), argument_list })
+                if get_bare_name_variable_id(identifier, resolved_names).is_none() =>
+            {
                 (function_name(resolved_names, codebase, identifier), argument_list)
             }
             Call::Method(method_call) => {
