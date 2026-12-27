@@ -531,13 +531,14 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for LocalDeclaration<'arena> {
                 && !first_value.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(array) if array.is_empty()))
             {
                 let general_type = get_general_type(first_value, context.codebase);
-                if general_type.types != first_value.types {
-                    context.assigned_locals.insert(variable_id);
-                }
                 if let LocalTarget::Name(name) = &self.target {
                     artifacts.record_declared_type(name, general_type.clone());
                 }
-                block_context.local_types.insert(variable_id, (Rc::new(general_type), self.value.span()));
+                let general_type = Rc::new(general_type);
+                if context.reads_declared_types {
+                    block_context.locals.insert(variable_id, Rc::clone(&general_type));
+                }
+                block_context.local_types.insert(variable_id, (general_type, self.value.span()));
             }
         }
 
@@ -901,7 +902,7 @@ pub(crate) fn is_event_class(codebase: &CodebaseMetadata, class_like: &ClassLike
 /// The type a written type would give a value: every literal and narrowed scalar widened, and every list or map shape
 /// made a `List<T>` or `Map<TKey, TValue>` of any length. A `Set<T>` keeps its kind, and a tuple stays the tuple of its
 /// elements' general types, spec section 30, wherever it is held, as a `Map`'s value or a `List`'s element.
-fn get_general_type(value: &TUnion, codebase: &CodebaseMetadata) -> TUnion {
+pub(crate) fn get_general_type(value: &TUnion, codebase: &CodebaseMetadata) -> TUnion {
     let mut widened = value.clone();
     widened.widen_scalars();
 

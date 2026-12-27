@@ -1094,14 +1094,12 @@ pub fn analyze_assignment_to_variable<'ctx, 'arena>(
     block_context.derived_local_sources.remove(&variable_id);
     block_context.possibly_undefined_variable_ids.remove(&variable_id);
 
-    // Spec section 21: a check knows a local by its declared type, so what an assignment says of its value is unstated.
-    if context.dialect.is_sharp()
-        && block_context.declared_type(&variable_id).is_some_and(|declared| declared.types != assigned_type.types)
-    {
-        context.assigned_locals.insert(variable_id);
-    }
-
-    block_context.locals.insert(variable_id, assigned_type);
+    // Spec section 21: a check knows a local by its declared type, not by what an assignment says of its value.
+    let read_type = match block_context.declared_type(&variable_id) {
+        Some(declared) if context.reads_declared_types => Rc::new(declared),
+        _ => assigned_type,
+    };
+    block_context.locals.insert(variable_id, read_type);
     block_context.variables_possibly_in_scope.insert(variable_id);
 }
 

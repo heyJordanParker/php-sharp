@@ -146,9 +146,6 @@ pub(crate) fn read_variable<'ctx>(
     let variable_atom = word(variable_name_bytes);
     let variable_name = display_variable_name(context, variable_name_bytes);
     block_context.add_conditionally_referenced_variable_atom(variable_name_bytes, variable_atom);
-    if context.assigned_locals.contains(&variable_atom) {
-        context.unstated_reads.push(variable_span);
-    }
 
     let variable_type = match block_context.locals.get(&variable_atom) {
         Some(variable_type) => Rc::clone(variable_type),

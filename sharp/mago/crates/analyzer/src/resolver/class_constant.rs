@@ -39,6 +39,7 @@ use crate::resolver::class_name::ResolvedClassname;
 use crate::resolver::class_name::resolve_classnames_from_expression;
 use crate::resolver::selector::ResolvedSelector;
 use crate::resolver::selector::resolve_constant_selector;
+use crate::statement::get_general_type;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_member;
 use crate::visibility::check_internal_reach;
@@ -337,8 +338,10 @@ fn find_constant_in_class<'ctx>(
         crate::utils::availability::check_class_constant_availability(context, constant_metadata, &display, const_span);
         check_internal_reach(context, &block_context.scope, metadata, Some(Member::Constant(const_name)), const_span);
 
-        let const_type = read_type(context.codebase, metadata, constant_metadata);
-        context.unstated_reads.push(const_span);
+        let mut const_type = read_type(context.codebase, metadata, constant_metadata);
+        if context.reads_declared_types {
+            const_type = get_general_type(&const_type, context.codebase);
+        }
 
         return Some(ResolvedConstant { const_type });
     }

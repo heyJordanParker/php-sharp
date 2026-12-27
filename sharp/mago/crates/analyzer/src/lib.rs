@@ -107,6 +107,8 @@ pub struct Analyzer<'ctx, 'ast, 'arena> {
     pub external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
     pub additional_symbol_references: Option<&'ctx SymbolReferences>,
     variable_definedness_targets: Option<Arc<[bool; NodeKind::COUNT]>>,
+    /// Whether a PHP# local and a named constant are read by their declared type, as a check knows them.
+    reads_declared_types: bool,
 }
 
 impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
@@ -128,6 +130,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             external_analysis_session: None,
             additional_symbol_references: None,
             variable_definedness_targets: None,
+            reads_declared_types: false,
         }
     }
 
@@ -212,6 +215,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             self.external_analysis_session,
             self.additional_symbol_references,
         );
+        context.reads_declared_types = self.reads_declared_types;
 
         let mut block_context = BlockContext::new(
             ScopeContext::new(ReferenceOrigin::File(word(context.source_file.name.as_ref()))),
@@ -295,6 +299,10 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             telemetry::record_finish(start.elapsed());
         }
 
+        if program.dialect.is_sharp() && !self.reads_declared_types {
+            self.drop_checks_a_value_decides(program, analysis_result)?;
+        }
+
         // Filter issues through registered issue filter hooks
         if self.plugin_registry.has_issue_filter_hooks() {
             analysis_result.issues = self.plugin_registry.filter_issues(
@@ -314,5 +322,34 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         }
 
         Ok(artifacts)
+    }
+
+    /// A check of PHP# code knows a value from its declared type, a literal written in the expression and the narrowing
+    /// of spec section 21. So a check that says a value decides it stands only where it also stands with each local and
+    /// named constant read by its declared type, which analyzing the file a second time tells.
+    fn drop_checks_a_value_decides(
+        &self,
+        program: &'ast Program<'arena>,
+        analysis_result: &mut AnalysisResult,
+    ) -> Result<(), AnalysisError> {
+        if !analysis_result.issues.iter().any(decided_tests::a_value_can_decide) {
+            return Ok(());
+        }
+
+        let declared = Self {
+            settings: self.settings.clone(),
+            variable_definedness_targets: self.variable_definedness_targets.clone(),
+            reads_declared_types: true,
+            ..*self
+        };
+        let mut declared_result = AnalysisResult::new(SymbolReferences::default());
+        declared.analyze_with_artifacts(program, &mut declared_result)?;
+        decided_tests::drop_those_a_value_decides(
+            &mut analysis_result.issues,
+            &declared_result.issues,
+            self.source_file.id,
+        );
+
+        Ok(())
     }
 }
