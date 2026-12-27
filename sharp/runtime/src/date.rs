@@ -131,6 +131,12 @@ mod timelib {
 
     unsafe extern "C" {
         pub(super) fn sharp_date_zone_valid(name: *const c_char) -> c_int;
+        pub(super) fn timelib_timezone_id_from_abbr(
+            abbreviation: *const c_char,
+            offset: std::ffi::c_long,
+            summer: c_int,
+        ) -> *const c_char;
+        pub(super) fn timelib_timezone_abbreviations_list() -> *const super::Abbreviated;
         pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
         pub(super) fn sharp_date_offset(
             zone: *mut c_void,
@@ -160,6 +166,61 @@ mod timelib {
             given: c_uint,
             out: *mut c_longlong,
         ) -> c_int;
+    }
+}
+
+/// timelib's `timelib_tz_lookup_table`: a zone's abbreviation, the list of which ends at one with no name.
+#[repr(C)]
+struct Abbreviated {
+    name: *const c_char,
+    summer: c_int,
+    offset: f32,
+    zone: *const c_char,
+}
+
+/// PHP's `timezone_name_from_abbr`: the zone of the abbreviation, the offset and whether it is summer time, or none.
+#[must_use]
+pub fn timezone_name_from_abbr(abbreviation: &[u8], offset: i64, summer: i64) -> Option<&'static [u8]> {
+    let abbreviation = CString::new(abbreviation.split(|&byte| byte == 0).next().unwrap_or_default()).ok()?;
+    let summer = summer as c_int;
+    // SAFETY: the abbreviation ends in a zero byte, and timelib gives a text of its own tables, or null.
+    let zone =
+        unsafe { timelib::timelib_timezone_id_from_abbr(abbreviation.as_ptr(), offset as std::ffi::c_long, summer) };
+
+    // SAFETY: as above.
+    (!zone.is_null()).then(|| unsafe { CStr::from_ptr(zone) }.to_bytes())
+}
+
+/// PHP's `timezone_abbreviations_list`: the zones of each abbreviation.
+#[must_use]
+pub fn timezone_abbreviations_list() -> Array {
+    let mut listed = Array::new();
+    // SAFETY: timelib's table is its own, and ends at an entry with no name.
+    let mut entry = unsafe { timelib::timelib_timezone_abbreviations_list() };
+    loop {
+        // SAFETY: as above.
+        let held = unsafe { &*entry };
+        if held.name.is_null() {
+            return listed;
+        }
+        // SAFETY: as above.
+        let name = Key::Text(Text::new(unsafe { CStr::from_ptr(held.name) }.to_bytes().to_vec()));
+        // SAFETY: as above.
+        let zone = (!held.zone.is_null()).then(|| unsafe { CStr::from_ptr(held.zone) });
+        let mut one = Array::new();
+        one.insert(Key::Text(Text::new(b"dst".to_vec())), Mixed::Bool(held.summer != 0));
+        one.insert(Key::Text(Text::new(b"offset".to_vec())), Mixed::Int(held.offset as i64));
+        let zone = zone.map_or(Mixed::Null, |zone| Mixed::text(zone.to_bytes()));
+        one.insert(Key::Text(Text::new(b"timezone_id".to_vec())), zone);
+        let mut zones = match listed.get(&name) {
+            Some(Mixed::Array(zones)) => zones,
+            _ => Array::new(),
+        };
+        let place = i64::try_from(zones.len()).unwrap_or(i64::MAX);
+        zones.insert(Key::Word(place), Mixed::Array(one));
+        listed.insert(name, Mixed::Array(zones));
+        // SAFETY: as above.
+        entry = unsafe { entry.add(1) };
     }
 }
 

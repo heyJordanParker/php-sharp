@@ -47,6 +47,13 @@ pub(super) const DATES: &[(&str, Function)] = &[
         Ok(date::mktime(fields(a), true).map_or_else(|| too_far("gmmktime"), Mixed::Int))
     }),
     ("date_default_timezone_get()", |_| Ok(Mixed::String(date::default_zone()))),
+    ("timezone_name_from_abbr(string $abbr, int $utcOffset=, int $isDST=)", |a| {
+        let (offset, summer) = (super::given(a, 1).map_or(-1, int), super::given(a, 2).map_or(-1, int));
+        let zone = date::timezone_name_from_abbr(&bytes(at(a, 0)), offset, summer);
+
+        Ok(zone.map_or(Mixed::Bool(false), Mixed::text))
+    }),
+    ("timezone_abbreviations_list()", |_| Ok(Mixed::Array(date::timezone_abbreviations_list()))),
     ("date_default_timezone_set(string $timezoneId)", |a| {
         let zone = bytes(at(a, 0));
         let set = date::set_default_zone(&zone);
