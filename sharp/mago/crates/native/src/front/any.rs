@@ -319,7 +319,10 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();
-            shape.append(&mut shape_of(key)?);
+            match key.as_ref() {
+                Concrete::Value(Type::Mixed) => shape.push(b'a'),
+                key => shape.append(&mut shape_of(key)?),
+            }
 
             (shape, value)
         }
@@ -331,13 +334,14 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     Some(shape)
 }
 
-/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s and `string`s, keyed by `int`s or `string`s, or a `List`
-/// of values of any type.
+/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s, `string`s and values of any type, keyed by `int`s or
+/// `string`s.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
+    let held = |kind: &Concrete| built_in(kind) || matches!(kind, Concrete::Value(Type::Mixed));
     match kind {
-        Concrete::List(element) => built_in(element) || element.kind() == Type::Mixed,
-        Concrete::Map(key, value) => built_in(key) && built_in(value),
+        Concrete::List(element) => held(element),
+        Concrete::Map(key, value) => built_in(key) && held(value),
         _ => false,
     }
 }

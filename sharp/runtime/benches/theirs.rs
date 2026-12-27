@@ -13,6 +13,11 @@ use argon2::PasswordHasher;
 use argon2::PasswordVerifier;
 use argon2::Version;
 use argon2::password_hash::phc::PasswordHash;
+use chacha20poly1305::KeyInit;
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::XNonce;
+use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::Payload;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -224,6 +229,7 @@ fn json_cases() {
         };
         answered!("json_encode", size, |v| v.unwrap().into_bytes(), serde_json::to_string(black_box(&value)));
         case("json_decode", size, None, || serde_json::from_str::<serde_json::Value>(black_box(&text)));
+        case("storedValue", size, None, || serde_json::to_value(black_box(&value)));
         answered!("json_validate", size, |v| flag(v).to_vec(), {
             serde_json::from_str::<IgnoredAny>(black_box(&text)).is_ok()
         });
@@ -431,7 +437,48 @@ fn title_cased(text: &str) -> String {
     titled
 }
 
+const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
+const FIELD: &[u8] = b"App.User.token";
+
+/// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. Each names a class, and one a
+/// property of it, by text. Rust reads neither by itself, so its twin is what its reflection crates do: a registry that
+/// finds a class by its name, and a property's place by its name in the class.
+fn compiled_cases() {
+    let properties = |names: &[&str]| names.iter().enumerate().map(|(at, name)| ((*name).to_owned(), at)).collect();
+    let fields: Vec<String> = (0..20).map(|at| format!("field{at}")).collect();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let classes: HashMap<&str, HashMap<String, usize>> =
+        [("App\\Few", properties(&["id", "name"])), ("App\\Many", properties(&fields))].into_iter().collect();
+    let backings: HashMap<&str, &str> = [("App\\Id", "int"), ("App\\Email", "string")].into_iter().collect();
+    let few = ["App\\FewKind0".to_owned(), "App\\FewKind1".to_owned()];
+    let many: Vec<String> = (0..20).map(|at| format!("App\\ManyKind{at}")).collect();
+    let families: HashMap<&str, Vec<&str>> = [
+        ("App\\Few", few.iter().map(String::as_str).collect()),
+        ("App\\Many", many.iter().map(String::as_str).collect()),
+    ]
+    .into_iter()
+    .collect();
+    let mut values = [7i64; 20];
+    for (size, class, property, backed) in
+        [("short", "App\\Few", "id", "App\\Id"), ("long", "App\\Many", "field19", "App\\Email")]
+    {
+        let place = || classes.get(black_box(class)).and_then(|class| class.get(black_box(property))).copied();
+        case("readProperty", size, None, || place().map(|at| black_box(&values)[at]));
+        let mut written = 0;
+        case("fill", size, None, || {
+            written += 1;
+            if let Some(at) = place() {
+                black_box(&mut values)[at] = written;
+            }
+        });
+        case("backingType", size, None, || backings.get(black_box(backed)).copied());
+        case("variants", size, None, || families.get(black_box(class)).cloned());
+    }
+}
+
 fn main() {
+    compiled_cases();
     stream_cases();
     file_cases();
     text_cases();
@@ -490,6 +537,17 @@ fn main() {
             |v| flag(v).to_vec(),
             argon2.verify_password(black_box(data), &hashed).is_ok()
         );
+        let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+        let message = |msg| Payload { msg, aad: FIELD };
+        let sealed = cipher.encrypt(&XNonce::from(*NONCE), message(data)).expect("the input is encrypted");
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_encrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.encrypt(&XNonce::from(*NONCE), message(black_box(data))).expect("the input is encrypted")
+        });
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_decrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.decrypt(&XNonce::from(*NONCE), message(black_box(&sealed))).expect("the input is decrypted")
+        });
         answered!("strlen", size, |v| text(v), black_box(data).len());
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));

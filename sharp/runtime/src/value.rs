@@ -2049,6 +2049,33 @@ pub unsafe extern "C" fn sharp_table_new(
     table
 }
 
+/// The `Map` of the `count` entries at `keys` and `values`, whose holder it becomes, each key an `int` or a `string`
+/// held as a value of any type.
+///
+/// # Safety
+///
+/// `keys` points at `count` values of any type, and `values` at `count` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new_any_keyed(
+    keys: *const Slot,
+    values: *const Slot,
+    count: usize,
+    values_are: u8,
+) -> Keyed {
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let [word, tag] = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(tag == crate::mixed::STRING, word.cast_signed()), value);
+    }
+
+    table
+}
+
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
@@ -2094,6 +2121,20 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
         Key::Text(_) => None,
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
+/// added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference {
+    let keys = table.iter().map(|(key, _)| {
+        Held(match &*key {
+            Key::Word(word) => Mixed::Int(*word).into_slot(),
+            Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+        })
+    });
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 

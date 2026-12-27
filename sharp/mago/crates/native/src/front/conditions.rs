@@ -119,7 +119,7 @@ impl<'program> Front<'program, '_> {
             kind => mir::Expression::Boxed(kind, Box::new(value)),
         };
         let flags = vec![held.clone(), mir::Expression::Int(UNESCAPED), mir::Expression::Int(0)];
-        let encoded = json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, flags));
+        let encoded = json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, flags), Type::Text);
         let scalar = [Type::Bool, Type::Int, Type::Float, Type::Text].into_iter().fold(
             mir::Expression::Bool(false),
             |any, kind| {

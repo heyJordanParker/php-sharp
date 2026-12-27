@@ -27,6 +27,7 @@ use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;
+use mago_sharp_bridge::Types;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
@@ -326,11 +327,30 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
-/// The text `called`, a call of `sharp_json_encode`, wrote. A value JSON can't hold throws, as on the engine.
-fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
-    let held = body.temporary(Type::Text);
+/// What `called`, a call of `sharp_json_decode`, read. Text that is no JSON throws, as on the engine.
+fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+    let held = body.temporary(Type::Mixed);
     let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
     let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+    let read = mir::Expression::Conditional(
+        Box::new(mir::Expression::Runtime("sharp_json_failed", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Mixed)),
+        Box::new(mir::Expression::Local(held)),
+    );
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
+}
+
+/// What `called`, a call of `sharp_json_encode` or `sharp_stored_value`, gave as a `kind`. A value JSON can't hold
+/// throws, as on the engine.
+fn json_written(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
+    let held = body.temporary(kind);
+    let why = || Box::new(mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new()));
+    let thrown = mir::Expression::Conditional(
+        Box::new(mir::Expression::Runtime("sharp_json_refused", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Exception(mir::Exception::InvalidOperation, why())),
+        Box::new(mir::Expression::Exception(mir::Exception::Format, why())),
+    );
     let written = mir::Expression::Assign(held, Box::new(called));
     // What a method that writes an object threw is thrown on as it is.
     let own = body.temporary(Type::Object);
@@ -338,8 +358,8 @@ fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression
     let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(own, Box::new(taken))));
     let failed = mir::Expression::Conditional(
         Box::new(none),
-        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
-        Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), Type::Text)),
+        Box::new(mir::Expression::Throw(Box::new(thrown), kind)),
+        Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), kind)),
     );
 
     mir::Expression::Conditional(
@@ -709,6 +729,8 @@ pub struct Declared {
     initialized: Vec<Vec<u8>>,
     /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
     backed: bool,
+    /// The type a backed struct's value is.
+    wraps: Option<Vec<u8>>,
     /// Each field whose type is a union, for `parse`.
     unions: Vec<Union>,
 }
@@ -4006,6 +4028,7 @@ impl<'program, 'check> Front<'program, 'check> {
             constants: Vec::new(),
             initialized: Vec::new(),
             backed: false,
+            wraps: None,
             unions: Vec::new(),
             json: None,
             variant: None,
@@ -5024,8 +5047,16 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
         let mut computes_value = false;
+        let mut wraps = None;
         if let Some(backing) = class.backing.filter(|_| backed_struct) {
             let written = self.written(backing, &type_parameters)?;
+            wraps = match written {
+                Written::Value(Type::Int) => Some(b"int".to_vec()),
+                Written::Value(Type::Float) => Some(b"float".to_vec()),
+                Written::Value(Type::Text) => Some(b"string".to_vec()),
+                Written::Value(Type::Bool) => Some(b"bool".to_vec()),
+                _ => None,
+            };
             if holds_value(class) {
                 fields.push((b"value".to_vec(), written.clone()));
                 if !constructs {
@@ -5095,6 +5126,7 @@ impl<'program, 'check> Front<'program, 'check> {
             constants,
             initialized: self.initialized(class),
             backed: class.backing.is_some(),
+            wraps,
             unions: self.unions(class),
             json: self.json_of(class),
             variant: self.variant_of(self.codebase.class_key(word(self.checked.names().get(class.name)))),
@@ -5202,11 +5234,15 @@ impl<'program, 'check> Front<'program, 'check> {
         let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
         // A `Hashed` writes the hash it holds, spec section 24.
         if self.key(class) == b"sharp\\security\\hashed" {
-            let hash = (b"hashed".to_vec(), b"hash".to_vec(), false);
+            let (key, held) = (b"hashed".to_vec(), b"hash".to_vec());
+            let hash = mir::Member { key, held, omits_null: false, sealed: Vec::new() };
 
             return Some(mir::Json::Object { tag: None, fields: vec![hash] });
         }
-        if self.key(class).starts_with(b"sharp\\security\\") || carries_data(class) {
+        if self.key(class) == b"sharp\\security\\secret" {
+            return Some(mir::Json::Secret(b"value".to_vec()));
+        }
+        if carries_data(class) {
             return None;
         }
         let value = || mir::Json::Value(b"value".to_vec());
@@ -5243,10 +5279,23 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 self.codebase.get_declaring_property(field.declaring, property).is_some()
             })
-            .map(|field| (field.key.to_vec(), field.name.to_vec(), field.omits_null))
+            .map(|field| {
+                let sealed =
+                    if Types::holds_secret(field.r#type) { self.field_name(name, field.name) } else { Vec::new() };
+
+                mir::Member { key: field.key.to_vec(), held: field.name.to_vec(), omits_null: field.omits_null, sealed }
+            })
             .collect();
 
         Some(mir::Json::Object { tag, fields })
+    }
+
+    /// `App.SmtpAccount.password`, the name of the field `field` of the class `name` a `Secret` is encrypted for.
+    fn field_name(&self, name: mago_word::Word, field: &[u8]) -> Vec<u8> {
+        let class = self.codebase.get_class_like(name).map_or(name, |class| class.original_name);
+        let dotted = class.as_bytes().iter().map(|&byte| if byte == b'\\' { b'.' } else { byte });
+
+        dotted.chain(*b".").chain(field.iter().copied()).collect()
     }
 
     /// The class of each case of an enum with data: its tag, then the fields it carries. A case that carries none is
@@ -5372,6 +5421,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
+                wraps: None,
                 unions: Vec::new(),
             });
         }
@@ -7012,9 +7062,10 @@ impl<'program, 'check> Front<'program, 'check> {
         if keys::written(key) {
             return Ok(Some((Type::Text, value)));
         }
-        // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
+        // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object. An
+        // `int|string` key is held as a value of any type, whose tag says which of the two it is.
         let keys = match key.as_ref() {
-            Concrete::Value(Type::Int | Type::Text) => true,
+            Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
             Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| {
                 held.kind == Kind::Enum && held.methods.iter().all(|method| method.name != EQUALITY)
             }),
@@ -8694,7 +8745,21 @@ impl<'program, 'check> Front<'program, 'check> {
         value: &Expression<'_>,
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
-        let kind = self.type_of(body, value)?;
+        // A name holds what its value gave, such as the null a PHP function's `false` is, which the checker's type of
+        // it leaves out.
+        let local = match value.unparenthesized() {
+            Expression::ConstantAccess(name)
+                if matches!(self.checked.names().binding(&name.name), Some(Binding::Local(_))) =>
+            {
+                body.read(name.name.value())
+            }
+            _ => None,
+        };
+        // Its read is taken as it is held, since a read of the name drops the null the checker sees none of.
+        let (read, kind) = match local {
+            Some((read, kind)) => (Some(read), kind),
+            None => (None, self.type_of(body, value)?),
+        };
         let (negated, inner) = match pattern {
             Pattern::Not(not) => (true, not.pattern),
             other => (false, other),
@@ -8741,8 +8806,21 @@ impl<'program, 'check> Front<'program, 'check> {
         }));
         let names_it = its_class
             || matches!(hint, Hint::Integer(_) | Hint::String(_))
-            || matches!(found, Some(Concrete::Nullable(held))
-                if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
+            || matches!(&found, Some(Concrete::Nullable(held))
+                if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&**held));
+        // `is bool` of what gives no `bool` asks for a PHP function's `false`.
+        let failed = matches!(hint, Hint::Bool(_))
+            && variable.is_none()
+            && !matches!(found, Some(Concrete::Value(Type::Bool | Type::MaybeBool)));
+        if failed && (kind.is_maybe() || kind.is_counted()) {
+            let read = match read {
+                Some(read) => read,
+                None => self.expression(body, value)?,
+            };
+            let test = mir::Expression::IsNull(Box::new(read));
+
+            return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
+        }
         // Any other class is asked of the object itself.
         if !names_it
             && kind == Type::Object
@@ -8775,7 +8853,11 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
         let held = body.temporary(kind);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let read = match read {
+            Some(read) => read,
+            None => self.expression(body, value)?,
+        };
+        let assigned = mir::Expression::Assign(held, Box::new(read));
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
         let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
         if let Some(variable) = variable {
@@ -9656,18 +9738,15 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.created(body, expression, of.value, values.value);
             }
             if self.names_internal(object)
-                && name.value == b"readProperty"
+                && matches!(name.value, b"read" | b"readProperty")
                 && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
                     arguments.arguments.as_slice()
             {
-                return self.property_read(body, [receiver.value, class.value, member.value]);
-            }
-            if self.names_internal(object)
-                && name.value == b"read"
-                && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
-                    arguments.arguments.as_slice()
-            {
-                return self.value_read(body, [receiver.value, class.value, member.value]);
+                return self.value_read(
+                    body,
+                    [receiver.value, class.value, member.value],
+                    name.value == b"readProperty",
+                );
             }
             if self.names_internal(object)
                 && matches!(name.value, b"write" | b"fill")
@@ -9678,13 +9757,16 @@ impl<'program, 'check> Front<'program, 'check> {
                     Argument::Positional(value),
                 ] = arguments.arguments.as_slice()
             {
-                let given = [receiver.value, class.value, member.value, value.value];
+                let values = [receiver.value, class.value, member.value, value.value];
 
-                return if name.value == b"fill" {
-                    self.value_filled(body, given)
-                } else {
-                    self.value_written(body, given)
-                };
+                return self.value_written(body, values, name.value == b"fill");
+            }
+            if self.names_internal(object)
+                && matches!(name.value, b"backingType" | b"variants")
+                && let [Argument::Positional(class)] = arguments.arguments.as_slice()
+                && let Some(fact) = self.class_fact(body, name.value, class.value, None)?
+            {
+                return Ok(fact);
             }
             if self.names_internal(object) && matches!(name.value, b"readField" | b"writeField") {
                 let read: Vec<_> = arguments
@@ -9780,7 +9862,11 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 let flags = mir::Expression::Int(STORED_JSON_FLAGS);
                 let encoded = vec![value, flags, mir::Expression::Int(0)];
-                values.push(json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded)));
+                values.push(json_written(
+                    body,
+                    mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded),
+                    Type::Text,
+                ));
             }
 
             if builtin.symbol == "sharp_byte_values" {
@@ -9812,10 +9898,41 @@ impl<'program, 'check> Front<'program, 'check> {
                 ));
             }
 
-            let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+            // What PHP writes through a reference, `preg_match`'s `$matches`, is read once the call is made.
+            let matched = match builtin.symbol {
+                "sharp_preg_match_groups" => Some(("sharp_preg_matched", builtins::GROUPS)),
+                "sharp_preg_match_sets" => {
+                    // `PREG_SET_ORDER` is 2.
+                    if !matches!(values.pop(), Some(mir::Expression::Int(2))) {
+                        return self.refuse(expression, "`preg_match_all` in an order other than `PREG_SET_ORDER`");
+                    }
+                    Some(("sharp_preg_sets", builtins::SETS))
+                }
+                _ => None,
+            };
+            let called = match matched {
+                Some((taken, kind)) => {
+                    let Some(mir::Expression::Local(groups)) = values.pop() else {
+                        return self.refuse(expression, "A match that writes its groups into other than a local");
+                    };
+                    let held = body.temporary(builtin.returns);
+                    let found = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+                    let taken = mir::Expression::Runtime(taken, kind, Vec::new());
+                    let kept = mir::Expression::Then(
+                        Box::new(mir::Expression::Assign(groups, Box::new(taken))),
+                        Box::new(mir::Expression::Local(held)),
+                    );
 
-            if builtin.symbol == "sharp_json_encode" {
-                return Ok(json_written(body, called));
+                    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(found))), Box::new(kept))
+                }
+                None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
+            };
+
+            if matches!(builtin.symbol, "sharp_json_encode" | "sharp_stored_value") {
+                return Ok(json_written(body, called, builtin.returns));
+            }
+            if builtin.symbol == "sharp_json_decode" {
+                return Ok(json_decoded(body, called));
             }
 
             return Ok(if builtin.missing {

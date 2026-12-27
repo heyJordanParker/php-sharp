@@ -77,15 +77,19 @@ pub unsafe extern "C" fn sharp_class_base(records: *const Records, value: Manual
     found.and_then(|facts| facts.base.as_deref().cloned())
 }
 
-/// The class value of the type an enum's cases are backed by.
+/// The class value of the type the class is backed by, when it has the flag.
 ///
 /// # Safety
 ///
 /// `records` is the table compiled code writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_class_backing(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+pub unsafe extern "C" fn sharp_class_backing(
+    records: *const Records,
+    value: ManuallyDrop<Text>,
+    flag: i64,
+) -> Option<Text> {
     // SAFETY: the caller's.
-    let found = unsafe { find(records, &value) };
+    let found = unsafe { find(records, &value) }.filter(|facts| facts.flags & flag.cast_unsigned() != 0);
 
     found.and_then(|facts| facts.backing.as_deref().cloned())
 }
@@ -127,6 +131,30 @@ pub unsafe extern "C" fn sharp_class_with_tag(
     });
 
     variant.map(|facts| Text::clone(&facts.value))
+}
+
+/// The class value of each variant of the family, in the order of the names they go by.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_variants(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
+    // SAFETY: the caller's.
+    let table = unsafe { &*records };
+    // SAFETY: the table holds `count` records, which live as long as the program.
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let mut found: Vec<&Facts> = all
+        .iter()
+        .filter(|facts| {
+            let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
+
+            family && !facts.value.contains(&b'<')
+        })
+        .collect();
+    found.sort_by_key(|facts| facts.tag.as_deref().map(|tag| &**tag));
+
+    List::new(found.into_iter().map(|facts| Text::clone(&facts.value)).collect())
 }
 
 /// The class values of the interfaces the class implements.

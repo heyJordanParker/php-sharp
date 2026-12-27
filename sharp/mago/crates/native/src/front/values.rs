@@ -1,5 +1,6 @@
 //! `Property.get(receiver)` and `Property.set(receiver, value)`, and a `Field`'s: the read and the write of a member
-//! by its name, spec section 25. What they refuse, they say as the engine says it.
+//! by its name, spec section 25. What they refuse, they say as the engine says it. The standard library's
+//! `Internal.readProperty` and `Internal.fill` reach a member whatever its access, as `Sharp.Data` fills an entity.
 
 use mago_syntax::cst::Expression;
 
@@ -24,17 +25,8 @@ use crate::mir::Type;
 
 const READ: &str = "read";
 const WRITE: &str = "write";
+const READ_ANY: &str = "readProperty";
 const FILL: &str = "fill";
-const PROPERTY: &str = "readProperty";
-
-/// What an access to a property by its class and name does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
-    Read,
-    Write,
-    Fill,
-    Property,
-}
 
 /// The locals of the two functions: the parameters of `Internal.read`, and the value `Internal.write` adds.
 const RECEIVER: mir::Local = mir::Local(0);
@@ -57,24 +49,26 @@ impl<'program> Front<'program, '_> {
         &self,
         body: &mut Body<'_>,
         read: [&Expression<'program>; 3],
+        any_access: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let mut values = Vec::new();
         for value in read {
             values.push(self.expression(body, value)?);
         }
-        let function = match body.tables.reflection(READ) {
+        let function = match body.tables.reflection(if any_access { READ_ANY } else { READ }) {
             Some(function) => function,
-            None => self.access_function(body.tables, Access::Read),
+            None => self.access_function(body.tables, false, any_access),
         };
 
         Ok(mir::Expression::Call(function, values))
     }
 
-    /// What `Internal.write(receiver, class, name, value)` does.
+    /// What `Internal.write(receiver, class, name, value)` does, and `Internal.fill` of the same values.
     pub(super) fn value_written(
         &self,
         body: &mut Body<'_>,
         read: [&Expression<'program>; 4],
+        any_access: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let [receiver, class, name, value] = read;
         let mut values = Vec::new();
@@ -82,9 +76,9 @@ impl<'program> Front<'program, '_> {
             values.push(self.expression(body, read)?);
         }
         values.push(self.expression_as(body, value, Some(Type::Mixed))?);
-        let function = match body.tables.reflection(WRITE) {
+        let function = match body.tables.reflection(if any_access { FILL } else { WRITE }) {
             Some(function) => function,
-            None => self.access_function(body.tables, Access::Write),
+            None => self.access_function(body.tables, true, any_access),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -187,9 +181,9 @@ impl<'program> Front<'program, '_> {
                     if member.is_static {
                         self.static_used(tables, &reached, &kind, writes)
                     } else if writes {
-                        self.member_write(tables, &reached, &kind, true)
+                        self.member_write(tables, &reached, &kind, false, true)
                     } else {
-                        self.member_read(tables, &reached, &kind, true)
+                        self.member_read(tables, &reached, &kind, false, true)
                     }
                 });
 
@@ -268,47 +262,7 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Throw(error, Type::Bool))
     }
 
-    /// What `Internal.readProperty(receiver, class, name)` gives: the property's value, past its visibility.
-    pub(super) fn property_read(
-        &self,
-        body: &mut Body<'_>,
-        read: [&Expression<'program>; 3],
-    ) -> Result<mir::Expression, Unsupported> {
-        let mut values = Vec::new();
-        for value in read {
-            values.push(self.expression(body, value)?);
-        }
-        let function = match body.tables.reflection(PROPERTY) {
-            Some(function) => function,
-            None => self.access_function(body.tables, Access::Property),
-        };
-
-        Ok(mir::Expression::Call(function, values))
-    }
-
-    /// What `Internal.fill(receiver, class, name, value)` does: the write of the property's storage, past its
-    /// visibility, as a row fills an entity after `new`.
-    pub(super) fn value_filled(
-        &self,
-        body: &mut Body<'_>,
-        read: [&Expression<'program>; 4],
-    ) -> Result<mir::Expression, Unsupported> {
-        let [receiver, class, name, value] = read;
-        let mut values = Vec::new();
-        for read in [receiver, class, name] {
-            values.push(self.expression(body, read)?);
-        }
-        values.push(self.expression_as(body, value, Some(Type::Mixed))?);
-        let function = match body.tables.reflection(FILL) {
-            Some(function) => function,
-            None => self.access_function(body.tables, Access::Fill),
-        };
-
-        Ok(mir::Expression::Call(function, values))
-    }
-
-    fn access_function(&self, tables: &Tables, access: Access) -> mir::FunctionId {
-        let writes = matches!(access, Access::Write | Access::Fill);
+    fn access_function(&self, tables: &Tables, writes: bool, any_access: bool) -> mir::FunctionId {
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let unread = || {
             let what = if writes { "`set`" } else { "`get`" };
@@ -331,10 +285,9 @@ impl<'program> Front<'program, '_> {
                     let reached = Reached { member, declaring, class };
                     let kind = member.written.as_ref()?.with(&arguments)?;
                     if writes {
-                        self.member_write(tables, &reached, &kind, access == Access::Fill)
+                        self.member_write(tables, &reached, &kind, any_access, false)
                     } else {
-                        let runs = member.accessors.is_some_and(|[gets, _]| gets);
-                        self.member_read(tables, &reached, &kind, access == Access::Property && !runs)
+                        self.member_read(tables, &reached, &kind, any_access, false)
                     }
                 });
 
@@ -347,11 +300,11 @@ impl<'program> Front<'program, '_> {
         if writes {
             locals.push(Type::Mixed);
         }
-        let what = match access {
-            Access::Read => READ,
-            Access::Write => WRITE,
-            Access::Fill => FILL,
-            Access::Property => PROPERTY,
+        let what = match (writes, any_access) {
+            (false, false) => READ,
+            (false, true) => READ_ANY,
+            (true, false) => WRITE,
+            (true, true) => FILL,
         };
 
         tables.reflecting(what, locals.len(), locals, gives, found)
@@ -363,11 +316,12 @@ impl<'program> Front<'program, '_> {
         tables: &Tables,
         reached: &Reached,
         kind: &Concrete,
+        any_access: bool,
         stored: bool,
     ) -> Option<mir::Expression> {
         let member = reached.member;
         let runs = !stored && member.accessors?[0];
-        if !(stored || matches!(member.visibility, b"Public" | b"Internal")) || !is_boxed(tables, kind) {
+        if !(any_access || stored || matches!(member.visibility, b"Public" | b"Internal")) || !is_boxed(tables, kind) {
             return None;
         }
         let receiver = || Box::new(mir::Expression::Local(RECEIVER));
@@ -385,7 +339,7 @@ impl<'program> Front<'program, '_> {
             boxed(held, mir::Expression::Field(receiver(), class.id, *index))
         };
 
-        self.received(tables, reached, "get", Type::Mixed, value)
+        self.received(tables, reached, if any_access { "readProperty" } else { "get" }, Type::Mixed, value)
     }
 
     fn member_write(
@@ -393,6 +347,7 @@ impl<'program> Front<'program, '_> {
         tables: &Tables,
         reached: &Reached,
         kind: &Concrete,
+        any_access: bool,
         stored: bool,
     ) -> Option<mir::Expression> {
         let member = reached.member;
@@ -408,16 +363,19 @@ impl<'program> Front<'program, '_> {
 
             Some((class.id, *index))
         });
-        let Some(writer) = member.writer.or(stored.then_some(b"Public".as_slice())) else {
+        let what = if any_access { "fill" } else { "set" };
+        // `fill` writes a property that has no `set` into its storage.
+        let filled = any_access && member.writer.is_none() && field.is_some();
+        let Some(writer) = member.writer.or((stored || filled).then_some(b"Private".as_slice())) else {
             let refusal = match (gets, field) {
                 (true, None) => refused(b"Property ", b" is read-only"),
                 (false, _) => refused(b"Cannot modify readonly property ", b""),
                 (true, Some(_)) => return None,
             };
 
-            return self.received(tables, reached, "set", Type::Bool, refusal);
+            return self.received(tables, reached, what, Type::Bool, refusal);
         };
-        if !(stored || matches!(writer, b"Public" | b"Internal")) {
+        if !(any_access || stored || matches!(writer, b"Public" | b"Internal")) {
             return None;
         }
         let given = || mir::Expression::Local(VALUE);
@@ -440,7 +398,7 @@ impl<'program> Front<'program, '_> {
         let wrong = self.wrong_value(tables, reached, kind)?;
         let checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
 
-        self.received(tables, reached, "set", Type::Bool, checked)
+        self.received(tables, reached, what, Type::Bool, checked)
     }
 
     /// `done`, once the receiver is an object of the class that declares the member.

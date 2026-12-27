@@ -159,7 +159,7 @@ fi
 echo "The native program of the standard library ran as expected."
 
 # A native of `Internal` is sharp/runtime's function. Only the standard library names `Internal`, so a project of its
-# package name calls it, and reads the count from the error an index of that count throws.
+# package name calls it. That project is the library, with no console to write to, so it throws what it read.
 (cd .. && "$sharp" new console natives)
 /usr/bin/sed 's|^name = .*|name = "heyjordanparker/php-sharp-composer"|' ../natives/sharp.toml > natives.toml
 mv natives.toml ../natives/sharp.toml
@@ -168,21 +168,44 @@ namespace App;
 
 import Sharp.Internal;
 extern Internal.processorCount uses none;
+extern Internal.directoryEntries uses none;
+extern Internal.silencedWarning uses none;
 extern Internal.text uses none;
+extern global.preg_match uses none;
+extern TypeError uses none;
 
 public class Commands
 {
     public void main()
     {
+        string listed = "";
+        const entries = Internal.directoryEntries("listed");
+        if (entries != null) {
+            for (const [name, folder] of entries) {
+                listed = `${listed}${name} ${folder ? "folder" : "other"}\n`;
+            }
+        }
+        listed = `${listed}${Internal.directoryEntries("listed/A") == null}\n`;
+        const matched = global.preg_match("/(/", "") == 1;
+        listed = `${listed}${matched} ${Internal.silencedWarning() ?? "none"}\n`;
         List<int> one = [0];
-        int past = one[Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0];
+        const processors = Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0;
+
+        throw new TypeError(`${listed}processors ${processors}`);
     }
 }
 SHARP
 (cd ../natives && "$sharp" debug native "$project/natives.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
+mkdir -p listed/c
+: > listed/b
+: > listed/A
+ln -s c listed/d
 processors="$(getconf _NPROCESSORS_ONLN)"
 output="$("$project/natives.out" 2>&1 || true)"
-if [[ $output != *"Undefined array key $processors"$'\n'* ]]; then
+listed=$'A other\nb other\nc folder\nd other\ntrue\n'
+listed+=$'false preg_match(): Compilation failed: missing closing parenthesis at offset 1\n'
+listed+="processors $processors"
+if [[ $output != *"$listed"* ]]; then
   echo "The native program of a native printed: $output" >&2
   exit 1
 fi
@@ -3364,7 +3387,45 @@ public class Commands
         Map<string, Any?> ints = ["a": 2, "b": [1]];
         this.console.writeLine(`${new JsonValue(floats) == new JsonValue(ints)}`);
         this.console.writeLine(`${new JsonValue([1, 2]) == new JsonValue([2, 1])}`);
+        for (const [name, count] of Json.parse<Map<string, int>>("{\"a\":1,\"5\":2}").unwrap()) {
+            this.console.writeLine(`${name} ${count}`);
+        }
+        this.console.writeLine(`${Json.parse<Map<string, int>>("{}").unwrap().count()}`);
+        this.console.writeLine(`${Json.parse<Point>("{\"x\":1,\"y\":2}").unwrap().y}`);
+        this.console.writeLine(Json.encode(typeof(Point).encode(new Point(5, 6))));
+        this.console.writeLine(Json.encode(typeof(Map<string, int>).encode(none)));
+        this.console.writeLine(`${typeof(Point).parse(typeof(Point).encode(new Point(7, 8))).unwrap().y}`);
+        this.listed([1, "a"]);
+        this.listed(["a": 1]);
+        this.read("{}");
+        this.read("[1,");
+        this.read("[1,2]");
     }
+
+    private void listed(Any? value)
+    {
+        if (value is List<Any?> values) {
+            this.console.writeLine(`${values.count()} listed`);
+        } else {
+            this.console.writeLine("not a list");
+        }
+    }
+
+    private void read(string json)
+    {
+        match (Json.parse<List<int>>(json)) {
+            Result.Ok(List<int> numbers) => this.console.writeLine(`${numbers.count()}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal class Point
+{
+    public Point(internal int x { get; }, internal int y { get; }) {}
 }
 SHARP
 "$sharp" --colors never debug native json --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -3388,8 +3449,176 @@ Json.encode: indent is -1, and it must be 0 or more
 197767937 3568488580
 true
 false
+a 1
+5 2
+0
+2
+{"x":5,"y":6}
+{}
+8
+2 listed
+not a list
+expected List<int>, got object Sharp.Map
+Syntax error
+2
 OUTPUT
 echo "The native program's JSON ran as expected."
+}
+
+# A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.
+keys() {
+cd "$project"
+"$sharp" new console keys-app
+cd keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Map<int|string, string> groups = [:];
+        const one = this.text("1");
+        const name = this.text("name");
+        const b = this.text("b");
+        groups[1] = "int";
+        groups[one] = "string";
+        groups[name] = "Mia";
+        groups[2] = "two";
+        this.console.writeLine(`${groups.count()}`);
+        this.console.writeLine(groups[1] ?? "none");
+        this.console.writeLine(groups[one] ?? "none");
+        this.console.writeLine(groups.has(name) ? "has" : "no");
+        this.console.writeLine(groups.has(3) ? "has" : "no");
+        for (const [key, value] of groups) {
+            this.console.writeLine(key is int number ? `int ${number} ${value}` : `string ${key} ${value}`);
+        }
+        this.console.writeLine(`${groups.keys().count()}`);
+        groups.remove(1);
+        this.console.writeLine(groups.has(1) ? "has" : "gone");
+        this.console.writeLine(groups[one] ?? "none");
+        Map<int|string, string> written = [1: "a", b: "c"];
+        this.console.writeLine((written[1] ?? "") + (written[b] ?? ""));
+        this.console.writeLine(`${groups.toList().count()}`);
+        this.console.writeLine(written.values().join(","));
+    }
+
+    private string text(string text) => text;
+}
+SHARP
+"$sharp" --colors never debug native keys --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./keys > keys.out
+diff - keys.out <<'OUTPUT'
+4
+int
+string
+has
+no
+int 1 int
+string 1 string
+string name Mia
+int 2 two
+4
+gone
+string
+ac
+3
+a,c
+OUTPUT
+echo "The native program's keys of both kinds ran as expected."
+}
+
+# `Sharp.Text.Regex`, whose calls of PHP's `preg_` functions give `false` where they fail.
+regex() {
+cd "$project"
+"$sharp" new console regex-app
+cd regex-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const found = Regex.parse("/(a+)(?<tail>t?)/").unwrap();
+        this.console.writeLine(`${found.matches("caaat")} ${found.matches("x")} ${found.replace("o", "caaat")}`);
+        for (const part of found.split("caaatxa")) {
+            this.console.writeLine(`[${part}]`);
+        }
+        this.console.writeLine(`${found.filter(["a", "b", "xa"]).count()}`);
+        this.console.writeLine(Regex.escape("a.b/c"));
+        match (Regex.parse("/(/")) {
+            Result.Ok(Regex _) => this.console.writeLine("parsed"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+"$sharp" --colors never debug native regex --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./regex > regex.out
+diff - regex.out <<'OUTPUT'
+true false co
+[c]
+[x]
+[]
+2
+a\.b\/c
+Regex.parse: "/(/" does not compile: Compilation failed: missing closing parenthesis at offset 1
+OUTPUT
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const date = Regex.parse("/(?<year>\\d{4})-(\\d\\d)(-(\\d\\d))?/").unwrap();
+        this.show(date.match("on 2026-12 it ran"));
+        this.show(date.match("never"));
+        for (const groups of date.matchAll("2026-01-02 and 2027-03")) {
+            this.show(groups);
+        }
+        this.console.writeLine(`${date.matchAll("never").count()}`);
+    }
+
+    private void show(Map<int|string, string>? groups)
+    {
+        if (groups == null) {
+            this.console.writeLine("none");
+            return;
+        }
+        let line = "";
+        for (const [key, value] of groups) {
+            line += key is int number ? `${number}=${value};` : `'${key}'=${value};`;
+        }
+        this.console.writeLine(line);
+    }
+}
+SHARP
+"$sharp" --colors never debug native groups --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./groups > groups.out
+diff - groups.out <<'OUTPUT'
+0=2026-12;'year'=2026;1=2026;2=12;
+none
+0=2026-01-02;'year'=2026;1=2026;2=01;3=-02;4=02;
+0=2027-03;'year'=2027;1=2027;2=03;
+0
+OUTPUT
+echo "The native program's regular expressions ran as expected."
 }
 
 # A `Map` and a `List` of `Any?`: mixed literals with null, reads, writes, loops, an `Any`, and cycles through one.
@@ -4073,6 +4302,19 @@ public class Commands
         this.console.writeLine(`${password.verify("hunter2/é")} ${password.verify("hunter3")}`);
         this.console.writeLine(`${code.verify(4821)} ${code.verify(4822)} ${password}`);
         this.console.writeLine(Json.encode(new User("ada@example.com", password)));
+        this.read(Json.encode(new User("ada@example.com", password)));
+        this.read(`{"email":"a","password":"hunter2/é"}`);
+        this.read(`{"email":"a","password":5}`);
+        this.read(`{"email":"a","password":{"hashed":5}}`);
+        this.read(`{"email":"a"}`);
+    }
+
+    private void read(string json)
+    {
+        match (Json.parse<User>(json)) {
+            Result.Ok(User user) => this.console.writeLine(`${user.password.verify("hunter2/é")}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
     }
 }
 SHARP
@@ -4093,8 +4335,106 @@ diff - hashed.out <<'OUTPUT'
 true false
 true false **********
 {"email":"ada@example.com","password":{"hashed":"$argon2id$v=19$m=65536,t=4,p=1$salt$hash"}}
+true
+true
+password.value: expected string, got int 5
+password.value: expected string, got Map
+password: missing
 OUTPUT
 echo "The native program's hashes ran as expected."
+}
+
+# A `Secret` is encrypted for the field that holds it under the newest key of `SHARP_KEYS`, spec section 24. The
+# text in the program is one the engine encrypted under the key `one`.
+secret() {
+mkdir -p "$project/secret/app"
+cd "$project/secret"
+printf '[workspace]\nname = "app/secret"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Security.Secret;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        try {
+            const stored = Json.encode(new Smtp("mail", new Secret<string>("hunter2")));
+            this.console.writeLine(stored);
+            this.read(stored);
+            this.read(`{"host":"a","password":{"encrypted":"A29uZWzcdUbXENmV-k8_heYIu5krbmUOiAPMjS0uiJmE5zzoGIbC2xdK2lHVsf6KXma-BlU"}}`);
+            match (Json.parse<Mail>(`{"token":{"encrypted":"A29uZWzcdUbXENmV-k8_heYIu5krbmUOiAPMjS0uiJmE5zzoGIbC2xdK2lHVsf6KXma-BlU"}}`)) {
+                Result.Ok(Mail mail) => this.console.writeLine(mail.token.value),
+                Result.Err(ParseError error) => this.console.writeLine(error.message),
+            }
+            this.console.writeLine(Json.encode(new Ring([new Secret<int>(7)])));
+            this.read(`{"host":"a","password":"plain"}`);
+            this.read(`{"host":"a","password":5}`);
+            this.read(`{"host":"a","password":{"encrypted":"nonsense"}}`);
+            this.read(`{"host":"a"}`);
+            try {
+                this.console.writeLine(Json.encode(new Secret<string>("x")));
+            } catch (Throwable error) {
+                this.console.writeLine(error.getMessage());
+            }
+        } catch (Throwable error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+
+    private void read(string json)
+    {
+        match (Json.parse<Smtp>(json)) {
+            Result.Ok(Smtp smtp) => this.console.writeLine(`${smtp.password.value} ${smtp.password}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+local class name type field host
+for class in "Smtp Secret<string> password" "Mail Secret<string> token" "Ring List<Secret<int>> keys"; do
+  read -r name type field <<< "$class"
+  host=""
+  [[ $name != Smtp ]] || host='internal string host { get; }, '
+  printf 'namespace App;\n\nimport Sharp.Security.Secret;\n\ninternal class %s\n{\n    public %s(%sinternal %s %s { get; }) {}\n}\n' \
+    "$name" "$name" "$host" "$type" "$field" > "app/$name.sharp"
+done
+"$sharp" --colors never debug native secret --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local one=one:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+# Each nonce is random, so a stored text reads as the length and the id of the key it opens with.
+SHARP_KEYS=$one ./secret | sed -E 's#"encrypted":"(A.{4})[A-Za-z0-9_-]+"#"encrypted":"\1..."#g' > secret.out
+SHARP_KEYS="two:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=,$one" ./secret |
+  sed -E 's#"encrypted":"(A.{4})[A-Za-z0-9_-]+"#"encrypted":"\1..."#g' >> secret.out
+env -u SHARP_KEYS ./secret >> secret.out
+diff - secret.out <<'OUTPUT'
+{"host":"mail","password":{"encrypted":"A29uZ..."}}
+hunter2 **********
+hunter2 **********
+token: the encrypted text is not one SHARP_KEYS decrypts for App.Mail.token
+{"keys":[{"encrypted":"A29uZ..."}]}
+plain **********
+password.value: expected string, got int 5
+password: the encrypted text is not one SHARP_KEYS decrypts for App.Smtp.password
+password: missing
+`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
+{"host":"mail","password":{"encrypted":"A3R3b..."}}
+hunter2 **********
+hunter2 **********
+token: the encrypted text is not one SHARP_KEYS decrypts for App.Mail.token
+{"keys":[{"encrypted":"A3R3b..."}]}
+plain **********
+password.value: expected string, got int 5
+password: the encrypted text is not one SHARP_KEYS decrypts for App.Smtp.password
+password: missing
+`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
+a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `sharp new key`.
+OUTPUT
+echo "The native program's secrets ran as expected."
 }
 
 # `Json.encode` of a case of an enum with data.
@@ -9144,7 +9484,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places web timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places secret regex keys web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
