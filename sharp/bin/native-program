@@ -566,6 +566,29 @@ public class Commands
         this.console.writeLine(Ledger.booked());
         this.poll();
         this.poll();
+        // Without a static constructor, a throw in a first value leaves that static, and each after it that runs
+        // code, unwritten.
+        this.settle(1);
+        this.settle(1);
+        this.settle(2);
+        this.settle(3);
+        Lazy.rate = 7;
+        this.settle(2);
+    }
+
+    private void settle(int step)
+    {
+        try {
+            if (step == 1) {
+                this.console.writeLine(`${Lazy.before} ${Lazy.key}`);
+            } else if (step == 2) {
+                this.console.writeLine(`${Lazy.rate}`);
+            } else {
+                Lazy.prices[Lazy.key] = 2;
+            }
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
     }
 
     private void poll()
@@ -828,6 +851,24 @@ internal static class Feed
     public static int polled() => Feed.polls;
 }
 SHARP
+cat > app/Lazy.sharp <<'SHARP'
+namespace App;
+
+internal static class Lazy
+{
+    public static int before { get; } = 1;
+    public static int rate { get; set; } = Lazy.current();
+    public static Map<string, int> prices { get; set; } = Lazy.priced();
+    public static string key { get; } = "b";
+
+    private static int current()
+    {
+        throw new IOException("no rate");
+    }
+
+    private static Map<string, int> priced() => ["a": 1];
+}
+SHARP
 cat > app/Tally.sharp <<'SHARP'
 namespace App;
 
@@ -1026,6 +1067,11 @@ USD 5 2 100
 2 4
 offline
 The static constructor of App.Feed threw Sharp.IOException: offline
+no rate
+1 b
+Typed static property App\Lazy::$rate must not be accessed before initialization
+Cannot access uninitialized non-nullable property App\Lazy::$prices by reference
+7
 paid tx-1 40
 large tx-2 4000
 card expired

@@ -47,6 +47,7 @@ use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
+use crate::mir::Late;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
 use crate::mir::Part;
@@ -942,8 +943,8 @@ struct Layout<'context> {
     /// How many slots come before the first field.
     header: u32,
     fields: Vec<Type>,
-    /// The place of each `late` field, with what a read of it throws before its first write.
-    late: Vec<(usize, String)>,
+    /// The fields that hold no value until their first write.
+    late: Vec<Late>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -2100,6 +2101,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Place::Local(local) => (None, self.locals[local.0]),
             Place::Field(object, class, index) => {
                 let (object, slot, _) = self.field(object, *class, *index)?;
+                let classes = self.classes;
+                if let Some((late, (flag, message))) = classes[class.0]
+                    .late
+                    .iter()
+                    .filter(|late| late.field == *index)
+                    .find_map(|late| Some((late, late.flag.as_ref()?)))
+                {
+                    let written = self.flag(object, *class, *flag)?;
+                    self.unless(written, object, late.thrown, message)?;
+                }
                 (Some(object), slot)
             }
         })
@@ -2784,6 +2795,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
+                let late = self.classes[class.0].late.iter().find(|late| late.field == *index);
+                if let Some(&(flag, _)) = late.and_then(|late| late.flag.as_ref()) {
+                    let written = self.slot(object.into_pointer_value(), *class, flag)?;
+                    self.builder.build_store(written, self.context.bool_type().const_int(1, false))?;
+                }
                 self.release(object)?;
                 value
             }
@@ -3746,15 +3762,38 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: usize,
     ) -> Result<(), Failure> {
         let classes = self.classes;
-        let Some((_, message)) = classes[class.0].late.iter().find(|(slot, _)| *slot == index) else {
+        let Some(late) = classes[class.0].late.iter().find(|late| late.field == index) else {
             return Ok(());
         };
-        let unset = self.builder.build_is_null(value.into_pointer_value(), "")?;
+        let written = match late.flag {
+            Some((flag, _)) => self.flag(object, class, flag)?,
+            None => self.builder.build_is_not_null(value.into_pointer_value(), "")?,
+        };
+
+        self.unless(written, object, late.thrown, &late.message)
+    }
+
+    /// The `bool` in the field `index` of `object`.
+    fn flag(&self, object: BasicValueEnum<'context>, class: ClassId, index: usize) -> Result<IntValue<'context>, Failure> {
+        let slot = self.slot(object.into_pointer_value(), class, index)?;
+        let kind = value_type(self.context, Type::Bool);
+
+        Ok(self.builder.build_load(kind, slot, "")?.into_int_value())
+    }
+
+    /// Releases `object` and throws unless `written` holds.
+    fn unless(
+        &self,
+        written: IntValue<'context>,
+        object: BasicValueEnum<'context>,
+        thrown: Exception,
+        message: &str,
+    ) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
-        self.builder.build_conditional_branch(unset, throws, goes_on)?;
+        self.builder.build_conditional_branch(written, goes_on, throws)?;
         self.builder.position_at_end(throws);
         self.release(object)?;
-        let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
+        let exception = self.thrown(thrown, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 

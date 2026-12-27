@@ -618,6 +618,8 @@ pub struct Declared {
     static_constructor: bool,
     /// The `late` fields it declares, which hold no value until their first write.
     unset: Vec<Vec<u8>>,
+    /// The statics whose first value runs as code, so it may throw and leave them unwritten.
+    computed: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
@@ -818,7 +820,7 @@ fn unset_fields(
     templates: &HashMap<Vec<u8>, Declared>,
     template: &Declared,
     fields: &[mir::Type],
-) -> Result<Vec<(usize, String)>, String> {
+) -> Result<Vec<mir::Late>, String> {
     let mut late = Vec::new();
     let mut declared = Some(template);
     while let Some(class) = declared {
@@ -832,7 +834,12 @@ fn unset_fields(
             if !fields.get(index).is_some_and(|kind| kind.is_counted()) {
                 return Err(format!("`late` of the type of `{dotted}.{name}` is not compiled yet."));
             }
-            late.push((index, format!("{dotted}.{name} is read before its first write.")));
+            late.push(mir::Late {
+                field: index,
+                flag: None,
+                thrown: mir::Exception::InvalidOperation,
+                message: format!("{dotted}.{name} is read before its first write."),
+            });
         }
         declared = class.base.as_ref().and_then(|base| templates.get(base));
     }
@@ -1663,13 +1670,32 @@ impl Tables {
                     fields.insert(name.clone(), (kinds.len(), held.kind()));
                     kinds.push(held.kind());
                 }
+                // A static constructor keeps a throw, so without one each static a throw may leave unwritten is checked.
+                let mut late = Vec::new();
+                for name in template.computed.iter().filter(|_| !template.static_constructor) {
+                    let Some(&(field, _)) = fields.get(name) else {
+                        continue;
+                    };
+                    let class = String::from_utf8_lossy(&template.name).replace('.', "\\");
+                    let name = String::from_utf8_lossy(name);
+                    let into = format!("Cannot access uninitialized non-nullable property {class}::${name} by reference");
+                    late.push(mir::Late {
+                        field,
+                        flag: Some((kinds.len(), into)),
+                        thrown: mir::Exception::Error,
+                        message: format!(
+                            "Typed static property {class}::${name} must not be accessed before initialization"
+                        ),
+                    });
+                    kinds.push(Type::Bool);
+                }
                 let class = mir::ClassId(count + statics_layouts.len());
                 let function = mir::FunctionId(next);
                 next += 1;
                 let constructor = template.static_constructor.then_some(mir::FunctionId(next));
                 next += usize::from(template.static_constructor);
                 statics_layouts.push(mir::Class {
-                    late: Vec::new(),
+                    late,
                     json: None,
                     writes: None,
                     value: None,
@@ -3749,6 +3775,7 @@ impl<'program, 'check> Front<'program, 'check> {
             statics: Vec::new(),
             static_constructor: false,
             unset: Vec::new(),
+            computed: Vec::new(),
             methods,
             defaults,
             late: Vec::new(),
@@ -4532,6 +4559,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut statics = Vec::new();
         let mut static_constructor = false;
         let mut unset = Vec::new();
+        let mut computed = Vec::new();
         let mut methods = Vec::new();
         let mut cases = Vec::new();
         let backed_struct = class.kind == Kind::Struct && class.backing.is_some();
@@ -4649,7 +4677,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.push(declared);
                 }
                 ClassLikeMember::Property(property) => {
-                    let (name, hint, _) = self.property(property)?;
+                    let (name, hint, value) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
                     if property.modifiers().contains_late() {
                         // A null could not say whether a `T?` was written.
@@ -4660,6 +4688,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     // Each set of type arguments has a class of its own, and so statics of its own.
                     if is_static_property(property) {
+                        if value.is_some_and(|value| !cannot_throw(value)) {
+                            computed.push(field.0.clone());
+                        }
                         statics.push(field);
                     } else {
                         fields.push(field);
@@ -4799,6 +4830,7 @@ impl<'program, 'check> Front<'program, 'check> {
             statics,
             static_constructor,
             unset,
+            computed,
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
@@ -5064,6 +5096,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 statics: Vec::new(),
                 static_constructor: false,
                 unset: Vec::new(),
+                computed: Vec::new(),
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),
@@ -5617,6 +5650,9 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut initial = vec![write(STARTED, mir::Expression::Bool(true))];
         let mut constructor = None;
+        // Without a static constructor, the values written as they are come first, since a throw in one that runs
+        // code leaves each after it unwritten.
+        let mut computed = Vec::new();
         for member in class.members {
             match member {
                 ClassLikeMember::Property(property) if is_static_property(property) && !runs_on_read(property) => {
@@ -5624,13 +5660,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (Some(value), Some((index, kind))) = (value, statics.fields.get(&name).copied()) else {
                         return self.refuse(property, "A static field with no initial value");
                     };
-                    // A static constructor's class keeps the failure. Without one, only a value that can't throw is
-                    // compiled.
+                    let first = write(index, self.expression_as(&mut body, value, Some(kind))?);
                     if statics.constructor.is_none() && !cannot_throw(value) {
-                        return self
-                            .refuse(value, "A static's first value that runs code, with no static constructor,");
+                        computed.push(first);
+                    } else {
+                        initial.push(first);
                     }
-                    initial.push(write(index, self.expression_as(&mut body, value, Some(kind))?));
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
                     constructor = Some(method);
@@ -5638,6 +5673,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => {}
             }
         }
+        initial.append(&mut computed);
         let name = |part: &[u8]| [class.name.value, b"::", part].concat();
         let mut functions = Vec::new();
         if let (Some(method), Some(id)) = (constructor, statics.constructor) {

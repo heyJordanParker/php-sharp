@@ -110,6 +110,18 @@ impl<F> Json<F> {
     }
 }
 
+/// A field that holds no value until its first write: a `late` field, or a static whose first value may throw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Late {
+    pub field: usize,
+    /// The `bool` field that says whether the field was written, and what a write into the value throws before that.
+    /// With none, the field is null until it is written.
+    pub flag: Option<(usize, String)>,
+    /// What a read before the first write throws, and its message.
+    pub thrown: Exception,
+    pub message: String,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -118,8 +130,8 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
-    /// The place of each `late` field, with what a read of it throws before its first write.
-    pub late: Vec<(usize, String)>,
+    /// The fields that hold no value until their first write.
+    pub late: Vec<Late>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
