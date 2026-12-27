@@ -6532,12 +6532,72 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Result<Vec<mir::Statement>, Unsupported> {
         body.scopes.push(HashMap::default());
         let mut written = Vec::new();
-        for statement in statements {
-            self.statement(body, statement, &mut written)?;
-        }
+        self.until_disposed(body, statements, &mut written)?;
         body.scopes.pop();
 
         Ok(written)
+    }
+
+    /// Writes each of `statements`. Those after a `using` run before its value is disposed, however they end, so the
+    /// newest `using` is disposed first.
+    fn until_disposed(
+        &self,
+        body: &mut Body<'_>,
+        statements: &[Statement<'_>],
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for (place, statement) in statements.iter().enumerate() {
+            let Statement::LocalDeclaration(declaration) = statement else {
+                self.statement(body, statement, written)?;
+                continue;
+            };
+            if !declaration.is_using() {
+                self.statement(body, statement, written)?;
+                continue;
+            }
+            let disposed = self.used_until_disposed(body, declaration, written)?;
+            let mut rest = Vec::new();
+            self.until_disposed(body, &statements[place + 1..], &mut rest)?;
+            written.push(mir::Statement::Try { body: rest, catches: Vec::new(), finally: vec![disposed] });
+
+            break;
+        }
+
+        Ok(())
+    }
+
+    /// Declares the local of a `using`, and gives the statement that disposes its value.
+    fn used_until_disposed(
+        &self,
+        body: &mut Body<'_>,
+        declaration: &LocalDeclaration<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let LocalTarget::Name(name) = &declaration.target else {
+            return self.refuse(declaration.value, "A `using` of several locals");
+        };
+        let kind = self.type_of(body, declaration.value)?;
+        let held = body.temporary(kind);
+        written.push(mir::Statement::Set(held, self.expression_as(body, declaration.value, Some(kind))?));
+        let read = || mir::Expression::Local(held);
+        written.push(self.declare(body, name.value, name.span.start.offset, kind, read()));
+        let Some(instance) = self.class_of(body, declaration.value) else {
+            return self.refuse(declaration.value, "A `using` of this type");
+        };
+        let dispose = if let Some(slot) = inheritance::virtual_slot(body.tables, &instance.class, b"dispose") {
+            mir::Expression::Invoke(slot.index, slot.returns, vec![read()])
+        } else if let Some(signature) = self.method_of(body.tables, &instance, b"dispose", Vec::new()) {
+            mir::Expression::Call(signature.id, vec![read()])
+        } else {
+            return self.refuse(declaration.value, "A `using` of this type");
+        };
+        let missing = mir::Expression::IsNull(Box::new(read()));
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Unary(mir::Unary::Not, Box::new(missing)),
+            then: vec![mir::Statement::Evaluate(dispose)],
+            otherwise: Vec::new(),
+        })
     }
 
     /// A loop's condition, where `continue` and `break` leave that loop, which `label` names.
