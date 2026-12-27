@@ -745,6 +745,15 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     assert!(printed.contains("The singleton") && printed.contains("ArgumentException"), "{printed}");
 }
 
+/// Reads `stream` to its end on a thread of its own.
+fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).expect("php-http's stream");
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// php-http on the front controller `front`, with `variables` set, which exits within 30 s before it says it is
 /// listening: what it printed to standard output and standard error.
 fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
@@ -757,25 +766,23 @@ fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .expect("php-http starts");
+    // Both streams are read while php-http runs: a pipe can hold less than a failed start prints, as one of a user who
+    // already holds many does, and php-http then waits in its write.
+    let out = drain(child.stdout.take().expect("piped stdout"));
+    let err = drain(child.stderr.take().expect("piped stderr"));
     let ceiling = Instant::now() + Duration::from_secs(30);
     while child.try_wait().expect("php-http's status").is_none() && Instant::now() < ceiling {
         std::thread::park_timeout(Duration::from_millis(50));
     }
     let stopped = child.try_wait().expect("php-http's status").is_some();
     if !stopped {
-        let dump = format!(
-            "for t in /proc/{0}/task/*; do echo $(grep State $t/status) $(cut -c1-60 $t/syscall) $(cat $t/wchan); done; timeout 4 strace -f -p {0} 2>&1 | head -30; perl -e 'for (1, 2) {{ open(F, q(<), qq(/proc/{0}/fd/$_)) or next; print qq(fd $_ holds ), fcntl(F, 1032, 0), qq( bytes\\n) }}'",
-            child.id()
-        );
-        let held = Command::new("sh").args(["-c", &dump]).output().expect("sh");
-        eprintln!("HUNG {}", String::from_utf8_lossy(&held.stdout));
         child.kill().expect("php-http stops");
     }
-    let output = child.wait_with_output().expect("php-http's output");
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let status = child.wait().expect("php-http's status");
+    let printed = format!("{}{}", out.join().expect("php-http's output"), err.join().expect("php-http's errors"));
 
     assert!(stopped, "php-http still runs 30 s after it started: {printed}");
-    assert!(!output.status.success(), "{printed}");
+    assert!(!status.success(), "{printed}");
     assert!(!printed.contains("Now listening on"), "{printed}");
 
     printed
