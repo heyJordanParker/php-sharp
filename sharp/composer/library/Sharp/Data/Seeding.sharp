@@ -9,7 +9,7 @@ import Sharp.System.Environment;
 import Sharp.Time.Clock;
 
 // The first rows of an app's database. Migrations runs the one the app's module binds after the migrations, at each
-// update, also when none was pending, so it adds what is missing. It may reach what an app fills with first rows,
+// update that ends at the newest one, also when none was pending, so it adds what is missing. It may reach what an app fills with first rows,
 // files and another service's records.
 public abstract class Seeding
 {

@@ -77,6 +77,28 @@ public synchronized final class ServerMigrationsTests
     }
 
     [Test]
+    public async void anUpdateThatEndsBeforeTheNewestMigrationRunsNoSeeding()
+    {
+        for (const database of await this.databases("rolled_back")) {
+            this.console = new FakeConsole();
+            const migrations = new Migrations(
+                database,
+                this.console,
+                [new CreateOrders(), new CreateSeeds()],
+                new SeedsRow(database),
+            );
+            await migrations.migrate(new MigrateOptions(target: "2026_12_12_create_seeds"));
+            const seeded = await database.query("SELECT id FROM seeds");
+
+            const code = await migrations.migrate(new MigrateOptions(target: "2026_12_11_create_orders"));
+
+            Expect.that(seeded.count() == 1);
+            Expect.that(code.code == 0);
+            Expect.that(this.console.writtenErrors == []);
+        }
+    }
+
+    [Test]
     public async void aSeedingThatThrowsFailsTheUpdateAndSaysWhy()
     {
         for (const database of await this.databases("unseeded")) {
