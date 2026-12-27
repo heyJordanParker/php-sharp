@@ -132,7 +132,7 @@ internal static class JsonSchema
         Map<string, Any?> object = ["type": "object", "properties": properties];
         // GraphQL names each object's type, which no other reader of a schema needs.
         if (titled) {
-            const names = type.name().split("\\");
+            const names = type.name().split(".");
             object["title"] = names[names.count() - 1];
         }
         if (mandatory.isNotEmpty()) {
