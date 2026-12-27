@@ -68,6 +68,8 @@ use crate::expression::call::query_lambda;
 use crate::expression::call::record_external_method_call;
 use crate::expression::call::record_external_method_call_targets;
 use crate::expression::call::report_comparisons;
+use crate::expression::call::static_method_call::check_parser_call;
+use crate::expression::call::static_method_call::parser_of;
 use crate::expression::call::with_null_safe_null;
 use crate::expression::constant_access::field_storage;
 use crate::expression::instantiation::bare_generic_class;
@@ -601,6 +603,8 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
             )
         });
 
+    let parser = parser_of(context, &invocation_targets);
+
     record_external_method_call(context, artifacts, &invocation_targets, span);
     if !method_resolution.undocumented_methods.is_empty() {
         record_external_method_call_targets(
@@ -658,6 +662,10 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
                 )
             },
         )?;
+    }
+
+    if let Some(parser) = parser {
+        check_parser_call(context, block_context, artifacts, &parser, type_arguments.is_some(), span);
     }
 
     if context.dialect.is_sharp() {
