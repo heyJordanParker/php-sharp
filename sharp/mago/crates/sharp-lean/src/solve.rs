@@ -622,6 +622,10 @@ pub(crate) fn check<'translation>(
                     (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
                     (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
                 };
+                let issue = match ended {
+                    Ended::Unknown(why) if why == "canceled" => crate::issues::out_of_time(issue),
+                    _ => issue,
+                };
                 issues.push((*translation, issue.with_note(note)));
             }
         }

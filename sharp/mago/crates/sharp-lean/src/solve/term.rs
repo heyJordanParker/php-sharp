@@ -313,7 +313,8 @@ fn joined(join: &Term) -> Option<Term> {
 /// A fact of a method that calls itself on the next place of its list, `(f list at captured)`, which a solver finds
 /// only by an induction it does not do: as a `lemma` command, the fact and then the steps of its proof, each the commands
 /// of one check, so a method the steps do not hold for gets no fact. A sum over a join of two lists is the sum of its
-/// sums over each, and a list built an item for each place is as long as the list. Also returns the calls the fact names.
+/// sums over each, a count of items is from 0 to the list's length, and a list built an item for each place is as long
+/// as the list. Also returns the calls the fact names.
 fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, Vec<Term>)> {
     let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
     let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
@@ -348,7 +349,9 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
                 && unit.head() == Some("seq.unit")
                 && next.head() == Some(head))
         });
-    if joined.is_none() && !(sort.head() == Some("Seq") && kept) {
+    // A sum whose steps hold only where each place adds 0 or 1, which the checks of the steps tell.
+    let counted = *sort == Term::atom("Int") && *then == zero();
+    if joined.is_none() && !counted && !(sort.head() == Some("Seq") && kept) {
         return None;
     }
 
@@ -411,6 +414,19 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
         ];
 
         (same(call.clone(), call_of("+", parts.clone())), parts, steps)
+    } else if counted {
+        let at_most = |value: Term, most: Term| {
+            call_of("and", vec![call_of("<=", vec![zero(), value.clone()]), call_of("<=", vec![value, most])])
+        };
+        let rest_of = |at: &Term| at_most(of(&x, at), call_of("-", vec![length(&x), at.clone()]));
+        let end = length(&x);
+        let steps = vec![
+            // By induction from the list's end.
+            vec![written(&x, &end), fails(rest_of(&end))],
+            vec![within(&x), written(&x, &i), holds(rest_of(&ahead)), fails(rest_of(&i))],
+        ];
+
+        (at_most(call.clone(), length(walked)), Vec::new(), steps)
     } else {
         let rest_of = |at: &Term| same(length(&of(&x, at)), call_of("-", vec![length(&x), at.clone()]));
         let end = length(&x);
