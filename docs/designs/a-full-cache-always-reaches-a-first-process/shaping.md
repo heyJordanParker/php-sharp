@@ -43,7 +43,7 @@ Narrow. The language owner said: "own this", "clean it up properly".
 | A2 | A full cache is always a SIGUSR2 to the first process, which exists from the start, so the ask is never dropped. `start_successor`, `become_supervisor`, `supervise_successor`, `SUCCESSOR`, `SUCCESSOR_ID` and `SUPERVISED` go, with the drain-then-exec branch after `finish_in_flight`. |
 | A3 | `supervise` reads the newest worker's ready byte before it handles a SIGUSR2, so an ask right after `tell_ready` starts a successor. |
 | A4 | Each worker holds the read end of a pipe whose write end only the first process holds, as HAProxy's master pipe. A worker whose pipe closes stops as at SIGTERM, finishing its requests within `shutdown-timeout`. |
-| A5 | A builds server's first process watches no file: its workers take builds. Only a replaceable app's first process watches its file, as today. |
+| A5 | Every first process watches its own file, as a replaceable app's does today. For `php-http` that is its binary, which a save never touches, so its workers take builds and an upgrade moves it. |
 
 ### B: keep both ways, and make the ask answered
 
