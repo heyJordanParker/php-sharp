@@ -422,6 +422,8 @@ impl Writer<'_> {
                 | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
+                | "sharp_trace"
+                | "sharp_trace_text"
                 | operators::NOT,
                 ..,
             )
