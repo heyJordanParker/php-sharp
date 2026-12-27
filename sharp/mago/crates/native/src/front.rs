@@ -1700,7 +1700,7 @@ impl Tables {
                 // With a static constructor, every later use throws instead.
                 let mut late = Vec::new();
                 if !template.static_constructor {
-                    let class = String::from_utf8_lossy(&template.name);
+                    let class = String::from_utf8_lossy(&template.name).replace('.', "\\");
                     // The engine gives a generic class's statics its own error.
                     let exception = if template.type_parameters.is_empty() {
                         mir::Exception::Error
@@ -3398,7 +3398,7 @@ pub fn lower(
         instances.sort_by_key(|(_, info)| info.id.0);
         for (instance, info) in instances {
             if let Some(statics) = &info.statics {
-                functions.extend(front.statics(tables, class, info, statics)?);
+                functions.extend(front.statics(tables, class, instance, info, statics)?);
             }
             functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
@@ -5813,6 +5813,7 @@ impl<'program, 'check> Front<'program, 'check> {
         &self,
         tables: &Tables,
         class: Item<'program>,
+        instance: &Instance,
         info: &ClassInfo,
         statics: &Statics,
     ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
@@ -5924,6 +5925,18 @@ impl<'program, 'check> Front<'program, 'check> {
             ))],
         };
         let used = mir::Statement::If { condition: read(STARTED), then: vec![failed], otherwise: initial };
+        let mut body_statements = Vec::new();
+        // A use of a class's statics is a use of those of each class above it first.
+        let above = inheritance::lineage(&tables.templates, &instance.class).into_iter().skip(1).find_map(|above| {
+            let above = Instance { class: above.key.clone(), arguments: Vec::new() };
+
+            tables.classes.get(&above)?.statics.as_ref()
+        });
+        if let Some(above) = above {
+            body_statements.push(mir::Statement::Evaluate(mir::Expression::Call(above.function, Vec::new())));
+        }
+        body_statements.push(used);
+        body_statements.push(mir::Statement::Return(Some(mir::Expression::Statics(statics.class))));
         functions.push((
             statics.function,
             mir::Function {
@@ -5933,7 +5946,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 returns: Some(Type::Object),
                 asynchronous: false,
                 yields: None,
-                body: vec![used, mir::Statement::Return(Some(mir::Expression::Statics(statics.class)))],
+                body: body_statements,
             },
         ));
 
@@ -5959,16 +5972,28 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Some((mir::Expression::Call(mir::FunctionId(0), Vec::new()), info.id, index, kind));
         }
-        let (statics, (index, kind)) =
-            inheritance::lineage(&body.tables.templates, &named.class).into_iter().find_map(|class| {
-                let arguments = if class.key == named.class { named.arguments.clone() } else { Vec::new() };
-                let instance = Instance { class: class.key.clone(), arguments };
-                let statics = body.tables.classes.get(&instance)?.statics.as_ref()?;
+        let lineage = inheritance::lineage(&body.tables.templates, &named.class);
+        let mut held = lineage.into_iter().filter_map(|class| {
+            let arguments = if class.key == named.class { named.arguments.clone() } else { Vec::new() };
+            let instance = Instance { class: class.key.clone(), arguments };
 
-                Some((statics, statics.fields.get(name.value).copied()?))
-            })?;
+            body.tables.classes.get(&instance)?.statics.as_ref()
+        });
+        // The statics of the lowest class that has some are set up, with those above it, whichever class declares it.
+        let lowest = held.next()?;
+        let (statics, (index, kind)) = std::iter::once(lowest)
+            .chain(held)
+            .find_map(|statics| Some((statics, statics.fields.get(name.value).copied()?)))?;
+        let declaring = mir::Expression::Call(statics.function, Vec::new());
+        let object = if lowest.function == statics.function {
+            declaring
+        } else {
+            let lowest = mir::Expression::Call(lowest.function, Vec::new());
 
-        Some((mir::Expression::Call(statics.function, Vec::new()), statics.class, index, kind))
+            mir::Expression::Then(Box::new(lowest), Box::new(declaring))
+        };
+
+        Some((object, statics.class, index, kind))
     }
 
     /// The body of one of the class's functions, holding its object when it has one.
