@@ -130,6 +130,9 @@ fi
 echo "The native program printed: $output"
 
 # A `main` may return a `Result`, spec section 27: its `Ok` code ends the program, and its `Err` says why.
+cd "$project"
+"$sharp" new console resulting-app
+cd resulting-app
 cat > app/Refused.sharp <<'SHARP'
 namespace App;
 
@@ -173,6 +176,7 @@ if [[ $status != 1 || $output != "Error: file missing" ]]; then
   exit 1
 fi
 echo "The native program ended as its main's Result says."
+cd "$project/cli"
 
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
