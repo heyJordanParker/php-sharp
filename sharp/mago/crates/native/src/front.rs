@@ -9808,12 +9808,6 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return self.generic_type(body, of.value, given.value);
             }
-            if self.names_internal(object)
-                && name.value == b"storedValue"
-                && let [Argument::Positional(value)] = arguments.arguments.as_slice()
-            {
-                return self.stored_scalar(body, value.value);
-            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
@@ -11478,24 +11472,6 @@ impl<'program, 'check> Front<'program, 'check> {
         ];
 
         Ok(mir::Expression::New(class.id, constructor.id, arguments))
-    }
-
-    /// The stored form of a value: null and each scalar is its own, and that of an object is not compiled yet.
-    fn stored_scalar(&self, body: &mut Body<'_>, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
-        let held = body.temporary(Type::Mixed);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression_as(body, value, Some(Type::Mixed))?));
-        let read = || Box::new(mir::Expression::Local(held));
-        let scalar = [Type::Bool, Type::Int, Type::Float, Type::Text]
-            .into_iter()
-            .fold(mir::Expression::IsNull(read()), |test, kind| {
-                mir::Expression::Or(Box::new(test), Box::new(mir::Expression::IsKind(kind, read())))
-            });
-        let message = Box::new(mir::Expression::Text(b"The stored form of an object is not compiled yet.".to_vec()));
-        let refused = mir::Expression::Exception(mir::Exception::InvalidOperation, message);
-        let refused = mir::Expression::Throw(Box::new(refused), Type::Mixed);
-        let stored = mir::Expression::Conditional(Box::new(scalar), read(), Box::new(refused));
-
-        Ok(mir::Expression::Then(Box::new(assigned), Box::new(stored)))
     }
 
     /// The interfaces `instance`, a class or an interface, is or implements.
