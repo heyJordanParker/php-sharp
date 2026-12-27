@@ -130,6 +130,36 @@ pub fn start(mut session: Command, root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends the session of `root`, with every server it runs, and returns once it has.
+///
+/// # Errors
+///
+/// When it doesn't end.
+pub fn end(root: &Path) -> io::Result<()> {
+    prepare(root)?;
+    if record(root).exists() {
+        fs::remove_file(record(root))?;
+    }
+    let lock = File::options().create(true).truncate(false).write(true).open(data(root).join("session.lock"))?;
+    // It sees that its record is gone, stops its servers and lets the lock go.
+    if poll_until(ANSWER, || lock.try_lock().is_ok()) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("The session of this folder didn't end within {} seconds.", ANSWER.as_secs())))
+    }
+}
+
+/// The folder's password, made when it has none.
+///
+/// # Errors
+///
+/// When `.data/` can't be written.
+pub fn password_of(root: &Path) -> io::Result<String> {
+    prepare(root)?;
+
+    secret(root)
+}
+
 /// Asks the session of `root` for `wanted`, on behalf of the process `user`, and starts one by `start` when none
 /// answers.
 ///

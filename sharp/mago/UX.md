@@ -188,6 +188,10 @@ Goes to: the shell, with the database holding the migrations.
 Sees: `sharp database shell` opens psql, mysql or sqlite3 on the database, installing it the first time. `sharp database conn-uri` prints one line, as "postgresql://sharp:…@127.0.0.1:41233/postgres", which holds while the folder's session runs. With several databases and no name, or a name that reaches none, each prints the names and exits 1.
 Goes to: the database's shell until it ends, or the shell.
 
+## Upgrade the database
+Sees: `sharp database upgrade` prints "Moved postgresql from 17.12 to 19.0.", installs it, and "Moved the rows from PostgreSQL 17. The old folder is .data/postgresql-17.". With nothing newer it prints "Every server is at its newest version.". `sharp update` moves servers within their major version, and prints "postgresql 19.0 is out. Run `sharp database upgrade`." when a newer major one is there. `sharp run` on rows an older major version wrote says to run it, and exits 1.
+Goes to: the shell.
+
 ## List the files
 Sees: `sharp debug list-files` prints one path per line, and exits 0.
 Goes to: the shell.

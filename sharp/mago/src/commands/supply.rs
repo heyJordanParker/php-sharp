@@ -16,11 +16,13 @@ use mago_database::project::Source;
 use mago_database::workspace::Scope;
 use mago_packages::lock;
 use mago_packages::lock::Lock;
+use mago_session::Server as _;
 use mago_session::folder;
 use mago_session::folder::Wanted;
 use mago_session::mysql;
 use mago_session::postgres;
 use mago_session::postgres::APP;
+use mago_session::postgres::Postgres;
 use mago_session::unprivileged::closed_to_others;
 use mago_session::unprivileged::runs_as_root;
 use mago_sharp_bridge::unit;
@@ -137,7 +139,12 @@ fn start_servers(
 
                 Wanted { server: "mysql-server".to_owned(), programs, service: None }
             }
-            _ => Wanted { server: "postgresql".to_owned(), programs: postgresql(root)?, service: None },
+            _ => {
+                let programs = postgresql(root)?;
+                check_rows(root, &programs)?;
+
+                Wanted { server: "postgresql".to_owned(), programs, service: None }
+            }
         });
     }
     if !caches.is_empty() {
@@ -288,6 +295,176 @@ fn archive(root: &Path, name: &str, urls: &BTreeMap<&str, String>) -> Result<Pat
 /// What each setting of the project at `root` that reaches a server reaches, as the last build listed them.
 pub fn reached(root: &Path) -> Result<BTreeMap<String, Server>, String> {
     Ok(read(root)?.into_iter().map(|(name, reached)| (name, reached.server)).collect())
+}
+
+/// Refuses to start a PostgreSQL of `programs` on rows another major version wrote.
+fn check_rows(root: &Path, programs: &Path) -> Result<(), String> {
+    let (Some(written), Some(held)) = (rows_of(root)?, major_of(programs)) else {
+        return Ok(());
+    };
+    if written == held {
+        return Ok(());
+    }
+
+    Err(format!(
+        "error: this folder's rows are of PostgreSQL {written}, and sharp.lock pins {held}. Run `sharp database \
+         upgrade`."
+    ))
+}
+
+/// The major version of the PostgreSQL that wrote the rows of the project at `root`, if it has any.
+fn rows_of(root: &Path) -> Result<Option<String>, String> {
+    let path = root.join(".data/postgresql/PG_VERSION");
+    match std::fs::read_to_string(&path) {
+        Ok(version) => Ok(Some(version.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("error: {} can't be read: {error}.", path.display())),
+    }
+}
+
+/// The major version of the PostgreSQL installed in `programs`, as its conda record names it.
+fn major_of(programs: &Path) -> Option<String> {
+    let records = std::fs::read_dir(programs.join("conda-meta")).ok()?;
+
+    records.filter_map(Result::ok).find_map(|record| {
+        let name = record.file_name().into_string().ok()?;
+        // Not another package of its family, as `postgresql-client-<version>`.
+        let version =
+            name.strip_prefix("postgresql-").filter(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))?;
+
+        version.split_once('.').map(|(major, _)| major.to_owned())
+    })
+}
+
+/// The server programs `sharp` pins, each with those that come with it.
+const SERVERS_PINNED: [&str; 3] = ["postgresql", "mysql-server", "redis-server"];
+
+/// A server `sharp.lock` pins, at a newer version than before.
+pub struct Moved {
+    pub server: &'static str,
+    pub from: String,
+    pub to: String,
+    /// The newest version there is, when its major one is newer than `to`'s.
+    pub newer: Option<String>,
+}
+
+/// Moves each server `sharp.lock` pins to the newest version of its major one, or to the newest there is when `major`.
+/// The programs of `[conda-dependencies]` move to the newest their ranges take.
+pub fn update_servers(root: &Path, major: bool) -> Result<Vec<Moved>, String> {
+    let mut moved = Vec::new();
+    let cache = cache()?.join("conda");
+    let platform = project::this_platform();
+    let extensions: BTreeSet<String> = created_extensions(root)?.iter().map(|name| package_of(name)).collect();
+    pinned(root, |lock, constraints| {
+        let mut changed = false;
+        for server in SERVERS_PINNED {
+            let Some(held) = lock.server(server, platform) else {
+                continue;
+            };
+            let version =
+                |programs: &[Program]| programs.iter().find(|program| program.name() == server).map(Program::version);
+            let Some(from) = version(held) else {
+                continue;
+            };
+            let with: Vec<String> = held
+                .iter()
+                .map(|program| program.name().to_owned())
+                .filter(|name| extensions.contains(name) || name == "mysql-client")
+                .collect();
+            let repin = |limits: &[(String, String)]| {
+                let mut fresh = lock.clone();
+                fresh.servers.remove(server);
+                fresh.pin_server(server, &with, limits, CHANNEL, &cache)?;
+
+                Ok::<_, String>(fresh)
+            };
+            let newest = repin(constraints);
+            let same = [constraints, &[(server.to_owned(), format!("{}.*", major_part(&from)))]].concat();
+            let fresh = match (major, repin(&same)) {
+                (false, Ok(fresh)) => fresh,
+                (false, Err(_)) => {
+                    newest?;
+
+                    return Err(format!(
+                        "[constraints] asks for a new major version of {server}. Run `sharp database upgrade`."
+                    ));
+                }
+                (true, _) => newest.clone()?,
+            };
+            let to = fresh.server(server, platform).and_then(version).unwrap_or_else(|| from.clone());
+            let newer = newest
+                .ok()
+                .and_then(|newest| newest.server(server, platform).and_then(version))
+                .filter(|newest| major_part(newest) != major_part(&to));
+            changed |= fresh != *lock;
+            *lock = fresh;
+            moved.push(Moved { server, from, to, newer });
+        }
+        if !major && lock.server("conda-dependencies", platform).is_some() {
+            // The next run picks the newest its ranges take.
+            lock.servers.remove("conda-dependencies");
+            changed = true;
+        }
+
+        Ok(changed)
+    })?;
+    if !major {
+        programs(root)?;
+    }
+
+    Ok(moved)
+}
+
+fn major_part(version: &str) -> &str {
+    version.split_once('.').map_or(version, |(major, _)| major)
+}
+
+/// Moves the rows of the PostgreSQL in the project's folder into the version `sharp.lock` pins, when an older one
+/// wrote them: the old one is dumped and the new one loads it. The old folder stays.
+pub fn move_rows(root: &Path) -> Result<(), String> {
+    let Some(written) = rows_of(root)? else {
+        return Ok(());
+    };
+    let programs = postgresql(root)?;
+    if major_of(&programs).is_none_or(|held| held == written) {
+        return Ok(());
+    }
+    let cache = cache()?;
+    let platform = project::this_platform();
+    let specs: Vec<String> = std::iter::once(format!("postgresql {written}.*"))
+        .chain(created_extensions(root)?.iter().map(|name| package_of(name)))
+        .collect();
+    let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+    let picked = mago_conda::pick(CHANNEL, platform, &specs, &cache.join("conda"))
+        .map_err(|error| format!("error: PostgreSQL {written} can't be found: {error}"))?;
+    let old = install(&["postgresql"], &picked, platform, &cache)?;
+
+    let failed = |error: std::io::Error| format!("error: the rows can't be moved: {error}");
+    folder::end(root).map_err(failed)?;
+    let password = folder::password_of(root).map_err(failed)?;
+    let data = root.join(".data/postgresql");
+    let kept = root.join(".data").join(format!("postgresql-{written}"));
+    std::fs::rename(&data, &kept).map_err(failed)?;
+    let from = Postgres::new(old, kept.clone(), password.clone());
+    let to = Postgres::new(programs.clone(), data.clone(), password.clone());
+    let dump = root.join(".data/upgrade.sql");
+    let copied = from
+        .start()
+        .and_then(|old| to.start().map(|new| (old, new)))
+        .and_then(|(old, new)| postgres::copy(&programs, old.port(), new.port(), &password, &dump));
+    from.stop();
+    to.stop();
+    if let Err(error) = copied {
+        // The old rows take their place again, so the project runs as before once the version is pinned back.
+        std::fs::remove_dir_all(&data).map_err(failed)?;
+        std::fs::rename(&kept, &data).map_err(failed)?;
+
+        return Err(failed(error));
+    }
+    std::fs::remove_file(dump).map_err(failed)?;
+    println!("Moved the rows from PostgreSQL {written}. The old folder is .data/postgresql-{written}.");
+
+    Ok(())
 }
 
 /// The settings that reach a server's address, as the last build listed them.

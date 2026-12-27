@@ -67,6 +67,37 @@ pub fn give_logins(programs: &Path, port: u16, password: &str, users: &[String])
     Ok(())
 }
 
+/// Writes everything the server at `from` holds, as SQL, and runs it on the server at `to`. Both take `password`.
+/// `programs` are those of the server at `to`, the newer one.
+///
+/// # Errors
+///
+/// When either server refuses, with what it said.
+pub fn copy(programs: &Path, from: u16, to: u16, password: &str, file: &Path) -> io::Result<()> {
+    let run = |program: &str, port: u16, arguments: &[&str]| -> io::Result<()> {
+        let done = process::output(
+            Command::new(programs.join("bin").join(program))
+                .args(["-h", "127.0.0.1", "-U", OWNER, "-p"])
+                .arg(port.to_string())
+                .args(arguments)
+                .env("PGPASSWORD", password),
+        )?;
+
+        if done.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&done.stderr))) }
+    };
+    let written = file.to_string_lossy().into_owned();
+    run("pg_dumpall", from, &["-f", &written])?;
+    // The new server has its owner already.
+    let script: String = fs::read_to_string(file)?
+        .lines()
+        .filter(|line| *line != format!("CREATE ROLE {OWNER};"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    fs::write(file, script)?;
+
+    run("psql", to, &["-d", "postgres", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", &written])
+}
+
 /// The server's one superuser, which runs the migrations.
 pub const OWNER: &str = "sharp";
 

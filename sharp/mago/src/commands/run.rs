@@ -30,6 +30,7 @@ use mago_sharp_bridge::unit;
 use crate::commands::build::BuildCommand;
 use crate::commands::database::ConnUriCommand;
 use crate::commands::database::ShellCommand;
+use crate::commands::database::UpgradeCommand;
 use crate::commands::restore::Install;
 use crate::commands::supply;
 use crate::commands::task;
@@ -691,6 +692,9 @@ pub enum DatabaseSubcommand {
     /// Print the database's address for another program.
     #[command(name = "conn-uri")]
     ConnUri(ConnUriCommand),
+    /// Move the databases to their newest major version, keeping the rows.
+    #[command(name = "upgrade")]
+    Upgrade(UpgradeCommand),
 }
 
 #[cfg(test)]

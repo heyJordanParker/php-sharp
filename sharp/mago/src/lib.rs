@@ -302,6 +302,9 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Database(DatabaseCommand { command: DatabaseSubcommand::ConnUri(cmd) }) => {
             Ok(cmd.execute(&configuration.source.workspace))
         }
+        SharpCommand::Database(DatabaseCommand { command: DatabaseSubcommand::Upgrade(cmd) }) => {
+            Ok(cmd.execute(&configuration.source.workspace))
+        }
         SharpCommand::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(cmd) }) => {
             cmd.execute_from_the_model(configuration, arguments.colors, SystemTime::now())
         }
