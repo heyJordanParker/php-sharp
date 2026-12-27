@@ -14,6 +14,7 @@ use super::Specialization;
 use super::Tables;
 use super::Unsupported;
 use super::Use;
+use super::Written;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -453,7 +454,25 @@ impl<'program> Front<'program, '_> {
         let done = Box::new(mir::Expression::Bool(true));
         let written = mir::Expression::Then(Box::new(written), done);
         let wrong = self.wrong_value(tables, reached, kind)?;
-        let checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
+        let mut checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
+        // Only the object's creation writes an `init` storage, so one that holds a value takes no other.
+        if stored && member.is_init {
+            let end = b", which `init` lets the object's creation write once, and it holds a value";
+            let message = [b"`set` writes the storage of ".as_slice(), &property, end].concat();
+            let held = throws(Exception::InvalidOperation, message, Type::Bool);
+            let (class, index) = field?;
+            // Without an initial value an empty storage is a null pointer, which a nullable or a number has not.
+            checked = match (&member.initial, &member.written) {
+                (Some(_), _) => held,
+                (None, Some(written)) if !matches!(written, Written::Nullable(_)) && kind.kind().is_counted() => {
+                    let receiver = Box::new(mir::Expression::Local(RECEIVER));
+                    let written = mir::Expression::IsWritten(receiver, class, index);
+
+                    mir::Expression::Conditional(Box::new(written), Box::new(held), Box::new(checked))
+                }
+                _ => refused(b"`set` of the storage of ", b" is not compiled yet."),
+            };
+        }
 
         self.received(tables, reached, what, Type::Bool, checked)
     }

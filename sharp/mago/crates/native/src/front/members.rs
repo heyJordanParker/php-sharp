@@ -58,7 +58,7 @@ pub(super) struct Member {
     pub(super) visibility: &'static [u8],
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
     pub(super) writer: Option<&'static [u8]>,
-    is_init: bool,
+    pub(super) is_init: bool,
     pub(super) is_static: bool,
     is_extern: bool,
     is_virtual: bool,
