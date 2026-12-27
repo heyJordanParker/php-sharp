@@ -96,6 +96,65 @@ public class Commands
 }
 `;
 
+    // Ends a step that loops, one that waits, one that runs a program and one that waits for a program it started, each at
+    // its limit of 1 second.
+    private const string LIMITS = `namespace App;
+
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.IO.Console;
+import Sharp.System.Process;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.TimeoutException;
+
+public class Commands
+{
+    private ActivitySource activities;
+    private Clock clock;
+    private Console console;
+    private Process process;
+
+    public Commands(ActivitySource activities, Clock clock, Console console, Process process)
+    {
+        this.activities = activities;
+        this.clock = clock;
+        this.console = console;
+        this.process = process;
+    }
+
+    public async void main()
+    {
+        try {
+            using step = this.activities.startActivity("spin", limit: Duration.ofSeconds(1));
+            let turns = 0;
+            while (turns >= 0) {
+                turns = (turns + 1) % 1000;
+            }
+        } catch (TimeoutException ended) {
+            this.console.writeLine(ended.getMessage());
+        }
+        try {
+            using step = this.activities.startActivity("sleep", limit: Duration.ofSeconds(1));
+            await this.clock.sleep(Duration.ofMinutes(1));
+        } catch (TimeoutException ended) {
+            this.console.writeLine(ended.getMessage());
+        }
+        try {
+            using step = this.activities.startActivity("restore", limit: Duration.ofSeconds(1));
+            await this.process.run("sleep", ["60"]);
+        } catch (TimeoutException ended) {
+            this.console.writeLine(ended.getMessage());
+        }
+        try {
+            using step = this.activities.startActivity("serve", limit: Duration.ofSeconds(1));
+            await this.process.start("sleep", ["60"]).wait();
+        } catch (TimeoutException ended) {
+            this.console.writeLine(ended.getMessage());
+        }
+    }
+}
+`;
+
     public ProgramTests(
         private Projects projects,
         private Files files,
@@ -117,6 +176,26 @@ public class Commands
         Expect.that(table[4].startsWith("    mail, 3 times ") && table[4].endsWith("1.0s    1.0s"));
         Expect.that(table[5].startsWith("  release "));
         Expect.that(table[6].startsWith("    copy ") && table[6].contains("3.0s           2.0s    0.0s    2.0s"));
+        await project.remove();
+    }
+
+    [Test]
+    public async void aStepPastItsLimitThrowsWhereItRunsAndItsLineSaysSo()
+    {
+        const project = await this.projects.create("run-limits", ["app/Commands.sharp": ProgramTests.LIMITS]);
+
+        const result = await project.sharp(["run"]);
+
+        const table = result.errorOutput.split("\n").filter(line => line.contains(" of 1.0s, ended"));
+        Expect.that(result.exitCode == 0);
+        Expect.that(
+            result.output
+            == "The step \"spin\" was ended at its limit of 1.0s.\n"
+                + "The step \"sleep\" was ended at its limit of 1.0s.\n"
+                + "The step \"restore\" was ended at its limit of 1.0s.\n"
+                + "The step \"serve\" was ended at its limit of 1.0s.",
+        );
+        Expect.that(table.count() == 4);
         await project.remove();
     }
 
