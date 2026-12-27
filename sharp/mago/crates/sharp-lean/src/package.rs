@@ -171,7 +171,9 @@ impl<'program> Program<'program> {
                     if !(reads && used.names_only) {
                         pending.push(used.key.as_str());
                     }
-                } else if !missing.iter().any(|known| known.key == used.key) {
+                } else if !(used.names_only && used.key.ends_with(".$valid"))
+                    && !missing.iter().any(|known| known.key == used.key)
+                {
                     missing.push(used.clone());
                 }
             }

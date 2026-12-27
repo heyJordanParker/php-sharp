@@ -10,6 +10,7 @@ use mago_codex::reference::CascadeEdge;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::is_equatable_interface;
@@ -51,6 +52,7 @@ pub enum Question {
     StoredField(Word, Word),
     AbstractProperty(Word, Word),
     Valid(Word),
+    Checked(Word),
     NullableField(Word, Word),
     DeclaredAt(Word),
 }
@@ -160,6 +162,8 @@ pub struct Reach {
     /// its arguments, spec section 28, and a class-like that holds a value of one in a field, as [`valid_classes`]
     /// finds them.
     valid: HashSet<Word>,
+    /// Those of [`Self::valid`] whose precondition is more than the range of the ints they hold: a constructor's checks.
+    checked: HashSet<Word>,
     /// The PHP# classes that prove the laws of each interface that states laws, spec sections 22 and 28, by the
     /// interface's key: each one that implements it and is not abstract, by its full name, in name order.
     law_implementers: HashMap<Word, Vec<Word>>,
@@ -212,6 +216,7 @@ impl Reach {
                     answer(self.is_abstract_property(class, property.as_bytes()))
                 }
                 Question::Valid(class) => answer(self.is_valid(class)),
+                Question::Checked(class) => answer(self.is_checked(class)),
                 Question::NullableField(class, property) => answer(self.is_nullable_field(class, property.as_bytes())),
                 Question::DeclaredAt(class) => {
                     answer(codebase.get_class_like(class).map(|declared| (declared.span, declared.name_span)))
@@ -504,7 +509,10 @@ impl Reach {
             }
             reach.declarations.extend(reached);
         }
-        reach.valid = valid_classes(codebase, &reach);
+        reach.valid = valid_classes(codebase, &reach, |class| {
+            checks_arguments(codebase, &reach, class) || holds_an_int(codebase, &reach, class)
+        });
+        reach.checked = valid_classes(codebase, &reach, |class| checks_arguments(codebase, &reach, class));
 
         for (_, interface) in codebase.class_likes_where(|row| row.kind.is_interface()) {
             let mut members: Vec<Word> = interface
@@ -811,6 +819,12 @@ impl Reach {
         self.valid.contains(&self.class_key(class))
     }
 
+    /// Whether the precondition of `class` holds a constructor's check, its own or that of a value it holds.
+    pub(crate) fn is_checked(&self, class: Word) -> bool {
+        ask(Question::Checked(class));
+        self.checked.contains(&self.class_key(class))
+    }
+
     /// Whether the declared type of `class`'s property `property` takes `null`.
     pub(crate) fn is_nullable_field(&self, class: Word, property: &[u8]) -> bool {
         ask(Question::NullableField(class, word(property)));
@@ -867,12 +881,11 @@ fn inherited_equality(
 /// Each class-like of `reach` whose every value keeps a precondition a law reads, spec section 28, by its key: each one
 /// whose constructor checks its arguments, as [`checks_arguments`] finds it, and each one that holds a value of such a
 /// class-like in a field. A class-like that holds a value of itself keeps none, since a law reasons about no such type.
-fn valid_classes(codebase: &CodebaseMetadata, reach: &Reach) -> HashSet<Word> {
+fn valid_classes(codebase: &CodebaseMetadata, reach: &Reach, keeps: impl Fn(Word) -> bool) -> HashSet<Word> {
     let held: HashMap<Word, Vec<Word>> =
         reach.classes.keys().map(|class| (*class, held_classes(codebase, *class))).collect();
     let candidates: Vec<Word> = held.keys().copied().filter(|class| !holds_itself(&held, *class)).collect();
-    let mut valid: HashSet<Word> =
-        candidates.iter().copied().filter(|class| checks_arguments(codebase, reach, *class)).collect();
+    let mut valid: HashSet<Word> = candidates.iter().copied().filter(|class| keeps(*class)).collect();
     loop {
         let added: Vec<Word> = candidates
             .iter()
@@ -884,6 +897,19 @@ fn valid_classes(codebase: &CodebaseMetadata, reach: &Reach) -> HashSet<Word> {
         }
         valid.extend(added);
     }
+}
+
+/// Whether a field of `class` holds an int whose range a law states: of no interface, trait, enum case's class or
+/// member of a sealed interface, whose values another class-like's check reads.
+fn holds_an_int(codebase: &CodebaseMetadata, reach: &Reach, class: Word) -> bool {
+    codebase.get_class_like(class).is_some_and(|held| {
+        !held.kind.is_interface()
+            && !held.kind.is_trait()
+            && !held.flags.is_enum_case_class()
+            && reach.sealed_interfaces(held.original_name).is_empty()
+    }) && field_types(codebase, class).iter().any(|held| {
+        held.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(_))) && holds_int(codebase, held)
+    })
 }
 
 /// Whether every value of `class` passed its constructor's checks: a PHP# class, with no parent and no sealed
@@ -920,6 +946,15 @@ fn checks_arguments(codebase: &CodebaseMetadata, reach: &Reach, class: Word) -> 
 /// The key of each class-like a field of `class`, or of a case of `class`, an enum whose cases run as classes, holds a
 /// value of, alone, in a collection or where it takes `null`.
 fn held_classes(codebase: &CodebaseMetadata, class: Word) -> Vec<Word> {
+    field_types(codebase, class)
+        .iter()
+        .flat_map(|held| compared_classes(codebase, held))
+        .map(|value| codebase.class_key(value))
+        .collect()
+}
+
+/// The declared type of each field of `class`, and of each case of `class`, an enum whose cases run as classes.
+fn field_types<'codebase>(codebase: &'codebase CodebaseMetadata, class: Word) -> Vec<&'codebase TUnion> {
     let Some(metadata) = codebase.get_class_like(class) else {
         return Vec::new();
     };
@@ -938,9 +973,20 @@ fn held_classes(codebase: &CodebaseMetadata, class: Word) -> Vec<Word> {
                 .keys()
                 .filter_map(|property| codebase.get_declaring_property(holder.name, *property)?.type_metadata.as_ref())
         })
-        .flat_map(|r#type| compared_classes(codebase, &r#type.type_union))
-        .map(|value| codebase.class_key(value))
+        .map(|r#type| &r#type.type_union)
         .collect()
+}
+
+/// Whether a value of `union` holds an int, which keeps int's range: itself, or an element of a collection.
+fn holds_int(codebase: &CodebaseMetadata, union: &TUnion) -> bool {
+    union.types.iter().any(|atomic| match atomic {
+        TAtomic::Scalar(TScalar::Integer(_)) => true,
+        TAtomic::Array(array) => {
+            let (key, value) = get_array_parameters(array, codebase);
+            holds_int(codebase, &key) || holds_int(codebase, &value)
+        }
+        _ => false,
+    })
 }
 
 /// Whether a value of `class` holds a value of `class` itself, at any depth, through the class-likes `held` gives the

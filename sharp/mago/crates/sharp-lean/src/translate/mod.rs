@@ -874,7 +874,7 @@ impl Translator<'_, '_> {
             });
         }
         for field in fields {
-            parts.extend(body.checks(field.hint, &format!("({} value)", names::member(lean, field.name))));
+            parts.extend(body.kept_by_value(field.hint, &format!("({} value)", names::member(lean, field.name))));
         }
         let (_, body_uses, unmodeled) = body.finish();
         uses.extend(body_uses);
@@ -1027,7 +1027,7 @@ impl Translator<'_, '_> {
                     .filter_map(|field| {
                         let field_name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
 
-                        of_case.checks(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
+                        of_case.kept_by_value(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
                     })
                     .collect();
                 let of = of_case.class_type(r#enum.name.span, full);
@@ -2232,7 +2232,8 @@ fn kept_field(
     (read, domain, sort): (&str, &str, &str),
     reads: &mut Vec<String>,
 ) -> String {
-    let Some((range, hint)) = body.range(hint, "given").zip(hint) else {
+    let Some((range, hint)) = body.range(hint, "given").zip(hint).filter(|_| !sort.contains("(Seq ") && !sort.starts_with("(Map "))
+    else {
         return format!("({read} {sort})");
     };
     let empty = body.empty(hint, sort);

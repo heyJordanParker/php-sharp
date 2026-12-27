@@ -485,6 +485,24 @@ impl<'body, 'program> Body<'body, 'program> {
         }
     }
 
+    /// What the precondition of a class-like states of its field `value`, of the declared type `hint`: the checks of each
+    /// class-like's value it holds, and int's range of a collection's elements, which the solver reads far more easily as
+    /// a fact of the whole value than at each read.
+    pub(crate) fn kept_by_value(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
+        fn collection(hint: &Hint) -> bool {
+            match hint {
+                Hint::Parenthesized(parenthesized) => collection(parenthesized.hint),
+                Hint::Nullable(nullable) => collection(nullable.hint),
+                Hint::Generic(_) => true,
+                _ => false,
+            }
+        }
+        let range = if hint.is_some_and(collection) { self.range(hint, value) } else { None };
+        let parts: Vec<String> = self.checks(hint, value).into_iter().chain(range).collect();
+
+        (!parts.is_empty()).then(|| smt::all(&parts))
+    }
+
     /// The checks of each class-like's value `value`, of the declared type `hint`, holds.
     pub(crate) fn checks(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
         let class = match hint? {
@@ -530,6 +548,12 @@ impl<'body, 'program> Body<'body, 'program> {
         let class_name = self.reached_name(read);
         let key = names::member(&names::full_name(class_name.as_bytes()), b"$valid");
         self.uses(read, &key, names::short_name(class_name.as_bytes()));
+        // The range of an int is its type's, so a law that reads nothing of a value needs no file of its class.
+        if !self.reach.is_checked(read)
+            && let Some(named) = self.uses.last_mut()
+        {
+            named.names_only = true;
+        }
         Some(format!("({key} {value})"))
     }
 
