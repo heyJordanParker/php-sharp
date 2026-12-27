@@ -6891,7 +6891,7 @@ SHARP
 cat > app/DiskStore.sharp <<'SHARP'
 namespace App;
 
-internal effect class DiskStore : Store
+internal class DiskStore : Store
 {
     internal override string name() => "disk";
 }
@@ -6954,7 +6954,7 @@ namespace App;
 import Sharp.Net.Dns;
 import Sharp.Net.IpAddress;
 
-internal effect class NoDns : Dns
+internal class NoDns : Dns
 {
     public override async List<IpAddress> addresses(string host) => [];
 }
@@ -7040,7 +7040,7 @@ SHARP
 cat > app/MemoryStore.sharp <<'SHARP'
 namespace App;
 
-internal effect class MemoryStore : Store
+internal class MemoryStore : Store
 {
     internal override string name() => "memory";
 }

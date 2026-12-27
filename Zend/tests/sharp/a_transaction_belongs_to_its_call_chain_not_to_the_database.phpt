@@ -13,7 +13,7 @@ import Sharp.IO.Console;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-public effect class Ledger : Database
+public class Ledger : Database
 {
     public Ledger(private Clock clock, private Console console) {}
 

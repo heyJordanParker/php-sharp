@@ -389,7 +389,7 @@ public class MailTests
         const project =
             await this.projects.create("module-serves", [
                 "app/Mail/Mailer.sharp": "namespace App.Mail;\n\ninternal effect abstract class Mailer\n{\n}\n",
-                "app/Mail/SmtpMailer.sharp": "namespace App.Mail;\n\ninternal effect class SmtpMailer : Mailer\n{\n}\n",
+                "app/Mail/SmtpMailer.sharp": "namespace App.Mail;\n\ninternal class SmtpMailer : Mailer\n{\n}\n",
                 "app/Mail/Module.sharp": "namespace App.Mail;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n",
                 "tests/FakeMailer.sharp": "namespace App.Mail;\n\npublic class FakeMailer : Mailer\n{\n}\n",
                 "tests/MailTests.sharp": `namespace App.Mail;
