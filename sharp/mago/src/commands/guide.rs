@@ -99,6 +99,7 @@ const CODE_TOPICS: &[(&str, &str)] = &[
     ("production-uses-test-code", "missing-services-and-imports"),
     ("redundant-comparison", "null-operators"),
     ("redundant-condition", "is-and-as"),
+    ("redundant-logical-operation", "is-and-as"),
     ("redundant-null-coalesce", "null-operators"),
     ("replaced-by-syntax", "patterns"),
     ("template-constraint-violation", "declaring-type-parameters"),
