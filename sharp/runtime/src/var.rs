@@ -381,7 +381,13 @@ pub(crate) fn shape(object: &Reference) -> Option<Shape> {
 
 /// As `shape`, with each property that holds nothing yet, which `var_dump` names.
 fn slots(object: &Reference) -> Option<Shape> {
-    let mut shape = names::slots(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
+    let declared = names::slots(object).or_else(|| {
+        classes::shown(object)?;
+        let class = names::class_of(&Mixed::Object(object.clone()), b"");
+
+        Some(Shape { class, properties: Vec::new() })
+    });
+    let mut shape = declared.filter(|shape| !has_form_of_its_own(&shape.class))?;
     // A class that extends a built-in one keeps the built-in's object, whose properties are written as its own.
     let kept = shape.properties.iter().position(|property| property.name == b"sharpHeld");
     let held = match kept.map(|at| shape.properties.remove(at).value) {
