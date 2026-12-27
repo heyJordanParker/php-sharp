@@ -3958,7 +3958,7 @@ impl<'program> Front<'program> {
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
-            let (mut values, _) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
+            let (mut values, _) = self.placed_values(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             // The parameter's type reads the names of the method's own class.
@@ -3977,7 +3977,28 @@ impl<'program> Front<'program> {
             return Ok((values, told));
         }
         let past = if counts { arguments.get(parameters.len()..).unwrap_or_default() } else { &[] };
-        let arguments = self.without_unread(body, &arguments[..arguments.len() - past.len()], parameters.len());
+        let written = &arguments[..arguments.len() - past.len()];
+        let (mut values, given) = self.placed_values(body, node, written, parameters, method)?;
+        let told = if counts {
+            let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
+            Some(self.telling(body, &mut values, &kinds, given + past.len(), past, false)?)
+        } else {
+            None
+        };
+
+        Ok((values, told))
+    }
+
+    /// The value of each parameter, and up to where the call writes them.
+    fn placed_values(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        arguments: &[Argument<'_>],
+        parameters: &[Kind],
+        method: Option<(usize, &Method<'_>)>,
+    ) -> Result<(Vec<mir::Expression>, usize), Unsupported> {
+        let arguments = self.without_unread(body, arguments, parameters.len());
         let declared = method.map(|(_, method)| &method.parameter_list);
         let arguments = self.placed(node, declared, parameters.len(), arguments)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
@@ -4013,14 +4034,8 @@ impl<'program> Front<'program> {
             self.enter(outer);
             values.push(value?);
         }
-        let told = if counts {
-            let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
-            Some(self.telling(body, &mut values, &kinds, given + past.len(), past, false)?)
-        } else {
-            None
-        };
 
-        Ok((values, told))
+        Ok((values, given))
     }
 
     fn instantiation(
