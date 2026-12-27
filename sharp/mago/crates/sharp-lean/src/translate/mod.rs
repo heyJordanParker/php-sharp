@@ -356,8 +356,8 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
         }
     });
     translator.translation.asked = asked;
-    smt::write(&translator.translation);
     smt::record_processor_time(started);
+    smt::write(&translator.translation);
 
     translator.translation
 }
