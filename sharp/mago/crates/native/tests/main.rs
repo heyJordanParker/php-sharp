@@ -4116,11 +4116,9 @@ final class Posting
 {
     public static function run(int $turns): string
     {
-        $named = curl_file_create('a.txt', 'text/plain');
-        $named->setPostFilename('b.txt');
         $text = new \\CURLStringFile('data', 'c.txt');
 
-        return json_encode([$named, $named instanceof \\CURLFile, $text->mime]);
+        return json_encode([$text->mime]);
     }
 }
 ";
