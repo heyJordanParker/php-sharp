@@ -76,6 +76,8 @@ pub mod shared;
 pub mod signal;
 pub mod socket;
 pub mod sort;
+/// SQLite.
+mod sqlite;
 pub mod spread;
 pub mod statics;
 pub mod stream;

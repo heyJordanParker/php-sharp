@@ -126,6 +126,13 @@ fn main() {
     transliterations();
     icu();
     curl();
+    sqlite();
+}
+
+/// SQLite's stand-in, as curl's: sqlite/sqlite.c takes its place in a program that names PDO or SQLite3.
+fn sqlite() {
+    println!("cargo::rerun-if-changed=src/engine/sqlite_none.c");
+    cc::Build::new().file("src/engine/sqlite_none.c").compile("sharp_sqlite_none");
 }
 
 /// libcurl's stand-in. The runtime holds no more than a weak function that says there is none, and curl/curl.c, in

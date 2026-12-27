@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Puts in the folder `sqlite` of the folder given what a musl program that opens a SQLite database links beside the
+# runtime: SQLite's functions as one table, and its static library, which sharp/docker's build image holds in
+# /opt/sharp-sqlite. sharp/bin/native-program and sharp/bin/phpt call it.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+built=/opt/sharp-sqlite
+folder="$1/sqlite"
+mkdir -p "$folder"
+cp "$built"/lib/libsqlite3.a "$folder/"
+gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE "-I$built/include" -c "$root/sharp/runtime/sqlite/sqlite.c" \
+  -o "$folder/sqlite.o"
+ar rcs "$folder/libsharp_sqlite.a" "$folder/sqlite.o"

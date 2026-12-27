@@ -35,11 +35,13 @@ pub enum Library {
     Intl,
     /// libcurl, which sharp/bin/curl-libraries puts in `curl`.
     Curl,
+    /// SQLite, which sharp/bin/sqlite-libraries puts in `sqlite`.
+    Sqlite,
 }
 
 impl Library {
     /// Every library.
-    pub const ALL: [Self; 2] = [Self::Intl, Self::Curl];
+    pub const ALL: [Self; 3] = [Self::Intl, Self::Curl, Self::Sqlite];
 
     /// Its folder beside the `runtime` archive.
     #[must_use]
@@ -47,15 +49,17 @@ impl Library {
         runtime.with_file_name(match self {
             Self::Intl => "intl",
             Self::Curl => "curl",
+            Self::Sqlite => "sqlite",
         })
     }
 
-    /// The functions of PHP it answers, one on each line.
+    /// The functions and classes of PHP it answers, one on each line.
     #[must_use]
     pub fn functions(self) -> &'static str {
         match self {
             Self::Intl => include_str!("../../../../runtime/intl/names.txt"),
             Self::Curl => include_str!("../../../../runtime/curl/names.txt"),
+            Self::Sqlite => include_str!("../../../../runtime/sqlite/names.txt"),
         }
     }
 
@@ -64,6 +68,7 @@ impl Library {
         match self {
             Self::Intl => ("libsharp_intl.a", &["libicui18n.a", "libicuuc.a", "libstdc++.a", "libgcc.a"]),
             Self::Curl => ("libsharp_curl.a", &["libcurl.a", "libssl.a", "libcrypto.a", "libz.a"]),
+            Self::Sqlite => ("libsharp_sqlite.a", &["libsqlite3.a"]),
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::locale;
 use crate::classes::object_storage;
+use crate::classes::pdo;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
 use crate::classes::reflection_class;
@@ -570,6 +571,10 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
+    names.declare_built_in(&pdo::CLASS);
+    names.declare_built_in(&pdo::STATEMENT_CLASS);
+    let above = names.listed(&[b"IteratorAggregate".to_vec(), b"Traversable".to_vec()]);
+    names.classes.entry(folded(pdo::STATEMENT_CLASS.name)).or_default().above = above;
     names.declare_built_in(&weak_reference::CLASS);
 
     names.declare_built_in_constants();
@@ -1066,7 +1071,7 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    if let Some(value) = date_time::interval_property(object, name) {
+    if let Some(value) = date_time::interval_property(object, name).or_else(|| pdo::property(object, name)) {
         return Some(value);
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
