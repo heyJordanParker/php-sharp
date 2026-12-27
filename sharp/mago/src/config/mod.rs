@@ -1099,7 +1099,7 @@ enabled = false
         assert_eq!(configuration.source.paths, ["app"]);
         assert_eq!(configuration.test_paths, ["tests"]);
         assert_eq!(configuration.source.excludes[0], "app/Generated/");
-        assert_eq!(configuration.server.listen, "127.0.0.1:9000");
+        assert_eq!(configuration.server.listen.as_deref(), Some("127.0.0.1:9000"));
         assert!(!configuration.extension_hosts["php"].enabled);
         assert_eq!(configuration.php_version, "8.4".parse().unwrap());
     }

@@ -72,14 +72,17 @@ use tokio::sync::{Notify, Semaphore};
 /// How long a transfer may run below its data rate as it starts, Kestrel's `MinDataRate` grace period.
 const DATA_RATE_GRACE: Duration = Duration::from_secs(5);
 
+/// Where the server listens when neither `--listen` nor the settings say.
+const DEFAULT_LISTEN: &str = "127.0.0.1:3000";
+
 /// What the server serves with: the build's `server.json`, which `mago compile` writes from composer.json's
 /// `extra.sharp.server` with each default filled in, as Kestrel's options: sizes in bytes, durations in seconds and data rates in bytes
 /// a second.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Settings {
-    /// The address the server listens on without `--listen`.
-    pub listen: String,
+    /// The address the server listens on without `--listen`, none for 127.0.0.1:3000.
+    pub listen: Option<String>,
     /// The largest request body, Kestrel's `MaxRequestBodySize`: past it, 413. It is the one limit on a body, as
     /// PHP's engine turns off its own `post_max_size`.
     max_request_body_size: usize,
@@ -2465,9 +2468,9 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     let Serving { listen, public, builds } = serving;
     APP.get_or_init(|| served);
     let settings = SETTINGS.get_or_init(|| settings);
-    let address = listen.unwrap_or_else(|| settings.listen.clone());
+    let address = listen.or_else(|| settings.listen.clone()).unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
     let Ok(address) = address.parse::<SocketAddr>() else {
-        eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
+        eprintln!("php-http: {address} is no address to listen on, such as {DEFAULT_LISTEN}");
         return ExitCode::from(2);
     };
     if let Some(public) = public.and_then(|public| std::fs::canonicalize(public).ok()) {
@@ -2660,7 +2663,7 @@ mod tests {
     }
 
     /// The settings `mago compile` writes for a `[server]` table that sets none.
-    const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
+    const DEFAULTS: &str = r#"{"listen": null, "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
         "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null,

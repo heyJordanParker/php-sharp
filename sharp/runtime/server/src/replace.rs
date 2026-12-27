@@ -39,7 +39,7 @@ pub fn run_replaceable(app: &'static dyn App, settings: Settings, serving: Servi
         }
         return run_on(app, settings, serving, inherited);
     }
-    let address = serving.listen.unwrap_or_else(|| settings.listen.clone());
+    let address = serving.listen.or_else(|| settings.listen.clone()).unwrap_or_else(|| crate::DEFAULT_LISTEN.to_owned());
     let listener = match inherited.listener.map_or_else(|| bind(&address), Ok) {
         Ok(listener) => listener,
         Err(error) => {

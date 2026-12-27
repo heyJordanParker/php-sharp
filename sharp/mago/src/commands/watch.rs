@@ -17,7 +17,7 @@ use crate::error::Error;
 #[derive(Parser, Debug)]
 #[command(name = "watch", about = "Run the project and restart it when a file changes")]
 pub struct WatchCommand {
-    /// The URL a web app listens on, as `http://127.0.0.1:8080`.
+    /// The URL a web app listens on, as `http://127.0.0.1:3000`.
     #[arg(long, value_name = "URL")]
     pub urls: Option<String>,
 
@@ -30,7 +30,8 @@ pub struct WatchCommand {
 impl WatchCommand {
     pub fn execute(self, configuration: Configuration) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace.clone();
-        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), true) {
+        let listen = configuration.server.listen.as_deref();
+        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), listen, true) {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
