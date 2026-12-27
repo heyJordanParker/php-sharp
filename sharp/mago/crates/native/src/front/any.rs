@@ -189,7 +189,7 @@ impl<'program> Front<'program, '_> {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
             }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
-            Some(found @ (Concrete::List(_) | Concrete::Map(..))) if is_built_in(&found) => {
+            Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
                 let Some(shape) = any_shape(&found) else {
                     return self.refuse(hint, "A type test of an `Any` for this type");
                 };
@@ -204,6 +204,13 @@ impl<'program> Front<'program, '_> {
                     let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
                     let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
                     test = mir::Expression::And(Box::new(keyed), Box::new(test));
+                }
+                // Neither is a `Map`, or an array keyed as one, a `Set`.
+                if matches!(found, Concrete::Set(_)) {
+                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*value]);
+                    let keyed = Box::new(mir::Expression::Int(1));
+                    let other = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(asked), keyed);
+                    test = mir::Expression::And(Box::new(other), Box::new(test));
                 }
 
                 return Ok((test, mir::Expression::Local(read), kind));
@@ -421,13 +428,14 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
 }
 
 /// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s, `string`s and values of any type, keyed by `int`s or
-/// `string`s.
+/// `string`s, or a `Set` of `int`s or `string`s.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
     let held = |kind: &Concrete| built_in(kind) || matches!(kind, Concrete::Value(Type::Mixed));
     match kind {
         Concrete::List(element) => held(element),
         Concrete::Map(key, value) => built_in(key) && held(value),
+        Concrete::Set(element) => matches!(**element, Concrete::Value(Type::Int | Type::Text)),
         _ => false,
     }
 }
