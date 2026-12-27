@@ -374,6 +374,7 @@ strripos 0 0
 array_intersect_assoc 0 0
 setlocale 0 0
 iconv 0 0
+iconv_mime_decode 0 0
 iconv_strlen 0 0
 iconv_substr 0 0
 mb_strlen 0 0
@@ -549,6 +550,8 @@ strtotime 0 0
 mktime 0 0
 gmmktime 0 0
 date_default_timezone_get 0 0
+timezone_name_from_abbr 0 0
+timezone_abbreviations_list 0 0
 date_default_timezone_set 0 0
 reset 1 1
 end 1 1

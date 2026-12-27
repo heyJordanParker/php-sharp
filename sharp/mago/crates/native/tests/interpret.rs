@@ -10053,3 +10053,63 @@ class Asked
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn the_abbreviations_and_mime_headers_read_as_php_s() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Three
+{
+    public static function run(): string
+    {
+        $seen = [];
+        $all = DateTimeZone::listAbbreviations();
+        $seen[] = count($all);
+        $seen[] = json_encode($all['utc']);
+        $seen[] = json_encode($all['cet'][0]);
+        $seen[] = var_export(timezone_name_from_abbr('CET'), true);
+        $seen[] = var_export(timezone_name_from_abbr('', 3600, 0), true);
+        $seen[] = var_export(timezone_name_from_abbr('nothing'), true);
+        foreach ([
+            '=?UTF-8?B?UHLDvGZ1bmc=?=',
+            'Subject: =?ISO-8859-1?Q?Keld_J=F8rn?= =?UTF-8?Q?_Simonsen?= <k@dk>',
+            \"=?utf-8?q?folded?=\\r\\n =?utf-8?q?line?=\",
+            'plain =?broken?x?abc?= end',
+            '=?none?q?a?= b',
+            '=?utf-8*en?q?lang?=',
+            \"first\\r\\nsecond\",
+        ] as $header) {
+            foreach ([0, 2] as $mode) {
+                $read = @iconv_mime_decode($header, $mode, 'UTF-8');
+                $seen[] = $read === false ? 'false' : $read;
+            }
+        }
+
+        return implode('|', $seen);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Three.php", source)], b"Three", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "144|[{\"dst\":false,\"offset\":0,\"timezone_id\":\"Etc\\/Universal\"},{\"dst\":false,\"offset\":0,\"timezone_id\":\"Etc\\/UTC\"},{\"dst\":false,\"offset\":0,\"timezone_id\":\"Etc\\/Zulu\"},{\"dst\":false,\"offset\":0,\"timezone_id\":\"UTC\"},{\"dst\":false,\"offset\":0,\"timezone_id\":\"UTC\"}]|{\"dst\":false,\"offset\":3600,\"timezone_id\":\"Europe\\/Berlin\"}|'Europe/Berlin'|'Europe/Paris'|false|Prüfung|Prüfung|Subject: Keld Jørn Simonsen <k@dk>|Subject: Keld Jørn Simonsen <k@dk>|foldedline|foldedline|false|plain =?broken?x?abc?= end|false|=?none?q?a?= b|lang|lang|first|first\n"
+    );
+
+    Ok(())
+}
