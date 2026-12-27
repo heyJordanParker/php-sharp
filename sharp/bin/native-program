@@ -9697,7 +9697,15 @@ OUTPUT
 cd "$project"
 "$sharp" new console fakes-app
 cd fakes-app
-cat > tests/ProcessTests.sharp <<'SHARP'
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+public class Commands
+{
+    public void main() {}
+}
+SHARP
+cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
 import Sharp.Bytes;
@@ -9709,7 +9717,7 @@ import Sharp.Testing.FakeProcess;
 import Sharp.Testing.FakeTerminalProcess;
 import Sharp.Testing.Test;
 
-public class ProcessTests
+public class CommandsTests
 {
     [Test]
     public async void runs()
@@ -9766,7 +9774,7 @@ public class ProcessTests
 }
 SHARP
 "$sharp" debug native "$project/processes-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\ProcessTests::runs","Tests\\\\ProcessTests::starts","Tests\\\\ProcessTests::turns","Tests\\\\ProcessTests::keeps"]' > list.json
+printf '["Tests\\\\CommandsTests::runs","Tests\\\\CommandsTests::starts","Tests\\\\CommandsTests::turns","Tests\\\\CommandsTests::keeps"]' > list.json
 SHARP_TEST_LIST=list.json "$project/processes-tested" run 0 1 > processes-tested.out
 if (($(grep -c '"failure":null}' processes-tested.out) != 4)); then
   cat processes-tested.out >&2
