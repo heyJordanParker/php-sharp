@@ -108,7 +108,9 @@ pub(crate) fn run_from_text(
             return Err(format!("require: no file at {path}").into());
         }
         if path.starts_with("php://filter/") {
-            names::warn(&format!("include(): Failed opening '{path}' for inclusion (include_path='.:')"));
+            let searched = sharp_runtime::ini::ini_get(b"include_path").unwrap_or_default();
+            let searched = String::from_utf8_lossy(&searched);
+            names::warn(&format!("include(): Failed opening '{path}' for inclusion (include_path='{searched}')"));
         } else {
             names::warn(&format!("include({path}): Failed to open stream: No such file or directory"));
         }

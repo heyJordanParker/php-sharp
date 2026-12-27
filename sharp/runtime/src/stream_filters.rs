@@ -19,9 +19,6 @@ use crate::value::Text;
 const PASS_ON: i64 = 2;
 const FEED_ME: i64 = 1;
 
-/// The bytes a read passes to a filter at a time.
-const CHUNK: usize = 8192;
-
 thread_local! {
     /// The class of each filter the program registered, by the name it registered.
     static REGISTERED: RefCell<HashMap<Vec<u8>, Vec<u8>>> = RefCell::new(HashMap::new());
@@ -110,7 +107,8 @@ fn run(filter: &Mixed, data: Vec<u8>, closing: bool, function: &str) -> Option<V
         Shared::new(Mixed::Null).into_value(),
         Mixed::Bool(closing),
     ];
-    let given = names::invoke_method(b"filter", passed, b"");
+    // A warning after it is still reported where the program called.
+    let given = names::keeping_site(|| names::invoke_method(b"filter", passed, b""));
     if throw::throwing() {
         return None;
     }
@@ -136,7 +134,7 @@ pub fn through(filters: &[Mixed], data: Vec<u8>, closing: bool, function: &str) 
 /// Tells each filter its stream is closed.
 pub fn closed(filters: &[Mixed]) {
     for filter in filters {
-        let _ = names::invoke_method(b"onClose", vec![filter.clone()], b"");
+        let _ = names::keeping_site(|| names::invoke_method(b"onClose", vec![filter.clone()], b""));
     }
 }
 
@@ -167,7 +165,7 @@ pub fn read_url(url: &[u8], function: &str) -> Option<Vec<u8>> {
     }
     let mut read = Vec::new();
     loop {
-        let chunk = stream.with(|open| open.fread(CHUNK)).unwrap_or_default();
+        let chunk = stream.with(stream::Stream::read_chunk).unwrap_or_default();
         let ended = chunk.is_empty();
         read.extend(through(&filters, chunk, ended, function)?);
         if ended {

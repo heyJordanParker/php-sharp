@@ -37,7 +37,18 @@ pub(super) const STREAM_FILTERS: &[(&str, Function)] = &[
 
             return Err((b"TypeError", why.to_owned()));
         };
-        stream.with(|open| open.filters.retain(|held| !stream_filters::same(held, &object)));
+        let filters = stream.with(|open| open.filters.clone()).unwrap_or_default();
+        if let Some(at) = filters.iter().position(|held| stream_filters::same(held, &object)) {
+            // What it holds back comes out through the filters after it, and is written.
+            if let Some(last) = stream_filters::through(&filters[at..=at], Vec::new(), true, "stream_filter_remove")
+                && let Some(last) = stream_filters::through(&filters[at + 1..], last, false, "stream_filter_remove")
+                && !last.is_empty()
+            {
+                stream.with(|open| open.write_all(&last));
+            }
+            stream.with(|open| open.filters.retain(|held| !stream_filters::same(held, &object)));
+            stream_filters::closed(&filters[at..=at]);
+        }
         filter.close();
 
         Ok(Mixed::Bool(true))

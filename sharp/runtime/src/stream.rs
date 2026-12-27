@@ -527,6 +527,16 @@ impl Stream {
         rest
     }
 
+    /// One read of the file, at most as much as PHP reads at a time. Only a read that finds nothing is the end.
+    pub(crate) fn read_chunk(&mut self) -> Vec<u8> {
+        let mut chunk = vec![0; CHUNK];
+        let read = self.file.read(&mut chunk).unwrap_or(0);
+        self.ended = read == 0;
+        chunk.truncate(read);
+
+        chunk
+    }
+
     /// Whether the mode it was opened with reads it.
     pub(crate) fn reads(&self) -> bool {
         self.opened.mode.contains(&b'r') || self.opened.mode.contains(&b'+')
