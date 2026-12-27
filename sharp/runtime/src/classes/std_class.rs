@@ -238,7 +238,10 @@ fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Optio
         property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
     })?;
 
-    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
+    // A hook of the property gives what is read of it.
+    let value = names::field(object, &property.name).unwrap_or(property.value);
+
+    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), value))
 }
 
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
