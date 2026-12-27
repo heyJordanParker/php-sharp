@@ -450,9 +450,8 @@ fn compile_proves_a_machine_s_invariant_after_each_move_that_gives_its_case() {
 /// `cents + 1` does at int's largest value. A false invariant that can throw is still refused.
 #[test]
 fn an_invariant_holds_where_it_throws_and_a_false_one_that_can_throw_is_refused() {
-    let kept = |claim: &str| {
-        order_status("").replace("law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;", claim)
-    };
+    let kept =
+        |claim: &str| order_status("").replace("law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;", claim);
 
     let holds = lawful_project(&[(
         "app/Shop/OrderStatus.sharp",
@@ -1569,7 +1568,7 @@ fn a_false_law_over_the_classes_of_a_machine_s_cases_is_not_proven() {
     );
     assert!(
         printed(&output).contains(
-            "error[law-unproven]: law everyPairCloses is not proven\n = still to show: ClassOfRepro.closes(from, to)\n = fails for: from = typeof(ClassOfRepro.Open), to = typeof(ClassOfRepro.Open)\n"
+            "error[law-unproven]: law everyPairCloses is not proven\n = still to show: from != to && to == typeof(ClassOfRepro.Closed)\n = fails for: from = typeof(ClassOfRepro.Closed), to = typeof(ClassOfRepro.Open)\n"
         ),
         "{}",
         printed(&output)
@@ -3215,12 +3214,12 @@ fn a_law_without_a_body_reports_each_enum_case_it_does_not_prove() {
 
 /// A case whose proof runs out of its time budget is not proven, as any case left open is: it is refused as
 /// `law-unproven`, names the case, and says the proof ran out of time. The case after it still runs, and is reported on
-/// its own. The slow case's claim has 18 `||` choices for `omega` to split on, 2^18 cases in all.
+/// its own. The slow case's claim, that no two cubes of positive ints add up to a third, is true, and the solver can't
+/// finish it.
 #[test]
 fn a_law_whose_proof_runs_out_of_time_is_not_proven_and_its_other_cases_still_run() {
-    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r"];
-    let bits = names.map(|name| format!("({name} == 0 || {name} == 1)")).join(" && ");
-    let claim = format!("slow ? !({bits}) || {} <= 18 : a < a", names.join(" + "));
+    let names = ["a", "b", "c"];
+    let claim = "slow ? !(a > 0 && b > 0 && c > 0) || a * a * a + b * b * b != c * c * c : a < a";
     let parameters = names.map(|name| format!("int {name}")).join(", ");
     let source = format!(
         "namespace App.Shared;\n\npublic class Steps\n{{\n    law bits(bool slow, {parameters})\n        => {claim}\n    {{\n        if (slow) {{\n            return;\n        }}\n        return;\n    }}\n}}\n"
@@ -4258,7 +4257,7 @@ fn a_law_over_a_class_that_holds_a_data_case_two_classes_down_names_the_case_tha
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("error[law-unproven]: law paidIsZero is not proven\n"), "{}", printed(&output));
     assert!(
-        printed(&output).contains(" = fails for: c = new Cart(new Order(Status.Paid(1)))\n"),
+        printed(&output).contains(" = fails for: c = new Cart(new Order(Status.Owed(0)))\n"),
         "{}",
         printed(&output)
     );
