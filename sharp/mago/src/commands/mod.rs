@@ -42,6 +42,7 @@ pub mod remove;
 pub mod rename;
 pub mod restore;
 pub mod run;
+mod services;
 pub mod session;
 pub mod settings;
 pub mod sharp;

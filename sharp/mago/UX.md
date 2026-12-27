@@ -120,6 +120,10 @@ Goes to: the program, until it ends.
 Sees: `sharp run` prints "Installed redis-server 8.2.1." the first time a computer takes that version, then the program's output, and writes `sharp.lock`. The keys are there at the next run. `sharp watch` does the same.
 Goes to: the program, until it ends.
 
+## Run a project that lists a service
+Sees: `sharp run` prints "Installed redis-server 8.2.1." for each program of `[conda-dependencies]` a computer takes for the first time, runs the tasks the service depends on, then the program. The service starts when something first connects to it, and writes to `.data/services/<name>/log`. A service that ends before it listens fails that connection, and `.data/session.log` names its log.
+Goes to: the program, until it ends.
+
 ## Run a project with a setting missing or wrong
 Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production` a missing setting is an error too.
 Goes to: the program, or the shell after an error.

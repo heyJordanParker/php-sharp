@@ -18,10 +18,15 @@ use serde_json::Value;
 use crate::workspace;
 
 mod init;
+mod services;
 
 pub use init::Locked;
 pub use init::Moved;
 pub use init::init;
+pub use services::Program;
+pub use services::RunsOn;
+pub use services::Service;
+pub use services::read_runs_on;
 
 /// The file that holds a PHP# project's settings.
 pub const FILE: &str = "sharp.toml";
@@ -30,7 +35,8 @@ pub const FILE: &str = "sharp.toml";
 pub const LOCK: &str = "sharp.lock";
 
 /// The tables `sharp.toml` takes.
-const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
+const TABLES: [&str; 7] =
+    ["workspace", "server", "extension-hosts", "tasks", "container", "services", "conda-dependencies"];
 
 const TASK_KEYS: [&str; 9] =
     ["args", "clean-env", "cmd", "cwd", "depends-on", "description", "env", "inputs", "outputs"];
@@ -279,8 +285,11 @@ fn parsed(text: &str) -> Result<toml::Table, String> {
 pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> {
     let empty = toml::Table::new();
     let workspace = table.get("workspace").and_then(toml::Value::as_table).unwrap_or(&empty);
-    let said = PACKAGE_TABLES.iter().any(|name| table.contains_key(*name))
-        || PACKAGE_KEYS.iter().any(|key| workspace.contains_key(*key));
+    // A `[target]` or a `[feature]` that lists only what the project runs on lists no packages.
+    let said = PACKAGE_TABLES.iter().any(|name| match table.get(*name) {
+        Some(value) if ["target", "feature"].contains(name) => !lists_only_what_runs(value),
+        value => value.is_some(),
+    }) || PACKAGE_KEYS.iter().any(|key| workspace.contains_key(*key));
     if !said {
         return Ok(None);
     }
@@ -297,8 +306,9 @@ pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> 
     for (feature, tables) in section(table.get("feature"), "[feature]")?.into_iter().flatten() {
         let name = format!("[feature.{feature}]");
         let tables = section(Some(tables), &name)?.unwrap_or(&empty);
-        if let Some(key) = tables.keys().find(|key| *key != "dependencies" && *key != "target") {
-            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies, target."));
+        let takes = ["dependencies", "target", "services"];
+        if let Some(key) = tables.keys().find(|key| !takes.contains(&key.as_str())) {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: {}.", takes.join(", ")));
         }
         let dependency_table = format!("[feature.{feature}.dependencies]");
         listed(tables.get("dependencies"), &dependency_table, Some(feature), None, &mut dependencies)?;
@@ -403,14 +413,25 @@ fn targets(
         let Some(tables) = section(Some(tables), &name)? else {
             continue;
         };
-        if let Some(key) = tables.keys().find(|key| *key != "dependencies") {
-            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies."));
+        let takes = ["dependencies", "conda-dependencies"];
+        if let Some(key) = tables.keys().find(|key| !takes.contains(&key.as_str())) {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: {}.", takes.join(", ")));
         }
         let table = format!("[{under}target.{platform}.dependencies]");
         listed(tables.get("dependencies"), &table, feature, Some(platform), dependencies)?;
     }
 
     Ok(())
+}
+
+/// Whether `value` is a table that holds nothing but what the project runs on, however deep.
+fn lists_only_what_runs(value: &toml::Value) -> bool {
+    value.as_table().is_some_and(|tables| {
+        !tables.is_empty()
+            && tables.iter().all(|(key, value)| {
+                ["services", "conda-dependencies"].contains(&key.as_str()) || lists_only_what_runs(value)
+            })
+    })
 }
 
 /// Adds the packages the table `value`, called `table`, lists.
@@ -553,6 +574,7 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
         return Err(format!("{FILE}'s [workspace] namespace `{namespace}` is no namespace. Write it as `Acme.Shop`."));
     }
     tasks(table)?;
+    services::runs_on(table, this_platform())?;
     let library = match workspace.get("library") {
         None => false,
         Some(toml::Value::Boolean(library)) => *library,
@@ -993,11 +1015,11 @@ mod tests {
         );
         assert_eq!(
             refusal("[target.linux-64.constraints]\n"),
-            "sharp.toml's [target.linux-64] has no `constraints`. It takes: dependencies."
+            "sharp.toml's [target.linux-64] has no `constraints`. It takes: dependencies, conda-dependencies."
         );
         assert_eq!(
             refusal("[feature.test.tasks]\n"),
-            "sharp.toml's [feature.test] has no `tasks`. It takes: dependencies, target."
+            "sharp.toml's [feature.test] has no `tasks`. It takes: dependencies, target, services."
         );
     }
 

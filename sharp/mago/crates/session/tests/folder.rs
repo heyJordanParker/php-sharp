@@ -62,7 +62,7 @@ impl Serving {
     }
 
     fn connect(&self, user: u32) -> Connected {
-        let wanted = Wanted { server: "echo".to_owned(), programs: PathBuf::from("programs") };
+        let wanted = Wanted { server: "echo".to_owned(), programs: PathBuf::from("programs"), service: None };
 
         folder::connect(self.folder.path(), user, &[wanted], || {
             *self.started.lock().unwrap() += 1;
