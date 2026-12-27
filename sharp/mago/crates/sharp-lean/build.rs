@@ -23,7 +23,7 @@ use sha2::Sha256;
 fn main() {
     // PROTOTYPE, never for master: the Z3 release the law solver links.
     let z3 = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
-        .join("../../../build/proto/z3-550/z3-5.5.0-x64-glibc-2.43/bin");
+        .join("../../../build/proto/z3-227/wheel");
     println!("cargo:rustc-link-search=native={}", z3.display());
     println!("cargo:rustc-link-lib=dylib=z3");
     println!("cargo:rustc-link-lib=dylib=stdc++");
