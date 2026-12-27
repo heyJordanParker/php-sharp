@@ -291,16 +291,22 @@ impl Changes {
                     return Ok(Some(path));
                 }
             }
+            // Read from the clock, since a wait for an event never times out while events keep coming, as a log written
+            // without pause sends them.
+            let now = clock.now();
+            if self.due.is_some_and(|due| due <= now) {
+                self.compare();
+                continue;
+            }
+            if until.is_some_and(|until| until <= now) {
+                return Ok(None);
+            }
             let event = match [until, self.due].into_iter().flatten().min() {
                 None => self.events.recv().map_err(|_| DatabaseError::WatcherNotActive)?,
-                Some(by) => match self.events.recv_timeout(by.saturating_duration_since(clock.now())) {
+                Some(by) => match self.events.recv_timeout(by.saturating_duration_since(now)) {
                     Ok(event) => event,
                     Err(RecvTimeoutError::Disconnected) => return Err(DatabaseError::WatcherNotActive.into()),
-                    Err(RecvTimeoutError::Timeout) if self.due.is_some_and(|due| due <= clock.now()) => {
-                        self.compare();
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(RecvTimeoutError::Timeout) => continue,
                 },
             };
             let Ok(mut event) = event else { continue };
