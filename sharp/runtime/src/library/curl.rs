@@ -98,6 +98,10 @@ enum Sink {
 struct Settings {
     write: Sink,
     header: Sink,
+    /// The streams of `CURLOPT_FILE` and `CURLOPT_WRITEHEADER`, which the handle holds whatever takes the bytes
+    /// since.
+    file: Option<Mixed>,
+    header_file: Option<Mixed>,
     read: Option<Mixed>,
     calls: callbacks::Calls,
     private: Option<Mixed>,
@@ -109,6 +113,8 @@ impl Default for Settings {
         Self {
             write: Sink::Printed,
             header: Sink::Ignored,
+            file: None,
+            header_file: None,
             read: None,
             calls: callbacks::Calls::default(),
             private: None,
@@ -538,12 +544,16 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
         }
         FILE => {
             let stream = written_to(value)?;
-            held.settings.borrow_mut().write = stream.map_or(Sink::Printed, Sink::Stream);
+            let mut settings = held.settings.borrow_mut();
+            settings.file.clone_from(&stream);
+            settings.write = stream.map_or(Sink::Printed, Sink::Stream);
             0
         }
         WRITEHEADER => {
             let stream = written_to(value)?;
-            held.settings.borrow_mut().header = stream.map_or(Sink::Ignored, Sink::Stream);
+            let mut settings = held.settings.borrow_mut();
+            settings.header_file.clone_from(&stream);
+            settings.header = stream.map_or(Sink::Ignored, Sink::Stream);
             0
         }
         INFILE => {

@@ -32,6 +32,12 @@ pub fn constant(name: &[u8]) -> Option<Constant> {
     })
 }
 
+/// Why PHP deprecates the constant, which it says at each read.
+#[must_use]
+pub fn deprecation(name: &[u8]) -> Option<&'static str> {
+    (name == b"CURLOPT_BINARYTRANSFER").then_some("since 8.4, as it had no effect since 5.1.2")
+}
+
 /// What every system has with one value, in the order of the names' bytes.
 const SHARED: &[(&[u8], Constant)] = &[
     (b"AF_INET", Int(2)),

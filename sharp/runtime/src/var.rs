@@ -725,14 +725,17 @@ enum Refused {
     Short(usize),
     /// It holds an object or a reference, which this can't make.
     Object,
+    /// It holds an object of a class PHP unserializes none of.
+    Unallowed(&'static str),
 }
 
 /// PHP's `unserialize`: the value `text` holds, or `false` with PHP's warning.
 ///
 /// # Errors
 ///
-/// Returns why for an object or a reference, which are not answered yet.
-pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static str> {
+/// Returns PHP's exception for an object of a class it unserializes none of, and why for any other object or a
+/// reference, which are not answered yet.
+pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
     let mut reader = Reader { text, at: 0, depth: 0, overflowed: 0 };
     let length = text.len();
     let value = reader.value();
@@ -747,7 +750,10 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
 
             Ok(value)
         }
-        Err(Refused::Object) => Err("unserialize() of an object or a reference is not answered yet"),
+        Err(Refused::Object) => {
+            Err((b"Error", "unserialize() of an object or a reference is not answered yet".to_owned()))
+        }
+        Err(Refused::Unallowed(class)) => Err((b"Exception", format!("Unserialization of '{class}' is not allowed"))),
         Err(refused) => {
             let at = match refused {
                 Refused::Deep(at) => {
@@ -762,13 +768,23 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
                     at
                 }
                 Refused::At(at) => at,
-                Refused::Object => 0,
+                Refused::Object | Refused::Unallowed(_) => 0,
             };
             warn(&format!("unserialize(): Error at offset {at} of {length} bytes"));
 
             Ok(Mixed::Bool(false))
         }
     }
+}
+
+/// The class of the object `text` starts with, where PHP unserializes none of it.
+fn unallowed(text: &[u8]) -> Option<&'static str> {
+    let named = text.strip_prefix(b"O:")?;
+    let name = named.split(|byte| *byte == b'"').nth(1)?;
+
+    ["CURLFile", "CURLStringFile", "Closure", "Generator"]
+        .into_iter()
+        .find(|class| name.eq_ignore_ascii_case(class.as_bytes()))
 }
 
 struct Reader<'text> {
@@ -799,7 +815,7 @@ impl<'text> Reader<'text> {
         let refused = || Refused::At(start);
         let kind = *self.text.get(start).ok_or_else(refused)?;
         if matches!(kind, b'O' | b'C' | b'r' | b'R' | b'E') && self.text.get(start + 1) == Some(&b':') {
-            return Err(Refused::Object);
+            return Err(unallowed(&self.text[start..]).map_or(Refused::Object, Refused::Unallowed));
         }
         if kind == b'N' {
             self.expect(b"N;").ok_or_else(refused)?;

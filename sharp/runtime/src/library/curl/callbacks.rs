@@ -159,7 +159,6 @@ pub(super) fn stderr(held: &Held, stream: Option<&Mixed>) -> c_int {
 /// which call found it, as ext/curl/interface.c's `_php_curl_verify_handlers` does.
 pub(super) fn verify(held: &Held, function: Option<&str>) {
     let gone = |stream: &Mixed| matches!(stream, Mixed::Resource(resource) if !resource.is_open());
-    let sink_gone = |sink: &Sink| matches!(sink, Sink::Stream(stream) if gone(stream));
     let warn = |option: &str, to: &str| {
         if let Some(function) = function {
             names::warn(&format!("{function}(): {option} resource has gone away, resetting to {to}"));
@@ -170,8 +169,8 @@ pub(super) fn verify(held: &Held, function: Option<&str>) {
         (
             settings.calls.stderr.as_ref().is_some_and(|(stream, _)| gone(stream)),
             settings.read.as_ref().is_some_and(gone),
-            sink_gone(&settings.header),
-            sink_gone(&settings.write),
+            settings.header_file.as_ref().is_some_and(gone),
+            settings.file.as_ref().is_some_and(gone),
         )
     };
     if std_err {
@@ -184,11 +183,15 @@ pub(super) fn verify(held: &Held, function: Option<&str>) {
     }
     if header {
         warn("CURLOPT_WRITEHEADER", "default");
-        held.settings.borrow_mut().header = Sink::Ignored;
+        let mut settings = held.settings.borrow_mut();
+        settings.header_file = None;
+        settings.header = Sink::Ignored;
     }
     if write {
         warn("CURLOPT_FILE", "default");
-        held.settings.borrow_mut().write = Sink::Printed;
+        let mut settings = held.settings.borrow_mut();
+        settings.file = None;
+        settings.write = Sink::Printed;
     }
 }
 
