@@ -46,6 +46,8 @@ futures-core = "0.3"
 hashbrown = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
+# The zlib PHP answers its zlib functions from, built from its own source into each program.
+libz-sys = { version = "1", default-features = false, features = ["static"] }
 md-5 = { workspace = true }
 memchr = { workspace = true }
 mimalloc = { workspace = true }

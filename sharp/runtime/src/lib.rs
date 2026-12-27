@@ -90,6 +90,7 @@ pub mod value;
 pub mod var;
 pub mod version;
 pub mod waits;
+pub mod zlib;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]

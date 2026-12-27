@@ -21,6 +21,7 @@ use crate::compiled::key_value;
 use crate::console;
 use crate::date;
 use crate::file;
+use crate::handlers;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -29,12 +30,15 @@ use crate::process;
 use crate::string;
 use crate::value::Key;
 use crate::value::Text;
+use crate::zlib;
 
 /// `DateTimeZone::ALL` and `DateTimeZone::ALL_WITH_BC`.
 const ALL_ZONES: i64 = 0x7ff;
 const ALL_ZONES_WITH_BC: i64 = 0xfff;
 
 pub(super) const STANDARD: &[(&str, Function)] = &[
+    ("gzcompress(string $data, int $level=, int $encoding=)", gzcompress),
+    ("gzuncompress(string $data, int $max_length=)", gzuncompress),
     ("current(array|object $array)", |a| Ok(pointed(a, "current")?.map_or(Mixed::Bool(false), |(_, value)| value))),
     ("key(array|object $array)", |a| Ok(pointed(a, "key")?.map_or(Mixed::Null, |(key, _)| key_value(&key)))),
     ("array_first(array $array)", |a| Ok(array_of(at(a, 0))?.first().map_or(Mixed::Null, |(_, value)| value))),
@@ -280,4 +284,41 @@ fn gethostbynamel(host: &[u8]) -> Mixed {
     }
 
     Mixed::Array(Array::list(addresses.into_iter().map(|address| written(address.to_string().into_bytes()))))
+}
+
+fn gzcompress(a: &[Mixed]) -> Given {
+    let level = a.get(1).map_or(-1, int);
+    let encoding = a.get(2).map_or(zlib::ENCODING_DEFLATE, int);
+    let refused = |why: &str| Err((b"ValueError".as_slice(), format!("gzcompress(): Argument {why}")));
+    if !(-1..=9).contains(&level) {
+        return refused("#2 ($level) must be between -1 and 9");
+    }
+    if ![zlib::ENCODING_RAW, zlib::ENCODING_GZIP, zlib::ENCODING_DEFLATE].contains(&encoding) {
+        return refused(
+            "#3 ($encoding) must be one of ZLIB_ENCODING_RAW, ZLIB_ENCODING_GZIP, or ZLIB_ENCODING_DEFLATE",
+        );
+    }
+
+    Ok(compressed("gzcompress", zlib::encode(&bytes(at(a, 0)), level as i32, encoding as i32)))
+}
+
+fn gzuncompress(a: &[Mixed]) -> Given {
+    let Ok(most) = usize::try_from(a.get(1).map_or(0, int)) else {
+        let why = "gzuncompress(): Argument #2 ($max_length) must be greater than or equal to 0";
+
+        return Err((b"ValueError", why.to_owned()));
+    };
+
+    Ok(compressed("gzuncompress", zlib::decode(&bytes(at(a, 0)), zlib::ENCODING_DEFLATE as i32, most)))
+}
+
+/// What zlib gave, or `false` with its text as PHP warns it.
+fn compressed(function: &str, answer: Result<Vec<u8>, String>) -> Mixed {
+    match answer {
+        Ok(data) => written(data),
+        Err(why) => {
+            names::raise_error(handlers::E_WARNING, &format!("{function}(): {why}"));
+            Mixed::Bool(false)
+        }
+    }
 }
