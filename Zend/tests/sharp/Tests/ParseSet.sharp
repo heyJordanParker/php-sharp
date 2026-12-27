@@ -4,8 +4,8 @@ import Demo.SetReads;
 import Sharp.IO.Console;
 
 // A parse that reads a PHP array into a Set returns that Set, each element once in first order, as a List or a Map
-// does: for Set<string> itself and for a struct's Set<string> field, a Map<int, string> keeps its int keys, a Set and a Map of an
-// enum hold its cases, and a List<int?> keeps its nulls.
+// does: for Set<string> itself and for a struct's Set<string> field, a Map<int, string> keeps its int keys, a Set and a
+// Map of an enum hold its cases, and a List<int?> keeps its nulls.
 public class ParseSet
 {
     public ParseSet(
