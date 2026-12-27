@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public enum IssueFilterDecision
-{
-    case Keep;
-    case Remove;
-}

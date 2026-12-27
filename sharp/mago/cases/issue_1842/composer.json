@@ -1,8 +1,0 @@
-{
-    "require": {
-        "php": "^8.4"
-    },
-    "autoload": {
-        "classmap": ["src/"]
-    }
-}

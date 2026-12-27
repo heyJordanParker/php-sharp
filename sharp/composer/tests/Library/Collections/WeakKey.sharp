@@ -1,3 +1,0 @@
-namespace Sharp.Tests.Collections;
-
-public final class WeakKey {}

@@ -1,7 +1,0 @@
-namespace ReflectionReads;
-
-public enum Tone
-{
-    case Warm;
-    case Cool;
-}
