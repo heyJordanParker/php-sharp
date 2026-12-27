@@ -473,7 +473,7 @@ impl Front<'_> {
     }
 
     /// Whether the expression is a property that the program finds while it runs.
-    pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
+    pub(super) fn loose_property(&mut self, body: &Body, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Access(Access::Property(access)) if self.found_by_name(body, access))
     }
 
@@ -579,11 +579,34 @@ impl Front<'_> {
         Ok(Some([object, name]))
     }
 
-    /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or a text
-    /// computes its name.
-    fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
+    /// Whether the object's class is known and declares no property of the name, so a program may have added one.
+    fn undeclared(&mut self, body: &Body, access: &PropertyAccess<'_>) -> bool {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return false;
+        };
+        let class = match access.object {
+            object if super::is_this(object) => body.names.contains_key(b"$this".as_slice()).then_some(self.class),
+            Expression::Variable(Variable::Direct(variable)) => {
+                let local = body.names.get(variable.name).copied();
+
+                local.and_then(|local| self.class_of(body, &mir::Expression::Local(local)))
+            }
+            _ => None,
+        };
+        let Some(id) = class.and_then(|class| self.use_class(class).ok()) else {
+            return false;
+        };
+
+        self.property_at(id, name.value).is_none()
+    }
+
+    /// Whether the program finds the property while it runs: its object holds any value, no class declares it, a hook
+    /// runs for it, or a text computes its name.
+    fn found_by_name(&mut self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
-            ClassLikeMemberSelector::Identifier(_) => self.loose(body, access.object) || self.hooked(access),
+            ClassLikeMemberSelector::Identifier(_) => {
+                self.loose(body, access.object) || self.hooked(access) || self.undeclared(body, access)
+            }
             ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => self.script,
             ClassLikeMemberSelector::Missing(_) => false,
         }
