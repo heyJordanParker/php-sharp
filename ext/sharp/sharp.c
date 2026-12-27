@@ -17450,6 +17450,9 @@ static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *conte
 static void sharp_response_complete(zval *context)
 {
 	if (SHARP_G(response_callbacks)) {
+		/* Cleared here, since a worker answers many requests between two request startups. `complete` runs every
+		 * callback kept until then, those a callback keeps included. */
+		SHARP_G(response_callbacks) = false;
 		sharp_context_call(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"), ZEND_STRL("complete"), context);
 	}
 }
@@ -23818,7 +23821,6 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 
 static PHP_RINIT_FUNCTION(sharp)
 {
-	SHARP_G(response_callbacks) = false;
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(open_scopes), 8, NULL, NULL, false);
 	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
