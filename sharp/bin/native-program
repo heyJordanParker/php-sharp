@@ -8759,9 +8759,33 @@ internal class Label : JsonSerializable
 
     internal string same(Label other) => other.text;
 
+    internal string said() => this.text;
+
     internal Any? read() => typeof(Label).fields()[0].get(this);
 
     public Any? jsonSerialize() => `${this.text}!`;
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box
+{
+    private Label held;
+
+    internal Box(Label given)
+    {
+        this.held = given;
+    }
+
+    internal Label label => this.held;
+
+    internal string take(Label given)
+    {
+        this.held = new Label("other");
+        Label later = new Label("later");
+        return `${given.said()}, then ${this.held.said()}, then ${later.said()}`;
+    }
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -8805,6 +8829,27 @@ public class Commands
         this.console.writeLine(`${read[0]} ${read[19999]}`);
         const given = widths.parallel().map(width => this.first(label));
         this.console.writeLine(`${given[0]} ${given[19999]}`);
+        // What a copy only borrows stays held: a method that replaces the field its argument was read from, on an
+        // object it made, and an element of the list that ends up in the result.
+        const swapped = widths.parallel().map(width => this.swapped(width));
+        this.console.writeLine(`${swapped[0]} and ${swapped[19999]}`);
+        const kept = this.kept();
+        this.console.writeLine(`${kept[0].said()} ${kept[19999].said()}`);
+    }
+
+    private string swapped(int width)
+    {
+        Box box = new Box(new Label(`held ${width}`));
+        return box.take(box.label);
+    }
+
+    private List<Label> kept()
+    {
+        List<Label> labels = [];
+        for (int i = 0; i < 20000; i++) {
+            labels.add(new Label(`kept ${i}`));
+        }
+        return labels.parallel().map(label => label);
     }
 
     private string first(Label label)
@@ -8850,6 +8895,8 @@ too wide: 501
 "paid!" "paid!"
 paid paid
 paid paid
+held 0, then other, then later and held 19999, then other, then later
+kept 0 kept 19999
 OUTPUT
 }
 
