@@ -88,7 +88,7 @@ impl Translator<'_, '_> {
             &TypeResolutionContext::new(),
             Dialect::Sharp,
         );
-        let mut candidates = Candidates { body, reach: self.reach, span, bound: 0 };
+        let mut candidates = Candidates { reach: body.reach, body, span, bound: 0 };
 
         !candidates.of(&r#type, DEPTH).is_empty()
     }
