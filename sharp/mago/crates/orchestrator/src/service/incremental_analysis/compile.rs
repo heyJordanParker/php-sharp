@@ -3047,8 +3047,12 @@ impl IncrementalAnalysisService {
         // class-likes its state keeps.
         let rows = self.codebase.class_like_rows();
         for (file_id, state) in &self.file_states {
-            let shortest = state
-                .entry_keys
+            // An unopened file's class-likes are those its stored part owns.
+            let keys = match self.owned.get(file_id) {
+                Some(owned) if !state.is_decoded() => owned,
+                _ => &state.entry_keys,
+            };
+            let shortest = keys
                 .class_like_names
                 .iter()
                 .filter_map(|name| rows.get(name))
@@ -3526,7 +3530,14 @@ impl IncrementalAnalysisService {
         let reported: IssueCollection = self
             .collect_all_issues()
             .into_iter()
-            .chain(self.file_states.values().flat_map(|state| state.package_errors.iter().cloned()))
+            .chain(
+                self.file_states
+                    .iter()
+                    .filter(|(file_id, state)| {
+                        super::may_hold(&self.rows, **file_id, state, super::HOLDS_PACKAGE_ERRORS)
+                    })
+                    .flat_map(|(_, state)| state.package_errors.iter().cloned()),
+            )
             .filter(|issue| issue.level == Level::Error)
             .collect();
         let mut errors = by_file(refusing(reported.clone()));

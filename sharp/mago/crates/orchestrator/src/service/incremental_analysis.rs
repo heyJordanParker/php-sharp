@@ -890,6 +890,8 @@ const HOLDS_LATE_REFERENCES: u8 = 4;
 const HOLDS_PROJECT_ISSUES: u8 = 8;
 /// An extension's hook or provider read the codebase for the file.
 const HOLDS_EXTENSION_READS: u8 = 16;
+/// The file is a package's, with errors of its own.
+const HOLDS_PACKAGE_ERRORS: u8 = 32;
 
 impl FileRow {
     fn of(state: &FileState) -> Self {
@@ -902,6 +904,7 @@ impl FileRow {
             (!state.late_symbol_references.is_empty(), HOLDS_LATE_REFERENCES),
             (!state.project_issues.is_empty(), HOLDS_PROJECT_ISSUES),
             (!state.reads.extension.is_empty(), HOLDS_EXTENSION_READS),
+            (!state.package_errors.is_empty(), HOLDS_PACKAGE_ERRORS),
         ];
 
         Self {
