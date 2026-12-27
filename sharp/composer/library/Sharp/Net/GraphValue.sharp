@@ -3,6 +3,6 @@ namespace Sharp.Net;
 /// What a field's handler gave, once its group's filters let the call reach it.
 internal final class GraphValue
 {
-    public bool given = false;
-    public Any? value = null;
+    public bool given { get; set; } = false;
+    public Any? value { get; set; } = null;
 }

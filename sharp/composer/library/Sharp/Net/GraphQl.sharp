@@ -6,6 +6,8 @@ import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
 import Sharp.JsonSchema;
 
+extern Internal.callFilter uses none;
+
 /// A server of GraphQL over HTTP, for the routes beside `.graphql`: one that takes GET is a query, any other a
 /// mutation.
 internal static class GraphQl
