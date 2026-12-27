@@ -9535,14 +9535,14 @@ namespace App;
 import Sharp.Bytes;
 import Sharp.System.ChildProcess;
 
-public class Relay
+internal class Relay
 {
     public Relay(
         private ChildProcess child,
     ) {}
 
     // What the program said up to `until`, which was typed while the read waited.
-    public async string talk(string typed, string until)
+    internal async string talk(string typed, string until)
     {
         const results = await Async.parallel(this.heard(until), this.typed(typed));
 
@@ -9550,7 +9550,7 @@ public class Relay
     }
 
     // Writes `first`, then `second` and `third` at once, closes the input, and gives all the program wrote.
-    public async string through(string first, string second, string third)
+    internal async string through(string first, string second, string third)
     {
         const results = await Async.parallel(this.rest(), this.send(first, second, third));
 
