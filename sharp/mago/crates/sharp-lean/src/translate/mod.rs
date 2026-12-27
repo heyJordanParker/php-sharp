@@ -1880,10 +1880,8 @@ impl Translator<'_, '_> {
             }
             body.computes_exactly();
             let (lines, uses, unmodeled) = body.expression_body(condition);
-            let definition = format!(
-                "protected def {key} : Prop :=\n  holds do\n{}",
-                indented(&lines, 4).collect::<Vec<_>>().join("\n")
-            );
+            // As a written law, the claim holds unless it finishes `false`.
+            let definition = format!("(define-fun {key} () Bool {})", smt::holds(&smt::fold(&lines, "Bool"), true));
             let proof = Proof::closed(&key, self.checked, condition);
             let claim = TestClaim {
                 test: group.clone(),

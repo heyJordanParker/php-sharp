@@ -128,7 +128,7 @@ fn written(checked: &CheckedProgram<'_>, span: Span) -> String {
 
 impl Proof {
     pub(crate) fn closed(statement: &str, checked: &CheckedProgram<'_>, claim: &Expression<'_>) -> Proof {
-        let close = "sharp_prove 1 []".to_owned();
+        let close = format!("(assert (not {statement}))");
         let header = format!("theorem {statement}.proof  : {statement} := by\n  unfold {statement}");
 
         Proof {
