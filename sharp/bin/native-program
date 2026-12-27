@@ -10770,6 +10770,26 @@ command_lines() {
 cd "$project"
 "$sharp" new console commands-app
 cd commands-app
+cat > app/Output.sharp <<'SHARP'
+namespace App;
+
+internal struct Output
+{
+    public Output(
+        [Option("Write JSON")]
+        public bool json { get; } = false,
+    ) {}
+}
+SHARP
+cat > app/Color.sharp <<'SHARP'
+namespace App;
+
+internal enum Color : string
+{
+    case Red = "red";
+    case Blue = "blue";
+}
+SHARP
 cat > app/Add.sharp <<'SHARP'
 namespace App;
 
@@ -10778,19 +10798,47 @@ import Sharp.System.Argument;
 internal struct Add
 {
     public Add(
-        [Argument]
+        [Argument("What to add")]
         public string name { get; },
         public int times { get; } = 1,
         public bool loud { get; } = false,
+        public Output output { get; } = new Output(),
     ) {}
 }
 SHARP
-cat > app/Nap.sharp <<'SHARP'
+cat > app/Listing.sharp <<'SHARP'
 namespace App;
 
-internal struct Nap
+import Sharp.System.Argument;
+import Sharp.System.Option;
+
+internal struct Listing
 {
-    public Nap(public float seconds { get; } = 0.5) {}
+    public Listing(
+        [Option("How many", short: "c")]
+        public int count { get; } = 1,
+        [Option(short: "f")]
+        public bool force { get; } = false,
+        public List<string> tag { get; } = [],
+        public Color? color { get; } = null,
+        [Argument]
+        public List<string> paths { get; } = [],
+        public Output output { get; } = new Output(),
+    ) {}
+}
+SHARP
+cat > app/Remote.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+
+internal struct Remote
+{
+    public Remote(
+        [Argument]
+        public string url { get; },
+        public Output output { get; } = new Output(),
+    ) {}
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -10808,9 +10856,10 @@ public class Commands
         private Console console,
     ) {}
 
-    public ExitCode main() => new CommandLine(this.environment, this.console)
+    public ExitCode main() => new CommandLine(this.environment, this.console, "1.2.0")
             .add("add", "Adds a name.", this.add)
-            .add("nap", "Sleeps.", this.nap)
+            .add("list", "Lists paths.", this.listing)
+            .add("remote add", "Adds a remote.", this.remote)
             .run();
 
     private ExitCode add(Add options)
@@ -10822,32 +10871,54 @@ public class Commands
         return ExitCode.success;
     }
 
-    private async float rest(float seconds) => seconds;
-
-    private async ExitCode nap(Nap options)
+    private async ExitCode listing(Listing options)
     {
-        const slept = await this.rest(options.seconds);
-        this.console.writeLine(`slept ${slept}`);
+        const color = options.color?.value ?? "none";
+        this.console.writeLine(`count ${options.count} force ${options.force} json ${options.output.json}`);
+        this.console.writeLine(`tags ${options.tag.join("+")} color ${color} paths ${options.paths.join(" ")}`);
+
+        return ExitCode.success;
+    }
+
+    private ExitCode remote(Remote options)
+    {
+        this.console.writeLine(`remote ${options.url} json ${options.output.json}`);
 
         return ExitCode.success;
     }
 }
 SHARP
-"$sharp" debug native "$project/command-lines" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$sharp" debug native "$project/tool" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# Each line, then what it wrote and the status it ended with.
+ran() {
+    local status=0
+    "$project/tool" "$@" 2>&1 || status=$?
+    echo "= $status"
+}
 {
-    "$project/command-lines" add x --times 2 --loud
-    "$project/command-lines" nap --seconds 0.25
-    "$project/command-lines" nap --help
-    "$project/command-lines" add x --times many 2>&1 || true
+    ran add x --times 2 --loud
+    ran list -c 3 --force --tag a --tag b -- -odd-name
+    ran --json list -c3 -f --color=blue one two
+    ran list --count=3 --force=false
+    ran remote add origin --json
+    ran list -h
+    ran --help
+    ran --version
+    ran lsit
+    ran list --color green
+    ran list --bogus
+    ran add
+    ran add x --times 1 --times 2
+    ran remote
 } > commands.out
 diff - commands.out <<'OUTPUT'
-X
-X
-slept 0.25
-Sleeps.
-  --seconds <float> (default: 0.5)
-times: expected int, got string 'many'
-Run 'add --help' for its options.
+OUTPUT
+"$project/tool" completions bash > completions.bash
+"$project/tool" completions zsh > /dev/null
+"$project/tool" completions fish > /dev/null
+bash -c 'source completions.bash; COMP_WORDS=(tool list --co); COMP_CWORD=2; _tool; echo "${COMPREPLY[*]}"' > completed.out
+diff - completed.out <<'OUTPUT'
+--count --color
 OUTPUT
 echo "The native program of commands ran as expected."
 }
