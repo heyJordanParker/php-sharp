@@ -279,7 +279,7 @@ impl RunCommand {
             }
             _ => App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build),
         };
-        let app = match resolved {
+        let mut app = match resolved {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -287,6 +287,8 @@ impl RunCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // The first line of the table of the program's steps names the command that runs it.
+        app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
         if !self.no_build {
             let outcome = BuildCommand::default().execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
