@@ -32,6 +32,7 @@ use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
+use crate::interpret;
 use crate::interpret::Prepared;
 use crate::interpret::callable;
 use crate::mir;
@@ -72,6 +73,7 @@ pub fn run_in(
     output: &mut impl Write,
 ) -> Result<Mixed, Box<dyn std::error::Error>> {
     let prepared = prepare(lowered_script(file, text)?)?;
+    interpret::enters(b"eval");
 
     Ok(prepared.evaluate_in(scope, this, class, output)?)
 }
@@ -100,7 +102,11 @@ pub(crate) fn run_from_text(
             return run_in(run, file, scope, this, class, &mut Console);
         }
         let path = Path::new(OsStr::from_bytes(run));
-        if let Some(found) = included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console))? {
+        let runs_file = |prepared: &Prepared| {
+            enters(matches!(runs, Runs::Require), once);
+            prepared.evaluate_in(scope, this, class, &mut Console)
+        };
+        if let Some(found) = included(path, once, runs_file)? {
             return Ok(found);
         }
         let path = String::from_utf8_lossy(run);
@@ -132,7 +138,8 @@ impl std::fmt::Display for Unparsed {
 impl std::error::Error for Unparsed {}
 
 /// What a text's lowering asks the program it runs in.
-const COMPILED: php::Compiled = php::Compiled { class: names::makes, writes: library::writes };
+const COMPILED: php::Compiled =
+    php::Compiled { class: names::makes, writes: library::writes, declares: names::declares_variant };
 
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_script(file, text, COMPILED).map_err(|refused| {
@@ -157,6 +164,7 @@ fn slots(class: &mir::Class) -> Vec<Slot> {
         name: property.name.clone(),
         visibility: visibility_of(property.visibility),
         declared_by: property.declared_by.clone(),
+        written: property.written.clone(),
         kind: match kind {
             Type::Mixed => Kind::Any,
             Type::Bool => Kind::Bool,
@@ -522,7 +530,9 @@ pub unsafe extern "C" fn sharp_include(
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
 
-    ended(included_in(&path, once, scope, this, &class).map(|found| Words::new(found.unwrap_or(Mixed::Bool(false)))))
+    let found = included_in(&path, false, once, scope, this, &class);
+
+    ended(found.map(|found| Words::new(found.unwrap_or(Mixed::Bool(false)))))
 }
 
 /// What a function named by `(...)` in compiled PHP gives.
@@ -566,7 +576,7 @@ pub unsafe extern "C" fn sharp_require(
     drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = included_in(&path, once, scope, this, &class).and_then(|found| {
+    let returned = included_in(&path, true, once, scope, this, &class).and_then(|found| {
         let missing = || format!("require: no file at {}", String::from_utf8_lossy(&path));
 
         Ok(Words::new(found.ok_or_else(missing)?))
@@ -575,8 +585,19 @@ pub unsafe extern "C" fn sharp_require(
     ended(returned)
 }
 
+/// Says which of PHP's constructs runs the file about to start.
+fn enters(requires: bool, once: bool) {
+    interpret::enters(match (requires, once) {
+        (false, false) => b"include",
+        (false, true) => b"include_once",
+        (true, false) => b"require",
+        (true, true) => b"require_once",
+    });
+}
+
 fn included_in(
     path: &[u8],
+    requires: bool,
     once: bool,
     scope: *mut Words,
     this: Mixed,
@@ -584,7 +605,12 @@ fn included_in(
 ) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
     let path = Path::new(OsStr::from_bytes(path));
     run_with(scope, |scope| {
-        guarded(|| included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console)))
+        guarded(|| {
+            included(path, once, |prepared| {
+                enters(requires, once);
+                prepared.evaluate_in(scope, this, class, &mut Console)
+            })
+        })
     })
 }
 

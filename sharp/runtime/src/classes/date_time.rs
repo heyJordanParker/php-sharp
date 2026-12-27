@@ -165,7 +165,7 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
     table: &ZONE_TABLE,
     make: construct_zone,
     methods: &[(b"getName", get_name), (b"__serialize", serialized), (b"__unserialize", unserialized)],
-    statics: &[(b"__set_state", zone_state)],
+    statics: &[(b"__set_state", zone_state), (b"listAbbreviations", listed_abbreviations)],
 };
 
 pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
@@ -385,6 +385,13 @@ unsafe extern "C" fn immutable_state(_: *const c_void, arguments: *const Words, 
 unsafe extern "C" fn zone_state(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a call by name passes its arguments so.
     unsafe { made_from(ZONE_CLASS.name, arguments, count) }
+}
+
+unsafe extern "C" fn listed_abbreviations(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    drop(taken(unsafe { passed(arguments, count) }));
+
+    Words::new(Mixed::Array(date::timezone_abbreviations_list()))
 }
 
 unsafe extern "C" fn interval_state(_: *const c_void, arguments: *const Words, count: usize) -> Words {

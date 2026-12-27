@@ -41,7 +41,7 @@ fn nested<'write, 'arena>(expression: &'write Expression<'arena>) -> Option<Nest
         Expression::Assignment(assignment) => {
             let lazy = matches!(assignment.operator, AssignmentOperator::Coalesce(_));
 
-            (assignment.lhs, Some(assignment.rhs), lazy, operators::compound(&assignment.operator, false))
+            (assignment.lhs, Some(assignment.rhs), lazy, operators::compound(&assignment.operator))
         }
         Expression::UnaryPostfix(unary) => match unary.operator {
             UnaryPostfixOperator::PostIncrement(_) => (unary.operand, None, false, Some(Some(mir::Binary::Add))),

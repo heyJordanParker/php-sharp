@@ -3,9 +3,13 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::number;
 use crate::number::float_text;
+use crate::number::is_numeric;
+use crate::number::numeric_prefix;
+use crate::url::parse_str;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
@@ -53,7 +57,7 @@ pub unsafe extern "C" fn sharp_parse(
 /// Reads `value` into the type of the shape, as compiled code holds it.
 ///
 /// A shape is one [`crate::any::sharp_box`] takes, of no object and no `Set` of other than `int`s or `string`s, whose
-/// `Map`s have `string` keys, and whose `List`s hold no `T?`.
+/// `Map`s have `string` or `int` keys, and whose `List`s hold no `T?`.
 ///
 /// # Errors
 ///
@@ -166,6 +170,27 @@ impl Reader {
 
                 Some([pointer(table), 0])
             }
+            ([b'M', b'i', element @ ..], Mixed::Array(_) | Mixed::Map(_)) => {
+                let entries: Vec<(Key, Mixed)> = match value {
+                    Mixed::Array(array) => array.iter().collect(),
+                    Mixed::Map(table) => {
+                        table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(&[slot[0], slot[1]]))).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if entries.iter().any(|(key, _)| matches!(key, Key::Text(_))) {
+                    return self.refuse(value, named, path);
+                }
+                let mut table = if element == b"a" { Keyed::of_mixed() } else { Keyed::new(is_counted(element)) };
+                for (key, each) in entries {
+                    let at = format!("{path}[{}]", word(&key));
+                    if let Some(held) = self.read(&each, element, &at) {
+                        table.put(key, held);
+                    }
+                }
+
+                Some([pointer(table), 0])
+            }
             _ => None,
         };
 
@@ -206,9 +231,10 @@ fn name(shape: &[u8]) -> (String, &[u8]) {
             let (element, rest) = name(element);
             (format!("Set<{element}>"), rest)
         }
-        [b'M', _, value @ ..] => {
+        [b'M', key, value @ ..] => {
+            let key = if *key == b'i' { "int" } else { "string" };
             let (value, rest) = name(value);
-            (format!("Map<string, {value}>"), rest)
+            (format!("Map<{key}, {value}>"), rest)
         }
         [_, rest @ ..] => ("Any?".to_owned(), rest),
         [] => (String::new(), shape),
@@ -402,6 +428,70 @@ pub unsafe extern "C" fn sharp_parse_get(value: *const Slot, name: ManuallyDrop<
     Given::of(field(value, &name).unwrap_or(Mixed::Null))
 }
 
+/// The variables of a query string, as PHP's `parse_str` reads them, each under its name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_query(text: ManuallyDrop<Text>) -> Keyed {
+    let mut values = Keyed::of_mixed();
+    for (key, value) in parse_str(&text, &mut crate::names::warn).iter() {
+        values.put(key, value.into_slot());
+    }
+
+    values
+}
+
+/// The values of the array or the `Map`, as a list, or the value as it is, which a `Set` is read from.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_values(value: *const Slot) -> Given {
+    let list = entries(value).map(|entries| Mixed::Array(Array::list(entries.into_iter().map(|(_, each)| each))));
+    // SAFETY: the caller's contract above.
+    Given::of(list.unwrap_or_else(|| Mixed::of_slot(&unsafe { value.read() })))
+}
+
+/// The number or the bool the value holds as text, as query text holds one.
+///
+/// `read_as` is 0 for an int as `Int.parse` reads it, 1 for a float as `Float.parse` does, and 2 for a bool as `true`
+/// or `false`. Any other value is given as it is.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_text(value: *const Slot, read_as: i64) -> Given {
+    // SAFETY: the caller's contract above.
+    let held = Mixed::of_slot(&unsafe { value.read() });
+    let read = match &held {
+        Mixed::String(text) => scalar(text, read_as),
+        _ => None,
+    };
+
+    Given::of(read.unwrap_or(held))
+}
+
+fn scalar(text: &[u8], read_as: i64) -> Option<Mixed> {
+    if read_as == 2 {
+        return match text {
+            b"true" => Some(Mixed::Bool(true)),
+            b"false" => Some(Mixed::Bool(false)),
+            _ => None,
+        };
+    }
+    if !is_numeric(text) {
+        return None;
+    }
+    let (number, float) = numeric_prefix(text)?;
+    // A whole number past an int's range is a float, as PHP reads it.
+    let whole = if float { None } else { number.parse::<i64>().ok() };
+    match (read_as, whole) {
+        (0, whole) => whole.map(Mixed::Int),
+        (_, Some(whole)) => Some(Mixed::Float(whole as f64)),
+        (_, None) => number.parse::<f64>().ok().map(Mixed::Float),
+    }
+}
+
 /// The value of the key in an array or a `Map` that holds that one key alone, or null.
 ///
 /// # Safety
@@ -499,18 +589,35 @@ pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: Manua
     Text::new(problem)
 }
 
-/// Adds each problem of `found` to `problems`, under `path` and then its own path.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_parse_merge(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
+/// Adds each problem of `found` whose path `at` gives one, at that path.
+fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
     for (key, slot) in found.iter() {
         let Key::Text(own) = &*key else { continue };
-        let mut joined = path.to_vec();
-        joined.extend_from_slice(own);
-        let joined = Text::new(joined);
+        let Some(path) = at(own) else { continue };
         // A `Map<string, string>` holds each `string` as its pointer alone.
         // SAFETY: the slot's first word is the pointer of a `string` the table holds.
         let held = ManuallyDrop::new(unsafe { std::mem::transmute::<usize, Text>(slot[0] as usize) });
         let problem = Text::clone(&held);
-        problems.put(Key::Text(joined), [pointer(problem), 0]);
+        problems.put(Key::Text(Text::new(path)), [pointer(problem), 0]);
     }
+}
+
+/// Adds each problem of `found` to `problems`, under `path` and then its own path.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_merge(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
+    add(problems, &found, |own| Some([&path[..], own].concat()));
+}
+
+/// Adds each problem of `found` that has a path of its own, below `path`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_under(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
+    add(problems, &found, |own| {
+        (!own.is_empty()).then(|| if path.is_empty() { own.to_vec() } else { [&path[..], b".", own].concat() })
+    });
+}
+
+/// Adds the problem of `found` with the whole value, at `path`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_here(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
+    add(problems, &found, |own| own.is_empty().then(|| path.to_vec()));
 }

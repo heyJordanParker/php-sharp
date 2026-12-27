@@ -53,6 +53,14 @@ fn a_map_of_lists_reads_each_entry_under_its_key() {
 }
 
 #[test]
+fn a_map_of_int_keys_reads_a_list_under_its_places() {
+    let value = list([Mixed::text(b"a")]);
+
+    assert_eq!(problems(&value, b"Mis"), []);
+    assert_eq!(problems(&value, b"Mib"), [("[0]".to_owned(), "expected bool, got string 'a'".to_owned())]);
+}
+
+#[test]
 fn what_fits_has_no_problem() {
     let value = list([Mixed::text(b"a"), Mixed::text(b"a")]);
 

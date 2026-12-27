@@ -15,6 +15,7 @@ use crate::names::Words;
 use crate::value;
 use crate::value::Body;
 use crate::value::Header;
+use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Tables;
@@ -139,6 +140,38 @@ pub unsafe extern "C" fn sharp_shared_set(shared: ManuallyDrop<Shared>, value: *
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_share(array: &mut Array, word: u64, tag: u64) -> Shared {
     array.share(&compiled::key(&borrowed(&[word, tag])))
+}
+
+/// What passing `...$array` by reference does: each entry comes to hold a shared value.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_share_all(array: &mut Array) {
+    let mut position = 0;
+    while let Some((next, key, _)) = array.entry_from(position) {
+        drop(array.share(&key));
+        position = next;
+    }
+}
+
+/// [`sharp_array_share_all`] on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_share_all(slot: &mut Slot) {
+    within(slot, |array| sharp_array_share_all(array));
+}
+
+/// Adds each entry of an array whose entries hold shared values to the arguments a variadic parameter by reference
+/// takes: a string key stays, and an integer one takes the next place.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_bind_all(array: &mut Array, word: u64, tag: u64) {
+    let Mixed::Array(mut spread) = (*borrowed(&[word, tag])).clone() else {
+        return;
+    };
+    let mut position = 0;
+    while let Some((next, key, _)) = spread.entry_from(position) {
+        let shared = spread.share(&key);
+        let key = if matches!(key, Key::Text(_)) { key } else { Key::Word(array.len() as i64) };
+        array.bind(key, shared);
+        position = next;
+    }
 }
 
 /// `&$array[$key]` on a variable of a value of any type.

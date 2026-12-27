@@ -29,6 +29,11 @@ class SharpDateTimeZone
         $this->sharpHeld = clone $this->sharpHeld;
     }
 
+    public static function listAbbreviations()
+    {
+        return \timezone_abbreviations_list();
+    }
+
     public function getName()
     {
         return $this->sharpHeld->getName();

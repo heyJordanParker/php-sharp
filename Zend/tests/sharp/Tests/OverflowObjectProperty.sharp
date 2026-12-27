@@ -1,0 +1,38 @@
+namespace Tests;
+
+import Demo.Meter;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws OverflowException when ++, --, += or **= overflows a property of an object.
+public class OverflowObjectProperty
+{
+    public OverflowObjectProperty(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.attempt(() => Meter.increment(new Meter(Int.MAX - 1)));
+        this.attempt(() => Meter.increment(new Meter(Int.MAX)));
+        this.attempt(() => Meter.decrement(new Meter(Int.MIN)));
+        this.attempt(() => Meter.add(new Meter(Int.MAX)));
+        this.attempt(() => Meter.power(new Meter(3037000500)));
+
+        const meter = new Meter(Int.MAX);
+        this.attempt(() => Meter.increment(meter));
+        this.console.writeLine(`int(${meter.value})`);
+    }
+
+    private void attempt(Function<int()> call)
+    {
+        try {
+            this.console.writeLine(`int(${call()})`);
+        } catch (Throwable error) {
+            const file = Path.fileName(error.getFile());
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${file} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

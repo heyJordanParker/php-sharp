@@ -31,6 +31,15 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
 
         Ok(converted.map_or_else(|failed| refused("iconv", failed, &from, &to), written))
     }),
+    ("iconv_mime_decode(string $string, int $mode=, ?string $encoding=)", |a| {
+        let encoding = iconv_encoding(a, 2);
+        if too_long("iconv_mime_decode", &encoding) {
+            return Ok(Mixed::Bool(false));
+        }
+        let decoded = iconv::iconv_mime_decode(&bytes(at(a, 0)), super::given(a, 1).map_or(0, int), &encoding);
+
+        Ok(decoded.map_or_else(|failed| refused("iconv_mime_decode", failed, b"???", &encoding), written))
+    }),
     ("iconv_strlen(string $string, ?string $encoding=)", |a| {
         let encoding = iconv_encoding(a, 1);
         if too_long("iconv_strlen", &encoding) {
@@ -350,6 +359,7 @@ fn refused(function: &str, failed: iconv::Failed, from: &[u8], to: &[u8]) -> Mix
         }
         iconv::Failed::Illegal => notice("an illegal character"),
         iconv::Failed::Incomplete => notice("an incomplete multibyte character"),
+        iconv::Failed::Malformed => names::warn(&format!("{function}(): Malformed string")),
     }
 
     Mixed::Bool(false)

@@ -14,6 +14,7 @@ use super::Specialization;
 use super::Tables;
 use super::Unsupported;
 use super::Use;
+use super::Written;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -326,6 +327,14 @@ impl<'program> Front<'program, '_> {
 
             throws(Exception::Error, format!("{what} of this property is not compiled yet.").into_bytes(), gives)
         };
+        let mut locals = vec![Type::Object, Type::Text, Type::Text];
+        if writes {
+            locals.push(Type::Mixed);
+        }
+        let parameters = locals.len();
+        // The hashes of the class's name and the property's, which the branches compare.
+        let [class_hash, name_hash] = [mir::Local(parameters), mir::Local(parameters + 1)];
+        locals.extend([Type::Int, Type::Int]);
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
             let Some((members, arguments)) = listed(tables, &instance) else {
@@ -350,12 +359,11 @@ impl<'program> Front<'program, '_> {
 
                 (member.name.clone(), found.unwrap_or_else(unread))
             });
-            arms.push((text, by_text(found.collect(), NAME, &unread())));
+            arms.push((text, by_hash(found.collect(), name_hash, NAME, &unread())));
         }
-        let found = by_text(arms, CLASS, &unread());
-        let mut locals = vec![Type::Object, Type::Text, Type::Text];
-        if writes {
-            locals.push(Type::Mixed);
+        let mut found = by_hash(arms, class_hash, CLASS, &unread());
+        for (held, text) in [(name_hash, NAME), (class_hash, CLASS)] {
+            found = hashed(held, text, found);
         }
         let what = match (writes, any_access) {
             (false, false) => READ,
@@ -364,7 +372,7 @@ impl<'program> Front<'program, '_> {
             (true, true) => FILL,
         };
 
-        tables.reflecting(what, locals.len(), locals, gives, found)
+        tables.reflecting(what, parameters, locals, gives, found)
     }
 
     /// The read of the member, `stored` for one a `Field` reads past its visibility and its accessors.
@@ -453,7 +461,25 @@ impl<'program> Front<'program, '_> {
         let done = Box::new(mir::Expression::Bool(true));
         let written = mir::Expression::Then(Box::new(written), done);
         let wrong = self.wrong_value(tables, reached, kind)?;
-        let checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
+        let mut checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
+        // Only the object's creation writes an `init` storage, so one that holds a value takes no other.
+        if stored && member.is_init {
+            let end = b", which `init` lets the object's creation write once, and it holds a value";
+            let message = [b"`set` writes the storage of ".as_slice(), &property, end].concat();
+            let held = throws(Exception::InvalidOperation, message, Type::Bool);
+            let (class, index) = field?;
+            // Without an initial value an empty storage is a null pointer, which a nullable or a number has not.
+            checked = match (&member.initial, &member.written) {
+                (Some(_), _) => held,
+                (None, Some(written)) if !matches!(written, Written::Nullable(_)) && kind.kind().is_counted() => {
+                    let receiver = Box::new(mir::Expression::Local(RECEIVER));
+                    let written = mir::Expression::IsWritten(receiver, class, index);
+
+                    mir::Expression::Conditional(Box::new(written), Box::new(held), Box::new(checked))
+                }
+                _ => refused(b"`set` of the storage of ", b" is not compiled yet."),
+            };
+        }
 
         self.received(tables, reached, what, Type::Bool, checked)
     }
@@ -610,4 +636,57 @@ fn throws(exception: Exception, message: Vec<u8>, gives: Type) -> mir::Expressio
     let message = Box::new(mir::Expression::Text(message));
 
     mir::Expression::Throw(Box::new(mir::Expression::Exception(exception, message)), gives)
+}
+
+/// `then`, once the `held` local holds the hash of the text in `text`.
+fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Expression {
+    let hash = mir::Expression::Runtime("sharp_text_hash", Type::Int, vec![mir::Expression::Local(text)]);
+    let hash = mir::Expression::Assign(held, Box::new(hash));
+
+    mir::Expression::Then(Box::new(hash), Box::new(then))
+}
+
+/// What the arm of the name the `text` local holds does, found by its hash, which the `held` local holds, whose
+/// comparisons cost no more as a program gains names, as those of long names do.
+fn by_hash(
+    arms: Vec<(Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    text: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    let mut arms: Vec<(i64, Vec<u8>, mir::Expression)> =
+        arms.into_iter().map(|(name, does)| (mir::text_hash(&name).cast_signed(), name, does)).collect();
+    arms.sort_by_key(|(hash, _, _)| *hash);
+
+    halved(arms, held, text, none)
+}
+
+fn halved(
+    mut arms: Vec<(i64, Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    text: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    if arms.len() > 2 {
+        let middle = arms.get(arms.len() / 2).map_or(0, |(hash, _, _)| *hash);
+        let below = arms.partition_point(|(hash, _, _)| *hash < middle);
+        if below > 0 {
+            let upper = arms.split_off(below);
+            let hash = Box::new(mir::Expression::Local(held));
+            let middle = Box::new(mir::Expression::Int(middle));
+            let less = mir::Expression::Binary(mir::Binary::Less, Type::Int, hash, middle);
+            let lower = Box::new(halved(arms, held, text, none));
+
+            return mir::Expression::Conditional(Box::new(less), lower, Box::new(halved(upper, held, text, none)));
+        }
+    }
+
+    // Two names can share a hash, so each arm compares the names.
+    arms.into_iter().fold(none.clone(), |found, (_, name, does)| {
+        let name = Box::new(mir::Expression::Text(name));
+        let held = Box::new(mir::Expression::Local(text));
+        let same = mir::Expression::Binary(mir::Binary::Equal, Type::Text, held, name);
+
+        mir::Expression::Conditional(Box::new(same), Box::new(does), Box::new(found))
+    })
 }

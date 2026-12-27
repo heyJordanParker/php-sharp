@@ -165,6 +165,14 @@ impl<'program> Front<'program, '_> {
 
             return Ok((test, mir::Expression::Local(held), Type::Mixed));
         }
+        // A `T?` takes null beside what `T` takes, and gives the value as it is held.
+        if let Hint::Nullable(nullable) = hint {
+            let (of_it, ..) = self.type_test(body, held, nullable.hint)?;
+            let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+            let test = mir::Expression::Or(Box::new(null), Box::new(of_it));
+
+            return Ok((test, mir::Expression::Local(held), Type::Mixed));
+        }
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
@@ -187,7 +195,15 @@ impl<'program> Front<'program, '_> {
                 let kind = found.kind();
                 let read = body.temporary(kind);
                 let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
-                let test = mir::Expression::Parsed(shape, value, read, problems);
+                let mut test = mir::Expression::Parsed(shape, value.clone(), read, problems);
+                // A list, the empty one included, is no `Map` of `string` keys, spec section 12.
+                if matches!(&found, Concrete::Map(key, _) if key.kind() == Type::Text) {
+                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*value]);
+                    let list = Box::new(mir::Expression::Int(3));
+                    let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
+                    let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
+                    test = mir::Expression::And(Box::new(keyed), Box::new(test));
+                }
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
@@ -254,6 +270,7 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(Vec::new());
         }
+        // An enum's case is an object of the enum's class, as an object of a class or a struct is.
         let mut keys: Vec<&Vec<u8>> = if body.tables.interfaces.contains_key(class) {
             let implements = |template: &super::Declared| {
                 super::closure(&body.tables.interfaces, &template.implements, &[])
@@ -261,7 +278,7 @@ impl<'program> Front<'program, '_> {
                     .any(|interface| interface.class == class)
             };
             templates.iter().filter(|(_, template)| implements(template)).map(|(key, _)| key).collect()
-        } else if templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct)) {
+        } else if templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct | Kind::Enum)) {
             templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect()
         } else {
             return self.refuse(hint, "A type test of an `Any` for this type");
@@ -328,6 +345,9 @@ impl<'program> Front<'program, '_> {
                 let Some(variable) = variable else {
                     return Ok(test);
                 };
+                if matches!(hint, Hint::Nullable(_)) {
+                    return self.refuse(subject, "A name for a `T?` found in an `Any`");
+                }
                 let local = body.declare(variable.value, kind);
                 let named = mir::Expression::Assign(local, Box::new(read));
                 let named = mir::Expression::Then(Box::new(named), Box::new(mir::Expression::Bool(true)));

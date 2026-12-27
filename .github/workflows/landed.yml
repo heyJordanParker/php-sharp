@@ -1,11 +1,10 @@
 name: Landed
 
 # master moves by the merge call sharp/bin/land prints, which merges a builder's land branch whose sharp.yml run passed,
-# as Google submits a tested change to its trunk. This workflow runs on that push to master. It finds the land run that passed at the
-# merge's second parent, the builder's branch, and then counts what the merge cost: the rises that run's SPEED and
-# request bench counted, and the CPU of the newest landed runs, each a red-master issue, as rustc-perf counts each
-# merged commit and turns a rise into an issue. master's own sharp.yml run checks the sum. A push releases nothing:
-# release.yml's header says how a release starts.
+# as Google submits a tested change to its trunk. This workflow runs on that push to master. It finds the land run that
+# passed at the merge's second parent, the builder's branch, and then compares the CPU of the newest landed runs. A run
+# that fails here or on master is named by the next sharp/bin/land. A push releases nothing: release.yml's header says
+# how a release starts.
 on:
   push:
     branches:
@@ -27,7 +26,6 @@ jobs:
     permissions:
       actions: read
       contents: write
-      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -76,85 +74,11 @@ jobs:
           if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/$BRANCH") ]]; then
             sharp/bin/network gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
           fi
-      # As .github/actions/red-master-issue explains.
-      - name: Open an issue for a push no land run checked
-        if: failure()
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: A push to master found no passed land run
-
-  # The land run's SPEED counted the edit's instructions and its request bench a request's, each against the land run
-  # before it, and wrote each count past its bar as a rise. One issue a commit, since its title names the commit.
-  RISES:
-    needs: [LAND_RUN]
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 5 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &rises-checkout
-          sparse-checkout: |
-            .github/actions
-            sharp/bin
-          sparse-checkout-cone-mode: false
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *rises-checkout
-      - name: Download what the land run's SPEED counted
-        timeout-minutes: 5
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: speed
-          path: ${{ runner.temp }}/speed
-          run-id: ${{ needs.LAND_RUN.outputs.run }}
-          github-token: ${{ github.token }}
-      - name: Download what the land run's request bench counted
-        timeout-minutes: 5
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: speed-request
-          path: ${{ runner.temp }}/request
-          run-id: ${{ needs.LAND_RUN.outputs.run }}
-          github-token: ${{ github.token }}
-      - name: Read each rise the land run counted
-        id: rises
-        run: |
-          for count in speed/speed.json request/request.json; do
-            name=${count%%/*}
-            echo "$name=$(jq '.rises | length' "$RUNNER_TEMP/$count")" >> "$GITHUB_OUTPUT"
-            { echo "${name}_lines<<RISES"; jq -r '.rises[] | "- " + .' "$RUNNER_TEMP/$count"; echo RISES; } >> "$GITHUB_OUTPUT"
-          done
-      - name: Open an issue for the edit's rises
-        if: steps.rises.outputs.speed != '0'
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: SPEED counted ${{ steps.rises.outputs.speed }} rises on master's ${{ github.sha }}
-          details: ${{ steps.rises.outputs.speed_lines }}
-          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
-      - name: Open an issue for the request's rise
-        if: steps.rises.outputs.request != '0'
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: SPEED counted a request's instructions rise on master's ${{ github.sha }}
-          details: ${{ steps.rises.outputs.request_lines }}
-          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
 
   # The CPU cost of the runs master has landed: sharp/bin/check ci-cost --landed compares the median CPU of the newest 5
-  # with the median of the 20 before them, and a rise past its bar opens one issue naming the commits those 5 runs
+  # with the median of the 20 before them, and a rise past its bar fails this job, naming the commits those 5 runs
   # landed. A pull request's run passes or fails on its tests alone, since one run's CPU moves with the hosted runner it
-  # lands on, and the median of 5 runs does not (#2746). A later run past the bar comments on the issue still open.
+  # lands on, and the median of 5 runs does not (#2746).
   LANDED_COST:
     needs: [LAND_RUN]
     runs-on: ubuntu-24.04
@@ -162,7 +86,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -182,28 +105,5 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *landed-cost-checkout
-      - name: Open an issue when the landed runs cost more than the ones before them
-        env:
-          TITLE: The CPU cost of the landed runs rose past its bar
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.LAND_RUN.outputs.run }}
-        run: |
-          status=0
-          sharp/bin/check ci-cost --landed > "$RUNNER_TEMP/cost" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/cost"
-          if [[ $status -ne 1 ]]; then
-            exit "$status"
-          fi
-          {
-            echo "Land run $RUN landed, and the newest 5 landed runs cost more CPU than the 20 before them:"
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/cost"
-            echo '```'
-          } > "$RUNNER_TEMP/body"
-          issue=$(sharp/bin/network gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
-            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
-          if [[ -n $issue ]]; then
-            gh issue comment "$issue" --body-file "$RUNNER_TEMP/body"
-          else
-            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body"
-          fi
+      - name: Compare the landed runs' cost with the ones before them
+        run: sharp/bin/check ci-cost --landed

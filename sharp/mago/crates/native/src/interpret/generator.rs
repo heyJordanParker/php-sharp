@@ -11,11 +11,14 @@ use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::throw;
 use sharp_runtime::value::Kept;
+use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 
 use crate::eval::Console;
@@ -53,7 +56,8 @@ pub(super) struct Paused {
 }
 
 struct Generator {
-    written: Rc<Written>,
+    /// The text's functions, or none for a compiled one.
+    written: Option<Rc<Written>>,
     function: usize,
     stage: Stage,
     key: Mixed,
@@ -65,8 +69,16 @@ struct Generator {
 
 enum Stage {
     Waiting(Waiting),
+    Compiled(Compiled),
     /// What the function returned, or none where it threw.
     Done(Option<Mixed>),
+}
+
+/// A compiled method with `yield`, which runs on a `Fiber`'s stack.
+struct Compiled {
+    fiber: Mixed,
+    /// What the method takes, until it starts.
+    arguments: Option<Vec<Mixed>>,
 }
 
 struct Waiting {
@@ -108,7 +120,7 @@ pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>
     let waiting =
         Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX };
     let generator = Generator {
-        written: Rc::clone(written),
+        written: Some(Rc::clone(written)),
         function,
         stage: Stage::Waiting(waiting),
         key: Mixed::Null,
@@ -183,6 +195,10 @@ impl Generator {
     /// Runs the function from where it waits to its next `yield` or to its end. `sent` is what the `yield` it waits at
     /// gives, and `thrown` what it throws there instead.
     fn resume(&mut self, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
+        if matches!(self.stage, Stage::Compiled(_)) {
+            return self.switch(sent, thrown);
+        }
+        let written = self.written.clone().ok_or(Fault::Form)?;
         let Stage::Waiting(waiting) = &mut self.stage else {
             return match thrown {
                 Some(exception) if names::throw(exception.clone()) => Err(Fault::Thrown),
@@ -190,7 +206,7 @@ impl Generator {
                 None => Ok(()),
             };
         };
-        let code = self.written.functions.get(self.function).ok_or(Fault::Form)?;
+        let code = written.functions.get(self.function).ok_or(Fault::Form)?;
         let mut values = std::mem::take(&mut waiting.values);
         let arguments = if waiting.at == 0 {
             std::mem::replace(&mut values, vec![Mixed::Null; code.values])
@@ -207,7 +223,7 @@ impl Generator {
         let mut suspension = Suspension { at: waiting.at, tries, thrown, paused: None };
         let nothing = Mixed::Null;
         let returned = run_frames(
-            &self.written,
+            &written,
             self.function,
             arguments,
             &mut values,
@@ -226,14 +242,7 @@ impl Generator {
                 waiting.words.extend(words.iter().take(code.words));
                 values.truncate(code.values);
                 waiting.values = values;
-                let key = paused.key.unwrap_or(Mixed::Int(self.next_key));
-                if let Mixed::Int(given) = key
-                    && !paused.delegated
-                    && given >= self.next_key
-                {
-                    self.next_key = given.saturating_add(1);
-                }
-                (self.key, self.current) = (key, paused.value);
+                self.give(paused.key, paused.value, paused.delegated);
                 Ok(())
             }
             (returned, _) => {
@@ -256,9 +265,66 @@ impl Generator {
         outcome
     }
 
+    /// Keeps what a `yield` gives, whose key counts on where it names none.
+    fn give(&mut self, key: Option<Mixed>, value: Mixed, delegated: bool) {
+        let key = key.unwrap_or(Mixed::Int(self.next_key));
+        if let Mixed::Int(given) = key
+            && !delegated
+            && given >= self.next_key
+        {
+            self.next_key = given.saturating_add(1);
+        }
+        (self.key, self.current) = (key, value);
+    }
+
+    /// As `resume`, for a compiled method: switches to its stack until it suspends or ends.
+    fn switch(&mut self, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
+        let Stage::Compiled(compiled) = &mut self.stage else {
+            return Err(Fault::Form);
+        };
+        let fiber = compiled.fiber.clone();
+        let call = |method: &[u8], passed: Vec<Mixed>| {
+            let passed = std::iter::once(fiber.clone()).chain(passed).collect();
+
+            names::invoke_method(method, passed, b"")
+        };
+        let paused = match (compiled.arguments.take(), thrown) {
+            (Some(arguments), None) => call(b"start", arguments),
+            (Some(_), Some(exception)) => {
+                self.stage = Stage::Done(None);
+                return Err(if names::throw(exception) { Fault::Thrown } else { Fault::Uncatchable });
+            }
+            (None, Some(exception)) => call(b"throw", vec![exception]),
+            (None, None) => call(b"resume", vec![sent]),
+        };
+        if throw::throwing() {
+            (self.key, self.current, self.stage) = (Mixed::Null, Mixed::Null, Stage::Done(None));
+
+            return Err(Fault::Thrown);
+        }
+        if call(b"isTerminated", Vec::new()).to_bool() {
+            let returned = call(b"getReturn", Vec::new());
+            (self.key, self.current, self.stage) = (Mixed::Null, Mixed::Null, Stage::Done(Some(returned)));
+
+            return Ok(());
+        }
+        let Mixed::Array(paused) = paused else {
+            return Err(Fault::Form);
+        };
+        let value = paused.get(&Key::Word(0)).ok_or(Fault::Form)?;
+        self.give(paused.get(&Key::Word(1)), value, false);
+
+        Ok(())
+    }
+
     /// Runs the function to its first `yield`, where it has not started.
     fn start(&mut self) -> Result<(), Fault> {
-        if matches!(&self.stage, Stage::Waiting(waiting) if waiting.at == 0) {
+        let unstarted = match &self.stage {
+            Stage::Waiting(waiting) => waiting.at == 0,
+            Stage::Compiled(compiled) => compiled.arguments.is_some(),
+            Stage::Done(_) => false,
+        };
+        if unstarted {
             self.resume(Mixed::Null, None)?;
         }
 
@@ -283,7 +349,7 @@ impl Generator {
     }
 
     fn entry(&self) -> Option<(Mixed, Mixed)> {
-        matches!(self.stage, Stage::Waiting(_)).then(|| (self.key.clone(), self.current.clone()))
+        matches!(self.stage, Stage::Waiting(_) | Stage::Compiled(_)).then(|| (self.key.clone(), self.current.clone()))
     }
 
     fn returned(&mut self) -> Result<Mixed, Fault> {
@@ -335,6 +401,10 @@ impl Kept for Generator {
         seen(&mut self.current);
         match &mut self.stage {
             Stage::Waiting(waiting) => waiting.values.iter_mut().for_each(seen),
+            Stage::Compiled(compiled) => {
+                seen(&mut compiled.fiber);
+                compiled.arguments.iter_mut().flatten().for_each(seen);
+            }
             Stage::Done(Some(value)) => seen(value),
             Stage::Done(None) => {}
         }
@@ -364,6 +434,66 @@ impl Drop for Generator {
             self.close();
         }
     }
+}
+
+/// What a call of a compiled method with `yield` gives: a `Generator` that calls the body with the arguments.
+///
+/// # Safety
+///
+/// `body` and `arguments` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_generator(body: *const Words, arguments: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let [body, arguments] = [body, arguments].map(|held| unsafe { &*held }.value());
+    let arguments = match arguments {
+        Mixed::Array(arguments) => arguments.iter().map(|(_, value)| value).collect(),
+        _ => Vec::new(),
+    };
+    let fiber = names::invoke_new(b"Fiber", vec![body]);
+    let generator = Generator {
+        written: None,
+        function: 0,
+        stage: Stage::Compiled(Compiled { fiber, arguments: Some(arguments) }),
+        key: Mixed::Null,
+        current: Mixed::Null,
+        next_key: 0,
+        passed: false,
+    };
+
+    Words::new(Mixed::Object(Reference::keeping(declared(), Box::new(generator))))
+}
+
+/// A compiled `yield`, which gives what `send` passes.
+///
+/// # Safety
+///
+/// `value` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_suspend(value: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    suspend(vec![unsafe { &*value }.value()])
+}
+
+/// A compiled `yield $key => $value`.
+///
+/// # Safety
+///
+/// `key` and `value` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_suspend_pair(key: *const Words, value: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let [key, value] = [key, value].map(|held| unsafe { &*held }.value());
+
+    suspend(vec![value, key])
+}
+
+fn suspend(paused: Vec<Mixed>) -> Words {
+    let mut array = Array::new();
+    for (at, part) in paused.into_iter().enumerate() {
+        array.insert(Key::Word(at as i64), part);
+    }
+
+    Words::new(names::invoke_static(b"Fiber", b"suspend", vec![Mixed::Array(array)], b""))
 }
 
 unsafe extern "C" fn run_method(context: *const c_void, arguments: *const Words, count: usize) -> Words {

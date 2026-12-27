@@ -476,6 +476,7 @@ fn fallback(default: &Fallback) -> Option<Value> {
         // An attribute's argument is a constant, which no default that runs code is.
         Fallback::Static(..) => return None,
         Fallback::Made(..) => Value::Unread,
+        Fallback::Caller(_, declared) => return fallback(declared),
     })
 }
 
