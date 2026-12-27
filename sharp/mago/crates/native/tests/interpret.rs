@@ -9402,3 +9402,60 @@ class Price
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_throw_of_either_exception_and_a_negated_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Rethrown
+{
+    private static function chosen(bool $first): string
+    {
+        try {
+            try {
+                throw new OutOfRangeException('range');
+            } catch (Throwable $second) {
+                $other = new LogicException('logic');
+                throw $first ? $second : $other;
+            }
+        } catch (Exception $caught) {
+            return get_class($caught) . ':' . $caught->getMessage() . ';';
+        }
+    }
+
+    private static function negated(array $values): string
+    {
+        $seen = '';
+        foreach ($values as $value) {
+            $seen .= var_export(-$value, true) . ';';
+        }
+
+        return $seen;
+    }
+
+    public static function run(): string
+    {
+        return self::chosen(true) . self::chosen(false) . self::negated([3, -2.5, '7', '0.5', true, null]);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Rethrown.php", source)], b"Rethrown", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "OutOfRangeException:range;LogicException:logic;-3;2.5;-7;-0.5;-1;0;\n");
+
+    Ok(())
+}

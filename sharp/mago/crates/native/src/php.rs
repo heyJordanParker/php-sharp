@@ -2857,9 +2857,15 @@ impl<'program> Front<'program> {
         if self.script {
             return Ok(mir::Statement::Throw(self.value_of(body, expression, Type::Mixed)?));
         }
-        let value = self.value_of(body, expression, Type::Object)?;
-        if !self.class_of(body, &value).is_some_and(|class| self.thrown_class(class)) {
-            return self.refuse(expression, "A `throw` of an object of no known exception class");
+        let mut value = self.value_of(body, expression, Type::Object)?;
+        match self.class_of(body, &value) {
+            Some(class) if self.thrown_class(class) => {}
+            // An object whose class the code does not tell is checked as it is thrown.
+            None if let Some(throwable) = self.class_named(b"Throwable") => {
+                let told = b"Cannot throw objects that do not implement Throwable";
+                value = self.instance(throwable, mir::Expression::Boxed(Type::Object, Box::new(value)), told)?;
+            }
+            _ => return self.refuse(expression, "A `throw` of an object of no known exception class"),
         }
         if !matches!(expression, Expression::Instantiation(_)) {
             return Ok(mir::Statement::Throw(value));
@@ -3938,7 +3944,11 @@ impl<'program> Front<'program> {
                     let operator = match kind {
                         Type::Int => mir::Unary::NegateInt,
                         Type::Float => mir::Unary::NegateFloat,
-                        _ => return self.refuse(expression, "`-` of a value of this type"),
+                        // PHP multiplies a value of any type by -1.
+                        _ => {
+                            let by = (mir::Expression::Int(-1), Type::Int);
+                            return self.mixed(expression, MixedOperator::Multiply, (value, kind), by);
+                        }
                     };
                     Ok((mir::Expression::Unary(operator, Box::new(value)), kind))
                 }
