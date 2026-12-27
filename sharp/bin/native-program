@@ -9614,7 +9614,9 @@ public class Commands
             while (await again.readOutputChunk() is Bytes rest) {}
             this.console.writeLine(`${await again.wait()}`);
         }
-        this.console.writeLine(await shell.readOutputChunk() is null ? "taken over" : "still read");
+        // The older holder reads what came for it before the takeover, then its output ends.
+        while (await shell.readOutputChunk() is Bytes rest) {}
+        this.console.writeLine("taken over");
         try {
             await shell.writeInput("late");
         } catch (IOException error) {
