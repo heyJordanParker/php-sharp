@@ -9578,12 +9578,50 @@ impl<'program, 'check> Front<'program, 'check> {
                     None => mir::Expression::Bool(true),
                 }
             }
+            // A case that carries nothing tests the field's object for the case, with the type arguments it has.
+            Pattern::Value(Expression::Access(Access::Property(access)))
+                if self.case_of_field(body, field, access).is_some() =>
+            {
+                let Some((class, tag)) = self.case_of_field(body, field, access) else {
+                    return self.refuse(subject, "This case");
+                };
+                let held = mir::Expression::Field(Box::new(read), class, TAG);
+                let tag = Box::new(mir::Expression::Int(tag));
+                mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(held), tag)
+            }
             Pattern::Value(value) => {
                 let value = self.compared(body, value, kind)?;
                 mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read), Box::new(value))
             }
             _ => return self.refuse(subject, "This pattern of a case's field"),
         })
+    }
+
+    /// The class and tag of the case that `access` names of the enum with data a field holds.
+    fn case_of_field(
+        &self,
+        body: &Body<'_>,
+        field: &Concrete,
+        access: &PropertyAccess<'_>,
+    ) -> Option<(mir::ClassId, i64)> {
+        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case), Concrete::Object(held)) =
+            (access.object, &access.property, field)
+        else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+            || self.checked.names().get(&name.name).to_ascii_lowercase() != held.class
+        {
+            return None;
+        }
+        let class = [held.class.as_slice(), b"\\", &case.value.to_ascii_lowercase()].concat();
+        let template = body.tables.templates.get(&class).filter(|template| template.kind == Kind::Union)?;
+        let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
+            return None;
+        };
+        let info = self.info(body.tables, &Instance { class, arguments: held.arguments.clone() })?;
+
+        Some((info.id, *tag))
     }
 
     /// The value a pattern compares the matched value of the type with.
