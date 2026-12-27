@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+use clap::ColorChoice;
 use clap::Parser;
 
 use mago_extension_api::ForegroundProcess;
@@ -52,7 +53,7 @@ impl WatchCommand {
                 eprintln!("error: the build failed. The app keeps running until the next save.");
             } else if let Err(message) = app.supply_servers() {
                 eprintln!("{message}");
-            } else if app.check_settings().is_ok() {
+            } else if app.prepare_database(&configuration, ColorChoice::Auto).is_ok() && app.check_settings().is_ok() {
                 // Dropping the last app stops it, so the next one can listen where it did.
                 drop(running.take());
                 running = match ForegroundProcess::spawn(&mut app.command()) {

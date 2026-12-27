@@ -186,7 +186,7 @@ impl AddMigrationCommand {
             root.join("app/Migrations/ModelSnapshot.sharp").is_file(),
         );
 
-        run_generated(configuration, color_choice, MIGRATIONS_ADD_FILE, &source)
+        run_generated(configuration, color_choice, MIGRATIONS_ADD_FILE, &source, &[])
     }
 
     /// Writes the migration into the project at `workspace`, stamped with `now`.

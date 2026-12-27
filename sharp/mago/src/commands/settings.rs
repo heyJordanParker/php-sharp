@@ -2,7 +2,23 @@
 //! name it writes is read into its type by the engine, as `Environment` reads it, spec section 29.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write;
+
+use mago_analyzer::effects::Server;
+use serde::Deserialize;
+use serde::Serialize;
+
+/// What the code does with a setting whose text is a server's address, as `.sharp/servers.json` holds it by the
+/// setting's name.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Reached {
+    pub server: Server,
+    /// Each user a connection to the address is given, where the code writes it.
+    pub users: BTreeSet<String>,
+    /// Each setting a connection to the address takes its password from.
+    pub passwords: BTreeSet<String>,
+}
 
 /// One setting of the project: the name `Environment.require` or `Environment.variable` is given, the type it is read
 /// as, and the first place that reads it so.

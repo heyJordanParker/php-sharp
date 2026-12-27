@@ -132,11 +132,18 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let mut config = String::new();
+    // `sharp run` writes `sharp_owner` into the address it gives the migrations, whose own user creates the roles
+    // whatever user the app passes.
+    let mut owner = false;
     for (key, value) in settings(&dsn) {
+        if key == "sharp_owner" {
+            owner = true;
+            continue;
+        }
         let _ = write!(config, "{key}={} ", quoted(&value));
     }
     for (key, value) in [("user", &user), ("password", &password)] {
-        if !value.is_empty() {
+        if !owner && !value.is_empty() {
             let _ = write!(config, "{key}={} ", quoted(value));
         }
     }

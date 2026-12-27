@@ -22,18 +22,34 @@ fn a_server_is_pinned_for_every_platform_and_kept_until_its_constraint_leaves_it
     let cache = cache("servers-pinned");
     let mut lock = Lock::new(Vec::new());
 
-    assert_eq!(lock.pin_server("hello", Some("1.*"), &channel(), &cache), Ok(true));
+    assert_eq!(lock.pin_server("hello", &[], &limited("1.*"), &channel(), &cache), Ok(true));
     let mut lock = Lock::parse(&lock.text().unwrap()).unwrap();
     for platform in ["linux-64", "linux-aarch64", "osx-arm64"] {
         assert_eq!(pinned(&lock, platform), ["hello 1.0"]);
     }
 
     // A newer version in the channel moves nothing.
-    assert_eq!(lock.pin_server("hello", None, &channel(), &cache), Ok(false));
+    assert_eq!(lock.pin_server("hello", &[], &[], &channel(), &cache), Ok(false));
     assert_eq!(pinned(&lock, "osx-arm64"), ["hello 1.0"]);
 
-    assert_eq!(lock.pin_server("hello", Some("2.*"), &channel(), &cache), Ok(true));
+    assert_eq!(lock.pin_server("hello", &[], &limited("2.*"), &channel(), &cache), Ok(true));
     assert_eq!(pinned(&lock, "osx-arm64"), ["greeting 1.0", "hello 2.0"]);
+}
+
+fn limited(range: &str) -> [(String, String); 1] {
+    [("hello".to_owned(), range.to_owned())]
+}
+
+#[test]
+fn an_extension_joins_a_pinned_server_which_stays_at_its_version() {
+    let cache = cache("servers-extended");
+    let mut lock = Lock::new(Vec::new());
+    lock.pin_server("hello", &[], &limited("1.*"), &channel(), &cache).unwrap();
+
+    assert_eq!(lock.pin_server("hello", &["greeting".to_owned()], &[], &channel(), &cache), Ok(true));
+    assert_eq!(pinned(&lock, "osx-arm64"), ["greeting 1.0", "hello 1.0"]);
+    // A run that asks for the server alone keeps what joined it.
+    assert_eq!(lock.pin_server("hello", &[], &[], &channel(), &cache), Ok(false));
 }
 
 #[test]
@@ -44,7 +60,7 @@ fn a_restore_that_writes_the_lock_again_keeps_its_servers() {
     fs::create_dir_all(root.join("log")).unwrap();
     fs::write(root.join("log/composer.json"), r#"{"name": "acme/log", "version": "2.0.0"}"#).unwrap();
     let mut lock = Lock::new(Vec::new());
-    lock.pin_server("hello", None, &channel(), &root.join("conda")).unwrap();
+    lock.pin_server("hello", &[], &[], &channel(), &root.join("conda")).unwrap();
     fs::write(folder.join("sharp.lock"), lock.text().unwrap()).unwrap();
 
     super::platforms::restore_one(&folder, "log").unwrap();

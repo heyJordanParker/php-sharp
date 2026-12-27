@@ -68,6 +68,7 @@
 ## Run and test
 - A PHP# developer can build a project and run it.
 - A PHP# developer can run an app that uses PostgreSQL with no server installed and no address written.
+- A PHP# developer can run an app and find its database migrated, with its users and extensions.
 - A PHP# developer can see which settings a project still needs.
 - A PHP# developer can have each setting's value checked against its type before the app starts.
 - A PHP# developer can choose the URL a web project listens on.

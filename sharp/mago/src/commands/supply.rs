@@ -3,6 +3,7 @@
 //! holds its address.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
@@ -15,54 +16,92 @@ use mago_database::workspace::Scope;
 use mago_packages::lock::Lock;
 use mago_session::folder;
 use mago_session::folder::Wanted;
+use mago_session::postgres::OWNER;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::SERVERS;
+use crate::commands::settings::Reached;
 
 /// Where each server's programs come from.
 const CHANNEL: &str = "https://conda.anaconda.org/conda-forge";
 
+/// What [`servers`] supplies.
+#[derive(Default)]
+pub struct Supplied {
+    /// The variables nobody gave, each with what `sharp` sets it to.
+    pub variables: Vec<(String, String)>,
+    /// The PostgreSQL whose address is among them, which `sharp` migrates.
+    pub database: Option<Database>,
+}
+
+/// A PostgreSQL `sharp` supplies to a project.
+pub struct Database {
+    /// The folder its programs are installed in.
+    pub programs: PathBuf,
+    /// The port its session listens at.
+    pub port: u16,
+    /// The password of its owner and of each of its users.
+    pub password: String,
+    /// The users the code connects as.
+    pub users: Vec<String>,
+    /// The variables that hold its address.
+    pub addresses: Vec<String>,
+}
+
 /// The variables the project at `root` needs a server for and nobody gave, each with the address of one that is
-/// started when the app first connects. `given` holds the variables `.env` sets, over those of the shell. The error is
-/// what `sharp` prints before it exits 1.
-pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+/// started when the app first connects, and each password of a connection to it. `given` holds the variables `.env`
+/// sets, over those of the shell. The error is what `sharp` prints before it exits 1.
+pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, String> {
     let set = |name: &str| {
         std::env::var_os(name)
             .map(|value| value.to_string_lossy().into_owned())
             .or_else(|| given.iter().find(|(variable, _)| variable == name).map(|(_, value)| value.clone()))
     };
     if set("SHARP_ENV").as_deref() == Some("Production") || !root.join(project::FILE).is_file() {
-        return Ok(Vec::new());
+        return Ok(Supplied::default());
     }
-    let unset: Vec<String> = read(root)?
+    let unset: Vec<(String, Reached)> = read(root)?
         .into_iter()
-        .filter(|(name, server)| *server == Server::Postgres && set(name).is_none())
-        .map(|(name, _)| name)
+        .filter(|(name, reached)| reached.server == Server::Postgres && set(name).is_none())
         .collect();
     if unset.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Supplied::default());
     }
 
-    let programs = installed(root, "postgresql")?;
+    let programs = postgresql(root)?;
     let executable =
         std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
-    let wanted = [Wanted { server: "postgresql".to_owned(), programs }];
+    let wanted = [Wanted { server: "postgresql".to_owned(), programs: programs.clone() }];
     let connected = folder::connect(root, std::process::id(), &wanted, || {
         let mut session = Command::new(executable);
         session.arg("session").arg(root);
         folder::start(session, root)
     })
     .map_err(|error| format!("error: sharp can't start PostgreSQL: {error}"))?;
-    let Some(port) = connected.ports.first() else {
+    let Some(&port) = connected.ports.first() else {
         return Err("error: the session of this folder gave no port.".to_owned());
     };
-    let address = format!("host=127.0.0.1;port={port};dbname=postgres;user=sharp;password={}", connected.password);
+    let password = connected.password;
+    let address = format!("host=127.0.0.1;port={port};dbname=postgres;user={OWNER};password={password}");
+    let users: BTreeSet<String> = unset.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
+    let passwords: BTreeSet<String> = unset
+        .iter()
+        .flat_map(|(_, reached)| reached.passwords.iter().cloned())
+        .filter(|name| set(name).is_none())
+        .collect();
+    let addresses: Vec<String> = unset.into_iter().map(|(name, _)| name).collect();
+    let variables = addresses
+        .iter()
+        .map(|name| (name.clone(), address.clone()))
+        .chain(passwords.into_iter().map(|name| (name, password.clone())))
+        .collect();
+    let database = Database { programs, port, password, users: users.into_iter().collect(), addresses };
 
-    Ok(unset.into_iter().map(|name| (name, address.clone())).collect())
+    Ok(Supplied { variables, database: Some(database) })
 }
 
 /// The settings that reach a server's address, as the last build listed them.
-fn read(root: &Path) -> Result<BTreeMap<String, Server>, String> {
+fn read(root: &Path) -> Result<BTreeMap<String, Reached>, String> {
     let path = root.join(".sharp").join(SERVERS);
     match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -72,14 +111,101 @@ fn read(root: &Path) -> Result<BTreeMap<String, Server>, String> {
     }
 }
 
-/// The folder the programs of the server `name` are installed in, at the version `sharp.lock` pins, which it does now
-/// when it pins none that fits. Every project that takes the same packages shares the folder.
-fn installed(root: &Path, name: &str) -> Result<PathBuf, String> {
+/// The folder PostgreSQL is installed in, with the program of each extension the project's migrations create that
+/// PostgreSQL itself doesn't hold.
+fn postgresql(root: &Path) -> Result<PathBuf, String> {
+    let extensions = created_extensions(root)?;
+    let holds = |programs: &Path, extension: &str| {
+        programs.join("share/extension").join(format!("{extension}.control")).is_file()
+    };
+    let programs = installed(root, "postgresql", &[])?;
+    let missing: Vec<&String> = extensions.iter().filter(|extension| !holds(&programs, extension)).collect();
+    if missing.is_empty() {
+        return Ok(programs);
+    }
+    let packages: Vec<String> = missing.iter().map(|extension| package_of(extension)).collect();
+    let none = |extension: &str, reason: &str| {
+        format!("error: a migration creates the extension {extension}, which conda-forge has no program for. {reason}")
+    };
+    let programs = installed(root, "postgresql", &packages)
+        .map_err(|error| none(&missing.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", "), &error))?;
+    if let Some(extension) = missing.iter().find(|extension| !holds(&programs, extension)) {
+        return Err(none(extension, &format!("The package {} doesn't hold it.", package_of(extension))));
+    }
+
+    Ok(programs)
+}
+
+/// The conda package that holds the extension `extension`, where it is not one of PostgreSQL's own.
+fn package_of(extension: &str) -> String {
+    match extension {
+        "vector" => "pgvector".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The extensions the migrations of the project at `root` create.
+fn created_extensions(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut extensions = BTreeSet::new();
+    for migration in migrations(root)? {
+        let source = std::fs::read_to_string(&migration)
+            .map_err(|error| format!("error: {} can't be read: {error}.", migration.display()))?;
+        extensions.extend(extensions_in(&source));
+    }
+
+    Ok(extensions)
+}
+
+/// The migration files of the project at `root`, `app/Migrations/M<time>_<Name>.sharp`.
+pub fn migrations(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let folder = root.join("app/Migrations");
+    let failed = |error: std::io::Error| format!("error: {} can't be read: {error}.", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut migrations = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(failed)?.path();
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let dated = name.strip_prefix('M').is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()));
+        if dated && name.ends_with(".sharp") {
+            migrations.push(path);
+        }
+    }
+
+    Ok(migrations)
+}
+
+/// The names each `CREATE EXTENSION` of `source` gives, in any case, quoted or not.
+fn extensions_in(source: &str) -> Vec<String> {
+    let lower = source.to_ascii_lowercase();
+    let mut words =
+        lower.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_' || character == '-'));
+    let mut words = std::iter::from_fn(move || words.find(|word| !word.is_empty()));
+    let mut extensions = Vec::new();
+    while let Some(word) = words.next() {
+        if word != "create" || words.next() != Some("extension") {
+            continue;
+        }
+        let mut name = words.next();
+        if name == Some("if") {
+            // `IF NOT EXISTS`
+            name = words.nth(2);
+        }
+        extensions.extend(name.map(str::to_owned));
+    }
+
+    extensions
+}
+
+/// The folder the programs of the server `name` and of its `extensions` are installed in, at the versions `sharp.lock`
+/// pins, which it does now when it pins none that fit. Every project that takes the same packages shares the folder.
+fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, String> {
     let failed = |error: String| format!("error: {error}");
-    let constraint = project::read_packages(root)
-        .map_err(failed)?
-        .and_then(|packages| packages.constraints.into_iter().find(|(limited, _)| limited == name))
-        .map(|(_, range)| range);
+    let constraints =
+        project::read_packages(root).map_err(failed)?.map(|packages| packages.constraints).unwrap_or_default();
     let shared = match mago_database::workspace::find(root).map_err(failed)? {
         Some(Scope::Member(workspace, _)) => workspace.root,
         _ => root.to_path_buf(),
@@ -92,7 +218,7 @@ fn installed(root: &Path, name: &str) -> Result<PathBuf, String> {
     };
     let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())
         .map_err(|error| format!("error: no cache: {error}."))?;
-    if lock.pin_server(name, constraint.as_deref(), CHANNEL, &cache.join("conda")).map_err(failed)? {
+    if lock.pin_server(name, extensions, &constraints, CHANNEL, &cache.join("conda")).map_err(failed)? {
         let text = lock.text().map_err(failed)?;
         std::fs::write(&path, text).map_err(|error| format!("error: {} can't be written: {error}.", path.display()))?;
     }
@@ -129,4 +255,18 @@ fn install(name: &str, programs: &[Program], platform: &str, cache: &Path) -> Re
     println!("Installed {name} {}.", version.unwrap_or_default());
 
     Ok(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_extension_a_migration_creates_is_read_however_its_statement_is_written() {
+        let source = r#"schema.sql("CREATE EXTENSION IF NOT EXISTS vector");
+            schema.sql("create extension \"uuid-ossp\";");
+            schema.sql("CREATE TABLE extension (id int)");"#;
+
+        assert_eq!(extensions_in(source), ["vector", "uuid-ossp"]);
+    }
 }

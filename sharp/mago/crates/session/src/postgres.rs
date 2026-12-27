@@ -6,6 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::net::TcpListener;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
@@ -25,7 +26,44 @@ const SETTINGS: &str = "-c max_connections=200 -c max_locks_per_transaction=256 
 /// PostgreSQL has from this major version on.
 const SYNCHRONOUS_IO: (u32, &str) = (18, "-c io_method=sync ");
 
-/// One PostgreSQL, whose one user is `sharp`.
+/// Gives each of `users` a login with `password` on the server at `port`.
+///
+/// It connects by the `psql` of `programs` as [`OWNER`], with the same password. A user no migration made is made, and
+/// reads and writes every table, where row security still applies to it. None is a superuser.
+///
+/// # Errors
+///
+/// When the server refuses a statement, with what it said.
+pub fn give_logins(programs: &Path, port: u16, password: &str, users: &[String]) -> io::Result<()> {
+    let text = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    for user in users.iter().filter(|user| *user != OWNER) {
+        let name = format!("\"{}\"", user.replace('"', "\"\""));
+        let script = format!(
+            "DO $sharp$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {}) THEN CREATE ROLE {name}; \
+             GRANT pg_read_all_data, pg_write_all_data TO {name}; END IF; END $sharp$; \
+             ALTER ROLE {name} LOGIN NOSUPERUSER PASSWORD {};",
+            text(user),
+            text(password)
+        );
+        let given = process::output(
+            Command::new(programs.join("bin/psql"))
+                .args(["-h", "127.0.0.1", "-U", OWNER, "-d", "postgres", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-p"])
+                .arg(port.to_string())
+                .args(["-c", &script])
+                .env("PGPASSWORD", password),
+        )?;
+        if !given.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&given.stderr).into_owned()));
+        }
+    }
+
+    Ok(())
+}
+
+/// The user that owns the server's databases, which runs the migrations.
+pub const OWNER: &str = "sharp";
+
+/// One PostgreSQL, whose owner is [`OWNER`].
 pub struct Postgres {
     programs: PathBuf,
     data: PathBuf,
@@ -65,7 +103,8 @@ impl Postgres {
             Command::new(self.programs.join("bin/initdb"))
                 .arg("-D")
                 .arg(&unfinished)
-                .args(["--username=sharp", "--auth=scram-sha-256", "--encoding=UTF8", "--no-locale"])
+                .arg(format!("--username={OWNER}"))
+                .args(["--auth=scram-sha-256", "--encoding=UTF8", "--no-locale"])
                 .arg(format!("--pwfile={}", password.display())),
         );
         fs::remove_file(&password)?;
