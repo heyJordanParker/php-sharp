@@ -9485,6 +9485,14 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(mut builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
+            // `intval` of a `float` cuts it toward zero, where the built-in reads a text.
+            if name.value == b"intval"
+                && names_global(object)
+                && let [Argument::Positional(first)] = arguments.arguments.as_slice()
+                && self.type_of(body, first.value)? == Type::Float
+            {
+                return Ok(mir::Expression::FloatToInt(Box::new(self.expression(body, first.value)?)));
+            }
             if name.value == b"abs"
                 && let Some(Argument::Positional(first)) = arguments.arguments.first()
                 && self.type_of(body, first.value)? == Type::Int
