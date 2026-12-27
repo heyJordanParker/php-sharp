@@ -767,8 +767,9 @@ fn instance(query: &Query, class: &[u8], arguments: &[Mixed], late: bool, first:
     }
     assign(&object, query, first);
     if bare && names::has_method(class, b"__construct") {
-        let passed = std::iter::once(object.clone()).chain(arguments.iter().cloned()).collect();
-        let _ = names::invoke_method(b"__construct", passed, class);
+        // As a call by name, which gives each parameter left out its default.
+        let method = [object.clone(), Mixed::text(b"__construct")];
+        let _ = names::call_value(&Mixed::Array(Array::list(method.into_iter())), arguments.to_vec());
     }
 
     (!throw::throwing()).then_some(object)
