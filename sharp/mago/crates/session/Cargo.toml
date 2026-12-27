@@ -1,0 +1,26 @@
+[package]
+name = "mago-session"
+description = "Starts a project's servers when something first connects to them, and stops the idle ones."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# tests/mod.rs is the one test target, and takes in the other files.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mago-database = { workspace = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[test]]
+name = "session"
+path = "tests/mod.rs"
