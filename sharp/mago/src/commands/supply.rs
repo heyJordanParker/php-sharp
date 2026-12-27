@@ -8,17 +8,18 @@ use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::SystemTime;
 
-use mago_analyzer::effects::Server;
-use mago_conda::Program;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mago_analyzer::effects::Server;
+use mago_conda::Program;
 use mago_database::project;
 use mago_database::project::Source;
 use mago_database::workspace::Scope;
-use mago_packages::lock::sha256;
 use mago_packages::lock;
 use mago_packages::lock::Lock;
+use mago_packages::lock::sha256;
 use mago_session::Server as _;
 use mago_session::folder;
 use mago_session::folder::Wanted;
@@ -33,6 +34,7 @@ use mago_sharp_bridge::unit;
 use crate::commands::compile::SERVERS;
 use crate::commands::services::Services;
 use crate::commands::settings::Reached;
+use crate::commands::unused;
 
 /// Where each server's programs come from.
 const CHANNEL: &str = "https://conda.anaconda.org/conda-forge";
@@ -98,7 +100,8 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     }
     let mut supplied = Supplied { programs, ..Supplied::default() };
     if set(KEYS).is_none() && !services.provides(KEYS) {
-        let key = key_ring(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
+        let key =
+            key_ring(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
         supplied.variables.push((KEYS.to_owned(), key));
     }
     if !files.is_empty() {
@@ -666,15 +669,16 @@ fn into_place(shared: &Path, name: &str, fill: impl FnOnce() -> Result<(), Strin
     lock.lock().map_err(written)?;
     // Written last, so an interrupted install is made again.
     let whole = shared.join(format!("{name}.installed"));
-    if whole.is_file() && folder.is_dir() {
-        return Ok(());
+    if !whole.is_file() || !folder.is_dir() {
+        if folder.is_dir() {
+            std::fs::remove_dir_all(&folder).map_err(written)?;
+        }
+        fill()?;
+        std::fs::write(whole, "").map_err(written)?;
     }
-    if folder.is_dir() {
-        std::fs::remove_dir_all(&folder).map_err(written)?;
-    }
-    fill()?;
+    unused::used(shared, name, SystemTime::now());
 
-    std::fs::write(whole, "").map_err(written)
+    Ok(())
 }
 
 fn install(names: &[&str], programs: &[Program], platform: &str, cache: &Path) -> Result<PathBuf, String> {

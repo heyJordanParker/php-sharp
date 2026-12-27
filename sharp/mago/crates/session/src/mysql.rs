@@ -22,6 +22,7 @@ use mago_database::clock::poll_until;
 use mago_database::process;
 
 use crate::Server;
+use crate::empty;
 use crate::postgres::APP;
 use crate::unprivileged::RunAs;
 
@@ -126,28 +127,26 @@ impl Mysql {
         self.run_as.hand_over(path)
     }
 
-    /// Makes an empty data folder. It is made beside its place and moved there once whole, so a start that was
-    /// interrupted leaves none.
+    /// Makes an empty data folder, a copy of this computer's empty one. Each start gives its owner the password.
     fn create(&self) -> io::Result<()> {
-        let data = self.folder.join("data");
-        let unfinished = self.folder.join("data.unfinished");
-        if unfinished.exists() {
-            fs::remove_dir_all(&unfinished)?;
-        }
-        fs::create_dir_all(&unfinished)?;
+        fs::create_dir_all(&self.folder)?;
         self.run_as.hand_over(&self.folder)?;
-        self.run_as.hand_over(&unfinished)?;
-        let made = process::output(
-            self.server()
-                .args(["--no-defaults", "--initialize-insecure"])
-                .arg(format!("--datadir={}", unfinished.display()))
-                .stdin(Stdio::null()),
-        )?;
-        if !made.status.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&made.stderr).into_owned()));
-        }
+        let initialize = |folder: &Path| {
+            let made = process::output(
+                self.server()
+                    .args(["--no-defaults", "--initialize-insecure"])
+                    .arg(format!("--datadir={}", folder.display()))
+                    .stdin(Stdio::null()),
+            )?;
+            if !made.status.success() {
+                return Err(io::Error::other(String::from_utf8_lossy(&made.stderr).into_owned()));
+            }
 
-        fs::rename(unfinished, data)
+            // It names this one server, so each copy makes its own.
+            fs::remove_file(folder.join("auto.cnf"))
+        };
+
+        empty::copy(&self.programs, &self.folder.join("data"), self.run_as, initialize, |_| Ok(()))
     }
 
     /// The process the running server wrote of itself.

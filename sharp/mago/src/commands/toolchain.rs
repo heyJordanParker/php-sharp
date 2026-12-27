@@ -5,9 +5,12 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::SystemTime;
 
 use mago_packages::lock::sha256;
 use mago_packages::version::Version;
+
+use crate::commands::unused;
 
 /// Where each release is published.
 const RELEASES: &str = "https://github.com/heyJordanParker/php-sharp/releases/download";
@@ -42,14 +45,18 @@ pub fn run_pinned(pinned: &str) -> String {
     format!("error: {} can't be run: {error}.", program.display())
 }
 
-/// The `sharp` of the release `version` in the cache, which it downloads when it isn't there.
+/// The `sharp` of the release `version` in the cache, which it downloads when it isn't there. One no project ran for 30
+/// days is deleted.
 fn installed(version: &str) -> Result<PathBuf, String> {
     let releases = mago_sharp_lean::cache_root(&crate::config::process_environment())
         .map_err(|error| format!("no cache: {error}."))?
         .join("releases");
     let folder = releases.join(version);
     let program = folder.join("bin/sharp");
-    if program.is_file() {
+    let marker = releases.join(format!("{version}.installed"));
+    if program.is_file() && marker.is_file() {
+        unused::used(&releases, version, SystemTime::now());
+
         return Ok(program);
     }
     let name = format!("sharp-{version}-{TARGET}.tar.gz");
@@ -59,6 +66,8 @@ fn installed(version: &str) -> Result<PathBuf, String> {
     let archive = download(&name)?;
     check(&String::from_utf8_lossy(&sums), &name, &archive)?;
     unpack(&archive, &releases, &folder).map_err(|error| format!("{} can't be written: {error}.", folder.display()))?;
+    std::fs::write(&marker, "").map_err(|error| format!("{} can't be written: {error}.", marker.display()))?;
+    unused::used(&releases, version, SystemTime::now());
     println!("Installed sharp {version}.");
 
     Ok(program)

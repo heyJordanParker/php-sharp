@@ -4,6 +4,7 @@
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::io::Write as _;
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::net::TcpListener;
@@ -18,6 +19,7 @@ use std::sync::PoisonError;
 use mago_database::process;
 
 use crate::Server;
+use crate::empty;
 use crate::unprivileged::RunAs;
 
 /// The settings each server takes. An app can lock every one of its tables in one transaction of a test, and ten
@@ -135,26 +137,28 @@ impl Postgres {
         self.run_as.command(&self.programs.join("bin").join(name))
     }
 
-    /// Makes an empty database folder. It is made beside its place and moved there once whole, so a start that was
-    /// interrupted leaves none.
+    /// Makes an empty database folder, a copy of this computer's empty one, whose owner then takes this folder's
+    /// password.
     fn create(&self) -> io::Result<()> {
-        let unfinished = self.data.with_extension("unfinished");
-        if unfinished.exists() {
-            fs::remove_dir_all(&unfinished)?;
-        }
-        let password = self.data.with_extension("password");
-        if let Some(parent) = self.data.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::create_dir_all(&unfinished)?;
-        self.run_as.hand_over(&unfinished)?;
-        fs::write(&password, &self.password)?;
+        empty::copy(
+            &self.programs,
+            &self.data,
+            self.run_as,
+            |folder| self.initialize(folder),
+            |folder| self.own(folder),
+        )
+    }
+
+    /// Makes `folder` a database folder whose owner has a password nobody keeps.
+    fn initialize(&self, folder: &Path) -> io::Result<()> {
+        let password = folder.with_extension("password");
+        fs::write(&password, format!("{:032x}", rand::random::<u128>()))?;
         fs::set_permissions(&password, fs::Permissions::from_mode(0o600))?;
         self.run_as.hand_over(&password)?;
         let made = process::output(
             self.command("initdb")
                 .arg("-D")
-                .arg(&unfinished)
+                .arg(folder)
                 .arg(format!("--username={OWNER}"))
                 .args(["--auth=scram-sha-256", "--encoding=UTF8", "--no-locale"])
                 .arg(format!("--pwfile={}", password.display())),
@@ -165,7 +169,25 @@ impl Postgres {
             return Err(io::Error::other(String::from_utf8_lossy(&made.stderr).into_owned()));
         }
 
-        fs::rename(unfinished, &self.data)
+        Ok(())
+    }
+
+    /// Gives the owner of the database folder `folder` this folder's password, by a PostgreSQL of one process that
+    /// listens nowhere.
+    fn own(&self, folder: &Path) -> io::Result<()> {
+        let mut command = self.command("postgres");
+        command.args(["--single", "-D"]).arg(folder).arg("postgres");
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut server = process::spawn(&mut command)?;
+        let script = format!("ALTER ROLE {OWNER} PASSWORD '{}';\n", self.password.replace('\'', "''"));
+        // Closing its input ends it.
+        server.stdin.take().map_or(Ok(()), |mut input| input.write_all(script.as_bytes()))?;
+        let done = server.wait_with_output()?;
+        if !done.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&done.stderr).into_owned()));
+        }
+
+        Ok(())
     }
 
     /// The settings of the server whose data this folder holds.

@@ -609,6 +609,7 @@ fn a_project_that_pins_another_release_runs_it() {
     let programs = cache.path().join("mago/releases/0.0.1/bin");
     std::fs::create_dir_all(&programs).unwrap();
     std::fs::write(programs.join("sharp"), "#!/bin/sh\necho \"0.0.1 ran $*\"\n").unwrap();
+    std::fs::write(cache.path().join("mago/releases/0.0.1.installed"), "").unwrap();
     std::fs::set_permissions(programs.join("sharp"), Permissions::from_mode(0o755)).unwrap();
 
     let output = process::output(

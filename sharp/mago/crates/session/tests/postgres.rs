@@ -1,4 +1,5 @@
-//! `Postgres` against stand-ins for `initdb` and `pg_ctl` that record each call and keep the record PostgreSQL keeps.
+//! `Postgres` against stand-ins for `initdb`, `postgres` and `pg_ctl` that record each call and keep the record
+//! PostgreSQL keeps.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -12,6 +13,9 @@ use mago_session::postgres::Postgres;
 
 const INITDB: &str =
     "#!/bin/sh\necho initdb >> \"$(dirname \"$0\")/../calls\"\nmkdir -p \"$2\"\necho 19 > \"$2/PG_VERSION\"\n";
+
+/// `postgres --single`, which records what it is told.
+const POSTGRES: &str = "#!/bin/sh\ncat >> \"$(dirname \"$0\")/../told\"\n";
 
 /// `pg_ctl -D <data> …`, whose last word is what to do.
 const PG_CTL: &str = r#"#!/bin/sh
@@ -40,7 +44,7 @@ fn project() -> (tempfile::TempDir, Postgres) {
     let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     fs::create_dir_all(programs.join("bin")).unwrap();
-    for (name, script) in [("initdb", INITDB), ("pg_ctl", PG_CTL)] {
+    for (name, script) in [("initdb", INITDB), ("postgres", POSTGRES), ("pg_ctl", PG_CTL)] {
         program(&programs.join("bin"), name, script);
     }
     let data = folder.path().join(".data/postgresql");
@@ -60,7 +64,8 @@ fn the_data_is_made_on_the_first_start_and_kept_through_each_stop() {
 
     let calls = fs::read_to_string(folder.path().join("programs/calls")).unwrap();
     assert_eq!(calls, "initdb\nstart\nstop\nstart\n");
-    assert!(!folder.path().join(".data/postgresql.password").exists(), "the password file is gone");
+    let told = fs::read_to_string(folder.path().join("programs/told")).unwrap();
+    assert_eq!(told, "ALTER ROLE sharp PASSWORD 'secret';\n", "the copy takes this folder's password");
 }
 
 #[test]
@@ -113,6 +118,7 @@ fn a_server_whose_folder_was_deleted_is_still_ended() {
     let mut server = process::spawn(Command::new("sleep").arg("30")).unwrap();
     // A server that records the process above as its own, as a real one records its first process.
     program(&bin, "initdb", INITDB);
+    program(&bin, "postgres", POSTGRES);
     program(
         &bin,
         "pg_ctl",
