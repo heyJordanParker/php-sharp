@@ -832,6 +832,14 @@ impl Builder {
                 // SAFETY: a sort of this context.
                 let constant = unsafe { Z3_mk_const(self.c, self.symbol(name), sort) };
                 self.globals.insert(name.to_owned(), Global::Constant(constant));
+                let base = self.data.get(&sort).and_then(|data| {
+                    data.constructors.iter().find(|(made, _)| made.ends_with(".none")).map(|(_, held)| held.tester)
+                });
+                if let Some(base) = base {
+                    let is = self.app(base, &[constant])?;
+                    // SAFETY: a claim of this context.
+                    unsafe { Z3_solver_assert(self.c, self.solver, Z3_mk_not(self.c, is)) };
+                }
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.push((name.to_owned(), constant));
                 }
@@ -1010,19 +1018,23 @@ impl Builder {
             let broken = matches!(found, Answer::Broken(_));
             let mut zeroed = 0;
             for &int in ints.iter().take(if broken { 16 } else { 0 }) {
-                // SAFETY: as above.
-                unsafe {
-                    Z3_solver_push(self.c, self.solver);
-                    let zero = self.numeral(0);
-                    Z3_solver_assert(self.c, self.solver, Z3_mk_eq(self.c, int, zero));
-                }
-                match self.check() {
-                    answer @ Answer::Broken(_) => {
-                        found = answer;
-                        zeroed += 1;
+                for zero in [true, false] {
+                    // SAFETY: as above.
+                    unsafe {
+                        Z3_solver_push(self.c, self.solver);
+                        let none = self.numeral(0);
+                        let held = if zero { Z3_mk_eq(self.c, int, none) } else { Z3_mk_le(self.c, none, int) };
+                        Z3_solver_assert(self.c, self.solver, held);
                     }
-                    // SAFETY: the scope pushed above.
-                    _ => unsafe { Z3_solver_pop(self.c, self.solver, 1) },
+                    match self.check() {
+                        answer @ Answer::Broken(_) => {
+                            found = answer;
+                            zeroed += 1;
+                            break;
+                        }
+                        // SAFETY: the scope pushed above.
+                        _ => unsafe { Z3_solver_pop(self.c, self.solver, 1) },
+                    }
                 }
             }
             // SAFETY: each scope pushed above.
