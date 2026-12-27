@@ -1,10 +1,10 @@
 namespace Sharp.Net;
 
-/// A handler that is a method, with its name as `Class::method`.
+/// A function GraphQL keeps, a route's handler or a group's filter, with the `Class::method` of one that is a method.
 internal struct GraphHandler
 {
     internal GraphHandler(
-        internal string method { get; },
+        internal string? method { get; },
         internal Function<Any?(Any?)> handler { get; },
     ) {}
 }

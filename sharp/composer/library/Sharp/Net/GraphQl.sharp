@@ -144,7 +144,7 @@ internal static class GraphQl
         }
 
         return await Internal.callFilter(
-            route.filters[depth],
+            route.filters[depth].handler,
             context,
             (HttpContext next) => GraphQl.through(next, route, argument, held, depth + 1),
         );

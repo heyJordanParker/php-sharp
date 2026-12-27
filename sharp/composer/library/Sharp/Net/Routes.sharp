@@ -27,7 +27,7 @@ public final class Routes
     private bool outside = false;
     private RouteScope scope = new RouteScope();
     private bool listing = false;
-    private List<Function<HttpResponse|Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>> filters = [];
+    private List<GraphHandler> filters = [];
     private List<string> opened = [];
 
     public Routes(HttpContext context)
@@ -169,7 +169,9 @@ public final class Routes
         // A group entered before the request's protocol line has its filter run around the whole request. Each later
         // one is kept, to run around each GraphQL field of its routes.
         if (this.listing) {
-            this.filters.add(filter);
+            this.filters.add(
+                Internal.graphHandler(filter) ?? throw new InvalidOperationException("GraphQL: no filter"),
+            );
         }
         if (entered) {
             Internal.openGroup(filter);
@@ -302,7 +304,7 @@ public final class Routes
         Class<Any?> answer,
         Map<string, Any?> defaults,
     ) {
-        if (row is GraphHandler found) {
+        if (row is GraphHandler found && found.method != null) {
             this.scope.query(
                 new GraphRoute(found, !methods.contains(HttpMethod.Get), argument, answer, defaults, this.filters),
             );

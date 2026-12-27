@@ -7,6 +7,6 @@ internal struct JsonMember
         internal string key { get; },
         internal Class<Any?> type { get; },
         internal string? description { get; },
-        internal bool required { get; },
+        internal bool mandatory { get; },
     ) {}
 }

@@ -3,6 +3,7 @@ namespace Sharp.Net;
 import Sharp.Async;
 import Sharp.Encoding.Description;
 import Sharp.Encoding.JsonValue;
+import Sharp.JsonMember;
 import Sharp.JsonSchema;
 import Sharp.Time.Instant;
 
@@ -149,7 +150,7 @@ internal final class GraphSchema
         const named = this.named(type.name);
         if (named.kind == "ENUM") {
             for (const [name, backing] of named.values) {
-                if (backing == value) {
+                if (GraphSchema.same(backing, value)) {
                     return name;
                 }
             }
@@ -172,6 +173,10 @@ internal final class GraphSchema
 
         return answered;
     }
+
+    private static bool same(Any? backing, Any? value) =>
+        backing is string text ? value is string other && other == text : backing is int number && value is int found
+            && found == number;
 
     internal GraphType named(string name) =>
         this.types.get(name) ?? throw new InvalidOperationException(`GraphQL: no type \`${name}\``);
@@ -206,7 +211,7 @@ internal final class GraphSchema
     {
         const type = this.ref(member.type, true);
 
-        return new GraphMember(member.key, member.required ? type : type.nullable(), [:], member.description);
+        return new GraphMember(member.key, member.mandatory ? type : type.nullable(), [:], member.description);
     }
 
     private GraphRef ref(Class<Any?> type, bool input)

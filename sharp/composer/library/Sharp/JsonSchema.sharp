@@ -127,7 +127,7 @@ internal static class JsonSchema
                 JsonSchema.describe(member.type, JsonSchema.property(at, member.key), around),
                 member.description,
             );
-            if (member.required) {
+            if (member.mandatory) {
                 mandatory.add(member.key);
             }
         }
@@ -153,7 +153,6 @@ internal static class JsonSchema
         Class<Any?> type,
         string at,
         Map<string, string> around,
-        bool titled,
     ) {
         const key = JsonSchema.keyOf(type.attributeData<Tag>(), "type");
         List<Map<string, Any?>> alternatives = [];
