@@ -297,6 +297,7 @@ fn compares_pads_wraps_and_measures_as_php_does() {
     );
     assert_eq!(str_pad(b"5", 4, b"0", 0), Ok(b"0005".to_vec()));
     assert_eq!(str_pad(b"ab", 7, b"xy", 2), Ok(b"xyabxyx".to_vec()));
+    assert_eq!(str_pad(b"", 14, b"abc", 1), Ok(b"abcabcabcabcab".to_vec()));
     assert!(str_pad(b"a", 4, b"", 1).is_err() && str_pad(b"a", 4, b" ", 7).is_err());
     assert_eq!(
         wordwrap(b"A very long woooooooooooord.", 8, b"\n", true),

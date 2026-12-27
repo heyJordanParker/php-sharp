@@ -192,6 +192,18 @@ pub extern "C" fn sharp_mixed_bind(slot: &mut Slot, word: u64, tag: u64, shared:
     within(slot, |array| sharp_array_bind(array, word, tag, shared));
 }
 
+/// `$array[] = &$value` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_bind_next(array: &mut Array, shared: ManuallyDrop<Shared>) {
+    array.bind_next(Shared::clone(&shared));
+}
+
+/// `$array[] = &$value` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_bind_next(slot: &mut Slot, shared: ManuallyDrop<Shared>) {
+    within(slot, |array| sharp_array_bind_next(array, shared));
+}
+
 /// Runs `write` on the array the slot holds, which null becomes first, as PHP's write does.
 ///
 /// # Panics

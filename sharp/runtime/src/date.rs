@@ -1,6 +1,7 @@
 //! ext/date's functions, over timelib and the timezone database PHP compiles in.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::c_char;
@@ -137,6 +138,13 @@ mod timelib {
             summer: c_int,
         ) -> *const c_char;
         pub(super) fn timelib_timezone_abbreviations_list() -> *const super::Abbreviated;
+        pub(super) fn sharp_date_zone_read(
+            name: *const c_char,
+            rules: *mut *mut c_void,
+            offset: *mut c_longlong,
+            changes: *mut c_int,
+        ) -> c_int;
+        pub(super) fn sharp_date_zone_offset(rules: *mut c_void, timestamp: c_longlong) -> c_longlong;
         pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
         pub(super) fn sharp_date_offset(
             zone: *mut c_void,
@@ -246,6 +254,70 @@ fn valid(name: &[u8]) -> bool {
     let name = CString::new(name.split(|&byte| byte == 0).next().unwrap_or_default()).unwrap_or_default();
     // SAFETY: the name ends in a NUL.
     unsafe { timelib::sharp_date_zone_valid(name.as_ptr()) != 0 }
+}
+
+/// What PHP's `DateTimeZone` of a name answers at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneAt {
+    /// Its `getOffset`, the seconds it is ahead of UTC.
+    pub offset: i64,
+    /// Whether it has the database's rules, which an offset and an abbreviation have not.
+    pub rules: bool,
+    /// Whether its `getTransitions` lists a change.
+    pub changes: bool,
+}
+
+/// What a zone's name says.
+#[derive(Debug, Clone, Copy)]
+enum Named {
+    /// A zone of the database, with timelib's rules, which this thread keeps.
+    Rules { rules: *mut c_void, changes: bool },
+    /// An offset or an abbreviation.
+    Fixed(i64),
+}
+
+thread_local! {
+    /// Each name this thread has asked of, read once.
+    static NAMED: RefCell<HashMap<Box<[u8]>, Named>> = RefCell::default();
+}
+
+fn read(name: &[u8]) -> Option<Named> {
+    let name = CString::new(name).ok()?;
+    let (mut rules, mut offset, mut changes) = (std::ptr::null_mut(), 0, 0);
+    // SAFETY: the name ends in a NUL, and each place takes what its type says.
+    let found =
+        unsafe { timelib::sharp_date_zone_read(name.as_ptr(), &raw mut rules, &raw mut offset, &raw mut changes) };
+
+    match found {
+        1 => Some(Named::Rules { rules, changes: changes == 1 }),
+        0 => Some(Named::Fixed(offset)),
+        _ => None,
+    }
+}
+
+/// PHP's `new DateTimeZone($name)` at `timestamp`, or none where the name says no zone.
+#[must_use]
+pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
+    // The zone most programs ask of, whose answer its name says.
+    if name == b"UTC" {
+        return Some(ZoneAt { offset: 0, rules: true, changes: false });
+    }
+    let named = NAMED.with_borrow(|kept| kept.get(name).copied()).or_else(|| {
+        let named = read(name)?;
+        NAMED.with_borrow_mut(|kept| kept.insert(name.into(), named));
+
+        Some(named)
+    })?;
+
+    Some(match named {
+        Named::Rules { rules, changes } => {
+            // SAFETY: the rules are timelib's, which this thread keeps as long as it runs.
+            let offset = unsafe { timelib::sharp_date_zone_offset(rules, timestamp) };
+
+            ZoneAt { offset, rules: true, changes }
+        }
+        Named::Fixed(offset) => ZoneAt { offset, rules: false, changes: false },
+    })
 }
 
 /// PHP's `date_default_timezone_set`: false for a name no zone has.

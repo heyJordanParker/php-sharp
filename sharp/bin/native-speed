@@ -23,12 +23,14 @@ SHARP_IMAGE=build "$root/sharp/docker/run" timeout 900 sh -c 'cd sharp/mago &&
   cp -R "$built/sharp" "$built/library" "$work/" &&
   mkdir -p "$work/library/library/Sharp/Bench" &&
   cp /src/benchmark/compiled/Natives.sharp "$work/library/library/Sharp/Bench/" &&
-  (cd "$work" && ./sharp new console cli) &&
-  /src/benchmark/compiled/make-app "$work/cli" &&
-  cd "$work/cli" &&
-  "$work/sharp" --no-version-check debug native "$CARGO_TARGET_DIR/compiled" \
-    --runtime "$CARGO_TARGET_DIR/$triple/release/libsharp_runtime.a" \
-    --system "$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained"'
+  for program in compiled:0 crowded:200; do
+    cd "$work" && ./sharp new console "${program%:*}" &&
+    /src/benchmark/compiled/make-app "$work/${program%:*}" "${program#*:}" &&
+    cd "$work/${program%:*}" &&
+    "$work/sharp" --no-version-check debug native "$CARGO_TARGET_DIR/${program%:*}" \
+      --runtime "$CARGO_TARGET_DIR/$triple/release/libsharp_runtime.a" \
+      --system "$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained" || exit 1
+  done'
 
 # CI names the copy base-images.yml keeps in PHP_IMAGE, as it names Debian's in BASE_IMAGE.
 image="${PHP_IMAGE:-public.ecr.aws/docker/library/php:8.5-cli}"
@@ -37,7 +39,12 @@ printf '%s\n' \
   'RUN apt-get update -qq && apt-get install -qq -y libicu-dev > /dev/null && docker-php-ext-install bcmath intl > /dev/null' |
   "$root/sharp/bin/network" docker build --quiet --tag php-sharp-library-speed - > /dev/null
 
-"$root/sharp/docker/run" tar -C "$build" -cf - compiled theirs |
+# `crowded` holds 2,000 more classes, so its rows stay level with `compiled`'s where no lookup walks the classes.
+"$root/sharp/docker/run" tar -C "$build" -cf - compiled crowded theirs |
   docker run --rm --init --interactive --volume "$root:/src:ro" php-sharp-library-speed timeout 1200 sh -c \
-    'mkdir /tmp/benches && tar -C /tmp/benches -xf - &&
-     php /src/benchmark/natives-lines.php --compiled /tmp/benches/compiled /tmp/benches/theirs'
+    'mkdir /tmp/benches && tar -C /tmp/benches -xf - && status=0
+     for program in compiled crowded; do
+       echo "== $program"
+       php /src/benchmark/natives-lines.php --compiled "/tmp/benches/$program" /tmp/benches/theirs || status=1
+     done
+     exit "$status"'
