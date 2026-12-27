@@ -1923,7 +1923,7 @@ impl Tables {
                     receiver.push(mir::Expression::Call(context.id, vec![made]));
                 }
                 let call = mir::Expression::Call(main, receiver);
-                let (mut called, mut given) = match gives {
+                let (mut called, mut kind) = match gives {
                     Some(gives) => (mir::Expression::Await(Box::new(call), gives), gives),
                     None => (call, returns),
                 };
@@ -1934,9 +1934,9 @@ impl Tables {
                         .and_then(|info| Some((info.id, info.fields.get(b"code".as_slice())?.0)))
                         .ok_or_else(|| "The standard library's `ExitCode` holds no `code`.".to_owned())?;
                     called = mir::Expression::Field(Box::new(called), class, field);
-                    given = Some(Type::Int);
+                    kind = Some(Type::Int);
                 }
-                let mut start = start_of(called, given);
+                let mut start = start_of(called, kind);
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
