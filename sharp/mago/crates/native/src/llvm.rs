@@ -73,6 +73,7 @@ mod coroutine;
 mod cycles;
 mod declared;
 mod facts;
+mod goto;
 mod layouts;
 mod parse;
 mod trace;
@@ -430,6 +431,7 @@ fn emit<'context>(
         locals: Vec::new(),
         kinds: Vec::new(),
         scopes: Vec::new(),
+        jumps: goto::Jumps::default(),
         kept: Vec::new(),
         mark: 0,
         site: None,
@@ -1592,6 +1594,7 @@ struct Writer<'context, 'program, 'body> {
     kinds: Vec<BasicTypeEnum<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
+    jumps: goto::Jumps<'context, 'body>,
     /// The objects the expression being written holds, which a throw releases.
     kept: Vec<BasicValueEnum<'context>>,
     /// How many of `kept` were kept before the statement being written began.
@@ -1681,7 +1684,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // A paused body's calls are on no stack, so it keeps nothing.
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
+        self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
         let goes_on = self.statements(&function.body)?;
+        if self.jumps.blocks.keys().any(|name| !self.jumps.placed.contains(name)) {
+            return Err(Failure::new("A label only a statement no run reaches holds"));
+        }
         match function.returns {
             _ if !goes_on => {}
             // The checker refuses a method that can end without a value, so no run reaches this.
@@ -1695,6 +1702,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
+    }
+
+    /// The block of the label.
+    fn labelled(&mut self, name: &'body [u8]) -> BasicBlock<'context> {
+        if let Some(block) = self.jumps.blocks.get(name) {
+            return *block;
+        }
+        let block = self.block("label");
+        self.jumps.blocks.insert(name, block);
+
+        block
     }
 
     fn block(&self, name: &str) -> BasicBlock<'context> {
@@ -1752,20 +1770,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
+        let mut goes_on = true;
         for statement in statements {
-            let outer = std::mem::replace(&mut self.mark, self.kept.len());
-            let goes_on = self.statement(statement)?;
-            self.mark = outer;
-            if !goes_on {
-                return Ok(false);
+            // Past a statement that leaves, only a `goto` to a label reaches what follows.
+            if !goes_on && !matches!(statement, Statement::Label(_)) {
+                continue;
             }
-            if self.closes && !self.closing {
+            let outer = std::mem::replace(&mut self.mark, self.kept.len());
+            goes_on = self.statement(statement)?;
+            self.mark = outer;
+            if goes_on && self.closes && !self.closing {
                 let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
                 self.rethrow(thrown)?;
             }
         }
 
-        Ok(true)
+        Ok(goes_on)
     }
 
     /// Writes what follows as the line's code.
@@ -1792,7 +1812,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Statement::Frame(..) | Statement::Reframe(_) => {}
             // Only a text holds these, and the interpreter runs every text.
-            Statement::Global(_) | Statement::Label(_) | Statement::Goto(_) => {}
+            Statement::Global(_) => {}
+            Statement::Label(name) => {
+                let block = self.labelled(name);
+                if self.builder.get_insert_block().is_some_and(|open| open.get_terminator().is_none()) {
+                    self.builder.build_unconditional_branch(block)?;
+                }
+                self.builder.position_at_end(block);
+                self.jumps.placed.insert(name);
+                // A `goto` back to it loops.
+                self.end_if_timed_out()?;
+            }
+            Statement::Goto(name) => {
+                let kept = self.jumps.kept.get(&std::ptr::from_ref(statement)).copied();
+                let kept = kept.ok_or(Failure::new("a `goto` with no label"))?;
+                if self.leave(kept)? {
+                    let block = self.labelled(name);
+                    self.builder.build_unconditional_branch(block)?;
+                }
+                return Ok(false);
+            }
             Statement::Set(local, value) => {
                 if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
                     let (value, _) = self.lend(value)?;
