@@ -763,6 +763,12 @@ fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
     }
     let stopped = child.try_wait().expect("php-http's status").is_some();
     if !stopped {
+        let dump = format!(
+            "for t in /proc/{0}/task/*; do echo $(grep State $t/status) $(cut -c1-60 $t/syscall) $(cat $t/wchan); done; timeout 4 strace -f -p {0} 2>&1 | head -30; grep -E 'php-http|libphp|libc' /proc/{0}/maps | grep r-xp",
+            child.id()
+        );
+        let held = Command::new("sh").args(["-c", &dump]).output().expect("sh");
+        eprintln!("HUNG {}", String::from_utf8_lossy(&held.stdout));
         child.kill().expect("php-http stops");
     }
     let output = child.wait_with_output().expect("php-http's output");
