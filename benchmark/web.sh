@@ -7,8 +7,8 @@
 # The plaintext app is benchmark/runtime/app/Web.sharp, served by <image>'s php-http, and benchmark/runtime/axum, served
 # by Rust's axum, whose /db reads the Laravel app's SQLite rows with rusqlite. The Laravel app is Laravel 13.49.0 with Octane 2.28.0 and the files in benchmark/laravel/:
 # /plaintext, /json, and /db, which reads one of 10,000 SQLite rows through Eloquent, with no middleware group. It is
-# installed inside <image>-dev with the image's own release of heyjordanparker/php-sharp-composer and
-# heyjordanparker/mago-sharp, compiled with that release's `sharp build`, then given Composer's authoritative class map
+# installed inside <image>-dev with no PHP# package, since php-fpm and FrankenPHP run it on plain PHP, compiled with
+# that image's `sharp build` for php-http, then given Composer's authoritative class map
 # and `artisan optimize`, into the local image php-sharp-laravel:<version>-<hash of this script and benchmark/laravel>,
 # which a call builds only when docker lacks it. Every setup runs that one copy with opcache on and no preload:
 #
@@ -90,14 +90,11 @@ if missing "$app_image"; then
         $composer create-project --quiet --no-interaction --no-scripts laravel/laravel /tmp/app &&
         cp -R /tmp/laravel/. /tmp/app/ && cp -R /tmp/app/. /app/ && cp .env.example .env &&
         $composer config platform-check false &&
-        $composer config allow-plugins.heyjordanparker/php-sharp-composer true &&
-        $composer config allow-plugins.heyjordanparker/mago-sharp true &&
-        $composer require --quiet --no-interaction --no-scripts laravel/framework:13.49.0 laravel/octane:2.28.0 \
-            heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
+        $composer require --quiet --no-interaction --no-scripts laravel/framework:13.49.0 laravel/octane:2.28.0 &&
         sed -i -e 's/^APP_ENV=.*/APP_ENV=production/' -e 's/^APP_DEBUG=.*/APP_DEBUG=false/' .env &&
         sharp run artisan package:discover --quiet &&
         sharp run artisan key:generate --quiet && touch database/database.sqlite && sharp run artisan migrate --quiet --force &&
-        vendor/bin/sharp --threads 4 build && test -f .sharp/autoload.php &&
+        sharp --threads 4 build && test -f .sharp/autoload.php &&
         $composer dump-autoload --quiet --classmap-authoritative --no-scripts &&
         sharp run artisan optimize --quiet &&
         chmod -R a+rwX storage bootstrap/cache database" >/dev/null

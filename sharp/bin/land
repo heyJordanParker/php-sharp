@@ -46,6 +46,25 @@ if [[ -z $base ]]; then
   echo "No sharp.yml run passed on any of master's newest 200 commits, so there is nothing to start from." >&2
   exit 1
 fi
+# A failed run on master fails no land, so each land names it, until a newer run of that workflow and event passes.
+failed=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs?branch=master&status=completed&per_page=100" \
+  --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out")]
+    | group_by([.workflow_id, .event])[] | max_by(.run_number) | select(.conclusion != "success")
+    | [.id, .name, .event, .head_sha, .html_url] | @tsv')
+while IFS=$'\t' read -r run workflow event sha url; do
+  [[ -n $run ]] || continue
+  jobs=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$run/jobs?per_page=100" \
+    --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name] | join(", ")')
+  problem="The $workflow run that a $event started failed in: $jobs"
+  # The later of the two merges that broke master is taken back, as docs/how-we-work.md says.
+  if [[ $event == push && $workflow == 'PHP# CI' ]]; then
+    problem+=$'\n'"$(git log --first-parent --merges --format='- %h %s' "$base..$sha")"
+  fi
+  echo "master's $workflow run failed: $url"
+  echo "$problem"
+  echo "With no thread the first line finds, file it with the second:"
+  sharp/bin/board-lines urgent "$url" "master's $workflow run fails" "a newer $workflow run on master passes." <<< "$problem"
+done <<< "$failed"
 if ! git merge-base --is-ancestor "$base" HEAD; then
   echo "$(git rev-parse --short HEAD) lacks $(git rev-parse --short "$base"), the newest commit of master whose run passed. Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
   echo "$rebase" >&2

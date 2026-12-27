@@ -915,7 +915,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -968,7 +967,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.sha }}"
       - name: Count what proving and compiling cost, against master's
-        # On master a rise opens an issue below instead: two merges that each stay under a bar can pass it together.
+        # On master a rise fails nothing: two merges that each stay under a bar can pass it together.
         continue-on-error: ${{ github.ref == 'refs/heads/master' }}
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -978,20 +977,9 @@ jobs:
             SPEED_COMMIT="$COMMIT" sharp/bin/check speed
       # benchmark/speed.php prints each count that rose past its bar and writes the lines as `rises`. It fails the step
       # above on a rise past its failing bar that no commit's message names as wanted, as its header explains.
-      - name: Write each rise the count printed
-        id: rises
+      - name: Print each rise the count printed, with the lines that file it
         if: '!cancelled()'
-        run: |
-          jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/rises"
-          echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
-          { echo "lines<<RISES"; cat "$RUNNER_TEMP/rises"; echo RISES; } >> "$GITHUB_OUTPUT"
-      - name: Open an issue for the rises master's sum counted
-        if: github.ref == 'refs/heads/master' && steps.rises.outputs.count != '0'
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: SPEED counted ${{ steps.rises.outputs.count }} rises on master's sum at ${{ github.sha }}
-          details: ${{ steps.rises.outputs.lines }}
-          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
+        run: sharp/bin/speed-rises sharp/build/speed/speed.json
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -1335,7 +1323,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -1435,15 +1422,11 @@ jobs:
           sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/cli.sh --built /src/sharp/build/linux-x86_64/install \
             /src/sharp/build/linux-x86_64/mago/debug/sharp /src/sharp/build/twins/release "${baseline[@]}" \
             --write /src/sharp/build/request/cli.json
-          # A program's rise joins the request's, which the summary and Landed's issue already read.
+          # A program's rise joins the request's, so one annotation prints both.
           jq --slurpfile cli sharp/build/request/cli.json '.rises += $cli[0].rises' sharp/build/request/request.json > "$RUNNER_TEMP/request.json"
           cp "$RUNNER_TEMP/request.json" sharp/build/request/request.json
-      - name: Read each rise the count printed
-        id: rises
-        run: |
-          echo "count=$(jq '.rises | length' sharp/build/request/request.json)" >> "$GITHUB_OUTPUT"
-          jq -r '.rises[] | "- " + .' sharp/build/request/request.json >> "$GITHUB_STEP_SUMMARY"
-          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/request/request.json; echo RISES; } >> "$GITHUB_OUTPUT"
+      - name: Print each rise the count printed, with the lines that file it
+        run: sharp/bin/speed-rises sharp/build/request/request.json
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -1785,7 +1768,7 @@ jobs:
   # sharp/bin/test doesn't take: the Zend allocator off, so ASan sees each allocation, and LeakSanitizer with php-src's
   # suppressions. The PHP# tests run without opcache, in shared memory twice per process, and under the tracing JIT,
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
-  # A failed run opens the red-master issue.
+  # The next sharp/bin/land names a failed run.
   ASAN:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -1793,7 +1776,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -1845,12 +1827,6 @@ jobs:
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
             RUSTFLAGS="$ASAN_RUSTFLAGS" CFLAGS="$ASAN_CFLAGS" LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt:print_suppressions=0 sharp/bin/test
       - *upload-test-report
-      # As .github/actions/red-master-issue explains.
-      - name: Open an issue for the failed nightly run
-        if: failure() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: The nightly ASAN run failed
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
@@ -2185,7 +2161,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-      issues: write
       pull-requests: write
     steps:
       # Only for the actions below, and sharp/bin/record, which the usage action writes the job's line in the build
@@ -2279,35 +2254,6 @@ jobs:
         with:
           allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS, SPEED' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
-      # master's run checks the sum of what builders merged, so a failure there names each merge since the last pass, and
-      # the later of the two that broke it is taken back, as on Google's trunk.
-      - name: Name the merges since master's last passed run
-        id: merges
-        if: failure() && github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          passed=$(sharp/bin/network gh api \
-            "repos/$GH_REPO/actions/workflows/sharp.yml/runs?branch=master&event=push&status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // empty')
-          {
-            echo "range=${passed:+$passed..$GITHUB_SHA}"
-            echo "lines<<MERGES"
-            echo "Take the later of the merges that broke it back with git revert -m 1 <merge>, and land that."
-            if [[ -n $passed ]]; then
-              sharp/bin/network gh api "repos/$GH_REPO/compare/$passed...$GITHUB_SHA" \
-                --jq '.commits[] | select(.parents | length == 2) | "- \(.sha[:11]) \(.commit.message | split("\n")[0])"'
-            fi
-            echo MERGES
-          } >> "$GITHUB_OUTPUT"
-      - name: Open an issue for master's failed run
-        if: failure() && github.ref == 'refs/heads/master'
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: A push to master failed PHP# CI
-          range: ${{ steps.merges.outputs.range }}
-          details: ${{ steps.merges.outputs.lines }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

@@ -406,56 +406,6 @@ lint_workflows() {
   fi
   (cd "$root" && actionlint)
 }
-# A step that opens an issue for a red run files for a run on master: a push, a schedule or a run of master's ref. ASAN's
-# step filed #2914 for a workflow_dispatch of a builder's branch, which is a try run whose result stays on the run and its pull
-# request (#2772). A fixture step with only a workflow_dispatch job condition must be found, and no step of the repository's
-# workflows may be.
-red_master_issue_files_only_for_master_runs() {
-  local folder="$TMPDIR/red-master-issue" found
-  mkdir -p "$folder"
-  printf '%s\n' 'jobs:' '  JOB:' "    if: github.event_name == 'workflow_dispatch'" '    steps:' '      - name: Open an issue' '        if: failure()' \
-    '        uses: ./.github/actions/red-master-issue' > "$folder/fixture.yml"
-  found="$(steps_that_file_for_any_run "$folder/fixture.yml")"
-  if [[ -z $found ]]; then
-    echo "A step that opens an issue under a workflow_dispatch job condition and failure() wasn't found." >&2
-    return 1
-  fi
-  found="$(cd "$root" && steps_that_file_for_any_run .github/workflows/*.yml)"
-  if [[ -n $found ]]; then
-    echo "A step opens an issue for a run of any ref, where a run of a builder's branch files nothing (add github.ref == 'refs/heads/master', or a push or a schedule, to its job's or its own if):" >&2
-    echo "$found" >&2
-    return 1
-  fi
-}
-steps_that_file_for_any_run() {
-  awk '
-    function resolve(value, name) {
-      if (value ~ /^&/) { name = value; sub(/^&/, "", name); sub(/ .*/, "", name); sub(/^&[^ ]+ /, "", value); named[name] = value }
-      else if (value ~ /^[*]/) { name = value; sub(/^[*]/, "", name); value = named[name] }
-      return value
-    }
-    function flush() {
-      if (filing && (job_if " " step_if) !~ /github[.]ref|github[.]event_name == .push.|github[.]event_name == .schedule./) print file ":" filing
-      if (anchor != "") { named[anchor] = step_if; if (filing) files[anchor] = 1 }
-      filing = 0; step_if = ""; anchor = ""
-    }
-    FNR == 1 { flush(); file = FILENAME; job_if = "" }
-    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ { flush(); job_if = ""; next }
-    /^    if: / { value = $0; sub(/^    if: */, "", value); job_if = resolve(value); next }
-    /^      - / {
-      flush()
-      if ($0 ~ /^      - [*]/) {
-        value = $0; sub(/^      - /, "", value); step_if = resolve(value)
-        name = value; sub(/^[*]/, "", name); if (files[name]) filing = FNR
-        next
-      }
-      if ($0 ~ /^      - &/) { anchor = $0; sub(/^      - &/, "", anchor); sub(/ .*/, "", anchor) }
-    }
-    /^        if: / { value = $0; sub(/^        if: */, "", value); step_if = resolve(value); next }
-    /uses: [.]\/[.]github\/actions\/red-master-issue/ { filing = FNR }
-    END { flush() }
-  ' "$@"
-}
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
 # `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
@@ -2176,7 +2126,6 @@ gate_workflows() {
   step workflow_steps_run_scripts_from_the_root
   step checkouts_retry_once
   step release_ships_one_sharp
-  step red_master_issue_files_only_for_master_runs
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
@@ -2394,6 +2343,8 @@ land_fixture() {
   printf '%s\n' '#!/bin/sh' 'bin=$(dirname "$0")' 'echo "$*" >> "$bin/gh.log"' 'case "$*" in' \
     '  *status=success*)' '    [ ! -x "$bin/during" ] || "$bin/during"' \
     '    if [ -f "$bin/passed" ]; then cat "$bin/passed"; else git --git-dir "$bin/../origin.git" rev-list master; fi ;;' \
+    '  *runs?branch=master*) [ ! -f "$bin/failed" ] || cat "$bin/failed" ;;' \
+    '  */jobs*) [ ! -f "$bin/jobs" ] || cat "$bin/jobs" ;;' \
     '  *actions/runs*) [ ! -f "$bin/replaced" ] || cat "$bin/replaced" ;;' \
     '  *head_sha=*) [ ! -f "$bin/runs" ] || cat "$bin/runs" ;;' \
     '  *cancel*) ;;' \
@@ -2489,6 +2440,49 @@ land_ended_at_a_push_lands_on_the_next_run() {
     fi
   done
   return "$failed"
+}
+# sharp/bin/land names each failed run of master with the line that looks for its thread and the line that files it,
+# which runs as printed, a quote in the workflow's name included, and it still lands.
+land_names_a_failed_run_of_master() {
+  local folder="$TMPDIR/land-failed-run" printed filed url=https://github.com/heyJordanParker/php-sharp/actions/runs/7
+  land_fixture "$folder"
+  echo one > "$folder/tree/one"
+  git -C "$folder/tree" add one
+  git -C "$folder/tree" commit -q -m "chore: one"
+  note_passed "$folder" mine
+  printf '7\tPHP# CI\tworkflow_dispatch\t%s\t%s\n' "$(git -C "$folder/tree" rev-parse origin/master)" "$url" > "$folder/bin/failed"
+  echo "ASAN" > "$folder/bin/jobs"
+  printed="$(land_in "$folder" mine "chore: one")" || { echo "sharp/bin/land refused a land beside a failed run: $printed" >&2; return 1; }
+  if [[ $printed != *"master's PHP# CI run failed: $url"* || $printed != *'cmod board read php-sharp --text "7"'* ]]; then
+    echo "sharp/bin/land didn't name the failed run and the line that looks for its thread: $printed" >&2
+    return 1
+  fi
+  filed="$(
+    cmod() { printf '%s\n' "$@"; }
+    eval "$(sed -n '/^cmod board tasks create/,/priority=urgent$/p' <<< "$printed")"
+  )"
+  if [[ $filed != *"Source: $url"* || $filed != *"failed in: ASAN"* || $filed != *"master's PHP# CI run fails"* ]]; then
+    echo "The line sharp/bin/land printed files another thread than the run's: $filed" >&2
+    return 1
+  fi
+}
+# sharp/bin/speed-rises annotates the run with each rise and the lines that file them, and a count with no rise says nothing.
+speed_rises_annotate_the_run() {
+  local folder="$TMPDIR/speed-rises" printed
+  mkdir -p "$folder"
+  echo '{"rises":["The edit retires 2% more."]}' > "$folder/count.json"
+  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
+    GITHUB_RUN_ID=9 "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
+  if [[ $printed != "::warning title=Speed rise::- The edit retires 2%25 more.%0A"* || $printed != *'cmod board read php-sharp --text "9"'* ]]; then
+    echo "sharp/bin/speed-rises annotated the run with another text: $printed" >&2
+    return 1
+  fi
+  echo '{"rises":[]}' > "$folder/count.json"
+  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
+  if [[ -n $printed ]]; then
+    echo "sharp/bin/speed-rises annotated a count with no rise: $printed" >&2
+    return 1
+  fi
 }
 # Whether the fixture's commit holds the note of one step of pre-land.
 step_noted() {
@@ -2963,6 +2957,8 @@ gate_mago_checks() {
   step land_refuses_what_spec_guard_refuses
   step thread_merges_with_the_call_land_prints
   step land_ended_at_a_push_lands_on_the_next_run
+  step land_names_a_failed_run_of_master
+  step speed_rises_annotate_the_run
   step land_reads_its_own_threads_note
   step land_starts_from_the_newest_passed_commit
   step pre_land_notes_only_the_commit_it_checked
