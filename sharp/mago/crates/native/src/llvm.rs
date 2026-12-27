@@ -685,7 +685,7 @@ fn emit<'context>(
         let drop = if shares {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
-            atomic.class(&name, header, &class.fields, class.cyclic, class.numbered)?.drop
+            atomic.class(&name, header, class)?.drop
         } else {
             layout.drop
         };

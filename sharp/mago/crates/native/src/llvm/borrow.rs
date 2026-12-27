@@ -271,7 +271,13 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
         Statement::Yield(value) | Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Throw(value) => {
             each(value, found);
         }
-        Statement::Start(_)
+        Statement::Frame(object, arguments) => {
+            each(object, found);
+            each(arguments, found);
+        }
+        Statement::Reframe(arguments) => each(arguments, found),
+        Statement::Instance
+        | Statement::Start(_)
         | Statement::Resume(_)
         | Statement::Label(_)
         | Statement::Goto(_)
