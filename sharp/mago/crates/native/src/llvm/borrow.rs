@@ -61,7 +61,7 @@ impl<'program> Lender<'program> {
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
-                self.shared && !self.constructs && (index < &usize::MAX || !self.written.contains(&(class.0, *index))) && self.lends(object)
+                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.lends(object)
             }
             Expression::Index(list, ..) => self.shared && self.lends(list),
             Expression::At(_, value) | Expression::Then(_, value) => self.lends(value),
