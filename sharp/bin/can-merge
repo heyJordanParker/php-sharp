@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Exits 0 when the commit of this land run can still merge into master, and 1, saying why in one line, when it can't:
+# another job of the run failed, or the commit conflicts with master. sharp.yml's MAC_TESTS asks as its turn on the one
+# Mac comes, so a run that can't merge gives the turn up in seconds. The checkout holds one commit, so it fetches
+# master's head and their merge base alone, which GitHub's compare call names.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+failed="$(sharp/bin/network gh api --paginate \
+  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion == "failure") | .name' | paste -sd , -)"
+if [[ -n $failed ]]; then
+  echo "::error::This run gives up its turn on the Mac, since its commit can't merge: ${failed//,/, } failed."
+  exit 1
+fi
+
+commits="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
+  --jq '[.merge_base_commit.sha, .base_commit.sha] | @tsv')"
+read -r base master <<< "$commits"
+sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "$base" "$master"
+status=0
+git merge-tree --write-tree --merge-base="$base" "$master" "$GITHUB_SHA" > /dev/null || status=$?
+if ((status == 1)); then
+  echo "::error::This run gives up its turn on the Mac: its commit conflicts with master's ${master:0:11}. Rebase, and land again."
+fi
+exit "$status"
