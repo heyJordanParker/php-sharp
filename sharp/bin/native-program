@@ -1913,6 +1913,9 @@ public class Commands
         this.console.writeLine(`${this.same(box.listed(), typeof(List<Holder>))} ${this.same(box.itself(), typeof(Holder))}`);
         this.console.writeLine(`${this.same(box.mapped(), typeof(Map<string, Item>))} ${this.same(box.set(), typeof(Set<Item>))}`);
         this.console.writeLine(`${this.same(typeof(Set<int>), typeof(List<int>))} ${this.same(typeof(int), typeof(int))}`);
+        // A family's variant by the name it goes by.
+        const found = typeof(Pay).withTag("cash");
+        this.console.writeLine(`${found == typeof(Cash)} ${typeof(Pay).withTag("card") == typeof(Card)} ${typeof(Pay).withTag("none") == null}`);
     }
 
     private bool same(Class<Any?> left, Class<Any?> right) => left == right;
@@ -1937,6 +1940,24 @@ internal class Box<TItem>
     public Class<Any?> set() => typeof(Set<TItem>);
 }
 SHARP
+cat > app/Pay.sharp <<'SHARP'
+namespace App;
+
+[Tag("kind")]
+internal abstract class Pay {}
+SHARP
+cat > app/Cash.sharp <<'SHARP'
+namespace App;
+
+[Key("cash")]
+internal final class Cash : Pay {}
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+[Key("card")]
+internal final class Card : Pay {}
+SHARP
 cat > app/Item.sharp <<'SHARP'
 namespace App;
 
@@ -1944,7 +1965,7 @@ internal class Item {}
 SHARP
 "$sharp" debug native "$project/values" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/values")"
-if [[ $output != $'true false\ntrue true\nfalse false\ntrue true\nfalse true' ]]; then
+if [[ $output != $'true false\ntrue true\nfalse false\ntrue true\nfalse true\ntrue true true' ]]; then
   echo "The native program's class values printed: $output" >&2
   exit 1
 fi
