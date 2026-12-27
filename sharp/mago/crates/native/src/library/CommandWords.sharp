@@ -36,7 +36,7 @@ internal class CommandWords
     {
         for (const [path, problem] of error.fields) {
             for (const option of CommandWords.flat(this.options)) {
-                if (path == option.key || path.startsWith(`${option.key}.`)) {
+                if (path == option.key || path.startsWith(`${option.key}[`)) {
                     const got = problem.indexOf(", got ");
                     let why = got is null ? problem : problem.substring(0, got);
                     if (why.endsWith("?")) {
@@ -57,7 +57,8 @@ internal class CommandWords
         if (!option.isList) {
             return this.values.get(option.key) ?? "";
         }
-        const place = Int.parse(path.substring(option.key.length() + 1)).ok() ?? 0;
+        // A `List`'s path is as `port[1]`.
+        const place = Int.parse(path.substring(option.key.length() + 1, path.length() - 1)).ok() ?? 0;
 
         const given = this.lists.get(option.key) ?? [];
 
