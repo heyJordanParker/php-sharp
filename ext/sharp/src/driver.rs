@@ -73,7 +73,7 @@ impl<T: Default> PerProcess<T> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -105,6 +105,11 @@ impl<T> Connections<T> {
         self.0
             .with(|open| open.get(&id).cloned())
             .ok_or_else(|| "the connection is not open".to_owned())
+    }
+
+    /// Each open connection no call runs on.
+    pub fn all(&self) -> Vec<Arc<T>> {
+        self.0.with(|open| open.values().filter(|one| Arc::strong_count(one) == 1).cloned().collect())
     }
 
     /// Takes the connection out: it closes once the last call on it ends.
@@ -167,6 +172,14 @@ pub trait Pooled: Send + Sync + 'static {
 
     /// Takes away all a scope left on the connection. False closes it instead.
     fn reset(&self) -> impl Future<Output = bool> + Send;
+
+    /// Forgets what its server had done, when another borrows it.
+    fn forget(&self) {}
+
+    /// Reads what its server has done, where the connection tells it.
+    fn count(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// A connection a `Database` has borrowed, and its place among its address's connections.
@@ -257,6 +270,11 @@ impl<T: Pooled, C: Clock> Pool<T, C> {
             }
         };
 
+        connection.forget();
+        if crate::servers::counting() {
+            connection.count().await;
+        }
+
         Ok(self.borrowed.open(Borrowed {
             connection,
             place,
@@ -268,11 +286,21 @@ impl<T: Pooled, C: Clock> Pool<T, C> {
         self.borrowed.get(id)
     }
 
+    /// Reads what each borrowed connection's server has done. One a call runs on is read once that call has ended.
+    pub async fn count(&self) {
+        for borrowed in self.borrowed.all() {
+            borrowed.connection.count().await;
+        }
+    }
+
     /// Gives the connection back. One a call still runs on closes once that call ends.
     pub async fn close(&self, id: u64) {
         let Some(borrowed) = self.borrowed.close(id).and_then(Arc::into_inner) else {
             return;
         };
+        if crate::servers::counting() {
+            borrowed.connection.count().await;
+        }
         if !borrowed.connection.reset().await {
             return;
         }

@@ -484,6 +484,21 @@ pub unsafe extern "C" fn sharp_io_start(
     Arc::into_raw(exchange)
 }
 
+/// What the database servers did for this process, as `servers::totals` writes it, after reading each borrowed
+/// connection. Counting starts here.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_servers_used(switch_on: bool) -> sharp_native_str {
+    crate::servers::count(switch_on);
+    if let Some(runtime) = own_runtime() {
+        runtime.handle.block_on(async {
+            crate::postgres::count().await;
+            crate::mysql::count().await;
+        });
+    }
+
+    crate::servers::totals().into_bytes().into()
+}
+
 /// The answer of the exchange, whether it is one the server gave, and frees the exchange. A failure is its message.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_io_finish(
