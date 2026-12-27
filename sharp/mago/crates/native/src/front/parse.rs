@@ -657,7 +657,7 @@ impl Front<'_, '_> {
             return Ok(());
         }
 
-        self.read_fields(tables, errors, instance, template, info.id, expected, written)
+        self.read_fields(tables, errors, instance, template, info.id, lax, expected, written)
     }
 
     /// Reads a struct, a class or an enum's case with data from an array, each field under its key.
@@ -669,6 +669,7 @@ impl Front<'_, '_> {
         instance: &Instance,
         template: &Declared,
         class: mir::ClassId,
+        lax: bool,
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
