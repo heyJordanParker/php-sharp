@@ -2979,6 +2979,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_constant"
                         | "sharp_define"
                         | "sharp_exit"
+                        | "sharp_from_callable"
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"
                         | "sharp_debug_print_backtrace"
