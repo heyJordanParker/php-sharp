@@ -4609,6 +4609,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     } else {
                         match self.one_enum(known.values().flat_map(|(_, element)| element.types.iter()), arguments) {
                             Some(shared) => shared,
+                            // Objects of different classes are a `List` of any of them.
+                            None if types.iter().all(|held| matches!(held, Concrete::Object(_))) => {
+                                let held = Concrete::Value(Type::Object);
+
+                                if types.len() < known.len() { nullable(held) } else { held }
+                            }
                             // A native states its tuple as a list of a type for each place.
                             None if types.len() == known.len() => return Some(Concrete::Tuple(types)),
                             None => return None,
