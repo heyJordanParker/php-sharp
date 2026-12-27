@@ -42,6 +42,7 @@ use sharp_runtime::number;
 use sharp_runtime::pack;
 use sharp_runtime::password;
 use sharp_runtime::pcre;
+use sharp_runtime::process;
 use sharp_runtime::random;
 use sharp_runtime::scan;
 use sharp_runtime::secret;
@@ -167,6 +168,22 @@ fn zone_cases() {
     );
 }
 
+/// The same folder by a short and a long name, a variable of one byte and of 100, and the host's name.
+fn process_cases() {
+    let folder = format!("/tmp{}", "/../tmp".repeat(30));
+    for (size, folder, value) in [("short", "/tmp".to_owned(), "a".to_owned()), ("long", folder, "a".repeat(100))] {
+        answered!("chdir", size, |v| flag(v).to_vec(), file::chdir(black_box(folder.as_bytes())));
+        let assignment = format!("BENCH_SET={value}");
+        answered!(
+            "putenv",
+            size,
+            |v| flag(v.unwrap_or_default()).to_vec(),
+            process::putenv(black_box(assignment.as_bytes()))
+        );
+    }
+    case("gethostname", "short", None, process::gethostname);
+}
+
 /// A short and a long record and path.
 fn text_cases() {
     let record = "name,\"Hello, PHP#\",42".to_owned();
@@ -219,6 +236,7 @@ fn main() {
     text_cases();
     date_cases();
     zone_cases();
+    process_cases();
     json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
@@ -487,6 +505,9 @@ fn main() {
     }
     for (size, value) in [("short", 0.5), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || math::sqrt(black_box(value)));
+        case("atan2", size, None, || math::atan2(black_box(value), black_box(3.5)));
+        case("ceil", size, None, || math::ceil(black_box(value)));
+        answered!("is_nan", size, |v| flag(v).to_vec(), math::is_nan(black_box(value)));
         case("sin", size, None, || math::sin(black_box(value)));
         for (name, function) in [
             ("acos", math::acos as fn(f64) -> f64),

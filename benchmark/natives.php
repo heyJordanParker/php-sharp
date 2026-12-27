@@ -336,7 +336,16 @@ foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
     run('fpow', $size, 'fpow($value, 3.5)', ['value' => $value]);
     run('hypot', $size, 'hypot($value, 3.5)', ['value' => $value]);
     run('pi', $size, 'pi()');
+    run('atan2', $size, 'atan2($value, 3.5)', ['value' => $value]);
+    run('ceil', $size, 'ceil($value)', ['value' => $value]);
+    run('is_nan', $size, 'is_nan($value)', ['value' => $value], $flag);
 }
+// The same folder by a short and a long name, and a variable of one byte and of 100.
+foreach (['short' => ['/tmp', 'a'], 'long' => ['/tmp' . str_repeat('/../tmp', 30), str_repeat('a', 100)]] as $size => [$folder, $value]) {
+    run('chdir', $size, 'chdir($folder)', ['folder' => $folder], $flag);
+    run('putenv', $size, 'putenv("BENCH_SET=$value")', ['value' => $value], $flag);
+}
+run('gethostname', 'short', 'gethostname()');
 foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
     run('intdiv', $size, 'intdiv($value, 7)', ['value' => $value], $same);
     run('dechex', $size, 'dechex($value)', ['value' => $value], $same);

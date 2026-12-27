@@ -238,6 +238,25 @@ fn json_cases() {
     }
 }
 
+fn process_cases() {
+    let folder = format!("/tmp{}", "/../tmp".repeat(30));
+    for (size, folder, value) in [("short", "/tmp".to_owned(), "a".to_owned()), ("long", folder, "a".repeat(100))] {
+        answered!("chdir", size, |v| flag(v).to_vec(), std::env::set_current_dir(black_box(&folder)).is_ok());
+        case("putenv", size, Some(flag(true)), || {
+            // SAFETY: a benchmark runs one thread.
+            unsafe { std::env::set_var("BENCH_SET", black_box(&value)) }
+        });
+    }
+    case("gethostname", "short", None, || {
+        let mut name = [0u8; 256];
+        // SAFETY: the call writes at most the buffer's length.
+        let got = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+        let length = name.iter().position(|&byte| byte == 0).unwrap_or_default();
+
+        (got == 0).then(|| name[..length].to_vec())
+    });
+}
+
 fn zone_cases() {
     let at = jiff::Timestamp::from_second(1_798_113_600).unwrap_or_default();
     for (size, name) in [("short", "UTC"), ("long", "America/Argentina/Buenos_Aires")] {
@@ -504,6 +523,7 @@ fn main() {
     text_cases();
     date_cases();
     zone_cases();
+    process_cases();
     json_cases();
     converters();
     named_cases();
@@ -930,6 +950,9 @@ fn main() {
     });
     for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || black_box(value).sqrt());
+        case("atan2", size, None, || black_box(value).atan2(black_box(3.5)));
+        case("ceil", size, None, || black_box(value).ceil());
+        answered!("is_nan", size, |v| flag(v).to_vec(), black_box(value).is_nan());
         case("sin", size, None, || black_box(value).sin());
         for (name, function) in [
             ("acos", f64::acos as fn(f64) -> f64),
