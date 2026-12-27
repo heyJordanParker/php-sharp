@@ -178,5 +178,5 @@ php app/Console/Probe.sharp
   /own.json: 200 {"openapi":"3.2.0","info":{"title":"API","version":"1.0.0"},"paths":{"/own/ping":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}
   /ping: 200 "pong"
   /desk/orders?text=Mia: 200 [{"id":7,"customer":"Mia"}]
-  /hidden.json: 404 
+  /hidden.json: 404
 exit 0
