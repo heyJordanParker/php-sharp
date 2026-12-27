@@ -208,7 +208,7 @@ pub enum SharpCommand {
     #[command(name = "migrations")]
     Migrations(MigrationsCommand),
 
-    /// Update the database.
+    /// Update the database, open it, or print its address.
     ///
     /// **Usage**: `sharp database update`
     #[command(name = "database")]

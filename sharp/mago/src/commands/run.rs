@@ -28,6 +28,8 @@ use mago_session::postgres;
 use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
+use crate::commands::database::ConnUriCommand;
+use crate::commands::database::ShellCommand;
 use crate::commands::restore::Install;
 use crate::commands::supply;
 use crate::commands::task;
@@ -683,6 +685,12 @@ pub enum DatabaseSubcommand {
     /// Build the project and apply its pending migrations.
     #[command(name = "update")]
     Update(DatabaseUpdateCommand),
+    /// Open the database's own shell.
+    #[command(name = "shell")]
+    Shell(ShellCommand),
+    /// Print the database's address for another program.
+    #[command(name = "conn-uri")]
+    ConnUri(ConnUriCommand),
 }
 
 #[cfg(test)]

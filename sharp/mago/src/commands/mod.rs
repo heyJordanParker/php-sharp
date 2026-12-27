@@ -14,6 +14,7 @@ mod changes;
 pub mod compile;
 pub mod convert;
 pub mod cst;
+pub mod database;
 mod edit;
 pub mod effects;
 pub mod extension;
