@@ -1,5 +1,6 @@
 //! PHP's functions that sharp/runtime answers from its table, which compiled code calls by the number of the row.
 
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
 
 use super::Body;
@@ -37,6 +38,29 @@ const FINDS: &[&[u8]] = &[
 /// The functions whose answer depends on the class that calls them, which compiled code hands them none of.
 const SCOPED: &[&[u8]] = &[b"get_called_class", b"get_class_methods", b"get_object_vars", b"is_callable"];
 
+/// The functions a call may name the arguments of: their parameters, how many a call must give, and what each
+/// other holds where the call leaves it out, none for one the function only writes.
+type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
+
+const NAMED: &[Named] = &[
+    (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
+    (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
+    (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),
+    (b"preg_replace", &[b"pattern", b"replacement", b"subject", b"limit", b"count"], 3, &[Some(-1), None]),
+    (
+        b"preg_replace_callback",
+        &[b"pattern", b"callback", b"subject", b"limit", b"count", b"flags"],
+        3,
+        &[Some(-1), None, Some(0)],
+    ),
+    (
+        b"preg_replace_callback_array",
+        &[b"pattern", b"subject", b"limit", b"count", b"flags"],
+        2,
+        &[Some(-1), None, Some(0)],
+    ),
+];
+
 /// The place of the function's row, and what it writes and reads first.
 fn row(name: &[u8]) -> Option<(i64, (u32, u32))> {
     (0..).zip(ROWS.lines()).find_map(|(place, line)| {
@@ -50,6 +74,64 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32))> {
 }
 
 impl Front<'_> {
+    /// A call of one of PHP's functions that names an argument, or nothing for a call this does not place: one that
+    /// names a parameter the function writes, or names the arguments out of the order of its parameters.
+    pub(super) fn named_library_call(
+        &mut self,
+        body: &mut Body,
+        name: &[u8],
+        arguments: &[Argument<'_>],
+    ) -> Result<Option<Value>, Unsupported> {
+        let named = arguments.iter().any(|argument| matches!(argument, Argument::Named(_)));
+        let found = NAMED.iter().find(|(function, ..)| *function == name);
+        let (Some((_, parameters, required, left)), Some((place, (written, _)))) = (found, row(name)) else {
+            return Ok(None);
+        };
+        if !named || self.script {
+            return Ok(None);
+        }
+        let mut placed = vec![None; parameters.len()];
+        let mut next = 0;
+        for argument in arguments {
+            let (position, value) = match argument {
+                Argument::Positional(one) if one.ellipsis.is_none() => (next, one.value),
+                Argument::Named(one) => {
+                    let position = parameters.iter().position(|parameter| *parameter == one.name.value);
+                    let Some(position) = position.filter(|position| *position >= next) else {
+                        return Ok(None);
+                    };
+
+                    (position, one.value)
+                }
+                Argument::Positional(_) => return Ok(None),
+            };
+            let Some(slot) = placed.get_mut(position).filter(|_| written & (1 << position) == 0) else {
+                return Ok(None);
+            };
+            *slot = Some(value);
+            next = position + 1;
+        }
+        if placed.iter().take(*required).any(Option::is_none) {
+            return Ok(None);
+        }
+        if FINDS.contains(&name) {
+            self.runs_text = true;
+        }
+        let mut passed = vec![mir::Expression::Int(place * 2)];
+        for (position, value) in placed.into_iter().take(next).enumerate() {
+            passed.push(match value {
+                Some(value) => self.value_of(body, value, mir::Type::Mixed)?,
+                None => match position.checked_sub(*required).and_then(|at| left.get(at).copied().flatten()) {
+                    Some(held) => super::boxed(mir::Type::Int, mir::Expression::Int(held)),
+                    None => mir::Expression::Null(mir::Type::Mixed),
+                },
+            });
+        }
+        let called = mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed);
+
+        Ok(Some((called, mir::Type::Mixed)))
+    }
+
     /// A call of a function of PHP's that compiled code has no function of its own for.
     pub(super) fn library_call(
         &mut self,
