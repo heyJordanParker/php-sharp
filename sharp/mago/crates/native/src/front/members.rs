@@ -472,10 +472,18 @@ impl<'program> Front<'program, '_> {
             };
             let found = members.into_iter().map(|(declaring, member)| {
                 let late = tables.templates.get(declaring).is_some_and(|class| class.unset.contains(&member.name));
-                if !late {
+                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                // An object made with no member set leaves an `init` one empty, which only a counted value can say.
+                let empty = member.is_init
+                    && member.initial.is_none()
+                    && !matches!(member.written, Some(Written::Nullable(_)))
+                    && self
+                        .info(tables, &declaring)
+                        .and_then(|class| class.fields.get(&member.name))
+                        .is_some_and(|(_, kind)| kind.is_counted());
+                if !late && !empty {
                     return (member.name.clone(), mir::Expression::Bool(true));
                 }
-                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
                 let written = self.info(tables, &declaring).and_then(|class| {
                     let (index, _) = class.fields.get(&member.name)?;
                     let classes = self.classes_extending(tables, &declaring.class)?;
