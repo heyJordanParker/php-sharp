@@ -7,7 +7,7 @@
 - **In a terminal, on Linux:** `openpty`, `fork`, `login_tty`, `close_range`, `exec`.
 - **No other open file** of the starter reaches the program.
 - **`exec`:** the terminal is restored, then `execve`.
-- **`run` with `Stdio.inherit`:** the starter ignores `SIGINT` and `SIGQUIT` until the program ended, as `sh` does.
+- **`run` with `Stdio.Inherit`:** the starter ignores `SIGINT` and `SIGQUIT` until the program ended, as `sh` does.
 
 ## Wait
 
@@ -17,7 +17,7 @@ Each wait stands in the runtime's loop on kqueue or epoll, so 100 idle terminals
 
 `startInTerminal` with `keepAt` runs the app's own executable once more, which turns into the keeper before any code of the app runs. The keeper calls `setsid`, listens at the path with mode 0600, starts the program in a terminal, and is the program's parent.
 
-- **One holder.** The newest `attach` takes over. The older one still reads what came for it, so nothing is lost between the two, also inside one app. Then its `readBytes` gives `null`, and `wait` and each write throw an `IOException`.
+- **One holder.** The newest `attach` takes over. The older one still reads what came for it, so nothing is lost between the two, also inside one app. Then its `readOutputChunk` gives `null`, and `wait` and each write throw an `IOException`.
 - **Nobody reads:** the keeper keeps the newest 1 MiB and drops older output, so the program never stops at a full terminal.
 - **Modes:** the keeper notes each mode that the program's output sets or clears: `CSI ? n h` and `l`, and the extended keys of `CSI > n u`. An `attach` gets them first.
 - **Questions of the program:** its terminal is ours, so ours answers, as tmux does. That goes for a program without a keeper too. It answers `CSI > q` with PHP#'s name, `CSI ? u` with the extended keys that are on, and `CSI c` with a terminal that has colors. It takes these three out of the output, so no window answers again. Every other question, such as the background color, goes to the app.
@@ -71,7 +71,7 @@ Not tried: Claude Code itself on Linux, and `close_range` in the start there.
 ## The keeper's checks
 
 - A kept shell outlives `kill -9` of its app. A second app gets the unread output, then the exit code, and the path is gone.
-- A second `attach` ends the first one's `readBytes`.
+- A second `attach` ends the first one's `readOutputChunk`.
 - After `kill -9` of the keeper, the app reads and types on, and the next app attaches.
 - An app of a newer build attaches, and no process of the older one is left. The program's exit code still arrives.
 - A program that turned on the mouse and its extended keys has them on after an `attach`.

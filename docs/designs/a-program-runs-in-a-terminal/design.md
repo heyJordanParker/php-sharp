@@ -8,7 +8,7 @@ The language owner, 12-26, on the revision that copied .NET:
 >
 > How does rust deal with this?
 
-- "a draft for the next version": .NET's `PseudoTerminal` is out. Everything copied here is released.
+- .NET's draft `PseudoTerminal` is out. Everything copied here is released.
 - "running a CLI app, not running a physical terminal": the call starts a program. No terminal object is opened, passed or closed.
 - "the size thing": no call takes a size to start. `resize` exists for an app that shows the program in a window.
 - "How does rust deal with this?": see Precedent. Rust's own library has no terminal, and gives a program the person's with `Stdio::inherit`.
@@ -21,18 +21,19 @@ The language owner, 12-26, on the revision that copied .NET:
 
 - `## Architecture` starts from what exists when a command runs.
 
-Earlier that day:
-
 > **The trade:** we own a terminal, and version 1 waits until PHP# can open one.
->
-> Submit this to the php# board & get it triaged, shaped, modeled.
 
 - "own a terminal": `startInTerminal` with `keepAt`. The app that asked for it lets its own holder go for this.
+
+12-27, on revision 8:
+
+> is this clean, precedented, trackign from first principles, and congruent with the rest of our APIs surrounding it?
+
+- [ways.md](ways.md) has the check.
 
 ## Related requests
 
 - "we want to use rust as our target numbers".
-- **12-18:** "I don't want php to be part of our stack". Each call is in PHP#'s Rust runtime.
 - **12-26:** "WHY TWO precedented systems". One is copied here: Rust.
 
 ## Problem
@@ -74,7 +75,7 @@ One way to start a program, where the starter says who gets its streams: the app
 
 - **They can** do each line above, and test it without a process or a terminal.
 - **Stays:** each call of today.
-- **Changes:** a flag no longer takes the next word as its value, so `--force true` becomes `--force=true`. Wrong usage exits 2, not 1, as in clap. `write` leaves colors out of a file.
+- **Changes:** a flag no longer takes the next word as its value, so `--force true` becomes `--force=true`. Wrong usage exits 2, not 1, as in clap. `write` leaves colors out of a file. `readLine` needs `await`, which `sharp build --fix` writes.
 
 ## UX
 
@@ -82,7 +83,7 @@ The app opens the person's editor:
 
 ```sharp
 const editor = this.environment.variable("EDITOR") ?? "vi";
-await this.process.run("sh", ["-c", `${editor} "$1"`, "sh", file], stdio: Stdio.inherit);
+await this.process.run("sh", ["-c", `${editor} "$1"`, "sh", file], stdio: Stdio.Inherit);
 ```
 
 It asks before it moves a file. The question shows as `Move it? [y/N]`:
@@ -98,7 +99,7 @@ It keeps Claude Code running. The first start, a crash and an update run the sam
 ```sharp
 const claude = await this.process.attach(socket)
     ?? await this.process.startInTerminal("claude", directory: project, keepAt: socket);
-while (await claude.readBytes() is Bytes output) {
+while (await claude.readOutputChunk() is Bytes output) {
     this.windows.send(output);
 }
 this.windows.end(await claude.wait());
@@ -108,15 +109,15 @@ It shows that program full screen in the person's terminal:
 
 ```sharp
 using screen = this.console.openScreen();
-while (await screen.read() is Key|TerminalSize input) {
+while (await screen.read() is KeyEvent|TerminalSize input) {
     match (input) {
-        Key key => await claude.writeBytes(key.bytes),
+        KeyEvent key => await claude.writeInputBytes(key.bytes),
         TerminalSize size => await claude.resize(size),
     };
 }
 ```
 
-A second function writes `claude.readBytes()` to `console.writeBytes` meanwhile.
+A second function writes its output to `console.writeBytes`.
 
 The command line, with the options the struct declares:
 
@@ -189,36 +190,39 @@ Each call of `Process` that starts a program also ends with `string? directory =
 ```sharp
 // Process, beside exit, id and waitForSignal
 async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null,
-    Stdio stdio = Stdio.piped);
+    Stdio stdio = Stdio.Piped);
 ChildProcess start(string program, List<string> arguments = [],
-    Stdio stdin = Stdio.piped, Stdio stdout = Stdio.piped, Stdio stderr = Stdio.piped);
+    Stdio stdin = Stdio.Piped, Stdio stdout = Stdio.Piped, Stdio stderr = Stdio.Piped);
 never exec(string program, List<string> arguments = []);
 async TerminalProcess startInTerminal(string program, List<string> arguments = [],
     string? keepAt = null);
-async TerminalProcess? attach(string keptAt);
+async TerminalProcess? attach(string path);
 ```
 
 ```sharp
-public enum Stdio { case piped; case inherit; case discard; }
+public enum Stdio { case Piped; case Inherit; case Discard; }
 
-public synchronized class TerminalProcess
+public synchronized abstract class TerminalProcess
 {
-    async Bytes? readBytes();     // null once it ended
-    async void writeBytes(Bytes bytes);
-    async void resize(TerminalSize size);
-    async int wait();             // its exit code
+    // the same as on ChildProcess
+    async void writeInput(string text);
+    async void writeInputBytes(Bytes bytes);
+    async Bytes? readOutputChunk();     // null once it ended
+    async int wait(Duration? timeout = null);
     async void signal(PosixSignal signal);
     async void kill();
+
+    async void resize(TerminalSize size);
 }
 ```
 
-`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.discard` is Rust's `null`, which is a value in PHP#.
+`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.Discard` is Rust's `null`, which is a value in PHP#.
 
 ```sharp
-// ChildProcess, beside today's calls
+// ChildProcess, beside today's calls. It becomes abstract, so a test can fake it
+async void writeInputBytes(Bytes bytes);
+async Bytes? readOutputChunk();
 async void signal(PosixSignal signal);
-async void writeBytes(Bytes bytes);
-async Bytes? readBytes();
 
 // Commands, beside add and run
 Commands(Environment environment, Console console, string? version = null);
@@ -250,17 +254,18 @@ The rules of the line, such as options that every command shares, stand in [syst
 
 Rust. Keys and the full screen are crossterm. The questions are dialoguer's `Confirm`, `Input`, `Password` and `Select`. Progress is indicatif, and colors are `console::style` with anstream.
 
-- Deviation: a `Key` also holds the bytes that were typed, so an app can pass it on. crossterm drops them.
+- Deviation: a `KeyEvent` also holds the bytes that were typed, so an app can pass it on. crossterm drops them.
 
 ### API
 
 ```sharp
 // Console, beside today's calls
-async Bytes? readBytes();
+async string? readLine();         // waits, so it is async now
+async Bytes? readChunk();
 void writeBytes(Bytes bytes);
 TerminalSize? size();             // null where no window is
-async bool confirm(string question, bool fallback = false);
-async string input(string question, string? fallback = null);
+async bool confirm(string question, bool defaultValue = false);
+async string input(string question, string? defaultValue = null);
 async string password(string question);
 async T select<T>(string question, List<T> choices, Function<string(T)> label);
 Progress progress(string label, int? total = null);
@@ -270,11 +275,11 @@ Screen openScreen();
 ```sharp
 public abstract class Screen : Disposable
 {
-    async Key|TerminalSize|null read();     // null once the terminal is gone
+    async KeyEvent|TerminalSize|null read();     // null once the terminal is gone
     void draw(string frame);
 }
 public abstract class Progress : Disposable { void advance(int by = 1); }
-public struct Key(Bytes bytes, string? name);           // "a", "up", "ctrl+c"
+public struct KeyEvent(Bytes bytes, string? name);           // "a", "up", "ctrl+c"
 public struct TerminalSize(int columns, int rows);
 ```
 
@@ -302,7 +307,8 @@ None changes: a fake for each effect, as `FakeProcess` is.
 
 - `FakeConsole` takes `answers` for questions, and `keys` and `size` for a `Screen`. `drawn` holds each frame.
 - `FakeProcess` takes `terminals` and `kept`. `ran` holds each program, also one of `startInTerminal` and `exec`.
-- `FakeTerminalProcess` takes `output` and an exit code. `written` and `sizes` hold what it was given.
+- `FakeProcess.start` gives the next `FakeChildProcess` of `children`. Today it throws, so a test can't start a program.
+- `FakeChildProcess` and `FakeTerminalProcess` take `output` and an exit code. `written` and `sizes` hold what it was given.
 
 ### Depends on
 
@@ -322,12 +328,12 @@ none
 
 On macOS and Linux, in the native build, in PHP#'s library tests:
 
-- `run("sh", ["-c", "tty"], stdio: Stdio.inherit)` in a terminal names that terminal. Ctrl+C there ends the program, and the app goes on.
-- `less` fed through `start` with `stdout: Stdio.inherit` reads keys, and quitting it early ends the app's writes with an `IOException`.
+- `run("sh", ["-c", "tty"], stdio: Stdio.Inherit)` in a terminal names that terminal. Ctrl+C there ends the program, and the app goes on.
+- `less` fed through `start` with `stdout: Stdio.Inherit` reads keys, and quitting it early ends the app's writes with an `IOException`.
 - The checks of the keeper in [system.md](system.md).
 - An app that ends with an exception while a `Screen` is open leaves the shell with echo.
 - `write(Style.red("x"))` into a pipe gives `x`.
-- A binary file goes through `readBytes` and `writeBytes` unchanged.
+- A binary file goes through `readChunk` and `writeBytes` unchanged.
 - Each command line under `## UX`, and each one under Proof, gives what clap gives.
 
 ## Done when
@@ -339,6 +345,5 @@ On macOS and Linux, in the native build, in PHP#'s library tests:
 
 ## Revisions
 
-- 8: `run` gives the person's streams, in place of `status`. Added: `signal`, options that commands share, and a terminal that answers for itself.
-- 7: redrawn from what a command line app needs, and from Rust, in place of a draft of .NET.
-- 1 to 6: a terminal object, from Bun and then from .NET.
+- 9: each name and shape is checked against the calls around it. A program in a terminal has the calls of `ChildProcess`.
+- 7 and 8: drawn from Rust. 1 to 6: a terminal object.
