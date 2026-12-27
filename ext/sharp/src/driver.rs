@@ -11,10 +11,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::thread::ThreadId;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use tokio::sync::OwnedSemaphorePermit;
@@ -110,14 +110,16 @@ impl<T> Connections<T> {
 
     /// Each open connection, and whether a call runs on it.
     pub fn all(&self) -> Vec<(Arc<T>, bool)> {
-        self.0.with(|open| open.values()
+        self.0.with(|open| {
+            open.values()
                 .map(|one| {
                     // Counted before the clone below adds its own.
                     let busy = Arc::strong_count(one) > 1;
 
                     (Arc::clone(one), busy)
                 })
-                .collect())
+                .collect()
+        })
     }
 
     /// Takes the connection out: it closes once the last call on it ends.

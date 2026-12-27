@@ -25,7 +25,9 @@ static UNSEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// The thread a connection is borrowed for.
 pub fn owner() -> ThreadId {
-    OWNER.try_with(|owner| *owner).unwrap_or_else(|_| std::thread::current().id())
+    OWNER
+        .try_with(|owner| *owner)
+        .unwrap_or_else(|_| std::thread::current().id())
 }
 
 /// What a server has done for one connection since a start of its own, in nanoseconds.

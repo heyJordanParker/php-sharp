@@ -87,7 +87,10 @@ fn here(pid: i32) -> Option<Spent> {
 }
 
 #[cfg(target_os = "macos")]
-#[expect(deprecated, reason = "libc points to another crate for this one call, which is not worth one")]
+#[expect(
+    deprecated,
+    reason = "libc points to another crate for this one call, which is not worth one"
+)]
 fn here(pid: i32) -> Option<Spent> {
     let mut name = [0_u8; 64];
     let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
@@ -137,7 +140,8 @@ impl Connection {
         let second = self
             .second
             .get_or_init(|| async {
-                let (client, connection) = tokio_postgres::connect(&self.config, NoTls).await.ok()?;
+                let (client, connection) =
+                    tokio_postgres::connect(&self.config, NoTls).await.ok()?;
                 tokio::spawn(connection);
 
                 Some(client)
@@ -200,7 +204,10 @@ impl Pooled for Connection {
 
     async fn count(&self, owner: ThreadId) {
         let spent = match self.source().await {
-            Source::Itself(_) => self.value(SCHEDSTAT).await.and_then(|text| schedstat(&text)),
+            Source::Itself(_) => self
+                .value(SCHEDSTAT)
+                .await
+                .and_then(|text| schedstat(&text)),
             Source::Here(pid) => here(*pid),
             Source::Nowhere => None,
         };
@@ -366,7 +373,10 @@ fn quoted(value: &str) -> String {
 
 /// Cancels the statement the connection `id` runs, as PostgreSQL's cancel request does, once its call is dropped.
 fn stops(id: u64) -> StopsStatement<impl FnOnce()> {
-    let token = CONNECTIONS.get(id).ok().map(|connection| connection.client.cancel_token());
+    let token = CONNECTIONS
+        .get(id)
+        .ok()
+        .map(|connection| connection.client.cancel_token());
 
     StopsStatement::new(move || {
         if let Some(token) = token {
