@@ -280,8 +280,6 @@ public class Overflow
 
     private int big = 9223372036854775807 + 1;
 
-    public int held() => this.big;
-
     public static int deadAddAssign(int a, int b)
     {
         let x = a;
@@ -350,4 +348,6 @@ public class Overflow
         let n = ~0; // -1, which the checker types as any `int` and the optimizer still folds
         return z ** n;
     }
+
+    public int held() => this.big;
 }
