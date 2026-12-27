@@ -16,6 +16,9 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
@@ -27,12 +30,24 @@ use crate::driver::line;
 pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let payload = payload.to_vec();
 
-    tokio::task::spawn_blocking(move || call(&payload))
+    // A stopped call drops this future and not the thread that waits for the program, which the flag tells.
+    let stopped = StopsOnDrop(Arc::default());
+    let flag = stopped.0.clone();
+
+    tokio::task::spawn_blocking(move || call(&payload, &flag))
         .await
         .map_err(|error| error.to_string())?
 }
 
-fn call(payload: &[u8]) -> Result<Vec<u8>, String> {
+struct StopsOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopsOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn call(payload: &[u8], stopped: &AtomicBool) -> Result<Vec<u8>, String> {
     let mut rest = payload;
     let timeout: Option<u64> = String::from_utf8_lossy(line(&mut rest)?)
         .trim()
@@ -55,7 +70,7 @@ fn call(payload: &[u8]) -> Result<Vec<u8>, String> {
     };
     let output = reader(child.stdout.take());
     let error_output = reader(child.stderr.take());
-    let Some(code) = wait(&mut child, timeout.map(Duration::from_millis)) else {
+    let Some(code) = wait(&mut child, timeout.map(Duration::from_millis), stopped) else {
         let _ = output.join();
         let _ = error_output.join();
         return Ok(b"-".to_vec());
@@ -81,9 +96,9 @@ fn reader(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     })
 }
 
-/// The program's exit code, -1 for a program a signal ended, as PHP reports it. Past `timeout`, it ends the program's
-/// whole process group, so no program it started is left, and gives `None`.
-fn wait(child: &mut Child, timeout: Option<Duration>) -> Option<i32> {
+/// The program's exit code, -1 for a program a signal ended, as PHP reports it. Past `timeout`, or once its call is
+/// stopped, it ends the program's whole process group, so no program it started is left, and gives `None`.
+fn wait(child: &mut Child, timeout: Option<Duration>, stopped: &AtomicBool) -> Option<i32> {
     let deadline = timeout.map(|limit| Instant::now() + limit);
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -93,7 +108,7 @@ fn wait(child: &mut Child, timeout: Option<Duration>) -> Option<i32> {
                     .unwrap_or(if status.signal().is_some() { -1 } else { 0 }),
             );
         }
-        if deadline.is_some_and(|end| Instant::now() > end) {
+        if stopped.load(Ordering::Acquire) || deadline.is_some_and(|end| Instant::now() > end) {
             if let Ok(group) = i32::try_from(child.id()) {
                 // SAFETY: kill only sends a signal to the process group the program leads.
                 unsafe {
@@ -104,5 +119,18 @@ fn wait(child: &mut Child, timeout: Option<Duration>) -> Option<i32> {
             return None;
         }
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_call_ends_its_program() {
+        assert_eq!(
+            call(b"\n5:sleep2:60", &AtomicBool::new(true)),
+            Ok(b"-".to_vec())
+        );
     }
 }

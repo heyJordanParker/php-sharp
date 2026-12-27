@@ -451,6 +451,14 @@ function activity(): int {}
 function setActivity(int $activity): void {}
 
 /**
+ * Calls `$check` 40 times a second from now until the request ends, between two steps of the running code and while a
+ * task waits, so what it throws ends that code.
+ *
+ * @param callable(): void $check
+ */
+function watchActivities(callable $check): void {}
+
+/**
  * Writes `$text` to the response of the request php-http runs. php-http defines it, and the standard library's
  * `HttpResponseWriter.write` calls it.
  */
