@@ -1342,7 +1342,10 @@ impl<'body, 'program> Body<'body, 'program> {
         let of = names::full_name(self.reached_name(held).as_bytes());
         let to = names::full_name(self.reached_name(owner).as_bytes());
         let (lhs, rhs) = if of != to && self.reach.interfaces(held).iter().any(|named| self.reach.same_class(*named, owner)) {
-            let view = format!("{of}.«as {}»", to.replace(['«', '»'], ""));
+            let view = match self.sealed(Span::dummy(0, 0), held) {
+                Some((interface, constructor)) if interface == to => constructor,
+                _ => format!("{of}.«as {}»", to.replace(['«', '»'], "")),
+            };
             (format!("({view} {lhs})"), format!("({view} {rhs})"))
         } else {
             (lhs.to_owned(), rhs.to_owned())
