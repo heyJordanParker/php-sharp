@@ -22,7 +22,7 @@
 
 | # | Place | Component | Code affordance | Control | Wires Out | Returns To |
 |---|-------|-----------|-----------------|---------|-----------|------------|
-| N1 | P1 | `orchestrator` | list the files, compare their times and sizes | call | N2 | |
+| N1 | P1 | `orchestrator` | ask which files changed, or list them | call | N2 | |
 | N2 | P1 | `tables` | open the image and its log | call | N3 | S1 |
 | N3 | P1 | `syntax`, `tables` | read a changed file into rows, and match each member by name | call | N5, S1 | |
 | N4 | P1 | the rules | check one body in one walk: its errors, its uses, its typed form | call | N6, S1 | |
@@ -51,4 +51,4 @@ N5 reads the uses in S1, N9 the errors. S2 is read by N3 to N8.
 | 3 | Classes, generics, `match`, `try`, `async`, effects, unused code | N4 | A first build under 10 processor seconds beside its laws |
 | 4 | A project's own checks are compiled PHP# | N7, U4 | A save with checks of its own costs 5 ms more, and no PHP engine starts |
 | 5 | The prover builds its questions from rows | N8 | A first build with every law under 3 processor seconds |
-| 6 | One walk checks and writes the code | N6, N9 | A save at 35 ms, and a first build that also leaves a program to run |
+| 6 | One walk checks and writes the code | N6, N9 | A save at 15 ms of processor time, and a first build that also leaves a program to run |

@@ -2,38 +2,35 @@
 
 ## Request
 
-The language owner, 12-27, on four ideas an agent took from a small compiler that builds 4,000 methods in 0.8 seconds:
+The language owner, 12-27, on four ideas an agent took from a small, fast compiler:
 
 > nice, seems a little tame, tho?
 > I want ambitious stuff. I want you to question our core architecture and core ideas. I want to get 100x faster than we are now. Rust is not the be all end all.
 >
 > Heck, we don’t even need to use rust. Focus on the results
 
-- **"question our core architecture":** the form in which the compiler holds a program changes.
-- **"100x faster than we are now":** in processor time, a save gets 56 times faster on a Mac and 93 on Linux, and a build that leaves a program to run about 140. A Mac needs 21 ms to list the files.
-- **"we don't even need to use rust":** the rules move to PHP#. The files, the tables and the generator stay in Rust.
+- **"100x faster than we are now":** in processor time, a save gets about 70 times faster on a Mac and 90 on Linux, a first build over 100, and a build that runs about 140.
+- **"we don't even need to use rust":** the rules move to PHP#. What maps files, writes machine code or calls Z3 and LLVM works on raw memory, which PHP# can't touch, so it stays in Rust.
 
-How fast a finished program runs has a design of its own.
+A finished program's speed has a design of its own.
 
 ## Related requests
 
 - 11-20: "THE GOAL IS RAW FUCKING SPEED. We want INSTANT compilation. Not by skipping shit. Not by cahcing shit. By being fucking fast."
-- 11-25, on a server or answers kept between runs: "goddamn fuckign copign & hacking."
-- 12-12, on a save that checks every file: "yes, this shoudl be incremental. if it's not it's abug."
-- 12-23: "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something"
+- 11-25, on a server or answers kept between runs: "goddamn fuckign copign & hacking." 12-12, on a save that checks every file: "yes, this shoudl be incremental. if it's not it's abug." So a first build uses nothing kept, and a save keeps what it didn't touch.
+- 12-23: "less than .3 seconds for FULL coverage of any issue & instant feedback"
 - 12-24, on a save's memory: "our goal is rust memory usage; under 100MB for sure"
 - 12-24, on the first build of a large project: "3s max"
 - 12-26: "I want to time everything in processor seconds, not clock seconds."
-- 12-26, on laws: "REMOVING our laws?" Every law stays proven.
-- 12-27: "How do we develop php# IN php#?"
+- 12-26: "REMOVING our laws?" 12-27: "How do we develop php# IN php#?"
 
 ## Problem
 
-An agent changes one method in a project of 5,853 files, and waits 1.08 s before it knows whether the change is right. Every agent does so after every edit, all day. A fresh checkout and every CI run wait for a first build as well.
+An agent changes one method in a project of 5,853 files, and waits 1.08 s of processor time to know whether it is right. Every agent does so after every edit. A fresh checkout and every CI run wait for a first build.
 
 ## Why
 
-An agent that knows at once asks after every edit, so each mistake is found one line old.
+An agent that knows at once finds each mistake one line old.
 
 ## Goal
 
@@ -45,51 +42,49 @@ An agent that knows at once asks after every edit, so each mistake is found one 
 
 ## Root cause
 
-1. An agent changes one method and waits 1.08 s, for 8.7 billion instructions.
-2. On the standard library's methods, a check over flat tables runs 11,268 instructions a method, and today's 895,000. Hashing, allocating and copying take 60% of those.
+1. The agent's save runs 8.7 billion instructions.
+2. On the standard library, a check over flat tables runs 11,268 instructions a method, and today's 895,000. Hashing, allocating and copying are 60%.
 
-**Root cause:** we took Mago's form of a program, in which every type, name and answer is an object that is built, compared by content, encoded to disk and built again. Each pass walks it for itself.
+**Root cause:** we took Mago's form of a program: every type, name and answer is an object that is built, compared by content, encoded to disk and built again, and each pass walks it for itself.
 **Also causes:** a save's 817 MB, a first build's 2 GB, and a native build in which LLVM optimizes every method each time.
-**Proof:** [spike-checker.md](spike-checker.md). On 2,137 planted mistakes both report 2,037 lines, and the flat one misses 117.
+**Proof:** [spike-checker.md](spike-checker.md). With 22 of today's 411 error codes, the flat check reports 2,037 of today's 2,154 lines on 2,137 planted mistakes. The other 117 need the codes it lacks.
 **Decided by:** the PHP# orchestrator.
 
 ## Solution
 
-The compiler holds a project as rows of numbers in one file, and reads that file as it lies on disk. One walk over a changed method gives its errors, its uses and its machine code. Its rules are PHP#.
+The compiler holds a project as rows of numbers in one file, and reads that file as it lies on disk. One walk over a changed method gives its errors, its uses and its machine code. Its rules are PHP#, and an old rule goes only once the new one reports every line it reported.
 
 ## Ways
 
-`CURRENT` is today's compiler. **A** is the design of the save that came before, with a solver for laws. **C** is the Solution, and **B** is C with its rules in Rust.
+`CURRENT` is today's compiler. **A** is the design of the save before this one, with a solver for laws. **C** is the Solution, and **B** is C with its rules in Rust.
 
 | What he wants | CURRENT | A | B | C |
 |---|:---:|:---:|:---:|:---:|
-| "INSTANT compilation" after every edit | no | no | yes | yes |
-| "100x faster than we are now", with nothing left but the edit's own work | no | no | yes | yes |
+| "INSTANT compilation" and "100x faster than we are now", with nothing left but the edit's own work | no | no | yes | yes |
 | "3s max" for a first build, laws included | no | no | yes | yes |
-| "under 100MB for sure" for a save | no | yes | yes | yes |
-| "this shoudl be incremental" | no | yes | yes | yes |
+| "under 100MB for sure" and "incremental" for a save | no | yes | yes | yes |
 | "Not by cahcing shit", and as today "FULL coverage", every law and check, and the speed of a published program | yes | yes | yes | yes |
 | "develop php# IN php#" | no | no | no | yes |
 
-- **A:** a save takes 0.14 s, and a first build 57 processor seconds beside the laws.
-- **B:** writes the same 94,000 lines again, in a language they would leave later.
-- **C:** its times come from [spike-checker.md](spike-checker.md), [spike-language.md](spike-language.md) and [spike-laws.md](spike-laws.md). A first build's 2.4 processor seconds are their sum, and no run has shown it whole.
+- **A:** a save takes 0.14 s, and a first build 57 processor seconds beside its laws.
+- **B against C:** a walk in PHP# takes twice the instructions of C++, at most 0.1 s of a first build, as [spike-language.md](spike-language.md) shows. B would write 94,000 lines that move to PHP# later.
+- **First build:** on one Mac, reading and checking 5,929 files and proving the laws took 2.3 of the 3 processor seconds. [spike-checker.md](spike-checker.md) names what has not run, and the room for it.
 
 ## User's perspective
 
-- An agent has every error of the project about 35 ms after it saves on a Mac, and 21 on Linux. A fresh checkout builds in under 3 processor seconds.
-- Whoever builds PHP# writes a rule as a user writes a check, in PHP#.
-- A program built by `sharp run` or `sharp test` may run up to a third slower than LLVM's, as a first test of calls and additions shows. `sharp publish` keeps LLVM, so a published program is as fast as today.
+- After a save, an agent has every error of the project for about 15 ms of processor time on a Mac, and 21 on Linux. A fresh checkout builds in under 3 processor seconds.
+- Whoever builds PHP# writes a rule in PHP#, as a user writes a check.
+- Tests and `sharp run` get faster: 30 million calls take 47 ms from the generator and 240 in the engine that runs them today. LLVM's code takes 35, and `sharp publish` keeps LLVM.
 
 ## UX
 
-An agent renames a parameter in a class that 40 files use, and runs `sharp build`. It sees every error of the project, with today's text and exit code, about 30 times sooner.
+An agent changes a method of the most used class, and runs `sharp build`. It gets every error of the project, with today's text and exit code, for a 70th of the work.
 
-Every command, option and output stays. `UX.md`: none.
+Every command and output stays. `UX.md`: none.
 
 ## Architecture
 
-Today each box is a pass of its own over objects, and the store between them is encoded and decoded. Once it ships, all of them read one file of rows:
+Today each box is a pass over objects. Then all read one file of rows:
 
 ```mermaid
 flowchart TB
@@ -102,27 +97,21 @@ flowchart TB
   prover["Prover: asks Z3 (was Lean)"] <--> rows
 ```
 
-### The parts
+The crate `tables` alone writes both kinds of file, `.sharp/project.tables` for the project and one in sharp's cache for each installed set of packages. Two builds of a project append in turn, behind one lock, and the second looks at its files again first.
 
-Rust holds what touches the disk, the processor and the operating system. PHP# holds what the language means, in `sharp/mago/rules`, on `Sharp.Analysis`, the API a project's own check has. The release before compiles it. No check is added that refuses an agent something.
-
-[parts.md](parts.md) says how each part works. [breadboard.md](breadboard.md) names every part, and cuts the work into six releases, none with less than the one before.
+The rules stand in `sharp/mago/rules`, on `Sharp.Analysis`, the API a project's own check has, and the release before compiles them. No new check refuses an agent something. [parts.md](parts.md) explains each part, and [breadboard.md](breadboard.md) the six releases, none with less than the one before.
 
 ### The five questions
 
-1. **One Precedent?** Zig's compiler: numbered rows in arrays, dependencies by declaration, its own generator for development with LLVM for a release, and a compiler written in its own language. Deviation: the rows lie in a file, because the language owner refused a server.
+1. **One Precedent?** Zig's compiler: numbered rows, dependencies by declaration, its own generator with LLVM for a release, and a compiler in its own language. Two deviations: the rows lie in a file, because the language owner refused a server, and what works on raw memory is Rust.
 2. **For the whole Module?** Yes. It replaces salsa, which `Precedent.md` names for what a save works out again.
 3. **What does the work need?** The text of the changed files, the declarations they name, and who uses a changed one.
-4. **Does today's Architecture support it?** No. It holds a program as objects, so that form changes.
+4. **Does today's Architecture support it?** No, so the form in which it holds a program changes.
 5. **One simple call?** Yes. A rule asks the program one question at a time, with the same calls a project's check uses.
 
-### Data and files
+### Data, files and decisions
 
-The store in `.sharp`, the object model and the old checker go, as [parts.md](parts.md) lists. No user's data stands in them.
-
-### Decisions
-
-[decisions.md](decisions.md) holds the text of 112, a program is numbered rows, 113, the rules are PHP#, and 114, only a published program is optimized. 112 replaces the store of 104 and 105.
+The store in `.sharp`, the object model and the old checker go, as [parts.md](parts.md) lists. [decisions.md](decisions.md) holds the text of 112, a program is numbered rows, 113, the rules are PHP#, and 114, only a published program is optimized.
 
 ## sharp, `sharp/mago`
 
@@ -279,7 +268,11 @@ none. A check can ask what it asks today.
 
 ### API
 
-Every call a project's check has stays, and reads rows in place. What only carries a program to another process goes.
+Every call a project's check makes stays, `new Worker(new Extension(...)).run()` included, and reads rows in place. Only the compiler calls what goes:
+
+```diff
+- Hosts.load, Hosts.declarer, Hosts.handle
+```
 
 ### Depends on
 
@@ -289,36 +282,35 @@ Every call a project's check has stays, and reads rows in place. What only carri
 
 Decisions:
 
-- `docs/decisions/057-laws-and-lean-files.md` and `docs/decisions/103-a-check-reads-the-app.md` stand.
-- `docs/decisions/109-the-law-checker-ships-ready.md` goes with Lean.
+`docs/decisions/057-laws-and-lean-files.md` and `docs/decisions/103-a-check-reads-the-app.md` stand. `docs/decisions/109-the-law-checker-ships-ready.md` goes with Lean.
 
-Designs, each on a branch of its own until it is built:
+Designs, each on its own branch:
 
-- `a-save-reads-what-the-edit-reaches` is replaced. The first release meets its limits, and its store would be thrown away.
-- `laws-are-proven-by-a-solver` stands. This design builds its questions from rows.
-- `php-leaves-the-compiler` stands, and comes before the second slice, because the rules are native code.
+- `a-save-reads-what-the-edit-reaches` is replaced, because its store would be thrown away.
+- `laws-are-proven-by-a-solver` waits for the language owner's yes. If he refuses it, Lean's 135.5 processor seconds stay in a first build, and the rest holds.
+- `php-leaves-the-compiler` comes before the second release, because the rules are native code.
 
 Other projects: none.
 
 ## Overlaps
 
-- What a method means stood in the checker and the native front. The rules own it.
-- Whether a file changed stood in `inputs.json` and `compiled.bin`. The tables own it.
+- What a method means: the rules, not the checker and the native front.
+- Whether a file changed: the tables, not `inputs.json` and `compiled.bin`.
 
 ## Verification
 
-[verification.md](verification.md) has six checks. The two at the core: every planted mistake gives today's line and code, and a save's rows equal a first build's.
+[verification.md](verification.md) has seven checks. At the core: every planted mistake gives today's line and code, and a save's rows equal a first build's.
 
 ## Done when
 
 On the `sharp` that CI built, with `php benchmark/speed.php <sharp> --project <the frozen project>`, the median of 5, in processor time:
 
-1. A save inside a method of the most used class, with the project's own checks, takes at most 0.05 s on a Mac and 0.03 on Linux, and holds under 100 MB.
-2. A first build with every law takes at most 3 processor seconds.
-3. A build of 4,000 small methods into a program takes at most 0.2 processor seconds. Today: 21.
-4. `sharp publish` gives a program that runs as fast as the release before.
-5. `sharp/mago/crates/analyzer` is gone.
+1. A save inside a method of the most used class, with the project's own checks, takes at most 0.015 s on a Mac and 0.021 on Linux, and holds under 100 MB.
+2. A first build with every law takes at most 3 s.
+3. A build of 4,000 small methods into a program takes at most 0.2. Today: 21.
+4. `sharp publish` gives a program that runs as fast as the release before, and `sharp/mago/crates/analyzer` is gone.
 
 ## Revisions
 
+2. A Mac's save asks the system which files changed. Refused: a save at a fifth of the goal, and estimates with no run.
 1. The first.

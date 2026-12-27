@@ -6,7 +6,7 @@
 
 `docs/decisions/113`, "The rules of PHP# are written in PHP#":
 
-> A rule about the language is PHP# code over the rows, on the API a project's own check has. Rust keeps the files, the rows, the generator and the solver. The rules had to be written again to read rows, and in Rust they would be written once more later. A walk in PHP# takes about 4 times the processor time of C++ today, and is still about 9 times cheaper than the old rules in Rust.
+> A rule about the language is PHP# code over the rows, on the API a project's own check has. Rust keeps what works on raw memory, which PHP# can't touch: the mapped file, the generator's machine code, and the calls to Z3 and LLVM. The rules had to be written again to read rows, and in Rust they would be written once more later. A walk in PHP# takes about twice the processor time of C++, and is still about 40 times cheaper than the old rules in Rust.
 
 `docs/decisions/114`, "Only a published program is optimized":
 

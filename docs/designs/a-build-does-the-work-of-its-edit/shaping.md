@@ -101,9 +101,9 @@ Problem: an agent waits a second after an edit, and five minutes of processor ti
 Notes:
 
 - **A at R0, R1 and R3:** its prototype takes 0.14 s for a save, 8 times less than now, and it leaves a first build's check as it is. 57 processor seconds remain beside the laws.
-- **B and C at R1:** a save is about 35 ms on a Mac and 21 on Linux. Asking a Mac for the times of 5,853 files takes 21 of them, measured on two Macs, so a Mac's save gets 56 times faster and Linux's 93. No shape can go under that listing without a process that stays alive, which R5 rules out. A build that runs gets about 140 times faster, because the toy compiled 4,000 methods in 0.06 s where today's takes 21.
-- **B and C at R3:** about 2.4 processor seconds, against 336 for the released build and 192 for the newest parts of it. Files 0.25, the project's checks and output 0.25, reading and checking 0.5, laws 1.4. The files were measured. The rest is worked out from `spike-checker.md` and `spike-laws.md`, with five times the measured cost of a method for the rules still to come.
-- **C at R1 and R3:** `spike-language.md`. The same walk over the same rows takes 0.09 s in PHP# and 0.02 in C++. Rules in PHP# over flat rows are still about 9 times cheaper than today's in Rust. The runtime's own work brings PHP# nearer to C++.
+- **B and C at R1:** a save is about 15 ms of processor time on a Mac and 21 on Linux, so it gets about 70 and 90 times faster: 3 for the start, 1 for asking a Mac's own record which files changed, 1.4 for the edit, 5 for the rules still to come and 5 for the project's checks. Linux lists the files in 6.8. A build that runs gets about 140 times faster, because the toy compiled 4,000 methods in 0.06 s where today's takes 21.
+- **B and C at R3:** about 2.4 processor seconds, against 336 for the released build and 192 for the newest parts of it. On as many files as the large project has, reading and checking took 0.36 and the laws 1.94, together 2.3. `spike-checker.md` names what has not run and the 0.7 left for it.
+- **C at R1 and R3:** `spike-language.md`. The same walk over the same rows takes 0.04 s in PHP# and 0.02 in C++, once the compiler lends a list it only reads. That is at most 0.1 s of a first build.
 - **R9** stands on a thread of its own, and is no reason alone. It decides between B and C, because both write the same 94,000 lines again, and B would write them in a language they leave later.
 
 ## Picked
