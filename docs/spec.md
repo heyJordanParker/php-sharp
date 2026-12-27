@@ -10682,7 +10682,7 @@ public class Transfers : DbContext
 
 **A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row the context reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
 
-**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A field the row's case doesn't have is null.
+**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A save writes the columns of the row's own case. A column of another case keeps the default the table gives it, or null, and gets it back when the row changes its case. SQLite can't set a default in an update, so there it becomes null.
 
 #### Filters and bulk writes
 
