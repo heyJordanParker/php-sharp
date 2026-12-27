@@ -103,11 +103,11 @@ The language owner asked for this change in the Request.
 
 **The fault today:** each check picks its level, though only the language can say what fails a PHP# build. The rule now stands where every issue passes, for builds and watches alike.
 
-**Each call is written once, beside the code.** `IssueCode::in_sharp()`, in `crates/analyzer` beside `IssueCode`, is a `match` that names every code and has no `_` arm, so a new code fails the Rust build until it has a call. PHP#'s own checks in `crates/semantics` each become `Issue::error`, or are deleted.
+**Each call is written once, beside the code.** `IssueCode::in_sharp()`, in `crates/analyzer` beside `IssueCode`, is a `match` that names every code and has no `_` arm, so a new code fails the Rust build until it has a call. PHP#'s own checks in `crates/semantics` report only through `Context::refuse(message)`, which builds an error, so no later check can warn.
 
 ### Which checks stay
 
-[checks.md](checks.md) makes the call for each of the 110 checks that give a PHP# file a warning, a help or a note today, found by reading every place that raises one: 79 errors and 30 gone. An error today stays one.
+[checks.md](checks.md) makes the call for each of the 109 checks that give a PHP# file a warning, a help or a note today, found by reading every place that raises one: 73 errors and 36 gone. An error today stays one.
 
 ### What a check knows
 
@@ -310,5 +310,6 @@ None.
 
 ## Revisions
 
+- 3: a deprecated call compiles, and PHP#'s own checks can only refuse. Revision 2 broke callers of a deprecated method.
 - 2: each check carries its own call, and a check knows only what the spec defines. Revision 1 made an error of each check nobody judged, and left open what a newer `sharp` refuses.
 - 1: the first.
