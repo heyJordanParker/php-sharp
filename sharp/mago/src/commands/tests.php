@@ -54,7 +54,10 @@ function test_used(): array
             + ($used['ru_utime.tv_usec'] + $used['ru_stime.tv_usec']) * 1_000;
     }
 
-    return [hrtime(true), $work, Sharp\Internal\timeInLine()];
+    // What the database servers of the test's connections did counts as the test's own.
+    [$served, $stood] = array_map('intval', explode(' ', strtok(Sharp\Internal\serversUsed(true), "\n")));
+
+    return [hrtime(true), $work + $served, Sharp\Internal\timeInLine() + $stood];
 }
 
 // A case's work, and what it takes on an idle computer: the clock without the time in line, where threads that work
