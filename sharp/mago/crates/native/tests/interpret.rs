@@ -10958,3 +10958,75 @@ class Held
 
     Ok(())
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_parent_constructor_that_calls_a_method_runs_before_the_child_s_properties_are_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected string $name = 'Ada';
+
+    public function __construct()
+    {
+        $this->setUp();
+    }
+
+    protected function setUp(): void {}
+}
+
+class Quiet extends Base
+{
+    public int $count;
+
+    public function __construct()
+    {
+        parent::__construct();
+        $this->count = 2;
+    }
+}
+
+class Early extends Base
+{
+    public int $count;
+
+    public function __construct()
+    {
+        parent::__construct();
+        $this->count = 3;
+    }
+
+    protected function setUp(): void
+    {
+        echo $this->count;
+    }
+}
+
+class Held
+{
+    public static function start(int $none): int
+    {
+        $quiet = new Quiet();
+        echo $quiet->count, PHP_EOL;
+        try {
+            new Early();
+        } catch (Error $error) {
+            echo $error->getMessage(), PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected = "2\nTyped property Early::$count must not be accessed before initialization\n0\n";
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}

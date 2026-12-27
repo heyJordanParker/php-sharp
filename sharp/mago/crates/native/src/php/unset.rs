@@ -41,6 +41,11 @@ fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
     is_this(access.object).then_some(name.value)
 }
 
+/// Whether the selector names the constructor.
+fn calls_constructor(method: &ClassLikeMemberSelector<'_>) -> bool {
+    matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value.eq_ignore_ascii_case(CONSTRUCTOR))
+}
+
 impl<'program> Front<'program> {
     /// Whether the property may hold nothing: it has no default, null is no value of its type, and its class's
     /// constructor writes it in no statement of its own, or hands `$this` to other code before it does, which may read
@@ -86,6 +91,9 @@ impl<'program> Front<'program> {
             return true;
         };
 
+        // A parent's constructor that hands out `$this` may reach a method that reads the property.
+        let parent = self.parent_of(class).ok().flatten().and_then(|parent| self.method_of(parent, CONSTRUCTOR));
+        let parent_hands_out = parent.is_some_and(|(_, parent)| hands_out_this(Node::Method(parent)));
         for statement in block.statements.iter() {
             if let Statement::Expression(written) = statement
                 && let Expression::Assignment(assignment) = written.expression
@@ -93,10 +101,11 @@ impl<'program> Front<'program> {
             {
                 return hands_out_this(Node::Expression(assignment.rhs));
             }
-            // The parent's constructor alone is judged where it is called: most keep `$this` to themselves.
+            // A call of the parent's class is judged where it is called: most constructors keep `$this` to themselves.
             let above = matches!(statement, Statement::Expression(called)
             if matches!(called.expression, Expression::Call(Call::StaticMethod(call))
                 if matches!(call.class, Expression::Parent(_))
+                    && !(parent_hands_out && calls_constructor(&call.method))
                     && !call.argument_list.arguments.iter().any(|argument| {
                         hands_out_this(Node::Expression(argument.value()))
                     })));
