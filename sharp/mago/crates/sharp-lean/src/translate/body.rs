@@ -662,7 +662,13 @@ impl<'body, 'program> Body<'body, 'program> {
                     above = above.and_then(|parent| self.reach.class(parent)).and_then(|reached| reached.parent);
                 }
                 let this = "this".to_owned();
-                parts.push(if above.is_some() { self.upcast(span, this, self.class, declaring) } else { this });
+                parts.push(if above.is_some() {
+                    self.upcast(span, this, self.class, declaring)
+                } else {
+                    let from = self.class_type(span, self.class);
+                    let to = self.class_type(span, declaring);
+                    self.coerce(this, &from, &to)
+                });
             }
             parts.extend(parameters.parameters.iter().map(|parameter| {
                 names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name))
