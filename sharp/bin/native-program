@@ -9650,7 +9650,6 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.Async;
 import Sharp.IO.Console;
 import Sharp.System.Commands as CommandLine;
 import Sharp.System.Environment;
@@ -9677,10 +9676,12 @@ public class Commands
         return ExitCode.success;
     }
 
+    private async float rest(float seconds) => seconds;
+
     private async ExitCode nap(Nap options)
     {
-        await Async.suspend();
-        this.console.writeLine(`slept ${options.seconds}`);
+        const slept = await this.rest(options.seconds);
+        this.console.writeLine(`slept ${slept}`);
 
         return ExitCode.success;
     }
