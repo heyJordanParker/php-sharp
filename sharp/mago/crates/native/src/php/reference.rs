@@ -215,28 +215,41 @@ fn calls(node: Node<'_, '_>) -> bool {
 
 impl Front<'_> {
     /// What a turn of `foreach ($array as &$value)` does first: `$value` comes to hold the entry's shared value.
+    /// An array a variable variable names is read, has the entry shared, and is written back.
     pub(super) fn bound_entry(
         &mut self,
         body: &mut Body,
         each: &Foreach<'_>,
         name: &[u8],
         key: mir::Local,
-    ) -> Result<mir::Statement, Unsupported> {
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
         let Some(&holder) = body.shared.get(name) else {
             return self.refuse(each.expression, "A reference of this form");
         };
-        if !matches!(each.expression, Expression::Variable(Variable::Direct(_))) {
-            return self.refuse(each.expression, "A loop by reference over what is not a variable");
-        }
-        let place = self.array_place(body, each.expression)?;
+        let mut turn = Vec::new();
+        let (place, named) = match each.expression {
+            Expression::Variable(Variable::Direct(_)) => (self.array_place(body, each.expression)?, None),
+            Expression::Variable(variable) if body.named_variables.is_some() => {
+                let array = body.temporary((Type::Mixed, None));
+                let (read, _) = self.named_read(body, each.expression, variable)?;
+                turn.push(mir::Statement::Set(array, read));
+
+                (mir::Place::Local(array), Some((variable, array)))
+            }
+            _ => return self.refuse(each.expression, "A loop by reference over what is not a variable"),
+        };
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
         let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
         let at = mir::Expression::Local(key);
         let at = if body.locals[key.0] == Type::Mixed { at } else { boxed(body.locals[key.0], at) };
         let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![at], Some(Type::Object));
         body.set.insert(name.to_vec());
+        turn.push(mir::Statement::Set(holder, shared));
+        if let Some((variable, array)) = named {
+            turn.push(self.named_set(body, variable, mir::Expression::Local(array))?);
+        }
 
-        Ok(mir::Statement::Set(holder, shared))
+        Ok(turn)
     }
 
     /// A write of a part of a shared variable, which a local of its own takes, holds the write and gives back.

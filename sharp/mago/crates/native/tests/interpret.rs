@@ -9669,3 +9669,46 @@ class Keyed
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_loop_by_reference_over_a_variable_variable_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Looped
+{
+    public static function run(): string
+    {
+        $months = ['a', 'b'];
+        $days = ['c', 'd'];
+        $more = ['1', '2'];
+        foreach (['months', 'days'] as $variable) {
+            foreach ($$variable as $index => &$name) {
+                $name .= '|' . $more[$index];
+            }
+        }
+        $name = 'last';
+
+        return implode(',', $months) . ';' . implode(',', $days);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Looped.php", source)], b"Looped", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a|1,b|2;c|1,last\n");
+
+    Ok(())
+}

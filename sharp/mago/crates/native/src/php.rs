@@ -3060,7 +3060,7 @@ impl<'program> Front<'program> {
         let mut key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
         if let Some(name) = bound {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
-            first.insert(0, self.bound_entry(body, each, name, read)?);
+            first.splice(0..0, self.bound_entry(body, each, name, read)?);
         }
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
