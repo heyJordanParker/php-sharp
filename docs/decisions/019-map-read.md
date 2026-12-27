@@ -9,7 +9,7 @@ A `Map` read is handled where it is read, with `??`, `?.`, `is`, `as`, `match` o
 ### Chosen: a read gives `TValue?`
 
 <!-- example decision-019-chosen: statements alone
-private void charge(int price) { }
+public void charge(int price) { }
 string plan = "pro";
 -->
 ```csharp

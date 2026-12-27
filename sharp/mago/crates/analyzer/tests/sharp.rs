@@ -1854,15 +1854,15 @@ fn a_local_passed_by_reference_to_a_php_method_changes_as_in_php() {
 
 #[test]
 fn unused_parameters_are_found_as_in_php() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int used, int unused, int _skipped)\n    {\n        return used;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int used, int unused,\n        int _skipped)\n    {\n        return used;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function total(int $used, int $unused, int $_skipped): int\n    {\n        return $used;\n    }\n}\n";
     let settings = || Settings { find_unused_parameters: true, ..settings() };
 
     let sharp_issues = issues_with(settings(), ("src/Demo/Report.sharp", sharp), &[]);
     let php_issues = issues_with(settings(), ("src/Demo/Report.php", php), &[]);
 
-    assert_eq!(sharp_issues, ["5:55 semantics", "5:39 unused-parameter"]);
-    // Spec section 24 warns that `_skipped` is no camel case name, where PHP names a parameter freely.
+    assert_eq!(sharp_issues, ["6:13 semantics", "5:39 unused-parameter"]);
+    // Spec section 24 refuses that `_skipped` is no camel case name, where PHP names a parameter freely.
     assert_eq!(codes(&sharp_issues[1..]), codes(&php_issues));
 }
 
@@ -5135,7 +5135,7 @@ fn an_operand_read_from_a_tested_property_says_properties_are_not_narrowed() {
 /// tests. PHP names its own type.
 #[test]
 fn a_loop_condition_that_never_holds_names_its_php_sharp_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count()\n    {\n        const n = 0;\n        while (n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count(int n)\n    {\n        if (n != 0) { return 1; }\n        while (n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function count(): int\n    {\n        $n = 0;\n        while ($n) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let impossible = |analyzed| -> Vec<String> {
         worded(analyzed, &[]).into_iter().filter(|line| line.contains(" impossible-condition ")).collect()
@@ -5161,7 +5161,7 @@ fn a_loop_condition_that_never_holds_names_its_php_sharp_type() {
 /// truthiness. PHP keeps its truthy and falsy wording.
 #[test]
 fn a_condition_that_always_or_never_holds_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int never() { const off = false; if (off) { return 1; } return 0; }\n    public static int notNever() { const on = true; if (!on) { return 1; } return 0; }\n    public static int always() { const on = true; if (on) { return 1; } return 0; }\n    public static int notAlways() { const off = false; if (!off) { return 1; } return 0; }\n    public static int ternary() { const on = true; const off = false; return (on ? 1 : 2) + (off ? 1 : 2); }\n    public static bool logical(bool flag) { const on = true; const off = false; return (off && flag) || (on || flag); }\n    public static int loops() { const on = true; const off = false; while (off) { return 1; } while (!on) { return 2; } while (on) { return 3; } return 0; }\n    public static int negatedLoop() { const off = false; while (!off) { return 4; } return 0; }\n    public static bool otherwise(bool flag) { const off = false; return off || flag; }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int never(bool off) { if (off) { return 0; } if (off) { return 1; } return 0; }\n    public static int notNever(bool on) { if (!on) { return 0; } if (!on) { return 1; } return 0; }\n    public static int always(bool on) { if (!on) { return 0; } if (on) { return 1; } return 0; }\n    public static int notAlways(bool off) { if (off) { return 0; } if (!off) { return 1; } return 0; }\n    public static int ternary(bool on, bool off) { if (!on || off) { return 0; } return (on ? 1 : 2) + (off ? 1 : 2); }\n    public static bool logical(bool flag, bool on, bool off) { if (!on || off) { return false; } return (off && flag) || (on || flag); }\n    public static int loops(bool on, bool off) { if (!on || off) { return 0; } while (off) { return 1; } while (!on) { return 2; } while (on) { return 3; } return 0; }\n    public static int negatedLoop(bool off) { if (off) { return 0; } while (!off) { return 4; } return 0; }\n    public static bool otherwise(bool flag, bool off) { if (off) { return false; } return off || flag; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function never(): int { $off = false; if ($off) { return 1; } return 0; }\n    public static function notNever(): int { $on = true; if (!$on) { return 1; } return 0; }\n    public static function always(): int { $on = true; if ($on) { return 1; } return 0; }\n    public static function notAlways(): int { $off = false; if (!$off) { return 1; } return 0; }\n    public static function ternary(): int { $on = true; $off = false; return ($on ? 1 : 2) + ($off ? 1 : 2); }\n    public static function logical(bool $flag): bool { $on = true; $off = false; return ($off && $flag) || ($on || $flag); }\n    public static function loops(): int { $on = true; $off = false; while ($off) { return 1; } while (!$on) { return 2; } while ($on) { return 3; } return 0; }\n    public static function negatedLoop(): int { $off = false; while (!$off) { return 4; } return 0; }\n    public static function otherwise(bool $flag): bool { $off = false; return $off || $flag; }\n}\n";
 
     assert_eq!(
@@ -5189,23 +5189,23 @@ fn a_condition_that_always_or_never_holds_speaks_of_its_bool() {
     assert_eq!(
         worded(("src/Demo/Report.sharp", sharp), &[]),
         [
-            "5:56 impossible-condition This condition (type `false`) will always evaluate to `false`. | Expression of type `false` is always `false` | Because this condition is always `false`, the code block it controls will never be executed. | Check the logic of this expression. If the code block is intended to be unreachable, consider removing it. Otherwise, revise the condition.",
-            "6:57 impossible-condition This condition (type `false`) will always evaluate to `false`. | Expression of type `false` is always `false` | Because this condition is always `false`, the code block it controls will never be executed. | Check the logic of this expression. If the code block is intended to be unreachable, consider removing it. Otherwise, revise the condition.",
-            "7:55 redundant-condition This condition (type `true`) will always evaluate to `true`. | Expression of type `true` is always `true` | Because this condition is always `true`, the code block it controls will always execute if this part of the code is reached. | The explicit condition might be redundant. | Consider simplifying or removing the conditional check if the guarded code should always execute, or verify the expression's logic if a conditional check is truly needed.",
-            "8:60 redundant-condition This condition (type `true`) will always evaluate to `true`. | Expression of type `true` is always `true` | Because this condition is always `true`, the code block it controls will always execute if this part of the code is reached. | The explicit condition might be redundant. | Consider simplifying or removing the conditional check if the guarded code should always execute, or verify the expression's logic if a conditional check is truly needed.",
-            "9:79 redundant-condition Redundant ternary operator: condition is always `true`. | This condition (type `true`) is always `true` | This `then` branch is always evaluated, making it the result of the expression | This `else` branch will never be evaluated | The ternary operator `? :` evaluates the `else` branch only when the condition is `false`. | Consider replacing the entire expression with just this `then` branch.",
-            "9:94 impossible-condition Redundant ternary operator: condition is always `false`. | This condition (type `false`) is always `false` | This `then` branch will never be evaluated | This `else` branch is always evaluated, making it the result of the expression | The ternary operator `? :` evaluates the `then` branch only when the condition is `true`. | Consider replacing the entire expression with just this `else` branch.",
-            "10:89 redundant-logical-operation Redundant `&&` operation: left operand is always `false` and right operand is not evaluated. | Left operand is always `false` | Right operand is not evaluated | The `&&` operator will always return `false` in this case. | Consider simplifying this expression to `false`.",
-            "10:106 redundant-logical-operation Redundant `||` operation: left operand is always `true` and right operand is not evaluated. | Left operand is always `true` | Right operand is not evaluated | The `||` operator will always return `true` in this case. | Consider simplifying this expression to `true`.",
-            "10:88 redundant-logical-operation Redundant `||` operation: left operand is always `false` and right operand is always `true`. | Left operand is always `false` | Right operand is always `true` | The `||` operator will always return `true` in this case. | Consider simplifying this expression to `true`.",
-            "11:76 impossible-condition Impossible condition: variable `off` (type `false`) will always evaluate to `false`. | This condition always evaluates to `false` | Variable `off` (type `false`) is never `true`, so this condition is always `false`. | Review the logic or type of the variable; this condition will never pass.",
-            "11:76 impossible-condition This loop condition (type `false`) will always evaluate to `false`. | This condition is always `false`, the loop body will never execute | Check the logic of this loop condition. The loop body is unreachable.",
-            "11:102 impossible-condition Impossible condition: variable `on` (type `true`) will always evaluate to `false`. | This condition always evaluates to `false` | Variable `on` (type `true`) is never `false`, so this condition is always `false`. | Review the logic or type of the variable; this condition will never pass.",
-            "11:102 impossible-condition This loop condition (type `false`) will always evaluate to `false`. | This condition is always `false`, the loop body will never execute | Check the logic of this loop condition. The loop body is unreachable.",
-            "11:128 redundant-condition Redundant condition: variable `on` (type `true`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `on` (type `true`) is never `false`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
-            "12:65 redundant-condition Redundant condition: variable `off` (type `false`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `off` (type `false`) is never `true`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
-            "13:73 redundant-condition Redundant condition: variable `off` (type `false`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `off` (type `false`) is never `true`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
-            "13:73 redundant-logical-operation Redundant `||` operation: left operand is always `false` and right operand is evaluated. | Left operand is always `false` | Right operand is evaluated | The `||` operator will always return the boolean value of the right-hand side in this case. | Consider simplifying this expression to just the right operand.",
+            "5:68 impossible-condition This condition (type `false`) will always evaluate to `false`. | Expression of type `false` is always `false` | Because this condition is always `false`, the code block it controls will never be executed. | Check the logic of this expression. If the code block is intended to be unreachable, consider removing it. Otherwise, revise the condition.",
+            "6:70 impossible-condition This condition (type `false`) will always evaluate to `false`. | Expression of type `false` is always `false` | Because this condition is always `false`, the code block it controls will never be executed. | Check the logic of this expression. If the code block is intended to be unreachable, consider removing it. Otherwise, revise the condition.",
+            "7:68 redundant-condition This condition (type `true`) will always evaluate to `true`. | Expression of type `true` is always `true` | Because this condition is always `true`, the code block it controls will always execute if this part of the code is reached. | The explicit condition might be redundant. | Consider simplifying or removing the conditional check if the guarded code should always execute, or verify the expression's logic if a conditional check is truly needed.",
+            "8:72 redundant-condition This condition (type `true`) will always evaluate to `true`. | Expression of type `true` is always `true` | Because this condition is always `true`, the code block it controls will always execute if this part of the code is reached. | The explicit condition might be redundant. | Consider simplifying or removing the conditional check if the guarded code should always execute, or verify the expression's logic if a conditional check is truly needed.",
+            "9:90 redundant-condition Redundant ternary operator: condition is always `true`. | This condition (type `true`) is always `true` | This `then` branch is always evaluated, making it the result of the expression | This `else` branch will never be evaluated | The ternary operator `? :` evaluates the `else` branch only when the condition is `false`. | Consider replacing the entire expression with just this `then` branch.",
+            "9:105 impossible-condition Redundant ternary operator: condition is always `false`. | This condition (type `false`) is always `false` | This `then` branch will never be evaluated | This `else` branch is always evaluated, making it the result of the expression | The ternary operator `? :` evaluates the `then` branch only when the condition is `true`. | Consider replacing the entire expression with just this `else` branch.",
+            "10:106 redundant-logical-operation Redundant `&&` operation: left operand is always `false` and right operand is not evaluated. | Left operand is always `false` | Right operand is not evaluated | The `&&` operator will always return `false` in this case. | Consider simplifying this expression to `false`.",
+            "10:123 redundant-logical-operation Redundant `||` operation: left operand is always `true` and right operand is not evaluated. | Left operand is always `true` | Right operand is not evaluated | The `||` operator will always return `true` in this case. | Consider simplifying this expression to `true`.",
+            "10:105 redundant-logical-operation Redundant `||` operation: left operand is always `false` and right operand is always `true`. | Left operand is always `false` | Right operand is always `true` | The `||` operator will always return `true` in this case. | Consider simplifying this expression to `true`.",
+            "11:87 impossible-condition Impossible condition: variable `off` (type `false`) will always evaluate to `false`. | This condition always evaluates to `false` | Variable `off` (type `false`) is never `true`, so this condition is always `false`. | Review the logic or type of the variable; this condition will never pass.",
+            "11:87 impossible-condition This loop condition (type `false`) will always evaluate to `false`. | This condition is always `false`, the loop body will never execute | Check the logic of this loop condition. The loop body is unreachable.",
+            "11:113 impossible-condition Impossible condition: variable `on` (type `true`) will always evaluate to `false`. | This condition always evaluates to `false` | Variable `on` (type `true`) is never `false`, so this condition is always `false`. | Review the logic or type of the variable; this condition will never pass.",
+            "11:113 impossible-condition This loop condition (type `false`) will always evaluate to `false`. | This condition is always `false`, the loop body will never execute | Check the logic of this loop condition. The loop body is unreachable.",
+            "11:139 redundant-condition Redundant condition: variable `on` (type `true`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `on` (type `true`) is never `false`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
+            "12:77 redundant-condition Redundant condition: variable `off` (type `false`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `off` (type `false`) is never `true`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
+            "13:91 redundant-condition Redundant condition: variable `off` (type `false`) will always evaluate to `true`. | This condition always evaluates to `true` | Variable `off` (type `false`) is never `true`, so this condition is always `true`. | Simplify or remove the redundant condition if the guarded code should always run.",
+            "13:91 redundant-logical-operation Redundant `||` operation: left operand is always `false` and right operand is evaluated. | Left operand is always `false` | Right operand is evaluated | The `||` operator will always return the boolean value of the right-hand side in this case. | Consider simplifying this expression to just the right operand.",
         ]
     );
 }
@@ -5214,7 +5214,7 @@ fn a_condition_that_always_or_never_holds_speaks_of_its_bool() {
 /// `false`. PHP keeps its own wording.
 #[test]
 fn a_null_or_type_check_that_always_or_never_holds_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int isNull(int x) { while (x == null) { return 1; } return 0; }\n    public static int notNull(int x) { while (x != null) { return 1; } return 0; }\n    public static int known(int? x) { if (x == null) { while (x != null) { return 1; } } return 0; }\n    public static int other() { const on = true; while (on == false) { return 1; } return 0; }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int isNull(int x) { while (x == null) { return 1; } return 0; }\n    public static int notNull(int x) { while (x != null) { return 1; } return 0; }\n    public static int known(int? x) { if (x == null) { while (x != null) { return 1; } } return 0; }\n    public static int other(bool on) { if (!on) { return 0; } while (on == false) { return 1; } return 0; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function isNull(int $x): int { while ($x === null) { return 1; } return 0; }\n    public static function notNull(int $x): int { while ($x !== null) { return 1; } return 0; }\n    public static function known(?int $x): int { if ($x === null) { while ($x !== null) { return 1; } } return 0; }\n    public static function other(): int { $on = true; while ($on === false) { return 1; } return 0; }\n}\n";
     let checks = |analyzed| -> Vec<String> {
         worded(analyzed, &[]).into_iter().filter(|line| line.contains("-type-comparison ")).collect()
@@ -5235,7 +5235,7 @@ fn a_null_or_type_check_that_always_or_never_holds_speaks_of_its_bool() {
             "5:46 impossible-null-type-comparison Impossible condition: variable `x` (type `int`) can never be `null`. | This condition always evaluates to `false` | Variable `x` (type `int`) does not include `null`. | The condition checking if `x` is `null` will always be `false`. Remove or refactor the condition.",
             "6:47 impossible-null-type-comparison Impossible condition: variable `x` (type `int`) will always be `null`. | This condition always evaluates to `false` | Variable `x` (type `int`) is already known to be `null`, so asserting it's not `null` is impossible. | The condition checking if `x` is not `null` will always be `false`. Review the variable's state or condition.",
             "7:63 redundant-type-comparison Redundant condition: variable `x` (type `null`) is already known to be `null`. | This condition always evaluates to `true` | The type of variable `x` (type `null`) already satisfies the condition that it is `null`. This check is redundant. | This condition is always `true` and the associated code block will always execute if reached. Consider simplifying.",
-            "8:57 impossible-type-comparison Impossible condition: variable `on` (type `true`) can never be `false`. | This condition always evaluates to `false` | The type of variable `on` (type `true`) is incompatible with the assertion that it is `false`. | This condition is impossible and the associated code block will never execute. Review the types and condition logic.",
+            "8:70 impossible-type-comparison Impossible condition: variable `on` (type `true`) can never be `false`. | This condition always evaluates to `false` | The type of variable `on` (type `true`) is incompatible with the assertion that it is `false`. | This condition is impossible and the associated code block will never execute. Review the types and condition logic.",
         ]
     );
 }
@@ -5248,7 +5248,7 @@ fn a_comparison_that_always_or_never_holds_speaks_of_its_bool() {
         "src/Lib/Store.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Store\n{\n    public static function off(): false { return false; }\n}\n",
     );
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static bool same() { const a = 1; return a != 1; }\n    public static bool other() { const a = 1; return a != 2; }\n    public static bool less() { return Store.off() < 1; }\n    public static int order() { return Store.off() <=> 1; }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static bool same() { return 1 != 1; }\n    public static bool other() { return 1 != 2; }\n    public static bool less() { return Store.off() < 1; }\n    public static int order() { return Store.off() <=> 1; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Store;\n\nclass Report\n{\n    public static function same(): bool { $a = 1; return $a != 1; }\n    public static function other(): bool { $a = 1; return $a != 2; }\n    public static function less(): bool { return Store::off() < 1; }\n    public static function order(): int { return Store::off() <=> 1; }\n}\n";
     let comparisons = |analyzed| -> Vec<String> {
         worded(analyzed, &[store])
@@ -5274,8 +5274,8 @@ fn a_comparison_that_always_or_never_holds_speaks_of_its_bool() {
     assert_eq!(
         comparisons(("src/Demo/Report.sharp", sharp)),
         [
-            "7:53 redundant-comparison Redundant `!=` comparison: left-hand side is never equal to (always `false` for !=) right-hand side. | Left operand is `1` | Right operand is `1` | The `!=` operator will always return `false` in this case. | Consider simplifying or removing this comparison as it always evaluates to `false`.",
-            "8:54 redundant-comparison Redundant `!=` comparison: left-hand side is always not equal to (always `true` for !=) right-hand side. | Left operand is `1` | Right operand is `2` | The `!=` operator will always return `true` in this case. | Consider simplifying or removing this comparison as it always evaluates to `true`.",
+            "7:40 redundant-comparison Redundant `!=` comparison: left-hand side is never equal to (always `false` for !=) right-hand side. | Left operand is `1` | Right operand is `1` | The `!=` operator will always return `false` in this case. | Consider simplifying or removing this comparison as it always evaluates to `false`.",
+            "8:41 redundant-comparison Redundant `!=` comparison: left-hand side is always not equal to (always `true` for !=) right-hand side. | Left operand is `1` | Right operand is `2` | The `!=` operator will always return `true` in this case. | Consider simplifying or removing this comparison as it always evaluates to `true`.",
             "9:40 invalid-operand `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `bool` is none of them. | This is `bool`. | This is `int`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
             "10:40 invalid-operand `<=>` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `bool` is none of them. | This is `bool`. | This is `int`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
         ]
@@ -5286,7 +5286,7 @@ fn a_comparison_that_always_or_never_holds_speaks_of_its_bool() {
 /// wording. An arm an earlier arm already handles is an error of its own, with no warning beside it.
 #[test]
 fn a_match_arm_that_never_or_always_matches_speaks_of_its_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string twice(int x) => match (x) { 1 => \"one\", 1 => \"again\", default => \"other\" };\n    public static string never() => match (3) { 1 => \"one\", default => \"other\" };\n    public static string always() => match (true) { true => \"yes\", default => \"no\" };\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string twice(int x) => match (x) { 1 => \"one\", 1 => \"again\", default => \"other\" };\n    public static string never() => match (3) { 1 => \"one\", default => \"other\" };\n    public static string always() => match (true) { true => \"yes\", false => \"no\", default => \"none\" };\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function twice(int $x): string { return match ($x) { 1 => 'one', 1 => 'again', default => 'other' }; }\n    public static function always(): string { return match (true) { true => 'yes', default => 'no' }; }\n}\n";
     let arms = |analyzed| -> Vec<String> {
         worded(analyzed, &[])
@@ -5307,6 +5307,7 @@ fn a_match_arm_that_never_or_always_matches_speaks_of_its_bool() {
         [
             "6:49 unreachable-match-arm This match arm is unreachable. | This arm can never be reached | In this match expression | The condition is always `false` in this context.",
             "7:53 match-arm-always-true This match arm is always `true`, making subsequent arms unreachable. | This arm covers all remaining cases for the subject | In this match expression | Any arms after this one can never be reached.",
+            "7:68 unreachable-match-arm This match arm is unreachable. | This arm can never be reached | In this match expression | All possible types for the subject have been handled by previous arms.",
         ]
     );
 }
@@ -5318,7 +5319,7 @@ fn a_fallback_on_a_missing_key_speaks_of_its_bool() {
         "src/Lib/Store.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Store\n{\n    /** @return array{a: int} */\n    public static function shape(): array { return ['a' => 1]; }\n}\n",
     );
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static int missing() { const m = Store.shape(); return m[\"b\"] ?? 0; }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static int missing() { return Store.shape()[\"b\"] ?? 0; }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Store;\n\nclass Report\n{\n    public static function missing(): int { $m = Store::shape(); return $m['b'] ?? 0; }\n}\n";
     let checks = |analyzed| -> Vec<String> {
         worded(analyzed, &[store])
@@ -5336,7 +5337,7 @@ fn a_fallback_on_a_missing_key_speaks_of_its_bool() {
     assert_eq!(
         checks(("src/Demo/Report.sharp", sharp)),
         [
-            "7:69 impossible-nonnull-entry-check Impossible check on key `'b'` accessed on `Map<\"a\", int>`. | A check on key `'b'` will always be `false` here. | The analysis determined that the key `'b'` definitely does not exist in this array, so checking it is unnecessary. | Remove the redundant check.",
+            "7:56 impossible-nonnull-entry-check Impossible check on key `'b'` accessed on `Map<\"a\", int>`. | A check on key `'b'` will always be `false` here. | The analysis determined that the key `'b'` definitely does not exist in this array, so checking it is unnecessary. | Remove the redundant check.",
         ]
     );
 }
@@ -21736,28 +21737,25 @@ fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
     );
 }
 
-/// Spec section 13: a `readonly` that can't matter warns, as Rust's `unused_mut` does, and the code compiles: before
-/// `int` and before a `List<int>`, on a static method, and in `is` and `as`.
+/// Spec section 13: a `readonly` that can't matter is refused: before `int` and before a `List<int>`, on a static
+/// method, and in `is` and `as`.
 #[test]
-fn a_readonly_that_cannot_matter_warns() {
+fn a_readonly_that_cannot_matter_is_refused() {
     let sharp = (
         "src/Demo/Counts.sharp",
         "namespace Demo;\n\ninternal class Counts\n{\n    public static int first(readonly int number) => number;\n\n    public static int count(readonly List<int> numbers) => numbers.count();\n\n    public static int none() readonly => 0;\n\n    public static bool listed(Any? value) => value is readonly List<int>;\n\n    public static List<int>? held(Any? value) => value as readonly List<int>;\n}\n",
     );
 
-    assert_eq!(compile_errors(sharp, &[]), Vec::<String>::new());
     assert_eq!(
-        warnings(sharp, &[]),
+        compile_errors(sharp, &[]),
         [
-            "5:29 semantics",
-            "9:30 semantics",
-            "11:55 semantics",
-            "13:59 semantics",
-            "7:29 incompatible-readonly-modifier",
-            "11:55 incompatible-readonly-modifier",
-            "13:59 incompatible-readonly-modifier",
+            "An `int` never changes, so `readonly` changes nothing: write `int`.",
+            "A static method has no `this` to keep readonly: remove `readonly`.",
+            "`is` keeps a value readonly: write `is List<int>`.",
+            "`as` keeps a value readonly: write `as List<int>`.",
         ]
     );
+    assert_eq!(warnings(sharp, &[]), ["7:29 incompatible-readonly-modifier",]);
 }
 
 /// Spec section 29: `uses none` on a method changes nothing, so it warns, as Swift compiles `throws(Never)`, and a
@@ -30258,6 +30256,14 @@ fn a_method_a_value_lacks_is_refused_when_a_loop_writes_its_result_back() {
 #[test]
 fn a_value_tested_against_one_function_type_of_a_union_has_that_type() {
     let report = "namespace App;\n\npublic class Report\n{\n    public int none(Function<int(int)>|Function<int()> work) => work is Function<int()> plain ? plain() : 2;\n\n    public int one(Function<int(int)>|Function<int()> work) => work is Function<int(int)> single ? single(1) : 2;\n\n    public int pair([int, int]|[string, string] pair) => pair is [int, int] ? 1 : 2;\n}\n";
+
+    assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
+}
+
+/// A local named as a plain PHP function is the local when it is called, so no check reads the call as PHP's.
+#[test]
+fn a_call_of_a_local_named_as_a_php_function_runs_the_local() {
+    let report = "namespace App;\n\npublic class Report\n{\n    public static void write(string message) { }\n\n    public void run()\n    {\n        const log = Report.write;\n        log(\"slow query\");\n    }\n}\n";
 
     assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
 }
