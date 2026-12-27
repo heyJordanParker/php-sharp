@@ -1,0 +1,8 @@
+namespace Sharp.Net;
+
+/// The routes written side by side in one chain or one group, and the OpenAPI paths that cover them.
+internal final class RouteScope
+{
+    public List<string> documents = [];
+    public List<DescribedRoute> routes = [];
+}

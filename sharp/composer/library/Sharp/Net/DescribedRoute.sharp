@@ -1,0 +1,11 @@
+namespace Sharp.Net;
+
+internal final class DescribedRoute
+{
+    public DescribedRoute(
+        public List<HttpMethod> methods { get; },
+        public TemplatedEndpoint path { get; },
+        public Class<Any?> route { get; },
+        public Class<Any?> answer { get; },
+    ) {}
+}
