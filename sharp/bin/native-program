@@ -10304,6 +10304,69 @@ read piped line
 read second
 Console: a question needs a terminal, and "Move it?" was asked without one
 OUT
+cat > tests/ConsoleTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.IO.KeyEvent;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeConsole;
+import Sharp.Testing.Test;
+
+public class ConsoleTests
+{
+    [Test]
+    public async void answers()
+    {
+        const console = new FakeConsole(answers: ["y", "", "Ada", "hush", "number 2"]);
+        Expect.that(await console.confirm("Move it?"));
+        Expect.that(await console.confirm("Keep it?", true));
+        Expect.that((await console.input("Name")).length() == 3);
+        Expect.that((await console.password("Secret")).length() == 4);
+        const picked = await console.select("Which?", [1, 2, 3], n => `number ${n}`);
+        Expect.that(picked == 2);
+        let said = "";
+        try {
+            await console.confirm("Again?");
+        } catch (InvalidOperationException error) {
+            said = error.getMessage();
+        }
+        Expect.that(said.length() > 0);
+    }
+
+    [Test]
+    public async void draws()
+    {
+        const console = new FakeConsole(
+            keys: [new KeyEvent("q".toBytes(), "q"), new TerminalSize(10, 5)],
+            windowSize: new TerminalSize(80, 24),
+        );
+        int seen = 0;
+        {
+            using bar = console.progress("copy", 2);
+            bar.advance();
+        }
+        {
+            using screen = console.openScreen();
+            while (await screen.read() is KeyEvent|TerminalSize input) {
+                seen += 1;
+                screen.draw(input is TerminalSize size ? `${size.columns}x${size.rows}` : "key");
+            }
+        }
+        Expect.that(seen == 2 && console.drawn == ["key", "10x5"]);
+        Expect.that(console.size()?.columns == 80);
+        Expect.that(console.writtenErrors.count() == 1);
+    }
+}
+SHARP
+"$sharp" debug native "$project/asking-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\ConsoleTests::answers","Tests\\ConsoleTests::draws"]' > list.json
+SHARP_TEST_LIST=list.json "$project/asking-tested" run 0 1 > asking-tested.out
+if (($(grep -c '"failure":null}' asking-tested.out) != 2)); then
+  cat asking-tested.out >&2
+  exit 1
+fi
 echo "The native program of the console's questions ran as expected."
 cd "$project"
 }
