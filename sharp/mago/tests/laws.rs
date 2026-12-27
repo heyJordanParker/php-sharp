@@ -5070,7 +5070,8 @@ fn compile_refuses_a_test_that_compares_text_it_writes_out() {
 
     let output = compile_tests(directory.path());
 
-    assert!(printed(&output).contains("test-a-law-proves"), "{}", printed(&output));
+    // Spec section 27: a literal written in the test decides it, which is the error the build stops at.
+    assert!(printed(&output).contains("redundant-comparison"), "{}", printed(&output));
 }
 
 #[test]

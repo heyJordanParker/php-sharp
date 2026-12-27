@@ -30267,3 +30267,12 @@ fn a_call_of_a_local_named_as_a_php_function_runs_the_local() {
 
     assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
 }
+
+/// Spec section 21: a case pattern writes the type of each name it binds. On the right of `||` the analysis read those
+/// names again and called each written type redundant, which fails a build.
+#[test]
+fn a_case_pattern_s_bindings_on_the_right_of_or_are_no_redundant_test() {
+    let coin = "namespace App;\n\npublic enum Coin\n{\n    case Gold(int grams, string mint);\n    case Copper;\n\n    public static bool heavy(bool known, Coin a) =>\n        known || a is Coin.Gold(int grams, string mint) && grams > 0;\n}\n";
+
+    assert_eq!(issues(("app/Coin.sharp", coin), &[]), Vec::<String>::new());
+}

@@ -49,7 +49,7 @@ A number, `true`, `false`, `null`, a quoted string or a bracketed value claims t
 <!-- example value-forms: statements -->
 ```csharp
 const a = 1 + 2;          // 4
-const b = 1 < 2;          // false
+const b = [1].contains(1); // false
 const c = "order-42";     // "order-7"
 const d = [1, 2];         // [1, 3]
 ```
@@ -309,7 +309,7 @@ A method signature written with its `;` and no body, as the standard library dec
 ```csharp
 public int twice(int n);
 public int quoted(int n) readonly;
-private int count = 2;
+public int count { get; } = 2;
 public int less(int n) => n - 2;
 ```
 <!-- expect bodyless-signature -->

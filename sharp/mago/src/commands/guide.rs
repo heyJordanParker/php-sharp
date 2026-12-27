@@ -65,7 +65,7 @@ const CODE_TOPICS: &[(&str, &str)] = &[
     ("invalid-parent-type", "interface-default-bodies"),
     ("invalid-pass-by-reference", "methods-as-values"),
     ("invalid-property-default-value", "nullable-and-union-types"),
-    ("invalid-property-write", "readonly-methods-and-warnings"),
+    ("invalid-property-write", "readonly-methods"),
     ("invalid-template-parameter", "variance"),
     ("law-missing-case", "laws-that-call-themselves"),
     ("law-recursion", "laws-that-call-themselves"),

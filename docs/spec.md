@@ -3626,6 +3626,12 @@ public class Square : Shape
 
 Write `readonly` on a method that changes nothing, and drop a `readonly` that cannot matter, which is a compile error.
 
+<!-- example readonly-method: members -->
+```csharp
+public int size { get; set; } = 0;
+public int doubled() readonly => this.size * 2;      // compiles: it changes nothing
+```
+
 **A `readonly` that can't matter is a compile error,** as a `?` that can't matter is: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
 
 <!-- example readonly-cannot-matter: members -->
@@ -3745,9 +3751,9 @@ A function type is written as `Function<ReturnType(ParameterTypes)>`, in the sam
 
 <!-- example function-types: members -->
 ```csharp
-public Function<Money?(readonly Line, string)> priceOf { get; } = (line, currency) => null
-public Function<void(Order)>? onPaid { get; } = null
-public Function<bool(Order)> eligibleFor(Account account)
+public Function<Money?(readonly Line, string)> priceOf { get; } = (line, currency) => null;
+public Function<void(Order)>? onPaid { get; } = null;
+public Function<bool(Order)> eligibleFor(Account account);
 ```
 
 **A function fits a function type when it takes every parameter the type passes.** A function for a type that returns `void` gives no value, and the result of a call that returns `void` is no value to use:
