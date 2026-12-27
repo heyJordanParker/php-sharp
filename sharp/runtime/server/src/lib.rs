@@ -33,8 +33,8 @@
 
 mod replace;
 
+pub use replace::first_process;
 pub use replace::run_replaceable;
-pub use replace::supervise_successor;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -609,12 +609,6 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Whether a worker of a newer file took this process's place, after which its connections end once each has answered.
 static RETIRING: AtomicBool = AtomicBool::new(false);
-/// The process the server moves to, which serves on the same socket, or 0.
-static SUCCESSOR: AtomicI32 = AtomicI32::new(0);
-/// The socket the server accepts on, which a successor inherits.
-static LISTENING: OnceLock<std::net::TcpListener> = OnceLock::new();
-/// Whether a first process started this one, and starts its successor.
-static SUPERVISED: AtomicBool = AtomicBool::new(false);
 
 /// Ends the server's wait once a stop signal arrives, or a newer worker takes this one's place.
 static STOP: Notify = Notify::const_new();
@@ -2317,7 +2311,7 @@ async fn follow_builds<Taken: Future<Output = ()>>(
 /// whether the start succeeded or failed, so no request waits for its app's build. The generation it replaces retires.
 async fn switch(build: PathBuf, workers: Workers) {
     // Workers started on a full cache would cache nothing, so a new process takes the build in their place.
-    if move_from_full_cache().await {
+    if move_from_full_cache() {
         return;
     }
     app().take_build(&build);
@@ -2339,17 +2333,17 @@ async fn switch(build: PathBuf, workers: Workers) {
         tokio::spawn(retire(replaced));
     }
     // Starting these workers may have filled the cache.
-    move_from_full_cache().await;
+    move_from_full_cache();
 }
 
-/// Moves the server to a new process, which starts with an empty cache, when this one's is full. Returns whether it did.
-async fn move_from_full_cache() -> bool {
-    match LISTENING.get() {
-        Some(listening) if app().cache_is_full() => {
-            replace::move_to_successor(listening, SUPERVISED.load(Ordering::SeqCst)).await
-        }
-        _ => false,
+/// Asks the first process for a new worker, which starts with an empty cache, when this one's is full. Returns whether
+/// it did. A worker that stops asks for none, since its first process may be gone.
+fn move_from_full_cache() -> bool {
+    let full = app().cache_is_full() && !STOPPING.load(Ordering::SeqCst);
+    if full {
+        replace::ask_for_worker();
     }
+    full
 }
 
 /// Closes every generation to new connections, so the server ends once those it serves are answered.
@@ -2393,7 +2387,8 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
 }
 
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
-/// thread that waits for either, which stops the server. The caller runs it before any other thread starts.
+/// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
+/// caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
     let signals = replace::signals();
     // SAFETY: the set is initialized.
@@ -2407,16 +2402,11 @@ pub fn stop_on_signal() -> std::io::Result<()> {
         while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         loop {
             match signal {
-                // A successor asks for its own successor, which only the first process starts.
+                // Only the first process takes an ask for a new worker.
                 libc::SIGUSR2 => {}
                 libc::SIGUSR1 => retire_process(),
                 _ => {
                     STOPPING.store(true, Ordering::SeqCst);
-                    let successor = SUCCESSOR.load(Ordering::SeqCst);
-                    if successor != 0 {
-                        // SAFETY: the successor is a child this process hasn't waited for.
-                        unsafe { libc::kill(successor, libc::SIGTERM) };
-                    }
                     for generation in lock(&GENERATIONS).iter() {
                         generation.close();
                     }
@@ -2428,7 +2418,7 @@ pub fn stop_on_signal() -> std::io::Result<()> {
             while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         }
     })?;
-    Ok(())
+    replace::stop_with_first_process()
 }
 
 /// The `.sharp/generations` folder the server takes newer builds from, and the number of the build it starts on.
@@ -2514,7 +2504,7 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     lock(&GENERATIONS).push(Arc::clone(&first));
     control.block_on(first.started());
     // A process that takes over from another serves its build's errors, as that one's switch would.
-    if first.failed() && !(builds.is_some() && inherited.ready.is_some()) {
+    if first.failed() && !(builds.is_some() && !inherited.announce) {
         eprintln!("php-http: the app failed to start, so php-http does not listen");
         drop(first);
         drop(control);
@@ -2530,16 +2520,6 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
             return ExitCode::FAILURE;
         }
     };
-    SUPERVISED.store(inherited.ready.is_some(), Ordering::SeqCst);
-    match listener.try_clone() {
-        Ok(listening) => {
-            LISTENING.get_or_init(|| listening);
-        }
-        Err(error) => {
-            eprintln!("php-http: {address}: {error}");
-            return ExitCode::FAILURE;
-        }
-    }
     if inherited.announce {
         println!("Now listening on: {scheme}://{local}");
     }
@@ -2576,16 +2556,6 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     if code == 0 {
         drop(control);
         shut_down();
-    }
-    let successor = SUCCESSOR.load(Ordering::SeqCst);
-    if successor != 0 {
-        if STOPPING.load(Ordering::SeqCst) {
-            // SAFETY: the successor is this process's child, which the stop signal reached too.
-            unsafe { libc::waitpid(successor, null_mut(), 0) };
-        } else if let Some(listening) = LISTENING.get() {
-            let error = replace::become_supervisor(listening, successor);
-            eprintln!("php-http: the server can't start itself again: {error}");
-        }
     }
     std::process::exit(code)
 }
@@ -2803,25 +2773,43 @@ mod tests {
         answered(sent(address, b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
     }
 
-    #[test]
-    fn a_replaced_file_keeps_every_request() {
-        // 1,000 connections are past the 256 files macOS lets a process open by default, which its children inherit.
-        // SAFETY: getrlimit and setrlimit read and write the struct alone.
-        unsafe {
-            let mut files: libc::rlimit = std::mem::zeroed();
-            libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut files);
-            files.rlim_cur = files.rlim_max.min(4096);
-            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const files);
+    /// Set, to the folder of its builds, on the process `a_save_as_a_worker_starts_is_served` starts.
+    const FILLS: &str = "SHARP_TEST_FILLS";
+
+    /// An app whose cache is full in its first worker alone, as one that worker's first request filled.
+    struct Fills;
+
+    impl App for Fills {
+        fn cache_is_full(&self) -> bool {
+            std::env::var_os("SHARP_OLDER").is_none()
         }
-        let folder = std::env::temp_dir().join(format!("sharp-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("the app's folder");
-        let file = folder.join("app");
-        let binary = std::env::current_exe().expect("this binary");
-        std::fs::copy(&binary, &file).expect("the app's file");
-        let mut command = std::process::Command::new(&file);
+
+        fn handle(&self, _: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
+            end(200, b"", if self.cache_is_full() { b"full" } else { b"empty" });
+        }
+    }
+
+    /// Not a test of its own: the app `a_save_as_a_worker_starts_is_served` runs.
+    #[test]
+    fn serves_as_an_app_whose_cache_fills() {
+        if let Some(generations) = std::env::var_os(FILLS) {
+            let builds = Builds { generations: generations.into(), running: None };
+            let serving = Serving { listen: Some("127.0.0.1:0".to_owned()), public: None, builds: Some(builds) };
+            run_replaceable(&Fills, serde_json::from_str(DEFAULTS).expect("the settings"), serving);
+        }
+    }
+
+    /// Starts `file` as the app of the test `name`, with `variable` set, and returns it, its standard output, which
+    /// stays open while it runs, and the address it listens on.
+    fn serving(
+        file: &Path,
+        name: &str,
+        variable: (&str, &std::ffi::OsStr),
+    ) -> (std::process::Child, std::io::BufReader<std::process::ChildStdout>, String) {
+        let mut command = std::process::Command::new(file);
         command
-            .args(["--exact", "tests::serves_as_a_replaceable_app", "--nocapture", "--test-threads", "1"])
-            .env(REPLACEABLE, "1")
+            .args(["--exact", name, "--nocapture", "--test-threads", "1"])
+            .env(variable.0, variable.1)
             .stdout(std::process::Stdio::piped());
         // SAFETY: pthread_sigmask is safe to call between fork and exec.
         unsafe {
@@ -2840,6 +2828,72 @@ mod tests {
                 break url.trim_end().to_owned();
             }
         };
+        (app, output, address)
+    }
+
+    /// Its first worker's cache is full as it starts, so it asks for a new one as soon as it listens.
+    #[test]
+    fn a_save_as_a_worker_starts_is_served() {
+        let generations = std::env::temp_dir().join(format!("sharp-fills-{}", std::process::id()));
+        std::fs::create_dir_all(generations.join("1")).expect("a build");
+        let binary = std::env::current_exe().expect("this binary");
+
+        let (mut app, _output, address) =
+            serving(&binary, "tests::serves_as_an_app_whose_cache_fills", (FILLS, generations.as_os_str()));
+
+        let ceiling = Instant::now() + Duration::from_secs(2);
+        let body = || {
+            let mut reply = String::new();
+            let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            sent(&address, request).read_to_string(&mut reply).expect("the whole reply");
+            reply.split_once("\r\n\r\n").unwrap_or_default().1.to_owned()
+        };
+        let mut served = body();
+        while served != "empty" && Instant::now() < ceiling {
+            std::thread::park_timeout(Duration::from_millis(10));
+            served = body();
+        }
+        app.kill().expect("the first process is killed");
+        app.wait().expect("the first process ends");
+        let _ = std::fs::remove_dir_all(&generations);
+        assert_eq!(served, "empty", "a new worker listens within 2 s");
+    }
+
+    #[test]
+    fn a_killed_first_process_leaves_no_worker() {
+        let binary = std::env::current_exe().expect("this binary");
+        let (mut app, _output, address) =
+            serving(&binary, "tests::serves_as_a_replaceable_app", (REPLACEABLE, "1".as_ref()));
+        let worker = libc::pid_t::try_from(get(&address).1).expect("a process ID");
+
+        app.kill().expect("the first process is killed");
+        app.wait().expect("the first process ends");
+
+        let ceiling = Instant::now() + Duration::from_secs(30);
+        // SAFETY: signal 0 sends nothing, and asks only whether the process is there.
+        while unsafe { libc::kill(worker, 0) } == 0 {
+            assert!(Instant::now() < ceiling, "the worker ends within shutdown-timeout");
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_every_request() {
+        // 1,000 connections are past the 256 files macOS lets a process open by default, which its children inherit.
+        // SAFETY: getrlimit and setrlimit read and write the struct alone.
+        unsafe {
+            let mut files: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut files);
+            files.rlim_cur = files.rlim_max.min(4096);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const files);
+        }
+        let folder = std::env::temp_dir().join(format!("sharp-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the app's folder");
+        let file = folder.join("app");
+        let binary = std::env::current_exe().expect("this binary");
+        std::fs::copy(&binary, &file).expect("the app's file");
+        let (mut app, _output, address) =
+            serving(&file, "tests::serves_as_a_replaceable_app", (REPLACEABLE, "1".as_ref()));
         let (status, before, first) = get(&address);
         assert_eq!((status.as_str(), first), ("HTTP/1.1 200 OK", app.id()));
         let head = format!(
