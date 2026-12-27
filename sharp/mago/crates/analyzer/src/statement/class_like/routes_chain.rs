@@ -331,7 +331,8 @@ impl Chains<'_, '_, '_> {
         let queried = side.graphql.into_iter().map(|span| (span, "graphql"));
         for (span, line) in lines.chain(served).chain(queried) {
             if side.mapped.is_some_and(|first| first < span.start.offset) {
-                refused.push((span, format!("`{qualified}` writes `.{line}` below a route or a group. Write it first.")));
+                refused
+                    .push((span, format!("`{qualified}` writes `.{line}` below a route or a group. Write it first.")));
             }
         }
         refused.sort_by_key(|(span, _)| span.start.offset);

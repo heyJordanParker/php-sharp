@@ -1155,10 +1155,10 @@ fn unheld_tools(
             let held = &held;
             class.methods.iter().copied().filter_map(move |method| {
                 let declared = codebase.function_likes.get(&(**name, method))?;
-                let inherited =
-                    class.declaring_method_ids.get(&method).is_some_and(|id| {
-                    codebase.class_key(id.get_class_name()) != codebase.class_key(**name)
-                });
+                let inherited = class
+                    .declaring_method_ids
+                    .get(&method)
+                    .is_some_and(|id| codebase.class_key(id.get_class_name()) != codebase.class_key(**name));
                 let tool = !inherited
                     && declared.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool");
 

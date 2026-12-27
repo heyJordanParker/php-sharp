@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::keyed::TKeyedArray;
 use mago_codex::ttype::atomic::array::list::TList;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::get_array_parameters;
@@ -19,11 +21,9 @@ use mago_codex::ttype::is_key_type;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
-use mago_codex::identifier::method::MethodIdentifier;
-use mago_codex::ttype::atomic::callable::TCallable;
-use mago_word::Word;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
+use mago_word::Word;
 use mago_word::WordMap;
 
 use crate::artifacts::AnalysisArtifacts;
@@ -273,9 +273,11 @@ fn hold_mcp_tools(
             };
             let id = codebase.get_declaring_method_identifier(&MethodIdentifier::new(class, method));
             let declared = codebase.get_method(id.get_class_name(), id.get_method_name())?;
-            declared.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool").then(|| {
-                (codebase.class_key(id.get_class_name()), codebase.held_tool_key(id.get_method_name()))
-            })
+            declared
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool")
+                .then(|| (codebase.class_key(id.get_class_name()), codebase.held_tool_key(id.get_method_name())))
         })
         .collect();
     if tools.is_empty() && method == b"tool" {
