@@ -252,12 +252,15 @@ unsafe fn passed(arguments: *const Words, count: usize) -> Vec<Mixed> {
 /// # Safety
 ///
 /// As `passed`, the first value an object of the table.
-unsafe fn method<T: 'static>(
+unsafe fn method<T>(
     table: &'static Table,
     arguments: *const Words,
     count: usize,
     answer: impl FnOnce(&T, &Mixed, &[Mixed]) -> Mixed,
-) -> Words {
+) -> Words
+where
+    T: 'static,
+{
     // SAFETY: the caller's contract above.
     let values = unsafe { passed(arguments, count) };
     let Some((object @ Mixed::Object(held), rest)) = values.split_first() else {
@@ -942,11 +945,11 @@ fn all(query: &Query, arguments: &[Mixed]) -> Mixed {
                 break;
             }
             let values = (0..query.statement.columns()).map(|column| value_of(query, column)).collect();
-            let Some(made) = names::call_value(callable, values) else {
+            let Some(given) = names::call_value(callable, values) else {
                 assert!(names::raise(b"typeerror", "A value of this type is not callable"), "not callable");
                 break;
             };
-            rows.push(made);
+            rows.push(given);
             if throw::throwing() {
                 break;
             }

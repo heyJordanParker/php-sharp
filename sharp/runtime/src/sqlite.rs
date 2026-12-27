@@ -104,8 +104,12 @@ unsafe fn bytes_of(text: *const c_char) -> Option<Vec<u8>> {
 
 /// SQLite's version, as `3.54.1`.
 pub(crate) fn version() -> Option<Vec<u8>> {
+    let sqlite = linked()?;
     // SAFETY: the version is a constant string of the library.
-    linked().and_then(|sqlite| unsafe { bytes_of((sqlite.libversion)()) })
+    let version = unsafe { (sqlite.libversion)() };
+
+    // SAFETY: it ends in zero.
+    unsafe { bytes_of(version) }
 }
 
 impl Connection {
@@ -129,8 +133,10 @@ impl Connection {
     pub fn failure(&self) -> Failure {
         // SAFETY: the handle is open.
         let code = unsafe { (self.sqlite.errcode)(self.handle.as_ptr()) };
-        // SAFETY: the handle is open, and its message ends in zero.
-        let message = unsafe { bytes_of((self.sqlite.errmsg)(self.handle.as_ptr())) };
+        // SAFETY: the handle is open.
+        let message = unsafe { (self.sqlite.errmsg)(self.handle.as_ptr()) };
+        // SAFETY: the message ends in zero.
+        let message = unsafe { bytes_of(message) };
 
         Failure { code: i64::from(code), message: message.unwrap_or_default() }
     }
@@ -255,14 +261,22 @@ impl Statement {
         let (sqlite, handle) = (self.connection.sqlite, self.handle.as_ptr());
         let place = c_int::try_from(place).unwrap_or(c_int::MAX);
         let length = |bytes: &[u8]| c_int::try_from(bytes.len()).unwrap_or(c_int::MAX);
-        // SAFETY: the handle is a statement's, and SQLite copies the bytes as it binds them.
-        let code = unsafe {
-            match *value {
-                Value::Null => (sqlite.bind_null)(handle, place),
-                Value::Int(value) => (sqlite.bind_int64)(handle, place, value),
-                Value::Float(value) => (sqlite.bind_double)(handle, place, value),
-                Value::Text(text) => (sqlite.bind_text)(handle, place, text.as_ptr().cast(), length(text), COPIED),
-                Value::Blob(data) => (sqlite.bind_blob)(handle, place, data.as_ptr().cast(), length(data), COPIED),
+        let code = match *value {
+            // SAFETY: the handle is a statement's, here and below.
+            Value::Null => unsafe { (sqlite.bind_null)(handle, place) },
+            // SAFETY: as above.
+            Value::Int(value) => unsafe { (sqlite.bind_int64)(handle, place, value) },
+            // SAFETY: as above.
+            Value::Float(value) => unsafe { (sqlite.bind_double)(handle, place, value) },
+            Value::Text(text) => {
+                let (start, count) = (text.as_ptr().cast(), length(text));
+                // SAFETY: SQLite copies the bytes as it binds them.
+                unsafe { (sqlite.bind_text)(handle, place, start, count, COPIED) }
+            }
+            Value::Blob(data) => {
+                let (start, count) = (data.as_ptr().cast(), length(data));
+                // SAFETY: as above.
+                unsafe { (sqlite.bind_blob)(handle, place, start, count, COPIED) }
             }
         };
 
@@ -274,41 +288,55 @@ impl Statement {
         usize::try_from(unsafe { (self.connection.sqlite.column_count)(self.handle.as_ptr()) }).unwrap_or(0)
     }
 
+    /// The text SQLite's function gives of the column.
+    fn told(&self, of: unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char, column: usize) -> Option<Vec<u8>> {
+        // SAFETY: the handle is a statement's.
+        let text = unsafe { of(self.handle.as_ptr(), column as c_int) };
+        // SAFETY: what each of these functions gives ends in zero.
+        unsafe { bytes_of(text) }
+    }
+
     pub fn name(&self, column: usize) -> Vec<u8> {
-        // SAFETY: the handle is a statement's, and the name ends in zero.
-        unsafe { bytes_of((self.connection.sqlite.column_name)(self.handle.as_ptr(), column as c_int)) }
-            .unwrap_or_default()
+        self.told(self.connection.sqlite.column_name, column).unwrap_or_default()
     }
 
     /// The type the column was declared with, of a column of a table.
     pub fn declared(&self, column: usize) -> Option<Vec<u8>> {
-        // SAFETY: the handle is a statement's, and the type ends in zero.
-        unsafe { bytes_of((self.connection.sqlite.column_decltype)(self.handle.as_ptr(), column as c_int)) }
+        self.told(self.connection.sqlite.column_decltype, column)
     }
 
     /// The table the column is of.
     pub fn table(&self, column: usize) -> Option<Vec<u8>> {
-        // SAFETY: the handle is a statement's, and the name ends in zero.
-        unsafe { bytes_of((self.connection.sqlite.column_table_name)(self.handle.as_ptr(), column as c_int)) }
+        self.told(self.connection.sqlite.column_table_name, column)
+    }
+
+    /// The bytes of the current row's column of text or of a blob.
+    fn held(&self, column: c_int) -> &[u8] {
+        let (sqlite, handle) = (self.connection.sqlite, self.handle.as_ptr());
+        // SAFETY: the handle is a statement's on a row.
+        let start = unsafe { (sqlite.column_blob)(handle, column) }.cast::<u8>();
+        // SAFETY: as above.
+        let length = usize::try_from(unsafe { (sqlite.column_bytes)(handle, column) }).unwrap_or(0);
+        if start.is_null() {
+            return &[];
+        }
+
+        // SAFETY: SQLite holds the bytes of the length it says until the statement steps.
+        unsafe { std::slice::from_raw_parts(start, length) }
     }
 
     /// The value of the current row's column, which lives until the statement steps.
     pub fn value(&self, column: usize) -> Value<'_> {
         let (sqlite, handle, column) = (self.connection.sqlite, self.handle.as_ptr(), column as c_int);
-        // SAFETY: the handle is a statement's on a row, and each pointer holds the bytes its length says.
-        unsafe {
-            let held = || {
-                let start = (sqlite.column_blob)(handle, column).cast::<u8>();
-                let length = usize::try_from((sqlite.column_bytes)(handle, column)).unwrap_or(0);
-                if start.is_null() { &[][..] } else { std::slice::from_raw_parts(start, length) }
-            };
-            match (sqlite.column_type)(handle, column) {
-                1 => Value::Int((sqlite.column_int64)(handle, column)),
-                2 => Value::Float((sqlite.column_double)(handle, column)),
-                3 => Value::Text(held()),
-                4 => Value::Blob(held()),
-                _ => Value::Null,
-            }
+        // SAFETY: the handle is a statement's on a row.
+        match unsafe { (sqlite.column_type)(handle, column) } {
+            // SAFETY: as above.
+            1 => Value::Int(unsafe { (sqlite.column_int64)(handle, column) }),
+            // SAFETY: as above.
+            2 => Value::Float(unsafe { (sqlite.column_double)(handle, column) }),
+            3 => Value::Text(self.held(column)),
+            4 => Value::Blob(self.held(column)),
+            _ => Value::Null,
         }
     }
 }
