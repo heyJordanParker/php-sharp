@@ -178,7 +178,9 @@ impl Shown {
             }
             ("ite", [condition, then, otherwise]) => {
                 let condition = reduce(condition);
-                match decided(&condition, known) {
+                let tests = condition.items().and_then(|items| items.first()?.items()).is_some()
+                    || matches!(condition.name(), Some("true" | "false"));
+                match tests.then(|| decided(&condition, known)).flatten() {
                     Some(true) => reduce(then),
                     Some(false) => reduce(otherwise),
                     None => {
@@ -207,7 +209,17 @@ impl Shown {
             }
             (name, arguments) => {
                 let arguments: Vec<Term> = arguments.iter().map(reduce).collect();
-                let kept = name.ends_with(".__construct") || name.ends_with(".op_Equality");
+                let kept =
+                    name.ends_with(".__construct") || name.ends_with(".op_Equality") || name.starts_with("Sharp.Int.");
+                if let [value] = arguments.as_slice()
+                    && let Some([built, parts @ ..]) = value.items()
+                    && let Some(constructor) = built.name()
+                    && constructor.starts_with("mk.")
+                    && let Some(fields) = self.fields.get(constructor)
+                    && let Some(part) = fields.iter().position(|field| field == name).and_then(|at| parts.get(at))
+                {
+                    return part.clone();
+                }
                 if let Some((parameters, body)) = self.defines.get(name)
                     && !kept
                     && depth < 16
@@ -290,6 +302,8 @@ impl Shown {
             ("-", [value]) => Some(Written::new(format!("-{}", self.write(value)?.at(PREFIX)), PREFIX)),
             ("-", _) => infix("-", SUM),
             ("*", _) => infix("*", PRODUCT),
+            ("int.div", _) => infix("/", PRODUCT),
+            ("int.mod", _) => infix("%", PRODUCT),
             ("and", _) => infix("&&", AND),
             ("or", _) => infix("||", OR),
             ("not", [value]) => match value.items() {
@@ -338,6 +352,12 @@ impl Shown {
             return Some(Written::new(format!("{}({})", case_name(plain), self.list(arguments)?), PRIMARY));
         }
         let (class, member) = plain.rsplit_once('.')?;
+        if class == "Sharp.Int"
+            && let [receiver, rest @ ..] = arguments
+        {
+            let receiver = self.write(receiver)?.at(PRIMARY);
+            return Some(Written::new(format!("{receiver}.{member}({})", self.list(rest)?), PRIMARY));
+        }
         if member == "op_Equality"
             && let [left, right] = arguments
         {

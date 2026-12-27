@@ -675,8 +675,9 @@ pub(crate) fn check<'translation>(
                     (None, Some(case), _) => {
                         // What the claim's methods give says what to fix, until writing them out buries the claim:
                         // then the claim as written is what a developer reads.
-                        let written_out =
-                            goal.as_deref().filter(|goal| !["lambda.", "$"].iter().any(|buried| goal.contains(buried)));
+                        let written_out = goal.as_deref().filter(|goal| {
+                            !["App.", "lambda.", "$", " is ", "[", "\""].iter().any(|buried| goal.contains(buried))
+                        });
                         crate::issues::unproven_case(law, case, &[], written_out)
                     }
                     (None, None, Some(after)) => {
