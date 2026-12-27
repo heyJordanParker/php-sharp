@@ -96,12 +96,13 @@ public class Commands
 }
 `;
 
-    // Ends a step that loops, one that waits, one that runs a program and one that waits for a program it started, each at
+    // Ends a step that loops, one that waits, one that runs a program, one that waits for a program it started, each at
     // its limit of 1 second.
     private const string LIMITS = `namespace App;
 
 import Sharp.Diagnostics.ActivitySource;
 import Sharp.IO.Console;
+import Sharp.System.ChildProcess;
 import Sharp.System.Process;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
@@ -151,6 +152,43 @@ public class Commands
         } catch (TimeoutException ended) {
             this.console.writeLine(ended.getMessage());
         }
+        // A program the step started and was not waiting for ends with it, so waiting for it afterwards returns at once.
+        ChildProcess? watcher = null;
+        try {
+            using step = this.activities.startActivity("watch", limit: Duration.ofSeconds(1));
+            watcher = this.process.start("sleep", ["60"]);
+            await this.clock.sleep(Duration.ofMinutes(1));
+        } catch (TimeoutException ended) {
+            this.console.writeLine(ended.getMessage());
+        }
+        if (watcher is ChildProcess started) {
+            this.console.writeLine(await started.wait() == -1 ? "ended by a signal" : "ran to its end");
+        }
+    }
+}
+`;
+
+    private const string UNCAUGHT = `namespace App;
+
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    private ActivitySource activities;
+    private Clock clock;
+
+    public Commands(ActivitySource activities, Clock clock)
+    {
+        this.activities = activities;
+        this.clock = clock;
+    }
+
+    public async void main()
+    {
+        using step = this.activities.startActivity("restore", limit: Duration.ofSeconds(1));
+        await this.clock.sleep(Duration.ofMinutes(1));
     }
 }
 `;
@@ -193,9 +231,25 @@ public class Commands
             == "The step \"spin\" was ended at its limit of 1.0s.\n"
                 + "The step \"sleep\" was ended at its limit of 1.0s.\n"
                 + "The step \"restore\" was ended at its limit of 1.0s.\n"
-                + "The step \"serve\" was ended at its limit of 1.0s.",
+                + "The step \"serve\" was ended at its limit of 1.0s.\n"
+                + "The step \"watch\" was ended at its limit of 1.0s.\n"
+                + "ended by a signal",
         );
-        Expect.that(table.count() == 4);
+        Expect.that(table.count() == 5);
+        await project.remove();
+    }
+
+    [Test]
+    public async void aStepsLimitThatNothingCatchesExitsAsEachUncaughtExceptionDoes()
+    {
+        const project = await this.projects.create("run-uncaught-limit", ["app/Commands.sharp": ProgramTests.UNCAUGHT]);
+
+        const result = await project.sharp(["run"]);
+
+        Expect.that(result.exitCode == 101);
+        Expect.that(result.errorOutput.contains(
+            "TimeoutException: The step \"restore\" was ended at its limit of 1.0s.",
+        ));
         await project.remove();
     }
 
