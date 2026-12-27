@@ -10183,7 +10183,7 @@ cd asking-app
 cat > app/Shortcut.sharp <<'SHARP'
 namespace App;
 
-public enum Shortcut : string
+internal enum Shortcut : string
 {
     case Quit = "q";
     case Down = "down";
