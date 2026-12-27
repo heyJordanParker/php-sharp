@@ -474,7 +474,7 @@ fn fallback(default: &Fallback) -> Option<Value> {
         Fallback::EmptyList => Value::List(Vec::new()),
         Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
         // An attribute's argument is a constant, which no default that runs code is.
-        Fallback::Static(..) => return None,
+        Fallback::Static(..) | Fallback::Arithmetic(..) => return None,
         Fallback::Made(..) => Value::Unread,
         Fallback::Caller(_, declared) => return fallback(declared),
     })

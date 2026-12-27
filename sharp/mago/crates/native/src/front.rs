@@ -5766,6 +5766,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 Fallback::Text(text.value.ok_or("This default value")?.to_vec())
             }
             Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
+            // Arithmetic on `int`s runs each time a call leaves the parameter out, so it throws there as it overflows.
+            Expression::Binary(binary) => {
+                let operator = match binary.operator {
+                    BinaryOperator::Addition(_) => mir::Binary::Add,
+                    BinaryOperator::Subtraction(_) => mir::Binary::Subtract,
+                    BinaryOperator::Multiplication(_) => mir::Binary::Multiply,
+                    _ => return Err(OTHER),
+                };
+                let [left, right] = [binary.lhs, binary.rhs].map(|side| self.written_value(side).map(Box::new));
+
+                Fallback::Arithmetic(operator, left?, right?)
+            }
             Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
                 (Expression::Call(Call::Method(call)), ClassLikeMemberSelector::Identifier(field))
                     if self.is_current_position(call) =>
@@ -5780,6 +5792,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     let declared = self.caller(field, call.span().start.offset).ok_or(OTHER)?;
 
                     Fallback::Caller(field, Box::new(declared))
+                }
+                (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(limit))
+                    if matches!(limit.value, b"MAX" | b"MIN")
+                        && self.checked.names().get(&name.name).eq_ignore_ascii_case(b"sharp\\int") =>
+                {
+                    Fallback::Int(if limit.value == b"MAX" { i64::MAX } else { i64::MIN })
                 }
                 (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
                     if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
@@ -12368,6 +12386,8 @@ enum Fallback {
     Case(Vec<u8>, Vec<u8>),
     /// What the class's static method of the name, which takes nothing, gives.
     Static(Vec<u8>, Vec<u8>),
+    /// The operator of two written `int`s.
+    Arithmetic(mir::Binary, Box<Fallback>, Box<Fallback>),
     /// A `new` of the class, a lowercase name, with written arguments.
     Made(Vec<u8>, Vec<Fallback>),
     /// One field of `Position.current()`, spec section 27: a direct call gives its own position, and every other call
@@ -12414,6 +12434,7 @@ impl Fallback {
             | Fallback::EmptyList
             | Fallback::Case(..)
             | Fallback::Static(..)
+            | Fallback::Arithmetic(..)
             | Fallback::Made(..) => "null".to_owned(),
             Fallback::Caller(_, declared) => declared.json(),
         }
@@ -12433,6 +12454,10 @@ impl Fallback {
             (Fallback::Int(value), Type::Int | Type::MaybeInt) => mir::Expression::Int(*value),
             (Fallback::Int(value), Type::Float | Type::MaybeFloat) => {
                 mir::Expression::IntToFloat(Box::new(mir::Expression::Int(*value)))
+            }
+            (Fallback::Arithmetic(operator, left, right), Type::Int | Type::MaybeInt) => {
+                let [left, right] = [left, right].map(|side| side.value(Type::Int, classes).map(Box::new));
+                mir::Expression::Binary(*operator, Type::Int, left?, right?)
             }
             (Fallback::Float(value), Type::Float | Type::MaybeFloat) => mir::Expression::Float(*value),
             (Fallback::Text(value), Type::Text) => mir::Expression::Text(value.clone()),
