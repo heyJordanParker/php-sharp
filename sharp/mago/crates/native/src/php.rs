@@ -4266,7 +4266,8 @@ impl<'program> Front<'program> {
         };
         let Some((mut held, mut method)) = found else {
             return match receiver {
-                Some(object) if self.declared_below(body, &object, class, name.value) => {
+                // An object of an interface may have any method its own class declares, as after `instanceof`.
+                Some(object) if self.declared_below(body, &object, class, name.value) || self.is_interface(class) => {
                     self.named(body, boxed(Type::Object, object), selector, list)
                 }
                 _ => self.refuse(expression, "A call of a method the class does not declare"),
