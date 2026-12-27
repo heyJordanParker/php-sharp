@@ -1551,6 +1551,68 @@ echo read('made');
     Ok(())
 }
 
+/// What PHP 8.5 prints: a `global` in a block of a method reads and writes the script's variable.
+#[test]
+fn a_method_reads_and_writes_a_global_a_block_of_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        br#"<?php
+$last = null;
+$count = 1;
+class Keeps
+{
+    public function __construct(private int $id) {}
+
+    public function __destruct()
+    {
+        if ($this->id === 1) {
+            global $last;
+            var_export($last);
+            $last = "one";
+        }
+        switch ($this->id) {
+            case 2:
+                global $count;
+                $count++;
+                break;
+            case 3:
+                global $count;
+                $count += 10;
+                break;
+        }
+        echo " end {$this->id}\n";
+    }
+}
+
+class Reads
+{
+    public function __destruct()
+    {
+        global $never;
+        var_export($never);
+        global $last;
+        echo " $last\n";
+    }
+}
+
+new Keeps(1);
+new Keeps(2);
+new Keeps(3);
+new Reads();
+echo "$last $count\n";
+"#,
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "NULL end 1\n end 2\n end 3\nNULL one\none 12\n");
+
+    Ok(())
+}
+
 /// What PHP prints: an object with `__toString` as text, and an entry of a value that is no array.
 #[test]
 fn a_text_reads_an_object_as_text_and_a_byte_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
