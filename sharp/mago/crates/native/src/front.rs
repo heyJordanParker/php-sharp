@@ -8545,8 +8545,14 @@ impl<'program, 'check> Front<'program, 'check> {
         if !(kind.is_maybe() || kind.is_counted() && gives_none) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
+        let written = self.expression(body, value)?;
+        // A local holds such a result as the built-in gave it.
+        let kind = match &written {
+            mir::Expression::Local(local) if failed => body.locals[local.0],
+            _ => kind,
+        };
         let held = body.temporary(kind);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let assigned = mir::Expression::Assign(held, Box::new(written));
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
         let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
         if let Some(variable) = variable {

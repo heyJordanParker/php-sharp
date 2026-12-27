@@ -414,9 +414,6 @@ fn emit<'context>(
         closing: false,
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        if String::from_utf8_lossy(&function.name).contains("encoded") {
-            eprintln!("PROBE {function:#?}");
-        }
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
         Writer { lender, ..writer(*value) }.write(function)?;
     }
