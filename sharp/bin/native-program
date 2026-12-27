@@ -9777,7 +9777,7 @@ OUTPUT
 cd "$project"
 "$sharp" new console fakes-app
 cd fakes-app
-cp ../processes-app/app/Relay.sharp app/Relay.sharp
+sed "s/^namespace App;/namespace Tests;/" ../processes-app/app/Relay.sharp > tests/Relay.sharp
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -9789,7 +9789,6 @@ SHARP
 cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
-import App.Relay;
 import Sharp.Bytes;
 import Sharp.System.ProcessResult;
 import Sharp.System.TerminalSize;
