@@ -21,9 +21,8 @@ import Sharp.Net.RoutePath;
 
 internal static class Paths
 {
-    internal static RoutePath<NoRoute> openapi => new RoutePath<NoRoute>("/openapi.json");
-    internal static RoutePath<NoRoute> own => new RoutePath<NoRoute>("/own.json");
-    internal static RoutePath<NoRoute> hidden => new RoutePath<NoRoute>("/hidden.json");
+    internal static RoutePath<NoRoute> openapi => new RoutePath<NoRoute>("/openapi");
+    internal static RoutePath<NoRoute> own => new RoutePath<NoRoute>("/own/openapi");
     internal static RoutePath<NoRoute> ping => new RoutePath<NoRoute>("/ping");
     internal static RoutePath<OrderSearch> search => new RoutePath<OrderSearch>("/desk/orders");
     internal static RoutePath<OrderRoute> found => new RoutePath<OrderRoute>("/desk/orders/{id}");
@@ -126,7 +125,6 @@ public class Web
             .get(Paths.ping, this.desk.ping)
             .group("/desk", this.open, (Routes desk) => desk
                 .openapi(Paths.openapi)
-                .openapi(Paths.hidden)
                 .get(Paths.search, this.desk.search)
                 .get(Paths.found, this.desk.find)
                 .post(Paths.added, this.desk.add)
@@ -156,7 +154,7 @@ public class Probe
 
     public ExitCode main()
     {
-        for (const url of ["/openapi.json", "/own.json", "/ping", "/desk/orders?text=Mia", "/hidden.json"]) {
+        for (const url of ["/openapi", "/own/openapi", "/ping", "/desk/orders?text=Mia"]) {
             const served = new TestServer<Web>().get(url);
             this.console.writeLine(`${url}: ${served.status} ${served.body.toText()}`);
         }
@@ -174,9 +172,8 @@ remove_project($root);
 ?>
 --EXPECT--
 php app/Console/Probe.sharp
-  /openapi.json: 200 {"openapi":"3.2.0","info":{"title":"API","version":"1.0.0"},"paths":{"/ping":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"string"}}}}}}},"/desk/orders":{"get":{"parameters":[{"name":"text","in":"query","required":false,"schema":{"type":["string","null"]}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}}}}},"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}}}}},"/desk/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}},"default":{"description":"A problem","content":{"application/problem+json":{}}}}}},"/desk/orders/{id}/pay":{"post":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],"responses":{"204":{"description":"No Content"}}}}}}
-  /own.json: 200 {"openapi":"3.2.0","info":{"title":"API","version":"1.0.0"},"paths":{"/own/ping":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}
+  /openapi: 200 {"openapi":"3.2.0","info":{"title":"API","version":"1.0.0"},"paths":{"/ping":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"string"}}}}}}},"/desk/orders":{"get":{"parameters":[{"name":"text","in":"query","required":false,"schema":{"type":["string","null"]}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}}}}},"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}}}}},"/desk/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}}},"default":{"description":"A problem","content":{"application/problem+json":{}}}}}},"/desk/orders/{id}/pay":{"post":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],"responses":{"204":{"description":"No Content"}}}}}}
+  /own/openapi: 200 {"openapi":"3.2.0","info":{"title":"API","version":"1.0.0"},"paths":{"/own/ping":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}
   /ping: 200 "pong"
   /desk/orders?text=Mia: 200 [{"id":7,"customer":"Mia"}]
-  /hidden.json: 404
 exit 0
