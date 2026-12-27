@@ -4107,6 +4107,41 @@ final class Asking
     Ok(())
 }
 
+#[test]
+fn a_compiled_package_makes_the_files_curl_posts() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+final class Posting
+{
+    public static function run(int $turns): string
+    {
+        $named = curl_file_create('a.txt', 'text/plain');
+        $named->setPostFilename('b.txt');
+        $text = new \\CURLStringFile('data', 'c.txt');
+
+        return json_encode([$named, $named instanceof \\CURLFile, $text->mime]);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Posting.php", &source[..])], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "[{\"name\":\"a.txt\",\"mime\":\"text\\/plain\",\"postname\":\"b.txt\"},true,\"application\\/octet-stream\"]\n"
+    );
+
+    Ok(())
+}
+
 /// PHP 8.5 frees each object here once its variable is written over.
 #[test]
 fn a_compiled_package_lets_go_of_an_object_it_casts_or_compares() -> Result<(), Box<dyn std::error::Error>> {
