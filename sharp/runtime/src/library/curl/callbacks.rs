@@ -244,8 +244,12 @@ unsafe fn ended(given: *const c_char) -> Mixed {
 }
 
 pub(super) unsafe extern "C" fn read(into: *mut u8, size: usize, count: usize, context: *mut c_void) -> usize {
-    // SAFETY: the transfer set itself as the context before it started.
-    let Some(transfer) = (unsafe { running(context) }) else {
+    // SAFETY: the context is the handle libcurl runs, which outlives the transfer.
+    let Some(held) = (unsafe { context.cast::<Held>().as_ref() }) else {
+        return 0;
+    };
+    // SAFETY: the handle holds the transfer that runs now, or null.
+    let Some(transfer) = (unsafe { held.running.get().as_ref() }) else {
         return 0;
     };
     let (callable, stream) = {
