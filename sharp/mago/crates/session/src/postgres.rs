@@ -14,8 +14,14 @@ use mago_database::process;
 
 use crate::Server;
 
-/// The settings each server takes: an app can lock every one of its tables in one transaction of a test.
-const SETTINGS: &str = "-c max_connections=200 -c max_locks_per_transaction=256";
+/// The settings each server takes. An app can lock every one of its tables in one transaction of a test, and ten
+/// worktrees' servers stay small enough to run at once: few buffers, and nothing that feeds a replica.
+const SETTINGS: &str = "-c max_connections=200 -c max_locks_per_transaction=256 -c shared_buffers=16MB \
+                        -c max_wal_senders=0 -c wal_level=minimal -c max_logical_replication_workers=0 ";
+
+/// The setting that reads and writes in each connection's own process, with no processes of their own for it, which
+/// PostgreSQL has from this major version on.
+const SYNCHRONOUS_IO: (u32, &str) = (18, "-c io_method=sync ");
 
 /// One PostgreSQL, whose one user is `sharp`.
 pub struct Postgres {
@@ -63,6 +69,15 @@ impl Postgres {
         fs::rename(unfinished, &self.data)
     }
 
+    /// The settings of the server whose data this folder holds.
+    fn settings(&self) -> io::Result<String> {
+        let version = fs::read_to_string(self.data.join("PG_VERSION"))?;
+        let (since, synchronous) = SYNCHRONOUS_IO;
+        let has_it = version.trim().parse::<u32>().is_ok_and(|version| version >= since);
+
+        Ok(if has_it { format!("{SETTINGS}{synchronous}") } else { SETTINGS.to_owned() })
+    }
+
     /// The port the server of this folder listens on, or `None` when none runs.
     fn running(&self) -> io::Result<Option<u16>> {
         if !process::status(self.program("pg_ctl").arg("status"))?.success() {
@@ -85,7 +100,7 @@ impl Server for Postgres {
             None => {
                 let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
                 // No socket file: its path has a length limit that a project's folder can pass.
-                let options = format!("-p {port} -h 127.0.0.1 -k '' {SETTINGS}");
+                let options = format!("-p {port} -h 127.0.0.1 -k '' {}", self.settings()?);
                 let log = self.data.with_extension("log");
                 let started = process::status(
                     self.program("pg_ctl").arg("-l").arg(&log).arg("-o").arg(options).args(["-w", "start"]),
