@@ -75,7 +75,7 @@ One way to start a program, where the starter says who gets its streams: the app
 
 - **They can** do each line above, and test it without a process or a terminal.
 - **Stays:** each call of today.
-- **Changes:** a flag no longer takes the next word as its value, so `--force true` becomes `--force=true`. Wrong usage exits 2, not 1, as in clap. `write` leaves colors out of a file. `readLine` needs `await`, which `sharp build --fix` writes.
+- **Changes:** a flag no longer takes the next word as its value, so `--force true` becomes `--force=true`. Wrong usage exits 2, not 1, as in clap. `write` leaves colors out of a file. `Console`, `Process` and `Commands` are imported from `Sharp.CommandLine`, which `sharp build --fix` writes. It writes the `await` of `readLine` too.
 
 ## UX
 
@@ -139,25 +139,26 @@ From nothing, four things exist when a command runs:
 
 ```diff
   Sharp.System
-    Commands            reads the command line
-+                       short and shared options, --, lists, root, completions
-    Process             starts programs
-+                       the person's streams, exec, startInTerminal, attach
-    ChildProcess        a program on pipes
-+                       its bytes
-+   TerminalProcess     a program in a terminal of its own
-+   the keeper          internal: holds a program at a path
+    Environment         stays
+-   Commands, Process and their types
   Sharp.IO
-    Console             the person: lines of text
-+                       bytes, questions, progress, a Screen
+    Files, Path, ZipArchive    stay
+-   Console
++ Sharp.CommandLine
++   Commands            reads the command line
++   Process             starts programs
++   ChildProcess        a program that runs, and what it says
++   TerminalProcess     one in a terminal of its own, which can be resized
++   Console             the person: text, questions, progress, a Screen
 +   Style               colors
++   the keeper          internal: holds a program at a path
 ```
 
-`Sharp.System` owns programs, and `Sharp.IO` owns the person. A terminal of a program and the person's terminal are never one object. [system.md](system.md) says what the runtime does for each, what fails, and what was tried.
+A terminal of a program and the person's terminal are never one object. [system.md](system.md) says what the runtime does for each, what fails, and what was tried.
 
-[ways.md](ways.md) answers the five questions. One rule changes: the library copies .NET, and what makes a command line app copies Rust. Programs, the console and the command line are one such system. `Files`, `Path`, `ZipArchive` and the rest stay with .NET, and each `Precedent.md` names both by system. `PosixSignal` and `isInputRedirected` keep their names, because apps call them today.
+[ways.md](ways.md) answers the five questions. The library copies .NET, and this one folder copies Rust, so each folder has one Precedent.
 
-## Sharp.System, `sharp/composer/library/Sharp/System`
+## Sharp.CommandLine, `sharp/composer/library/Sharp/CommandLine`
 
 ### Capabilities
 
@@ -172,12 +173,18 @@ From nothing, four things exist when a command runs:
 +- A PHP# developer can write an app with one command and no name for it.
 +- A PHP# developer can give an option a short name, a description, and many values.
 +- A person can press Tab to complete a command of the app.
++- A PHP# developer can color what the app writes, and a file gets it plain.
++- A PHP# developer can ask the person a yes or no, a text, a password, or a choice.
++- A PHP# developer can show how far a long job is.
++- A PHP# developer can use the whole terminal, and read each key and the window's size.
++- A PHP# developer can read and write plain bytes on the app's own input and output.
 ```
 
 ### Precedent
 
-Rust. Programs are `std::process`: `Stdio` and `CommandExt::exec`. The command line is clap, with clap_complete. A program in a terminal is `portable-pty`, whose size defaults to 80 by 24.
+Rust. Programs are `std::process`: `Stdio` and `CommandExt::exec`. The command line is clap, with clap_complete. A program in a terminal is `portable-pty`, whose size defaults to 80 by 24. Keys and the full screen are crossterm. The questions are dialoguer's `Confirm`, `Input`, `Password` and `Select`. Progress is indicatif, and colors are `console::style` with anstream.
 
+- Deviation: a `KeyEvent` also holds the bytes that were typed, so an app can pass it on. crossterm drops them.
 - Deviation: named parameters replace Rust's builder.
 - Deviation: `run` does what Rust's `output` and `status` do, and pipes unless told otherwise, as today.
 - Deviation: while a program runs on the person's streams, Ctrl+C reaches it alone. In Rust the app ends under an open editor.
@@ -202,26 +209,18 @@ async TerminalProcess? attach(string path);
 ```sharp
 public enum Stdio { case Piped; case Inherit; case Discard; }
 
-public synchronized abstract class TerminalProcess
+public synchronized abstract class TerminalProcess : ChildProcess
 {
-    // the same as on ChildProcess
-    async void writeInput(string text);
-    async void writeInputBytes(Bytes bytes);
-    async Bytes? readOutputChunk();     // null once it ended
-    async int wait(Duration? timeout = null);
-    async void signal(PosixSignal signal);
-    async void kill();
-
     async void resize(TerminalSize size);
 }
 ```
 
-`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.Discard` is Rust's `null`, which is a value in PHP#.
+One loop drives either kind. In a terminal, `readError` is empty, because it has one output, `closeInput` types Ctrl+D, and `wait` leaves the input open. `attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.Discard` is Rust's `null`, which is a value in PHP#.
 
 ```sharp
 // ChildProcess, beside today's calls. It becomes abstract, so a test can fake it
 async void writeInputBytes(Bytes bytes);
-async Bytes? readOutputChunk();
+async Bytes? readOutputChunk();     // null once it ended
 async void signal(PosixSignal signal);
 
 // Commands, beside add and run
@@ -231,32 +230,6 @@ Commands root<TOptions : Object>(string description,
 [Argument(string description = "")]
 [Option(string description = "", string? short = null)]
 ```
-
-The rules of the line, such as options that every command shares, stand in [system.md](system.md).
-
-### Depends on
-
-`Sharp.IO`, as today, now for `TerminalSize` too.
-
-## Sharp.IO, `sharp/composer/library/Sharp/IO`
-
-### Capabilities
-
-```diff
-+- A PHP# developer can color what the app writes, and a file gets it plain.
-+- A PHP# developer can ask the person a yes or no, a text, a password, or a choice.
-+- A PHP# developer can show how far a long job is.
-+- A PHP# developer can use the whole terminal, and read each key and the window's size.
-+- A PHP# developer can read and write plain bytes on the app's own input and output.
-```
-
-### Precedent
-
-Rust. Keys and the full screen are crossterm. The questions are dialoguer's `Confirm`, `Input`, `Password` and `Select`. Progress is indicatif, and colors are `console::style` with anstream.
-
-- Deviation: a `KeyEvent` also holds the bytes that were typed, so an app can pass it on. crossterm drops them.
-
-### API
 
 ```sharp
 // Console, beside today's calls
@@ -287,9 +260,11 @@ public struct TerminalSize(int columns, int rows);
 
 Styles are left out where the stream is no terminal, and a question without one throws. [system.md](system.md) has each rule.
 
+The rules of the line, such as options that every command shares, stand in [system.md](system.md).
+
 ### Depends on
 
-None changes.
+`Sharp.System`, for `Environment`.
 
 ## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
 
@@ -345,5 +320,5 @@ On macOS and Linux, in the native build, in PHP#'s library tests:
 
 ## Revisions
 
-- 9: each name and shape is checked against the calls around it. A program in a terminal has the calls of `ChildProcess`.
+- 9 and 10: each name and shape is checked against the calls around it. What a command line app needs has a folder of its own, and a program in a terminal is a `ChildProcess`.
 - 7 and 8: drawn from Rust. 1 to 6: a terminal object.

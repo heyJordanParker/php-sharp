@@ -34,7 +34,7 @@ B needs a second process that already holds a copy, because a crashed app sends 
 ## The five questions
 
 1. One: Rust, as a command line app in it is written. The keeper alone is not in it, and stands as a deviation under Precedent.
-2. Yes, by system. Programs, the console and the command line copy Rust. Files, paths and archives in the same two folders stay with .NET.
+2. Yes. `Sharp.CommandLine` copies Rust, and each other folder .NET.
 3. The four things under Architecture.
 4. Yes. `Commands` reads the types first, and `Process` gets one place that decides the streams.
 5. Yes. `run` waits, `start` talks, and `startInTerminal` owns a terminal. Each takes the same folder and environment.
@@ -45,13 +45,15 @@ Revision 8 missed the library's own shape in seven places:
 
 1. **`readBytes` meant two things.** On `Files` and `ZipArchive` it gives everything. Here it gave the next piece. The next piece is a chunk now, as `chunk()` of Rust's reqwest gives it.
 2. **`ChildProcess` names the stream,** as `writeInput` and `readOutputLine` do. The new calls left it out.
-3. **`TerminalProcess` had names of its own** for what `ChildProcess` does, and a `wait` with no timeout. Both classes now share six calls, and a terminal adds `resize`.
+3. **`TerminalProcess` had names of its own** for what `ChildProcess` does, and a `wait` with no timeout. A program in a terminal is a `ChildProcess` now, as both are a `Child` in portable-pty. It adds `resize`.
 4. **`Stdio.piped`:** every enum of the library writes its cases as `RoundingMode.HalfEven`.
 5. **`Key` is taken.** `Sharp.Key` is an attribute that each file sees with no import. Crossterm's name is `KeyEvent`.
 6. **`readLine` waits and isn't `async`.** Each new question of `Console` is, as `Files`, `Http` and `Clock.sleep` are.
 7. **`FakeProcess.start` throws,** so an app that starts a program can't be tested without one.
 
 `fallback` becomes `defaultValue`, as on `getOrPut` and `Parameter`. `keptAt` becomes `path`.
+
+**Two Precedents met in one folder.** `Console`, from Rust, stood beside `Files`, from .NET, and most of the seven came from that. `Sharp.CommandLine` holds what makes a command line app, and copies Rust alone. `Sharp.IO` and `Sharp.System` copy .NET alone.
 
 What holds: a command is one typed value, a program has three streams, the person has one terminal, and a terminal belongs to its program. No call mixes two of the four.
 
