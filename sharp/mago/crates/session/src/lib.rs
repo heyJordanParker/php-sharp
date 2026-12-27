@@ -3,6 +3,7 @@
 
 pub mod folder;
 pub mod postgres;
+pub mod redis;
 
 use std::io;
 use std::net::Ipv4Addr;

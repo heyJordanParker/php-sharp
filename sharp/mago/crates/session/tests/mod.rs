@@ -6,6 +6,8 @@ mod folder;
 mod postgres;
 #[cfg(unix)]
 mod real_postgres;
+#[cfg(unix)]
+mod real_redis;
 
 use std::io;
 use std::io::Read;
