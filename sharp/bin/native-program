@@ -9694,6 +9694,9 @@ killed -1
 told to stop
 OUTPUT
 # A test gives a fake of processes what each program says, in place of the new app's own test.
+cd "$project"
+"$sharp" new console fakes-app
+cd fakes-app
 cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
