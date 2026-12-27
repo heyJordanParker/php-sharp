@@ -762,7 +762,10 @@ impl Body {
             return there.is_subset(&self.set);
         }
         let set = &self.set;
-        self.jumped.entry(label.to_vec()).and_modify(|held| held.retain(|name| set.contains(name))).or_insert_with(|| set.clone());
+        self.jumped
+            .entry(label.to_vec())
+            .and_modify(|held| held.retain(|name| set.contains(name)))
+            .or_insert_with(|| set.clone());
 
         true
     }
