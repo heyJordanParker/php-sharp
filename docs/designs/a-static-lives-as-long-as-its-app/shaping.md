@@ -3,12 +3,12 @@
 ## Questions
 
 1. Add, remove, refactor, or rewrite? Refactor. The native server gets one meaning for a worker, and the per-request copy of statics goes.
-2. Which one system Precedent? FrankenPHP's worker mode, which `docs/architecture/slices/32-hosts.md` already names for PHP#'s hosts: "FrankenPHP runs one PHP request per worker thread, and Octane on Swoole runs one per worker process, so each worker has its own statics and singletons." A worker holds one app and serves one request at a time, start to end.
+2. Which one system Precedent? actix-web's `HttpServer`, a modern Rust server near the top of TechEmpower's tables. It starts one worker thread per CPU, calls the app factory once on each, so each worker owns one `App` and the state that factory built, and runs every request of its connections on that thread, where requests that `.await` interleave and share their worker's state. State one request owns lives in the request's extensions, not in the app. It is the same thread model as uWebSockets, the precedent of PHP#'s connection and write path, so the server holds one model. The language owner refused FrankenPHP: "We want a SYSTEM precedent & a congruent system ... of a MODERN and FAST server".
 3. Which project builds the Capability? PHP#. The native web server in `sharp/runtime` (`server`, `web`, `src/statics.rs`) and the native compiler in `sharp/mago/crates/native` own it, both in the server lane.
 
 ## Root cause
 
-Commit `ef79b9a07b8` gives each request a fresh copy of every class's statics and drops it as the request ends, "as on PHP's engine", which is php-fpm's lifetime and not the spec's. It did so because the tasks lane's coroutine change lets a second request run on a thread while the first one waits, so a thread is no longer a worker that serves one request at a time. Nobody decided what a worker is after that change: the spec's "one app in each worker" lost its worker. Every shape below names what a worker is.
+Commit `ef79b9a07b8` gives each request a fresh copy of every class's statics and drops it as the request ends, "as on PHP's engine", which is php-fpm's lifetime and not the spec's. It did so because the tasks lane's coroutine change lets a second request run on a thread while the first one waits, so a thread is no longer a worker that serves one request at a time. Nobody decided what a worker is after that change: the spec's "one app in each worker" lost its worker. Further left, the native server has no system precedent for its threads and its apps, so each change borrowed one from PHP: php-fpm's request in `ef79b9a07b8`, then FrankenPHP's worker in revisions 1 to 4 of this design. Both keep a request alone with its statics, which is PHP's share-nothing request and no modern server's: actix-web, Kestrel and Node keep app state shared by the requests in flight, and give one request's state its own scope.
 
 ## Energy level
 
@@ -21,12 +21,12 @@ A careful adjustment inside the native server. No language change and no new set
 | R0 | A native web app keeps what it caches in a static across the requests of one worker, so `Sharp.Data` stops rebuilding each table's model on every request | Core goal | "`EntityModel.mappingOf` rebuilds it on every request: about 137,000 of the 1-row page's 240,000 instructions" (first post); the language owner's 100x goal, @th_gwlvcnl6rmd6 |
 | R1 | Each request sees what the last request of its worker left in a static: the hits page answers `hits 1`, `hits 2`, `hits 3` on one worker | Must-have | "Under php-http each worker's app serves request after request, so each request sees what the last one left" (`docs/spec.md` line 925); first post's Done when |
 | R2 | A new compile starts fresh statics | Must-have | "until php-http takes a new compile, which starts a new app in each worker" (`docs/spec.md` line 925) |
-| R3 | No two requests in flight share statics: a request that keeps a value in a static and then waits reads its own value back under 96 clients | Must-have | Done when of the thread on requests that hold their server thread; Jarvis there: "two requests share those statics ... in the middle of their work" |
+| R3 | A static is app state, shared by the requests its app runs, and what one request owns lives in that request's scope, as in the Precedent | Must-have | The language owner: "a SYSTEM precedent & a congruent system ... of a MODERN and FAST server"; `docs/spec.md` gives each request its own scope of scoped services (section 32) |
 | R4 | A request that waits on a time or a database frees its thread for other requests | Must-have | "A native web request now waits without holding its worker ... 96 clients get a median of 101 ms, against 803 ms before" (tasks lane builder) |
 | R5 | Each request has its own superglobals and request state | Must-have | php# on the DbContext speed thread: "Give each request its own superglobals" |
 | R6 | The memory each worker adds is stated | Must-have | "the memory each thread adds is stated" (Done when of the thread on requests that hold their server thread) |
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | Follows from refcounts being plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`) and PHP#'s rule that every incorrect way is impossible |
-| R8 | The server keeps a fixed number of apps, and a request past them waits for a free one | Must-have | Jarvis on revision 1: "FrankenPHP's worker mode, the Precedent, fixes its number of workers, and a request past them waits for a free one" |
+| R8 | The server keeps a fixed number of apps | Must-have | Jarvis on revision 1: the number of apps must be fixed |
 | R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | Jarvis on revision 1: "A7 changes a rule a developer reads, and the design lists no change" |
 
 ## Boundaries
@@ -50,15 +50,13 @@ A careful adjustment inside the native server. No language change and no new set
 | C2 | `pause` takes `COPIED` off the thread with the request and puts it back | |
 | C3 | `statics::forget` drops `COPIED` as each request ends | |
 
-### A: a worker is a thread
-
-Sketched by a fresh agent.
+### A: a worker is a thread, as actix-web's
 
 | Part | Mechanism | Flag |
 |------|-----------|:----:|
-| A1 | Each statics object is a thread-local global in a web build, as singletons are (`llvm.rs:397`) | |
-| A2 | `sharp_statics`, `COPIED`, `Copied` and `per_request` go; `pause` and request end leave compiled statics alone | |
-| A3 | Request end no longer runs `__destruct` on an object a static holds | ⚠️ |
+| A1 | Each server thread holds one app's statics, built on first use, as actix-web calls its app factory once per worker; a request takes its thread's app as it starts and keeps it to its end | |
+| A2 | `COPIED`, `Copied`, `per_request` and `statics::forget` go; `pause` leaves statics alone | |
+| A3 | A request cut inside an initial value drops its thread's app, so the next request builds it again; `docs/spec.md` line 925 names one app per server thread | |
 
 ### B: a worker is the process
 
@@ -88,22 +86,20 @@ Problem: a native web app pays for every static cache again on each request.
 | R0 | A native web app keeps what it caches in a static across the requests of one worker | Core goal | ❌ | ✅ | ✅ | ✅ |
 | R1 | Each request sees what the last request of its worker left in a static | Must-have | ❌ | ✅ | ✅ | ✅ |
 | R2 | A new compile starts fresh statics | Must-have | ✅ | ✅ | ✅ | ✅ |
-| R3 | No two requests in flight share statics | Must-have | ✅ | ❌ | ❌ | ✅ |
+| R3 | A static is app state shared by its app's requests; request state lives in the request's scope | Must-have | ❌ | ✅ | ✅ | ❌ |
 | R4 | A request that waits frees its thread for other requests | Must-have | ✅ | ✅ | ✅ | ✅ |
 | R5 | Each request has its own superglobals and request state | Must-have | ✅ | ✅ | ✅ | ✅ |
-| R6 | The memory each worker adds is stated | Must-have | ❌ | ❌ | ❌ | ✅ |
+| R6 | The memory each worker adds is stated | Must-have | ❌ | ✅ | ❌ | ✅ |
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | ✅ | ✅ | ❌ | ✅ |
-| R8 | The server keeps a fixed number of apps, and a request past them waits for a free one | Must-have | ❌ | ✅ | ✅ | ✅ |
-| R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | ❌ | ❌ | ❌ | ✅ |
+| R8 | The server keeps a fixed number of apps | Must-have | ❌ | ✅ | ✅ | ✅ |
+| R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | ❌ | ✅ | ❌ | ✅ |
 
 Notes:
 
-- CURRENT fails R0 and R1: the hits page answers `hits 1` three times (the data lane builder's run on @th_fe3pjiuygqi6-9642pj).
-- A fails R3: request A writes the tenant static, waits on its query, and request B on the same thread overwrites it before A reads it back.
-- B fails R3 for the same reason across every thread, and R7: refcounts are `Cell<i64>` and `hits++` writes in place.
-- CURRENT, A and B state no memory per worker. C holds `workers` apps and never more, so its statics take `workers` times one app's, and the build measures one app's (S3).
-- CURRENT fails R8: it makes one copy for each request in flight, with no bound. Revision 1 of C failed it too: a thread kept as many apps as it ever had requests waiting at once.
-- C's line in R9 is C5. A and B change what a request sees without saying so.
+- CURRENT fails R0 and R1: the hits page answers `hits 1` three times (the data lane builder's run on the DbContext speed thread).
+- CURRENT and C fail R3: both keep a request alone with its statics, PHP's share-nothing request, and C adds a `workers` setting, a request queue and a response written from another thread to do it.
+- B fails R7: refcounts are `Cell<i64>` and `hits++` writes in place, so one app on every thread needs atomic counts on every value.
+- A holds one app per server thread, so its statics take the thread count times one app's (S3). A3 adds the spec's line, so A passes R9.
 
 ## Spikes
 
@@ -113,4 +109,4 @@ Notes:
 
 ## Picked shape
 
-C. It is the only shape that keeps R3 and R4 both: each worker still serves one request at a time, as FrankenPHP's does, and a waiting request still frees its thread.
+A, as actix-web's workers: one app per server thread, built on first use and kept until a new compile, shared by the requests that thread runs. It passes every R, adds no setting, and moves no request off its connection's thread.
