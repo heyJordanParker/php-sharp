@@ -555,6 +555,14 @@ pub extern "C" fn sharp_callable_method(
     Words::new(callable::made(named, &from))
 }
 
+/// What `$value(...)` in compiled PHP gives, which calls the value as the code of the class `from` may.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_callable_value(value: &sharp_runtime::value::Slot, from: ManuallyDrop<Text>) -> Words {
+    library::declare();
+
+    Words::new(callable::made(vec![(*borrowed(value)).clone()], &from))
+}
+
 /// What a `require` in compiled PHP calls.
 ///
 /// # Safety
