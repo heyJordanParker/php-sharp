@@ -322,8 +322,8 @@ impl<'body, 'program> Body<'body, 'program> {
 
     pub(crate) fn declare_parameter(&mut self, parameter: &FunctionLikeParameter, value: &Expression) {
         let r#type = self.declared_type(parameter.hint.as_ref(), parameter.span());
-        let value = self.value(value);
-        self.lines.push(format!("let {} : {type} := {value}", parameter_name(parameter)));
+        let value = self.value_for(value, &r#type);
+        self.lines.push(smt::r#let(&parameter_name(parameter), &value));
     }
 
     /// Reads each of `parameters` whose type takes `null` as Lean's `Option`, and as its value where the analysis
