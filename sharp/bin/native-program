@@ -2174,6 +2174,60 @@ if [[ $output != "$expected" ]] || ! grep -q '^HTTP/1.1 201' asked-head || ! gre
   exit 1
 fi
 echo "The native web program read a request and wrote its status, headers and body."
+
+# A posted form and its uploaded files, as php-http reads them into `request.form` and `request.files`.
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        const request = context.request;
+        context.response.write(`${Json.encode(request.form)}\n`);
+        for (const file of request.files) {
+            context.response.write(`${file.name} ${file.fileName} ${file.contentType} ${file.size} `);
+            context.response.write(`${file.path}\n`);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/posted" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo posted-address
+"$project/posted" --listen 127.0.0.1:0 > posted-address &
+server=$!
+read -r -t 30 _ _ _ address < posted-address
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 \
+  --data 'a=one+two&b%5B%5D=2&b%5B%5D=3&c.d[x]=%26' "$address")"
+printf 'first' > note.txt
+printf 'sec\r\nond' > other.bin
+local posted uploaded
+posted="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --form 'title=hi' \
+  --form 'one=@note.txt' --form 'many[]=@other.bin' --form 'many[]=@note.txt;filename=dir/third.txt' "$address")"
+kill "$server"
+wait "$server"
+local expected='{"a":"one two","b":["2","3"],"c_d":{"x":"\u0026"}}'
+if [[ $output != "$expected" ]]; then
+  echo "The native web program read a form: $output" >&2
+  exit 1
+fi
+# Each file's line ends with its temporary path, which is gone once the request ended.
+for uploaded in $(grep -o '/[^ ]*/php[A-Za-z0-9]*$' <<< "$posted"); do
+  if [[ -e $uploaded ]]; then
+    echo "The native web program kept an uploaded file: $uploaded" >&2
+    exit 1
+  fi
+done
+expected='{"title":"hi"}'$'\n''one note.txt text/plain 5'$'\n'
+expected+='many other.bin application/octet-stream 8'$'\n''many third.txt text/plain 5'
+if [[ $(sed 's| /[^ ]*/php[A-Za-z0-9]*$||' <<< "$posted") != "$expected" ]]; then
+  echo "The native web program read an upload: $posted" >&2
+  exit 1
+fi
+echo "The native web program read a posted form and its uploaded files."
 }
 
 timeouts() {

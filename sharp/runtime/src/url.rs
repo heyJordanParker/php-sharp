@@ -439,16 +439,20 @@ impl Query<'_, '_> {
 }
 
 /// The most variables `parse_str` reads, PHP's `max_input_vars`.
-const MOST_VARIABLES: usize = 1000;
+pub(crate) const MOST_VARIABLES: usize = 1000;
 /// The deepest a variable's name may nest, PHP's `max_input_nesting_level`.
 const DEEPEST: usize = 64;
 
 /// PHP's `parse_str`.
 #[must_use]
 pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
-    let mut variables = Array::new();
     // C reads the text, which ends at its first NUL.
-    let text = &text[..memchr(0, text).unwrap_or(text.len())];
+    post_variables(&text[..memchr(0, text).unwrap_or(text.len())], warn)
+}
+
+/// The variables of an `application/x-www-form-urlencoded` body, as PHP reads `$_POST`.
+pub(crate) fn post_variables(text: &[u8], warn: &mut Warn<'_>) -> Array {
+    let mut variables = Array::new();
     for (count, pair) in text.split(|&byte| byte == b'&').filter(|pair| !pair.is_empty()).enumerate() {
         if count == MOST_VARIABLES {
             warn("parse_str(): Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini.");
@@ -467,7 +471,7 @@ pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
 }
 
 /// `php_register_variable_ex`: puts `value` where a name such as `a[b][]` says.
-fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
+pub(crate) fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let spaces = name.iter().take_while(|&&byte| byte == b' ').count();
     name.drain(..spaces);
     // The name as it was given, as far as a forbidden prefix reaches.
