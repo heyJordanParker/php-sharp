@@ -8,7 +8,6 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
-use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
@@ -20,7 +19,6 @@ use super::Front;
 use super::boxed;
 use super::hands_out_this;
 use super::is_this;
-use super::scope;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -91,10 +89,9 @@ impl<'program> Front<'program> {
             return true;
         };
 
-        // A parent's constructor may call a method written below it, which reads the property.
+        // A parent's constructor that hands out `$this` may reach a method that reads the property.
         let parent = self.parent_of(class).ok().flatten().and_then(|parent| self.method_of(parent, CONSTRUCTOR));
-        let parent_reads =
-            parent.is_some_and(|(held, parent)| self.may_reach_below(held, class, parent, &mut Vec::new()));
+        let parent_hands_out = parent.is_some_and(|(_, parent)| hands_out_this(Node::Method(parent)));
         for statement in block.statements.iter() {
             if let Statement::Expression(written) = statement
                 && let Expression::Assignment(assignment) = written.expression
@@ -106,7 +103,7 @@ impl<'program> Front<'program> {
             let above = matches!(statement, Statement::Expression(called)
             if matches!(called.expression, Expression::Call(Call::StaticMethod(call))
                 if matches!(call.class, Expression::Parent(_))
-                    && !(parent_reads && calls_constructor(&call.method))
+                    && !(parent_hands_out && calls_constructor(&call.method))
                     && !call.argument_list.arguments.iter().any(|argument| {
                         hands_out_this(Node::Expression(argument.value()))
                     })));
@@ -116,75 +113,6 @@ impl<'program> Front<'program> {
         }
 
         true
-    }
-
-    /// Whether the method the class `held` has may run code written below it, on an object of the class `below`: a
-    /// method there may then read a property nothing has written. A method that only reads and writes properties, and
-    /// calls methods no class below replaces, never does.
-    pub(super) fn may_reach_below(
-        &self,
-        held: usize,
-        below: usize,
-        method: &Method<'_>,
-        walked: &mut Vec<Vec<u8>>,
-    ) -> bool {
-        scope::runs_text(Node::Method(method)) || self.node_reaches_below(held, below, Node::Method(method), walked)
-    }
-
-    fn node_reaches_below(&self, held: usize, below: usize, node: Node<'_, '_>, walked: &mut Vec<Vec<u8>>) -> bool {
-        let this = |object: &Expression<'_>| is_this(object);
-        let called = match node {
-            Node::MethodCall(call) if this(call.object) => match &call.method {
-                ClassLikeMemberSelector::Identifier(name) => Some((name.value, &call.argument_list)),
-                _ => return true,
-            },
-            Node::StaticMethodCall(call) => match (call.class, &call.method) {
-                (Expression::Parent(_), ClassLikeMemberSelector::Identifier(name)) => {
-                    Some((name.value, &call.argument_list))
-                }
-                _ => return true,
-            },
-            Node::PropertyAccess(access)
-                if this(access.object) && matches!(access.property, ClassLikeMemberSelector::Identifier(_)) =>
-            {
-                return false;
-            }
-            Node::DirectVariable(variable) => return variable.name == b"$this",
-            _ => None,
-        };
-        let Some((name, arguments)) = called else {
-            let mut reaches = false;
-            node.visit_children(&mut |child| reaches |= self.node_reaches_below(held, below, child, walked));
-
-            return reaches;
-        };
-        if arguments.arguments.iter().any(|argument| {
-            self.node_reaches_below(held, below, Node::Expression(argument.value()), walked)
-        }) {
-            return true;
-        }
-        // A `parent::` call runs the method above the one that writes it, which no class below replaces.
-        let above = matches!(node, Node::StaticMethodCall(_));
-        let from = if above { self.parent_of(held).ok().flatten() } else { Some(held) };
-        let Some((found, method)) = from.and_then(|from| self.method_of(from, name)) else {
-            return true;
-        };
-        let replaced = !above
-            && self.below(held).into_iter().any(|class| {
-                class != held
-                    && self.find_method(class, name).is_some()
-                    && (self.closure(below).contains(&class) || self.closure(class).contains(&below))
-            });
-        if replaced {
-            return true;
-        }
-        let place = [self.classes[found].full, b"::", name].concat().to_ascii_lowercase();
-        if walked.contains(&place) {
-            return false;
-        }
-        walked.push(place);
-
-        self.may_reach_below(found, below, method, walked)
     }
 
     /// Whether such a property is held as a value of any type.
