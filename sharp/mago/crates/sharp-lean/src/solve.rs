@@ -167,6 +167,8 @@ struct Job {
     file: usize,
     laws: Vec<usize>,
     questions: Vec<(Vec<String>, String)>,
+    /// For each law asked whole, the questions of its cases, asked where the whole is not proven.
+    split: Vec<Option<String>>,
     /// The declarations they reach, in order, and the names no declaration has.
     order: Vec<String>,
     missing: Vec<String>,
@@ -386,6 +388,34 @@ fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
     solved.parts.assemble += assembled;
     solved.processor += assembled;
 
+    // A law not proven whole is asked case by case, which names each case that fails.
+    let again: Vec<usize> = (0..solved.laws.len())
+        .filter(|&at| job.split[at].is_some() && !matches!(solved.laws[at], ask::Ended::Proven))
+        .collect();
+    if !again.is_empty() {
+        let rest = Job {
+            file: job.file,
+            laws: again.iter().map(|&at| job.laws[at]).collect(),
+            questions: again
+                .iter()
+                .filter_map(|&at| Some((job.questions[at].0.clone(), job.split[at].clone()?)))
+                .collect(),
+            split: vec![None; again.len()],
+            order: job.order.clone(),
+            missing: job.missing.clone(),
+            cases: job.cases,
+            firsts: again.iter().map(|&at| job.firsts[at]).collect(),
+        };
+        let cases = solve(declarations, &rest)?;
+        for (((at, ended), failing), long) in again.into_iter().zip(cases.laws).zip(cases.failing).zip(cases.long) {
+            solved.laws[at] = ended;
+            solved.failing[at] = failing;
+            solved.long[at] = long;
+        }
+        solved.processor += cases.processor;
+        solved.wall += cases.wall;
+    }
+
     Ok(solved)
 }
 
@@ -454,7 +484,8 @@ pub(crate) fn check<'translation>(
                 continue;
             }
             digests.insert(law.statement.clone(), digest);
-            let cases = law.proof.closes.len();
+            let whole = law.proof.whole.as_ref().map(|whole| crate::smt::asked(std::slice::from_ref(whole)));
+            let cases = if whole.is_some() { 1 } else { law.proof.closes.len() };
             // A job unfolds each recursive method its laws call on a value they do not know, which changes how a law
             // that calls one with literals is proved, so such a law has a solver of its own.
             let alone = declarations.recurses(&question);
@@ -465,13 +496,17 @@ pub(crate) fn check<'translation>(
                 file,
                 laws: Vec::new(),
                 questions: Vec::new(),
+                split: Vec::new(),
                 order: Vec::new(),
                 missing: Vec::new(),
                 cases: 0,
                 firsts: Vec::new(),
             });
             job.laws.push(index);
-            job.questions.push(question);
+            let (uses, cases_asked) = question;
+            let split = whole.is_some().then(|| cases_asked.clone());
+            job.questions.push((uses, whole.unwrap_or(cases_asked)));
+            job.split.push(split);
             job.cases += cases;
             job.firsts.push(started(&law.statement));
             if alone {
@@ -482,7 +517,8 @@ pub(crate) fn check<'translation>(
     }
     for job in &mut jobs {
         let uses: Vec<String> = job.questions.iter().flat_map(|(uses, _)| uses.iter().cloned()).collect();
-        let cases: String = job.questions.iter().map(|(_, text)| text.as_str()).collect();
+        let cases = job.questions.iter().map(|(_, text)| text).chain(job.split.iter().flatten());
+        let cases: String = cases.map(String::as_str).collect();
         (job.order, job.missing) = declarations.reached(&uses, &cases);
     }
     // The job with the most cases starts first, so none is left to run alone at the end.
@@ -504,7 +540,8 @@ pub(crate) fn check<'translation>(
             let (order, missing) = declarations.reached(&question.0, &question.1);
             let cases = law.proof.traces.len();
             let firsts = vec![ask::LAST_STEPS];
-            let job = Job { file: 0, laws: vec![0], questions: vec![question], order, missing, cases, firsts };
+            let (laws, questions, split) = (vec![0], vec![question], vec![None]);
+            let job = Job { file: 0, laws, questions, split, order, missing, cases, firsts };
 
             (law.statement.as_str(), job)
         })

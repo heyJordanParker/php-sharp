@@ -62,6 +62,10 @@ pub(crate) struct Proof {
     /// Each step that closes one of its cases, `sharp_prove` or `sharp_close` with its index and hypotheses, as the
     /// theorem writes it, so the law checker's fixed steps can close a law with a body in each one's place.
     pub(crate) closes: Vec<String>,
+    /// For a law whose cases are its parameters' cases, the one question of the law unsplit, asked first: it proves
+    /// every case at once, and the cases are asked where it does not, to name the one that fails.
+    #[serde(default)]
+    pub(crate) whole: Option<String>,
     /// `cases` on each parameter of the law whose type is an enum, each followed by `<;>`, which the law checker's fixed
     /// steps follow, so they run on each case of each enum: a definition that tests the value case by case then reads
     /// one case, where on the value alone `simp` walks every branch. Empty for a law that takes no enum.
@@ -334,7 +338,12 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         }
         match &self.law.proof {
             LawProof::Checker(_) => {
-                for case in self.case_scopes(&scope, parameters) {
+                let cases = self.case_scopes(&scope, parameters);
+                if cases.len() > 1 {
+                    self.ask(&scope, self.goal.clone());
+                    self.proof.whole = self.proof.closes.pop();
+                }
+                for case in cases {
                     lines.push(self.close(&case, "sharp_prove"));
                 }
             }

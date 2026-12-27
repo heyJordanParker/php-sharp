@@ -350,10 +350,15 @@ pub(crate) fn questions(law: &Law) -> (Vec<String>, String) {
     let called = law.proof.laws.iter().map(|(called, ..)| called);
     let used = law.proof.uses.iter().map(|used| &used.key).chain(called).chain([&law.statement]);
     let used = used.map(|key| plain(key)).collect();
-    let cases: String =
-        law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
 
-    (used, quote(&hoisted(&cases)))
+    (used, asked(&law.proof.closes))
+}
+
+/// The questions of `cases`, each in its own scope, as the solver reads them.
+pub(crate) fn asked(cases: &[String]) -> String {
+    let cases: String = cases.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
+
+    quote(&hoisted(&cases))
 }
 
 /// The names an invariant's traces use and their questions, as [`questions`] writes a law's cases.
