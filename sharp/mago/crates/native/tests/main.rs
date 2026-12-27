@@ -4713,3 +4713,102 @@ $seen .= ' ' . $sealed->at . $sealed->mine;
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_runs_each_destructor_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Log
+{
+    public static string $seen = '';
+    public static ?object $kept = null;
+}
+
+class Held
+{
+    public function __construct(public string $name) {}
+    public function __destruct() { Log::$seen .= " end {$this->name}"; }
+}
+
+class Child extends Held
+{
+    private ?Held $inner = null;
+    public function hold(Held $inner): void { $this->inner = $inner; }
+}
+
+class Cycle
+{
+    private ?Cycle $self = null;
+    public function __construct(private int $at) { $this->self = $this; }
+    public function __destruct() { Log::$seen .= " cycle {$this->at}"; }
+}
+
+class Back
+{
+    public function __destruct() { Log::$kept = $this; Log::$seen .= ' back'; }
+}
+
+class Fails
+{
+    public function __construct() { throw new \RuntimeException('no'); }
+    public function __destruct() { Log::$seen .= ' never'; }
+}
+
+class Last
+{
+    public function __destruct() { echo "last\n"; }
+}
+
+class Kept
+{
+    public static ?Last $last = null;
+}
+final class Ends
+{
+    public static function run(int $turns): string
+    {
+        $a = new Held('a');
+        $a = null;
+        Log::$seen .= ' after';
+        $outer = new Child('outer');
+        $outer->hold(new Held('inner'));
+        unset($outer);
+        new Held('dropped');
+        Log::$seen .= ' ;';
+        new Cycle(1);
+        new Cycle(2);
+        Log::$seen .= ' collects';
+        gc_collect_cycles();
+        $back = new Back();
+        $back = null;
+        Log::$seen .= ' ' . get_class(Log::$kept);
+        Log::$kept = null;
+        Log::$seen .= ' gone';
+        try {
+            new Fails();
+        } catch (\RuntimeException $error) {
+            Log::$seen .= " {$error->getMessage()}";
+        }
+        Kept::$last = new Last();
+        $seen = Log::$seen . "\n";
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Ends.php", &source[..])], b"App\\Ends", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, " end a after end outer end inner end dropped ; collects cycle 1 cycle 2 back App\\Back gone no\n\nlast\n");
+
+    Ok(())
+}

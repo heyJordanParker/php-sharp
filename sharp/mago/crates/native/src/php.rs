@@ -438,6 +438,8 @@ const NEW: &[u8] = b"new object";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
+const DESTRUCTOR: &[u8] = b"__destruct";
+
 struct Front<'program> {
     /// The file and the class of the function being written.
     file: &'program str,
@@ -864,6 +866,7 @@ impl<'program> Front<'program> {
                         cases,
                         exception,
                         cyclic,
+                        destructs: false,
                         numbered: false,
                         properties,
                         inherited,
@@ -930,6 +933,7 @@ impl<'program> Front<'program> {
                     cases,
                     exception,
                     cyclic,
+                    destructs: self.find_method(used.declared, DESTRUCTOR).is_some(),
                     numbered: true,
                     properties,
                     inherited,
@@ -1380,6 +1384,7 @@ impl<'program> Front<'program> {
             value: None,
             name: self.classes[at].full.to_vec(),
             above: self.above(at),
+            destructs: false,
             interface: true,
             fields: Vec::new(),
             late: Vec::new(),
@@ -2382,6 +2387,14 @@ impl<'program> Front<'program> {
                 let message = mir::Expression::Cast(Type::Text, message);
                 statements.push(mir::Statement::Message(mir::Expression::Local(this), message));
             }
+        }
+
+        // Only an object whose constructor returned runs its `__destruct`, as PHP has it.
+        if self.find_method(class, DESTRUCTOR).is_some() {
+            self.named.insert(DESTRUCTOR.to_vec());
+            let object = vec![mir::Expression::Local(this)];
+            let armed = mir::Expression::Runtime("sharp_arm", Type::Mixed, object);
+            statements.push(mir::Statement::Evaluate(armed));
         }
 
         Ok(self.written(class, name, kinds.len() + 1, body, None, statements))
