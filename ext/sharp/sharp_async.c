@@ -1057,7 +1057,7 @@ ZEND_API ZEND_COLD void sharp_stop_program(void)
  * its `await` does it, and an `await` in that cleanup runs to its end. */
 ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 {
-	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL, NULL };
+	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL, NULL, false };
 	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_running.deadlines);
 	const sharp_calls entered = sharp_running;
 	sharp_task *entered_task = sharp_task_running();
