@@ -147,12 +147,13 @@ pub(crate) fn map_merge(map: &str, more: &str, key: &str, value: &str) -> String
     )
 }
 
-/// That no two keys of the `Map` `map` are equal.
+/// That the `Map` `map` has a value for each of its keys, and no two keys are equal.
 pub(crate) fn map_distinct(map: &str) -> String {
     format!(
-        "(forall ((map.i Int) (map.j Int)) \
+        "(and (= (seq.len (Map.keys {map})) (seq.len (Map.values {map}))) \
+         (forall ((map.i Int) (map.j Int)) \
          (=> (and (<= 0 map.i) (< map.i map.j) (< map.j (seq.len (Map.keys {map})))) \
-         (distinct (seq.nth (Map.keys {map}) map.i) (seq.nth (Map.keys {map}) map.j))))"
+         (distinct (seq.nth (Map.keys {map}) map.i) (seq.nth (Map.keys {map}) map.j)))))"
     )
 }
 
