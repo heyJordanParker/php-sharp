@@ -41,7 +41,7 @@ pub(crate) struct Curl {
     pub share_cleanup: unsafe extern "C" fn(*mut c_void) -> c_int,
     pub share_set: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int,
     pub share_error_text: unsafe extern "C" fn(c_int) -> *const c_char,
-    pub version: unsafe extern "C" fn() -> *const Version,
+    pub version: unsafe extern "C" fn() -> *const Info,
     pub upkeep: unsafe extern "C" fn(*mut c_void) -> c_int,
     pub pause: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
 }
@@ -49,7 +49,7 @@ pub(crate) struct Curl {
 /// libcurl's `curl_version_info_data`, as far as PHP reads it.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct Version {
+pub(crate) struct Info {
     pub age: c_int,
     pub version: *const c_char,
     pub version_number: u32,

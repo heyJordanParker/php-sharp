@@ -13,7 +13,7 @@ use super::library;
 use crate::classes::reflection_class::passed;
 use crate::classes::reflection_class::taken;
 use crate::curl::Curl;
-use crate::curl::Version;
+use crate::curl::Info;
 use crate::handlers;
 use crate::library::Function;
 use crate::library::at;
@@ -133,7 +133,7 @@ fn version(curl: &Curl) -> Mixed {
     let Some(found) = (unsafe { (curl.version)().as_ref() }) else {
         return Mixed::Bool(false);
     };
-    let Version { age, features, .. } = *found;
+    let Info { age, features, .. } = *found;
     let mut all = Array::new();
     insert(&mut all, "version_number", Mixed::Int(found.version_number.into()));
     insert(&mut all, "age", Mixed::Int(age.into()));
