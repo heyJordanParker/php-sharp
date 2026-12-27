@@ -11344,3 +11344,47 @@ class Walk
 
     Ok(())
 }
+
+/// PHP makes a reference of an entry of an array that is itself held by reference, where the call keeps it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_call_keeps_the_reference_to_an_entry_of_an_array_held_by_reference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Walk
+{
+    private static function keep(mixed &$held): Closure
+    {
+        return function () use (&$held) {
+            $held .= '!';
+        };
+    }
+
+    private static function walk(array &$value): void
+    {
+        $copy = $value;
+        $later = self::keep($value['a']);
+        $later();
+        echo $value['a'], $copy['a'], PHP_EOL;
+    }
+
+    public static function start(int $none): int
+    {
+        $data = ['a' => 'x'];
+        self::walk($data);
+        echo $data['a'], PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walk.php", source)], b"Walk", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "x!x\nx!\n0\n");
+
+    Ok(())
+}
