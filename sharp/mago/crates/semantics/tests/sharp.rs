@@ -3067,7 +3067,7 @@ fn an_extern_method_outside_the_sharp_namespace_is_left_to_the_analyzer() {
 /// a `static` one is accepted there as in a static class, whatever its access.
 #[test]
 fn an_extern_method_is_static_in_a_static_or_effect_class_with_no_body_in_any_namespace() {
-    let rule = "An `extern` method is `static`, in a static or `effect` class, with no body.";
+    let rule = "An `extern` method is `static`, in a static class or a class behind an effect, with no body.";
 
     for namespace in ["Sharp.Text", "App"] {
         for (class, expected) in [
