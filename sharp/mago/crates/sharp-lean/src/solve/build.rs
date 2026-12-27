@@ -86,6 +86,8 @@ pub(crate) struct Builder {
     values: Vec<(String, Ptr)>,
     /// This solver's own mark on each name its context keeps, apart from each earlier solver's.
     mark: u32,
+    /// The steps the solver had counted when last read.
+    seen: u64,
     /// Which writing out in full this is, which names its recursive methods apart, and none outside one.
     full: u32,
     fulls: u32,
@@ -146,6 +148,7 @@ impl Builder {
 
             Builder {
                 mark: context.1.get(),
+                seen: 0,
                 values: Vec::new(),
                 full: 0,
                 fulls: 0,
@@ -979,8 +982,9 @@ impl Builder {
         Ok(confirmed)
     }
 
-    /// The steps Z3 has counted in this solver's context, the measure its limit is in.
-    pub(crate) fn steps(&self) -> u64 {
+    /// The steps Z3 has counted in this solver's context since it was last asked, the measure its limit is in: read
+    /// once after each check.
+    pub(crate) fn used(&mut self) -> u64 {
         // Z3 5.5.0 corrupts memory when two threads read statistics at once, each of its own context.
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _held = ONE_AT_A_TIME.lock();
@@ -1000,7 +1004,7 @@ impl Builder {
             }
             Z3_stats_dec_ref(self.c, stats);
 
-            steps
+            steps.saturating_sub(std::mem::replace(&mut self.seen, steps))
         }
     }
 

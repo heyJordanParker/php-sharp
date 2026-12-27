@@ -215,10 +215,9 @@ pub(crate) fn ask(
             let mut took = Took::default();
             let clock = spent();
             builder.limit(over.or_else(|| firsts.get(answers.len()).copied()).unwrap_or(BUILD_STEPS));
-            let counted = builder.steps();
             let mut answer = builder.check();
-            checked("first", builder.steps() - counted, spent() - clock);
-            let used = builder.steps() - counted;
+            let used = builder.used();
+            checked("first", used, spent() - clock);
             steps.push(used);
             long.push(used > save || matches!(answer, build::Answer::Unknown(_)));
             took.first = spent() - clock;
@@ -228,11 +227,11 @@ pub(crate) fn ask(
                 second += 1;
                 builder.limit(short);
                 for length in [1, 2, 3] {
-                    let (at_start, counted) = (spent(), builder.steps());
+                    let at_start = spent();
                     let Some(within) = builder.check_within(case, length)? else {
                         break;
                     };
-                    checked("short", builder.steps() - counted, spent() - at_start);
+                    checked("short", builder.used(), spent() - at_start);
                     if let build::Answer::Broken(values) = within {
                         answer = build::Answer::Broken(values);
                         break;
@@ -251,10 +250,9 @@ pub(crate) fn ask(
                         builder.command(command)?;
                     }
                     builder.limit(most);
-                    let counted = builder.steps();
                     let again = spent();
                     answer = builder.check();
-                    checked("full", builder.steps() - counted, spent() - again);
+                    checked("full", builder.used(), spent() - again);
                     took.full = spent() - clock;
                 }
             }
