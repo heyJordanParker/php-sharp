@@ -16,8 +16,8 @@ name: Release
 # once, and its images once in the run of master, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH
 # publish exactly the files those runs built. A release ships every push between production and its commit: the
 # `release` group keeps the run in progress and one waiting, and a newer run waiting replaces the older one. A pull
-# request's run never builds a release. A failed release job, a rejected PUBLISH among them, opens the red-master
-# issue from red_master_issue, which deletes the draft, and is fixed forward, and the next release of a newer commit
+# request's run never builds a release. A failed release job, a rejected PUBLISH among them, fails the run, whose
+# draft failed_release deletes, and is fixed forward, and the next release of a newer commit
 # takes that commit's version. PUBLISH then moves the production branch to the released commit. install.sh and sharp
 # self-update check each download against the SHA-256 the release's sums file names for it, so a release depends on
 # GitHub and these runners alone.
@@ -1294,17 +1294,16 @@ jobs:
         with:
           end: true
 
-  # A failed release job cancels no run, since its tree already landed, and opens the issue of a red release from this
-  # one job, as .github/actions/red-master-issue explains. failure() is true here when any job it needs failed, so a
-  # failed VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH or COMPOSER opens it the same way.
-  red_master_issue:
-    name: Open an issue for the failed release
+  # A failed release job cancels no run, since its tree already landed, and this one job deletes the draft it left.
+  # failure() is true here when any job it needs failed, so a failed VERSION, crate_metadata, source_archive, build,
+  # sums, RELEASE, BOOT, PUBLISH or COMPOSER deletes it.
+  failed_release:
+    name: Delete the failed release's draft
     runs-on: ubuntu-latest
     needs: [VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH, COMPOSER]
     if: failure()
     permissions:
       contents: write
-      issues: write
     defaults:
       run:
         working-directory: .
@@ -1317,11 +1316,6 @@ jobs:
       - name: checkout source code, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Open an issue for the failed release
-        if: github.ref == 'refs/heads/master'
-        uses: ./.github/actions/red-master-issue
-        with:
-          title: A release run failed PHP# CI
       # RELEASE makes the draft of v<version> that targets the release's commit, and a job after it that fails leaves it:
       # the next commit's run takes the next version, so no run fills it again, and 13 of the 17 drafts the repository held were
       # such (#2884). Only a draft that targets that commit goes, and a release PUBLISH made public stays. Only a token

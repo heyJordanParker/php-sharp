@@ -44,8 +44,8 @@
 #
 # and, with --write, writes `commit`, `instructions_per_request`, `platform` and `rises` as JSON, as benchmark/speed.php
 # does. With --baseline it prints the count the baseline file holds and the commit that counted it, and prints a rise to
-# standard error and into `rises` when the count passes REQUEST_GROWTH times it, counted on the same platform: the
-# instructions a request retires differ between CPU models. Eleven counts of one engine on one machine ranged from
+# standard error and into `rises` when the count passes REQUEST_GROWTH times it, on whatever processor the baseline
+# counted: 36 runs on 7 processors counted within 0.5% of each other. Eleven counts of one engine on one machine ranged from
 # 834,864 to 840,897, 0.72% of their mean, and the bar is twice that move, as benchmark/speed.php's are.
 #
 # With --routes <n>, it serves benchmark/runtime/routes.php's front controller of <n> routes in place of Web.sharp,
@@ -167,9 +167,7 @@ if [ "${1:-}" = --built ]; then
             $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
             printf("The commit before, %s, counted %s instructions a request on %s.\n", $before["commit"],
                 number_format($before["instructions_per_request"]), $before["platform"]);
-            if ($before["platform"] !== $platform) {
-                printf("This run on %s compares none.\n", $platform);
-            } elseif ($count > (float) $growth * $before["instructions_per_request"]) {
+            if ($count > (float) $growth * $before["instructions_per_request"]) {
                 $rises[] = sprintf("A request retires %s instructions, %.3f times the %s of %s.", number_format($count),
                     $count / $before["instructions_per_request"], number_format($before["instructions_per_request"]),
                     $before["commit"]);

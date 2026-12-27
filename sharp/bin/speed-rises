@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/speed-rises <count.json>: writes each rise a count holds under `rises` into the step summary, and annotates the
+# run with them and the lines that file them, which `gh run view` shows the builder before they ask for the accept.
+rises=$(jq -r '.rises[] | "- " + .' "$1")
+[[ -n $rises ]] || exit 0
+echo "$rises" >> "$GITHUB_STEP_SUMMARY"
+url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+lines=$("$(dirname "$0")/board-lines" high "$url" "CI counts a speed rise" \
+  "the count is back under its bar, or its commit says why the rise is wanted." <<< "$rises")
+message="$rises
+
+With no thread the first line finds, file it with the second:
+$lines"
+message=${message//'%'/%25}
+echo "::warning title=Speed rise::${message//$'\n'/%0A}"
