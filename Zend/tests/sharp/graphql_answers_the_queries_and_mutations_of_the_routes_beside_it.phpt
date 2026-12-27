@@ -185,6 +185,6 @@ php app/Console/Client.sharp
   200 {"errors":[{"message":"Unknown argument \"state\" on field \"Query.orderDeskSearch\"."}]}
   200 {"errors":[{"message":"Cannot query field \"total\" of \"orderDeskSearch\"."}]}
   200 {"errors":[{"message":"Field \"orderDeskSearch\" must have a selection of subfields."}]}
-  200 {"errors":[{"message":"text: The text field must be a string.","path":["orderDeskSearch"]}],"data":null}
+  200 {"errors":[{"message":"text: expected string, got int 3","path":["orderDeskSearch"]}],"data":null}
   200 {"errors":[{"message":"The document ends too early."}]}
 exit 0
