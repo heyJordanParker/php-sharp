@@ -114,7 +114,9 @@ pub fn refuse_sharp_issues(
 /// In a PHP# file, an analyzer issue on a line that holds a parse error or a semantic error, or whose span overlaps
 /// one, as `exit(` does with a refused argument on the next line, is dropped as a follow-on of that refusal, as a
 /// missing `: super(…)` is beside the parse error of `: base(row)`. The file cannot run until the refusal is fixed, so an issue
-/// dropped there shows up one fix later at worst. A PHP file keeps every analyzer issue.
+/// dropped there shows up one fix later at worst. Where a file stands follows from no refusal, so its `project-shape`
+/// issue is kept: a migration moved out of `app/Migrations/` is refused its name on the same line. A PHP file keeps every
+/// analyzer issue.
 #[must_use]
 pub fn drop_follow_on_issues(
     file: &File,
@@ -138,11 +140,12 @@ pub fn drop_follow_on_issues(
     analyzer_issues
         .into_iter()
         .filter(|issue| {
-            issue.primary_span().is_none_or(|span| {
-                span.file_id != file.id
-                    || !(refused_lines.contains(&file.line_number(span.start.offset))
-                        || refusals.iter().any(|refusal| !refusal.is_before(&span) && !span.is_before(refusal)))
-            })
+            issue.code.as_deref() == Some("project-shape")
+                || issue.primary_span().is_none_or(|span| {
+                    span.file_id != file.id
+                        || !(refused_lines.contains(&file.line_number(span.start.offset))
+                            || refusals.iter().any(|refusal| !refusal.is_before(&span) && !span.is_before(refusal)))
+                })
         })
         .collect()
 }
