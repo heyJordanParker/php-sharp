@@ -1,6 +1,7 @@
 //! Parameters that take more than one argument.
 
 use mago_syntax::cst::Access;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
@@ -166,7 +167,7 @@ impl Front<'_> {
         let Expression::ArrayAccess(access) = argument else {
             return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
         };
-        if !steady(argument) || reference::part_of_shared(body, argument).is_some() {
+        if !steady(argument) {
             return self.refuse(argument, "An entry passed by reference to a call that keeps the reference");
         }
         let mut checked = None;
@@ -180,16 +181,37 @@ impl Front<'_> {
             }
             checked = Some(mir::Statement::Evaluate(value));
         }
-        let place = self.array_place(body, access.array)?;
-        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-        let key = self.value_of(body, access.index, Type::Mixed)?;
-        let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
-        let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object));
+        let shared = match reference::part_of_shared(body, argument) {
+            None => self.entry_shared(body, access)?,
+            // The array is taken from the shared value, and given back with the entry's reference in it.
+            Some(name) => {
+                let mut before = Vec::new();
+                let holder = body.temporary((Type::Object, None));
+                self.with_shared(body, name, false, &mut before, |front, body, before| {
+                    let made = front.entry_shared(body, access)?;
+                    before.push(mir::Statement::Set(holder, made));
+
+                    Ok(())
+                })?;
+
+                mir::Expression::Around(before, Box::new(mir::Expression::Local(holder)), Vec::new())
+            }
+        };
 
         Ok(match checked {
             Some(checked) => mir::Expression::Around(vec![checked], Box::new(shared), Vec::new()),
             None => shared,
         })
+    }
+
+    /// The entry of the array a variable or a property holds, made a shared value.
+    fn entry_shared(&mut self, body: &mut Body, access: &ArrayAccess<'_>) -> Result<mir::Expression, Unsupported> {
+        let place = self.array_place(body, access.array)?;
+        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+        let key = self.value_of(body, access.index, Type::Mixed)?;
+        let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+
+        Ok(mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object)))
     }
 
     /// The shared value a parameter by reference takes when the call leaves it out, which starts as its default.
