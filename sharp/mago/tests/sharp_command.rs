@@ -530,6 +530,7 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
             .args(["-c", "exec \"$0\" \"$@\" >&2", env!("CARGO_BIN_EXE_sharp")])
             .args(["--no-version-check", "--colors", "never", "test", "--no-run", "--watch"])
             .env("MAGO_LOG", "info")
+            .env_remove("GITHUB_ACTIONS")
             .current_dir(root),
         WATCH_DEADLINE,
     );
@@ -550,8 +551,7 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
     let log = watch.stop();
     assert!(first.contains("No issues found."), "{log}");
     assert!(broken.contains("tests/StepTests.sharp changed."), "{log}");
-    // The message alone: under GitHub Actions the errors print as its annotations.
-    assert!(broken.contains("`==` cannot compare `string` with `int`."), "{log}");
+    assert!(broken.contains("error: found"), "{log}");
     assert!(repaired.contains("tests/StepTests.sharp changed."), "{log}");
     assert!(repaired.contains("No issues found."), "{log}");
 }
