@@ -675,8 +675,13 @@ pub(crate) fn check<'translation>(
                     (None, Some(case), _) => {
                         // What the claim's methods give says what to fix, until writing them out buries the claim:
                         // then the claim as written is what a developer reads.
+                        // A case out of time has nothing decided to write out.
+                        let timed_out = matches!(&ended, Ended::Unknown(why) if why == "canceled");
                         let written_out = goal.as_deref().filter(|goal| {
-                            !["App.", "lambda.", "$", " is ", "[", "\""].iter().any(|buried| goal.contains(buried))
+                            !timed_out
+                                && !["App.", "lambda.", "$", " is ", "[", "\""]
+                                    .iter()
+                                    .any(|buried| goal.contains(buried))
                         });
                         crate::issues::unproven_case(law, case, &[], written_out)
                     }

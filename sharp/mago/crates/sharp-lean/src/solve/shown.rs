@@ -224,8 +224,10 @@ impl Shown {
                 {
                     return part.clone();
                 }
-                // So is a field of an object of the program's own that its constructor only holds.
-                if let [value] = arguments.as_slice()
+                // So is a field a method reads of an object of the program's own that its constructor only holds, while
+                // the claim's own reads stay as written.
+                if depth > 0
+                    && let [value] = arguments.as_slice()
                     && let Some(part) = self.held(name, value)
                 {
                     return part;
