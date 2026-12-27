@@ -278,6 +278,8 @@ function callTool(object $tools, string $name, mixed $argument): \Generator {}
 
 function reportException(\Throwable $thrown): void {}
 
+function kept(\Closure $callback): \Closure {}
+
 function endpoint(?\Closure $handler, mixed $argument): void {}
 
 function openGroup(\Closure $filter): void {}

@@ -19610,6 +19610,19 @@ ZEND_FUNCTION(Sharp_Internal_reportException)
 	zval_ptr_dtor(&returned);
 }
 
+/* Gives `callback` back, for a library method that keeps a function it is given: the checker types the result with no
+ * effects, since passing the function here gave the method's caller its effects. */
+ZEND_FUNCTION(Sharp_Internal_kept)
+{
+	zval *callback;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJECT_OF_CLASS(callback, zend_ce_closure)
+	ZEND_PARSE_PARAMETERS_END();
+
+	RETURN_COPY(callback);
+}
+
 /* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
  * writes them into the listener table's `tools`. A compiled `routes.mcp` names a class with tools, so a table that
  * lists none is one a compile before them wrote: it throws that, and gives NULL, as it does after an exception reading
