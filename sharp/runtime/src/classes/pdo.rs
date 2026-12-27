@@ -179,7 +179,10 @@ pub(crate) static STATEMENT_CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
-static ITERATOR: Table = Table::built_in::<Box<Reference>>();
+/// What the iterator holds: its statement.
+struct Walked(Reference);
+
+static ITERATOR: Table = Table::built_in::<Walked>();
 
 /// What `foreach` over a statement walks, which holds the statement.
 pub(crate) static ITERATOR_CLASS: BuiltIn = BuiltIn {
@@ -1017,7 +1020,7 @@ on_statement!(iterator, |_: &Query, object: &Mixed, _| {
         return Mixed::Null;
     };
 
-    Mixed::Object(Reference::built_in(&ITERATOR, Box::new(statement.clone())))
+    Mixed::Object(Reference::built_in(&ITERATOR, Walked(statement.clone())))
 });
 
 /// What a method of the iterator does with its statement.
@@ -1026,12 +1029,12 @@ on_statement!(iterator, |_: &Query, object: &Mixed, _| {
 ///
 /// As `passed`, the first value an iterator.
 unsafe fn walking(arguments: *const Words, count: usize, answer: fn(&Query) -> Mixed) -> Words {
-    let held = |statement: &Box<Reference>, _: &Mixed, _: &[Mixed]| {
-        statement.held_by::<Box<Query>>(&STATEMENT).map_or(Mixed::Null, |query| answer(query))
+    let held = |walked: &Walked, _: &Mixed, _: &[Mixed]| {
+        walked.0.held_by::<Box<Query>>(&STATEMENT).map_or(Mixed::Null, |query| answer(query))
     };
 
     // SAFETY: the caller's contract above.
-    unsafe { method::<Box<Reference>>(&ITERATOR, arguments, count, held) }
+    unsafe { method::<Walked>(&ITERATOR, arguments, count, held) }
 }
 
 macro_rules! on_iterator {
