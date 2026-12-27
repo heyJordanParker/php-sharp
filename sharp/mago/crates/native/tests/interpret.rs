@@ -409,7 +409,8 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
-        return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr)).into());
+        let [printed, told] = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes));
+        return Err(format!("{}: {printed}{told}", output.status).into());
     }
 
     Ok(String::from_utf8(output.stdout)?)
@@ -9916,6 +9917,44 @@ class Fixed extends Unit
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "m,Unit,s;i,Fixed,s;;1\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn an_uncaught_error_of_a_library_function_is_reported_with_its_place() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Refused
+{
+    public static function run(): string
+    {
+        return (string) count(getenv());
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Refused.php", source)], b"Refused", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let report = compiled(&program).unwrap_or_else(|refused| refused.to_string());
+    assert_eq!(
+        report,
+        "exit status: 255: \nFatal error: Uncaught Error: getenv() of every variable is not answered yet in Refused.php:7\n\
+         Stack trace:\n#0 {main}\n  thrown in Refused.php on line 7\n"
+    );
 
     Ok(())
 }

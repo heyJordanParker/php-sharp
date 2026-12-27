@@ -331,15 +331,20 @@ pub unsafe extern "C" fn sharp_property_write(
     let object = borrowed(unsafe { &*object });
     // SAFETY: as above.
     let value = Mixed::clone(&borrowed(unsafe { &*value }));
-    let value = match &*object {
-        Mixed::Object(held) => names::write_field(held, &name, value, &from),
+    write_as(&object, &name, value, &from);
+
+    names::Words::default()
+}
+
+/// Writes the property as code of the class `from` does.
+pub(crate) fn write_as(object: &Mixed, name: &Text, value: Mixed, from: &[u8]) {
+    let value = match object {
+        Mixed::Object(held) => names::write_field(held, name, value, from),
         _ => Some(value),
     };
     if let Some(value) = value {
-        set_property(&object, &name, value);
+        set_property(object, name, value);
     }
-
-    names::Words::default()
 }
 
 /// # Safety

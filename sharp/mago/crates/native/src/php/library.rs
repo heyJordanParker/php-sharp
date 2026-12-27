@@ -56,6 +56,7 @@ impl Front<'_> {
     pub(super) fn named_library_call(
         &mut self,
         body: &mut Body,
+        expression: &Expression<'_>,
         name: &[u8],
         arguments: &[Argument<'_>],
     ) -> Result<Option<Value>, Unsupported> {
@@ -104,7 +105,7 @@ impl Front<'_> {
                 },
             });
         }
-        let called = mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed);
+        let called = self.at_line(expression, mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed));
 
         Ok(Some((called, mir::Type::Mixed)))
     }
@@ -148,7 +149,18 @@ impl Front<'_> {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
         }
 
-        Ok((mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed), mir::Type::Mixed))
+        let called = mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed);
+
+        Ok((self.at_line(expression, called), mir::Type::Mixed))
+    }
+
+    /// The call of a function of PHP's, after the program says which line it is made at.
+    fn at_line(&self, expression: &Expression<'_>, call: mir::Expression) -> mir::Expression {
+        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let line = mir::Expression::Int(i64::from(self.line_of(expression)));
+        let at = mir::Expression::Runtime("sharp_at", mir::Type::Mixed, vec![file, line]);
+
+        mir::Expression::Around(vec![mir::Statement::Evaluate(at)], Box::new(call), Vec::new())
     }
 }
 

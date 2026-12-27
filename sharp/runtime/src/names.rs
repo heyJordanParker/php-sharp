@@ -2344,11 +2344,13 @@ pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
     if !NAMES.read().unwrap_or_else(PoisonError::into_inner).throws(object) {
         return None;
     }
-    let read = |method: &[u8]| {
-        let given = invoke_method(method, vec![exception.clone()], b"");
-        String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned()
+    // A program compiles the getters only where its own code calls them, so the report reads the properties.
+    let held = std_class::to_array(exception);
+    let read = |name: &str| {
+        let given = held.get(&Key::Text(Text::new(format!("\0*\0{name}").into_bytes())));
+        given.map_or_else(String::new, |given| String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned())
     };
-    let (file, line, message) = (read(b"getFile"), read(b"getLine"), read(b"getMessage"));
+    let (file, line, message) = (read("file"), read("line"), read("message"));
     let said = if message.is_empty() { class.to_owned() } else { format!("{class}: {message}") };
 
     Some(format!(
@@ -2369,14 +2371,43 @@ pub const BARE: &[u8] = b"bare object";
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
     let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
 
-    makes(class).then(|| invoke_new(class, vec![message]))
+    makes(class).then(|| at_call(invoke_new(class, vec![message])))
 }
 
 /// As `made`, with the exception's code.
 pub(crate) fn made_coded(class: &[u8], message: &str, code: i64) -> Option<Mixed> {
     let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
 
-    makes(class).then(|| invoke_new(class, vec![message, Mixed::Int(code)]))
+    makes(class).then(|| at_call(invoke_new(class, vec![message, Mixed::Int(code)])))
+}
+
+/// The exception, at the file and line of the call that runs, which a `throw` in the program's code writes itself.
+fn at_call(exception: Mixed) -> Mixed {
+    let site = SITE.get();
+    if site.line != 0 {
+        // SAFETY: as in `caller`.
+        let file = Mixed::String(Text::new(unsafe { &*site.file }.to_vec()));
+        for (property, value) in [("file", file), ("line", Mixed::Int(site.line))] {
+            let property = Text::new(property.as_bytes().to_vec());
+            std_class::write_as(&exception, &property, value, &class_of(&exception, b""));
+        }
+    }
+
+    exception
+}
+
+/// Says which line of its file compiled code calls a function of PHP's at, where what the call raises is reported.
+///
+/// # Safety
+///
+/// `file` is a text of the program's own, which it never lets go.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_at(file: std::mem::ManuallyDrop<Text>, line: i64) -> Words {
+    // SAFETY: the caller's contract above.
+    let file = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(&file) };
+    SITE.set(Site { file, line, class: &[], called: &[] });
+
+    Words::default()
 }
 
 /// Whether the value is an object of the class of the name, or of one below it.
