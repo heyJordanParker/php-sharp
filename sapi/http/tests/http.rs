@@ -1648,8 +1648,8 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 }
 
 /// Plain PHP that calls an `async` member inside a running call chain, and ends the request there as the target asks.
-/// `shutdown` registers a shutdown function that calls the member again after the fatal error. `hold` keeps its worker
-/// until the test ends the hold, before the call.
+/// `shutdown` registers a shutdown function that calls the member again after the fatal error. `hold` and `leave` keep
+/// their worker until the test ends the hold, before the call and inside it.
 const ENDS_IN_A_CALL: &str = r"<?php
 
 namespace App;
@@ -1679,7 +1679,7 @@ final class Legacy
         if (isset($_GET['leave'])) {
             file_get_contents((string) $_GET['leave']);
             // The write that finds the client gone ends the request.
-            for ($written = 0; $written < 1000; $written++) {
+            for ($written = 0; $written < 200; $written++) {
                 self::$context->response->write(str_repeat('x', 65536));
                 self::$context->response->flush();
             }
@@ -1738,39 +1738,44 @@ fn project_ending_in_a_call(name: &str, server: &str) -> Project {
 }
 
 /// A client can leave while its request writes inside a plain PHP call of an `async` member, which ends the request
-/// there. It ends alone: the thread's next requests, which make the same call, are all answered.
+/// there. It ends alone: the next requests, which make the same call, are all answered.
 #[test]
 fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_requests_answered() {
     let project = project_ending_in_a_call("leaves-in-a-call", "");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
-    // Every other worker is held, so the worker the client leaves serves the next requests.
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let holds: Vec<Fifo> = (1..workers).map(|hold| Fifo::new(&format!("leaves-in-a-call-{hold}"))).collect();
-    // The open returns once the request reads the FIFO, so it runs on its worker until the writer is dropped.
-    let start = |parameter: &str, fifo: &Fifo| {
-        let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
-        let client = send(&server, head.as_bytes());
-        let (opened, writer) = mpsc::channel();
-        let path = fifo.path.clone();
-        std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
-        let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads the FIFO within 30 s");
-        (client, writer.expect("the FIFO opens"))
+    // A request for each worker that runs PHP, all running at once, each on its thread until its writer is dropped.
+    let start = |parameter: &str| -> Vec<_> {
+        (0..workers)
+            .map(|worker| {
+                let fifo = Fifo::new(&format!("{parameter}-in-a-call-{worker}"));
+                let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+                let client = send(&server, head.as_bytes());
+                // The open returns once the request reads the FIFO.
+                let (opened, writer) = mpsc::channel();
+                let path = fifo.path.clone();
+                std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
+                let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads within 30 s");
+                (client, writer.expect("the FIFO opens"), fifo)
+            })
+            .collect()
     };
-    let held: Vec<_> = holds.iter().map(|fifo| start("hold", fifo)).collect();
-    let leave = Fifo::new("leaves-in-a-call");
-    let (client, writer) = start("leave", &leave);
-    drop(client);
-    drop(writer);
+    for (client, writer, _fifo) in start("leave") {
+        drop(client);
+        drop(writer);
+    }
 
-    let answered: Vec<u16> = server.get_each(&["/"; 8]).iter().map(|reply| reply.status).collect();
+    let answered: Vec<u16> = start("hold")
+        .into_iter()
+        .map(|(mut client, writer, _fifo)| {
+            drop(writer);
+            read_reply(&mut client).status
+        })
+        .collect();
 
     let written = server.stderr.lock().expect("the stderr buffer").clone();
-    assert_eq!(answered, [200; 8], "{written}");
-    assert!(!written.contains("the request ran on"), "the client's request ends at its write: {written}");
-    for (mut reader, writer) in held {
-        drop(writer);
-        assert_eq!(read_reply(&mut reader).status, 200);
-    }
+    assert_eq!(answered, vec![200; workers], "{written}");
+    assert!(!written.contains("the request ran on"), "a client's request ends at its write: {written}");
 }
 
 /// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
