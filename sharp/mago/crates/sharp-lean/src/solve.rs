@@ -440,7 +440,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
             cases: job.cases,
             firsts: again.iter().map(|&at| job.firsts[at]).collect(),
         };
-        let cases = solve(declarations, &rest)?;
+        let cases = solve(declarations, &rest, shared)?;
         for (((at, ended), failing), long) in again.into_iter().zip(cases.laws).zip(cases.failing).zip(cases.long) {
             solved.laws[at] = ended;
             solved.failing[at] = failing;
