@@ -10773,6 +10773,8 @@ cd commands-app
 cat > app/Output.sharp <<'SHARP'
 namespace App;
 
+import Sharp.System.Option;
+
 internal struct Output
 {
     public Output(
