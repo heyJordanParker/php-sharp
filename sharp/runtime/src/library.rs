@@ -1469,6 +1469,7 @@ const READ_CALLER: &[&str] = &[
     "call_user_func",
     "call_user_func_array",
     "curl_exec",
+    "curl_multi_exec",
     "constant",
     "defined",
     "get_called_class",
@@ -1496,6 +1497,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
         .chain(curl::CURL)
+        .chain(curl::MULTI)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
@@ -1503,7 +1505,8 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(traces::TRACES)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
-    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+    let writing = writers::WRITERS.iter().chain(curl::MULTI_WRITERS);
+    let writing = writing.map(|(signature, function)| (*signature, Run::Writes(*function)));
 
     // Last, so every other row keeps its number whether or not the program links ICU.
     let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
@@ -1593,7 +1596,7 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
 #[must_use]
 pub fn writes(name: &[u8]) -> (u32, u32) {
-    for (signature, _) in writers::WRITERS.iter().chain(intl::WRITERS) {
+    for (signature, _) in writers::WRITERS.iter().chain(curl::MULTI_WRITERS).chain(intl::WRITERS) {
         let Some((found, listed)) = signature.split_once('(') else {
             continue;
         };
