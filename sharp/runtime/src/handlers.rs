@@ -303,6 +303,7 @@ pub extern "C" fn sharp_shutdown() {
             break;
         }
     }
+    crate::destructors::end();
     while let Some(held) = console::ob_get_clean() {
         console::write(|output| output.write_all(&held));
     }

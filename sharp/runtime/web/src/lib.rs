@@ -256,7 +256,11 @@ impl App for Program {
         ENDED.with(|ended| set_ended(ended, false));
         // PHP runs the shutdown functions of each request as it ends, with `exit` or without.
         set_exiting(false);
-        handlers::sharp_shutdown();
+        // PHP runs no `__destruct` after a fatal error.
+        if thrown.is_some() || exhausted || timed_out {
+            sharp_runtime::destructors::forget();
+        }
+        sharp_runtime::handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
         statics::forget();
         set_exiting(false);

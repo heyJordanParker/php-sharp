@@ -102,6 +102,26 @@ impl<F> Json<F> {
     }
 }
 
+/// A field of a PHP class as the program finds it by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: Vec<u8>,
+    /// Who reads it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it.
+    pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
+    /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
+    pub word: Option<FunctionId>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
+    /// Who may write it, as `sharp/runtime`'s writers number them.
+    pub writers: u8,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -118,6 +138,8 @@ pub struct Class {
     pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether the class has a `__destruct`, which an object runs before it is freed.
+    pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
@@ -127,9 +149,8 @@ pub struct Class {
     pub writes: Option<FunctionId>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each field of a PHP class, in the order of the fields.
+    pub properties: Vec<Property>,
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,

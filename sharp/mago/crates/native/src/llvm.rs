@@ -319,7 +319,7 @@ fn emit<'context>(
         .map(|class| {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
-            counting.class(&name, header, &class.fields, class.cyclic, class.numbered)
+            counting.class(&name, header, class)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program
@@ -444,11 +444,15 @@ fn emit<'context>(
         "sharp_offset_unset",
         "sharp_offset_count",
         "sharp_call_value",
+        "sharp_call_spread",
+        "sharp_spread",
+        "sharp_method_target",
         "sharp_property",
         "sharp_property_isset",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
+        "sharp_property_write",
         "sharp_unpack",
     ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
@@ -514,15 +518,25 @@ fn emit<'context>(
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
-                let Some((property, visibility, declared_by)) = class.properties.get(*at) else {
+                let Some(property) = class.properties.get(*at) else {
                     continue;
                 };
                 let value = declared::declared(context, module, reader);
                 writer(value).write(reader)?;
                 let read = declared::read(context, module, value, counting.retain)?;
-                let visibility = context.i8_type().const_int(u64::from(*visibility), false);
-                let held = [names.literal(property).into(), names.literal(declared_by).into()];
-                fields.push(context.const_struct(&[held[0], held[1], visibility.into(), read.into()], false));
+                let written_by = declared::writer(program, index, *at).ok_or(Failure::new("a field has no place"))?;
+                let value = declared::declared(context, module, &written_by);
+                writer(value).write(&written_by)?;
+                let write = declared::called(context, module, &[value], None, &written_by.locals)?;
+                let visibility = context.i8_type().const_int(u64::from(property.visibility), false);
+                let held = [names.literal(&property.name).into(), names.literal(&property.declared_by).into()];
+                let written = names.literal(&property.written).into();
+                let takes = names.literal(&property.takes).into();
+                let state = context.i8_type().const_int(u64::from(property.state), false).into();
+                let writers = context.i8_type().const_int(u64::from(property.writers), false).into();
+                let shape =
+                    [held[0], held[1], visibility.into(), read.into(), written, write.into(), takes, state, writers];
+                fields.push(context.const_struct(&shape, false));
             }
             if let Some(first) = fields.first() {
                 let held = first.get_type().const_array(&fields);
@@ -1074,14 +1088,8 @@ impl<'context, 'module> Counting<'context, 'module> {
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(
-        &self,
-        name: &str,
-        before: u32,
-        fields: &[Type],
-        cyclic: bool,
-        numbered: bool,
-    ) -> Result<Layout<'context>, Failure> {
+    fn class(&self, name: &str, before: u32, class: &Class) -> Result<Layout<'context>, Failure> {
+        let (fields, cyclic, numbered) = (class.fields.as_slice(), class.cyclic, class.numbered);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
             layouts::exception(self.context)
@@ -1099,6 +1107,21 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
+        // An object whose `__destruct` holds on to it lives on, with all it holds.
+        if class.destructs {
+            let destruct = self.module.get_function("sharp_destruct").unwrap_or_else(|| {
+                let signature = self.context.bool_type().fn_type(&[pointer.into()], false);
+                self.module.add_function("sharp_destruct", signature, None)
+            });
+            let held_on = builder.build_call(destruct, &[held.into()], "")?.try_as_basic_value().basic();
+            let held_on = held_on.ok_or(Failure::new("nothing says whether an object is held on to"))?.into_int_value();
+            let (lives, dies) =
+                (self.context.append_basic_block(drop, "lives"), self.context.append_basic_block(drop, "dies"));
+            builder.build_conditional_branch(held_on, lives, dies)?;
+            builder.position_at_end(lives);
+            builder.build_return(None)?;
+            builder.position_at_end(dies);
+        }
         let exception = before == EXCEPTION_HEADER;
         // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
         let visit = if exception {
@@ -3028,12 +3051,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // These throw, and their result has no place for what they threw: `exit` throws a request's end.
                 if matches!(
                     *symbol,
-                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_exit"
+                    "sharp_property_set"
+                        | "sharp_property_write"
+                        | "sharp_unpack"
+                        | "sharp_constant"
+                        | "sharp_define"
+                        | "sharp_exit"
+                        | "sharp_spread"
+                        | "sharp_call_spread"
+                        | "sharp_method_target"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
                 }
-                return Ok(call.try_as_basic_value().basic());
+                let result = call.try_as_basic_value().basic();
+                // A read by name throws for a property nothing wrote, and gives null then: only a null is asked about.
+                if *symbol == "sharp_property"
+                    && let Some(read) = result
+                {
+                    let [_, tag] = self.words(read)?;
+                    let null = tag.get_type().const_zero();
+                    self.crossed_when(self.builder.build_int_compare(IntPredicate::EQ, tag, null, "")?)?;
+                }
+                return Ok(result);
             }
             Expression::Mutate(symbol, place, arguments, returns) => {
                 let (object, slot, arguments) = match place.as_ref() {
@@ -3636,17 +3676,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let more = if let Some((file, line)) = site {
             // The runtime reads the value where the local holds it, so no turn takes a holder of it.
             let function = self.module.get_function("sharp_iteration_next").unwrap_or_else(|| {
-                let parameters = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-                let parameters: [BasicMetadataTypeEnum<'context>; 6] =
-                    [parameters[0], parameters[1], parameters[2], parameters[3], parameters[4], integer.into()];
+                let parameters: [BasicMetadataTypeEnum<'context>; 7] = [
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    integer.into(),
+                    pointer.into(),
+                ];
                 let signature = self.context.bool_type().fn_type(&parameters, false);
                 self.module.add_function("sharp_iteration_next", signature, None)
             });
             let keys = if key.is_some() { key_out } else { pointer.const_null() };
             let file = self.literal(file);
             let line = integer.const_int(u64::from(*line), false);
+            // The class whose method this code is, which decides which properties the loop reads.
+            let written = self.function.get_name().to_bytes();
+            let scope = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
+            let scope = self.literal(scope);
+            let held = self.locals[array.0].into();
             let arguments =
-                [self.locals[array.0].into(), position.into(), keys.into(), value_out.into(), file.into(), line.into()];
+                [held, position.into(), keys.into(), value_out.into(), file.into(), line.into(), scope.into()];
             self.called(function, &arguments)?.into_int_value()
         } else {
             let held = self.builder.build_load(pointer, self.locals[array.0], "")?;

@@ -56,7 +56,6 @@ use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
 use crate::names::Parameters;
-use crate::names::Visibility;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
@@ -851,35 +850,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
     }),
-    ("get_object_vars(object $object)", |a| {
-        let mut held = Array::default();
-        if let Mixed::Object(object) = at(a, 0)
-            && let Some(shape) = names::shape(object)
-        {
-            names::caller(|from, _| {
-                for property in shape.properties {
-                    if names::reaches(property.visibility, &property.declared_by, from) {
-                        held.insert(key(&written(property.name)), property.value);
-                    }
-                }
-            });
-        }
-
-        Ok(Mixed::Array(held))
-    }),
+    ("get_object_vars(object $object)", |a| Ok(Mixed::Array(names::caller(|from, _| object_vars(at(a, 0), from))))),
     ("get_mangled_object_vars(object $object)", |a| {
         let mut held = Array::default();
+        // A date and a zone have no property of their own to read.
         if let Mixed::Object(object) = at(a, 0)
             && let Some(shape) = names::shape(object)
+            && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
         {
-            for property in shape.properties {
-                let name = match property.visibility {
-                    Visibility::Public => property.name,
-                    Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
-                    Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
-                };
-                held.insert(key(&written(name)), property.value);
-            }
+            held = std_class::mangled(shape);
         }
 
         Ok(Mixed::Array(held))
@@ -1463,6 +1442,37 @@ const READ_CALLER: &[&str] = &[
     "register_shutdown_function",
     "spl_autoload_register",
 ];
+
+/// PHP's `get_object_vars` for code of the class `from`, or of no class.
+fn object_vars(value: &Mixed, from: &[u8]) -> Array {
+    let mut held = Array::default();
+    // A date and a zone have no property of their own to read.
+    if let Mixed::Object(object) = value
+        && let Some(shape) = names::shape(object)
+        && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
+    {
+        for property in shape.properties {
+            if names::reaches(property.visibility, &property.declared_by, from) {
+                held.insert(key(&written(property.name)), property.value);
+            }
+        }
+    }
+
+    held
+}
+
+/// `get_object_vars` as compiled code calls it, which says what class it stands in.
+///
+/// # Safety
+///
+/// `object` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_object_vars(object: *const Words, from: std::mem::ManuallyDrop<Text>) -> Words {
+    // SAFETY: the caller's contract above.
+    let object = unsafe { &*object }.lent();
+
+    Words::new(Mixed::Array(object_vars(&object, &from)))
+}
 
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
 #[must_use]
@@ -2565,9 +2575,6 @@ fn json_encode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 1, "json_encode", answered)?;
     let depth = usize::try_from(arguments.get(2).map_or(512, int)).unwrap_or(0);
     let value = at(arguments, 0);
-    if json::holds_object(value) {
-        return Err((b"Error", "json_encode() of an object is not answered yet".to_owned()));
-    }
     let encoded = json::json_encode(value, u32::try_from(flags & answered).unwrap_or(0), depth);
 
     json_given(encoded.map(written), flags, Mixed::Bool(false))

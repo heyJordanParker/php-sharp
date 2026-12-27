@@ -39,6 +39,7 @@ const METHODS: &[(&[u8], names::Call)] = &[
     (b"isSubclassOf", is_subclass_of),
     (b"newInstance", new_instance),
     (b"newInstanceArgs", new_instance_args),
+    (b"newInstanceWithoutConstructor", new_instance_without_constructor),
     (b"getAttributes", get_attributes),
 ];
 
@@ -252,14 +253,20 @@ unsafe extern "C" fn is_subclass_of(_: *const c_void, arguments: *const Words, c
     })
 }
 
+/// PHP's `Error` for a class that has no objects.
+fn abstract_class(class: &[u8]) -> Words {
+    let message = format!("Cannot instantiate abstract class {}", String::from_utf8_lossy(class));
+    assert!(names::raise(b"error", &message), "{message}");
+
+    Words::default()
+}
+
 /// Makes an object of the class with the arguments, which it takes, where PHP's code may call its constructor.
 fn instance(class: &[u8], arguments: &[Words]) -> Words {
     if names::has_no_maker(class) {
         drop(taken(arguments));
-        let message = format!("Cannot instantiate abstract class {}", String::from_utf8_lossy(class));
-        assert!(names::raise(b"error", &message), "{message}");
 
-        return Words::default();
+        return abstract_class(class);
     }
     if names::constructor_is_hidden(class) {
         drop(taken(arguments));
@@ -290,6 +297,40 @@ unsafe extern "C" fn new_instance_args(_: *const c_void, arguments: *const Words
         };
 
         instance(class, &passed)
+    })
+}
+
+unsafe extern "C" fn new_instance_without_constructor(
+    _: *const c_void,
+    arguments: *const Words,
+    count: usize,
+) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        if names::has_no_maker(class) {
+            return abstract_class(class);
+        }
+        if names::has_method(class, names::BARE) {
+            if let Some(property) = names::unchecked_property(class) {
+                let (class, property) = (String::from_utf8_lossy(class), String::from_utf8_lossy(&property));
+                let message = format!(
+                    "ReflectionClass::newInstanceWithoutConstructor() is not answered yet for {class}, whose \
+                     property ${property} only its constructor writes"
+                );
+                assert!(names::raise(b"error", &message), "{message}");
+
+                return Words::default();
+            }
+            return Words::new(names::invoke_static(class, names::BARE, Vec::new(), class));
+        }
+        if class.eq_ignore_ascii_case(b"stdClass") {
+            return names::new(class, &[]);
+        }
+        let class = String::from_utf8_lossy(class);
+        let message = format!("ReflectionClass::newInstanceWithoutConstructor() of {class} is not answered yet");
+        assert!(names::raise(b"error", &message), "{message}");
+
+        Words::default()
     })
 }
 
