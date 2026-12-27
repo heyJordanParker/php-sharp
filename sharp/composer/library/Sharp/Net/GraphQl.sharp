@@ -4,7 +4,6 @@ import Sharp.Async;
 import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
-import Sharp.JsonSchema;
 
 extern Internal.callFilter uses none;
 
@@ -50,52 +49,51 @@ internal static class GraphQl
         }
         const document = read ?? throw new InvalidOperationException("GraphQL: no document");
         const type = document.mutation ? "Mutation" : "Query";
-        // Every field is checked before the first runs, so a request with a mistake changes nothing.
-        for (const selection of document.fields) {
-            selection.owner = type;
-            if (!selection.conditions.all((string condition) => condition == type)) {
-                return GraphQl.refused(`A fragment on another type can't be spread on "${type}".`);
-            }
-            if (selection.name == "__typename") {
-                continue;
-            }
-            const route = routes.get(selection.name);
-            if (route == null || route.mutation != document.mutation) {
-                return GraphQl.refused(`Cannot query field "${selection.name}" on type "${type}".`);
-            }
-            const problem = GraphQl.problem(route, selection, type);
+        const schema = GraphSchema.of(routes);
+        const root = schema.types.get(type) ?? new GraphType("OBJECT", type, null);
+        const introspection = new GraphIntrospection(schema);
+        Map<string, Any?> data = [:];
+        List<Map<string, Any?>> errors = [];
+        try {
+            // Every field is checked before the first runs, so a request with a mistake changes nothing.
+            const problem = schema.problem(root, document.fields, null);
             if (problem != null) {
                 return GraphQl.refused(problem);
             }
-        }
-        Map<string, Any?> data = [:];
-        List<Map<string, Any?>> errors = [];
-        for (const selection of document.fields) {
-            const route = routes.get(selection.name);
-            if (route == null) {
-                data[selection.alias] = type;
-                continue;
+            for (const selection of GraphSelection.merged(document.fields, [type])) {
+                const route = routes.get(selection.name);
+                const member = root.fields.get(selection.name);
+                if (route == null || member == null) {
+                    data[selection.alias] = selection.name == "__typename" ? type : introspection.field(selection);
+                    continue;
+                }
+                Map<string, Any?> arguments = schema.arguments(member.arguments, selection.arguments);
+                for (const [field, value] of route.defaults) {
+                    arguments[field] = value;
+                }
+                const held = new GraphValue();
+                const refusal = await GraphQl.run(context, route, arguments, held);
+                if (refusal == null) {
+                    data[selection.alias] = schema.answered(member.type, held.value, selection);
+                } else {
+                    data[selection.alias] = null;
+                    errors.add(["message": refusal, "path": [selection.alias]]);
+                }
             }
-            const held = new GraphValue();
-            const refusal = await GraphQl.run(context, route, selection, held);
-            if (refusal == null) {
-                data[selection.alias] = GraphQl.picked(held.value, selection.fields);
-            } else {
-                data[selection.alias] = null;
-                errors.add(["message": refusal, "path": [selection.alias]]);
-            }
+        } catch (FormatException problem) {
+            return GraphQl.refused(problem.getMessage());
         }
 
         return GraphQl.json(errors.isEmpty() ? ["data": data] : ["errors": errors, "data": data]);
     }
 
     /// Runs one field behind the filters of its group, and puts what it gives in `held`, or says why it gives nothing.
-    private static async string? run(HttpContext context, GraphRoute route, GraphSelection selection, GraphValue held)
-    {
-        Map<string, Any?> arguments = selection.arguments;
-        for (const [field, value] of route.defaults) {
-            arguments[field] = value;
-        }
+    private static async string? run(
+        HttpContext context,
+        GraphRoute route,
+        Map<string, Any?> arguments,
+        GraphValue held,
+    ) {
         const parsed = Internal.parseAs(route.argument, arguments, false);
         if (parsed is Result.Err(ParseError invalid)) {
             List<string> named = [];
@@ -150,108 +148,6 @@ internal static class GraphQl
             context,
             (HttpContext next) => GraphQl.through(next, route, argument, held, depth + 1),
         );
-    }
-
-    /// What `selection` asks of `route` that it doesn't have, or null.
-    private static string? problem(GraphRoute route, GraphSelection selection, string type)
-    {
-        const takes = JsonSchema.describe(route.argument, "#", [:]).get("properties") as Map<string, Any?> ?? [:];
-        for (const argument of selection.arguments.keys()) {
-            if (!takes.has(argument) || route.defaults.has(argument)) {
-                return `Unknown argument "${argument}" on field "${type}.${selection.name}".`;
-            }
-        }
-        Class<Any?> answer = route.answer;
-        if (answer.genericDefinition() == typeof(Async)) {
-            answer = answer.typeArguments()[0];
-        }
-        if (answer.genericDefinition() == typeof(Result)) {
-            answer = answer.typeArguments()[0];
-        }
-        if (answer.genericDefinition() == typeof(Created)) {
-            answer = answer.typeArguments()[0];
-        }
-        if (answer.name() == "void") {
-            return selection.fields.isEmpty() ? null : `Field "${selection.name}" has no subfields.`;
-        }
-        const schema = JsonSchema.describe(answer, "#", [:], true);
-
-        return GraphQl.misfit(schema, schema, selection);
-    }
-
-    /// What `selection` asks of a value of `schema`, a part of `root`, that it doesn't have, or null.
-    private static string? misfit(Map<string, Any?> schema, Map<string, Any?> root, GraphSelection selection)
-    {
-        if (schema.get("$ref") is string pointer) {
-            return GraphQl.misfit(GraphQl.pointed(root, pointer), root, selection);
-        }
-        if (schema.get("anyOf") is List<Any?> either && either[0] is Map<string, Any?> first) {
-            return GraphQl.misfit(first, root, selection);
-        }
-        if (schema.get("items") is Map<string, Any?> items) {
-            return GraphQl.misfit(items, root, selection);
-        }
-        if (schema.get("properties") is not Map<string, Any?> properties) {
-            return selection.fields.isEmpty() ? null : `Field "${selection.name}" has no subfields.`;
-        }
-        if (selection.fields.isEmpty()) {
-            return `Field "${selection.name}" must have a selection of subfields.`;
-        }
-        const owner = schema.get("title") as string ?? "";
-        for (const field of selection.fields) {
-            field.owner = owner;
-            if (!field.conditions.all((string condition) => condition == owner)) {
-                return `A fragment on another type can't be spread on "${owner}".`;
-            }
-            if (field.name == "__typename" && field.fields.isEmpty()) {
-                continue;
-            }
-            const property = properties.get(field.name) as Map<string, Any?>;
-            if (property == null || field.arguments.isNotEmpty()) {
-                return `Cannot query field "${field.name}" of "${selection.name}".`;
-            }
-            const problem = GraphQl.misfit(property, root, field);
-            if (problem != null) {
-                return problem;
-            }
-        }
-
-        return null;
-    }
-
-    private static Map<string, Any?> pointed(Map<string, Any?> root, string pointer)
-    {
-        Map<string, Any?> at = root;
-        for (const step of pointer.removePrefix("#").split("/")) {
-            if (step != "") {
-                at = at.get(step.replace("~1", "/").replace("~0", "~")) as Map<string, Any?> ?? [:];
-            }
-        }
-
-        return at;
-    }
-
-    /// The fields `selections` names of each object in `value`, each under its alias.
-    private static Any? picked(Any? value, List<GraphSelection> selections)
-    {
-        if (selections.isEmpty()) {
-            return value;
-        }
-        if (value is Map<string, Any?> object) {
-            Map<string, Any?> picked = [:];
-            for (const selection of selections) {
-                picked[selection.alias] = selection.name == "__typename"
-                    ? selection.owner
-                    : GraphQl.picked(object.get(selection.name), selection.fields);
-            }
-
-            return picked;
-        }
-        if (value is List<Any?> items) {
-            return items.map((Any? item) => GraphQl.picked(item, selections));
-        }
-
-        return value;
     }
 
     private static HttpResponse refused(string message) => GraphQl.json(["errors": [["message": message]]]);

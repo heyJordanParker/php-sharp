@@ -1,17 +1,41 @@
 namespace Sharp.Net;
 
-/// One field a GraphQL request asks for: the name it answers under, its arguments with each variable in place, and the
-/// fields asked of what it gives.
-internal final class GraphSelection
+/// One field a GraphQL request asks for.
+internal struct GraphSelection
 {
-    public GraphSelection(
+    internal GraphSelection(
         public string alias { get; },
         public string name { get; },
         public Map<string, Any?> arguments { get; },
         public List<string> conditions { get; },
-        public List<GraphSelection> fields { get; set; },
+        public List<GraphSelection> fields { get; },
     ) {}
 
-    /// The type of the object this field is asked of, which `__typename` answers.
-    public string owner { get; set; } = "";
+    /// The fields `selections` asks of an object of the type `names` names, each once under its alias.
+    internal static List<GraphSelection> merged(List<GraphSelection> selections, List<string> names)
+    {
+        Map<string, GraphSelection> merged = [:];
+        for (const selection of selections) {
+            if (!selection.conditions.all((string condition) => names.contains(condition))) {
+                continue;
+            }
+            const same = merged.get(selection.alias);
+            if (same == null) {
+                merged[selection.alias] = selection;
+                continue;
+            }
+            if (same.name != selection.name) {
+                throw new FormatException(`Two fields answer under "${selection.alias}".`);
+            }
+            merged[selection.alias] = new GraphSelection(
+                same.alias,
+                same.name,
+                same.arguments,
+                same.conditions,
+                [...same.fields, ...selection.fields],
+            );
+        }
+
+        return merged.values().toList();
+    }
 }

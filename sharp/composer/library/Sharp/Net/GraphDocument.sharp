@@ -133,9 +133,7 @@ internal final class GraphDocument
         List<GraphSelection> selections = [];
         do {
             if (this.take("...")) {
-                for (const spread of this.spread(under)) {
-                    selections = GraphDocument.added(selections, spread);
-                }
+                selections = [...selections, ...this.spread(under)];
                 continue;
             }
             const first = this.name();
@@ -150,7 +148,7 @@ internal final class GraphDocument
                 this.peek() == "{" ? this.selections([]) : [],
             );
             if (kept) {
-                selections = GraphDocument.added(selections, selection);
+                selections.add(selection);
             }
         } while (!this.take("}"));
 
@@ -223,23 +221,6 @@ internal final class GraphDocument
         }
 
         return kept;
-    }
-
-    /// `selections` with `selection` among them, joined to the one that already answers under its name.
-    private static List<GraphSelection> added(List<GraphSelection> selections, GraphSelection selection)
-    {
-        const same = selections.firstOrNull((GraphSelection each) => each.alias == selection.alias);
-        if (same == null) {
-            return [...selections, selection];
-        }
-        if (same.name != selection.name) {
-            throw new FormatException(`Two fields answer under "${selection.alias}".`);
-        }
-        for (const field of selection.fields) {
-            same.fields = GraphDocument.added(same.fields, field);
-        }
-
-        return selections;
     }
 
     private Any? value()

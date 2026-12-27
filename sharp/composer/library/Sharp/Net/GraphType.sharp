@@ -1,0 +1,26 @@
+namespace Sharp.Net;
+
+/// One named type of a GraphQL schema.
+internal final class GraphType
+{
+    internal GraphType(
+        internal string kind { get; },
+        internal string name { get; },
+        internal string? description { get; },
+    ) {}
+
+    /// The fields of an object, or of an input object.
+    internal Map<string, GraphMember> fields { get; set; } = [:];
+
+    /// Each case of an enum, by name, with the value JSON writes for it.
+    internal Map<string, Any?> values { get; set; } = [:];
+
+    /// Each variant of a union, by the tag JSON writes under `tagKey`.
+    internal Map<string, string> variants { get; set; } = [:];
+    internal string tagKey { get; set; } = "";
+
+    /// The unions an object is one variant of.
+    internal List<string> unions { get; set; } = [];
+
+    internal bool isComposite => this.kind == "OBJECT" || this.kind == "UNION";
+}

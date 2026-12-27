@@ -18,14 +18,10 @@ internal static class JsonSchema
         return new JsonValue(document);
     }
 
-    internal static Map<string, Any?> describe(
-        Class<Any?> type,
-        string at,
-        Map<string, string> around,
-        bool titled = false,
-    ) {
+    internal static Map<string, Any?> describe(Class<Any?> type, string at, Map<string, string> around)
+    {
         if (type.isNullable()) {
-            return JsonSchema.orNull(JsonSchema.describe(type.nonNullable(), at, around, titled));
+            return JsonSchema.orNull(JsonSchema.describe(type.nonNullable(), at, around));
         }
         if (type == typeof(JsonValue)) {
             return [:];
@@ -45,13 +41,13 @@ internal static class JsonSchema
         if (type.genericDefinition() == typeof(List)) {
             return [
                 "type": "array",
-                "items": JsonSchema.describe(type.typeArguments()[0], `${at}/items`, around, titled),
+                "items": JsonSchema.describe(type.typeArguments()[0], `${at}/items`, around),
             ];
         }
         if (type.genericDefinition() == typeof(Set)) {
             return [
                 "type": "array",
-                "items": JsonSchema.describe(type.typeArguments()[0], `${at}/items`, around, titled),
+                "items": JsonSchema.describe(type.typeArguments()[0], `${at}/items`, around),
                 "uniqueItems": true,
             ];
         }
@@ -62,7 +58,6 @@ internal static class JsonSchema
                     type.typeArguments()[1],
                     `${at}/additionalProperties`,
                     around,
-                    titled,
                 ),
             ];
         }
@@ -85,56 +80,58 @@ internal static class JsonSchema
         inside[type.name()] = at;
 
         return JsonSchema.variantsOf(type).isNotEmpty()
-            ? JsonSchema.describeFamily(type, at, inside, titled)
-            : JsonSchema.describeObject(type, at, inside, titled);
+            ? JsonSchema.describeFamily(type, at, inside)
+            : JsonSchema.describeObject(type, at, inside);
     }
 
-    private static Map<string, Any?> describeObject(
-        Class<Any?> type,
-        string at,
-        Map<string, string> around,
-        bool titled,
-    ) {
-        Map<string, Any?> properties = [:];
-        List<string> mandatory = [];
+    /// Each value an object of `type` writes: its constructor's parameters, then its other fields.
+    internal static List<JsonMember> members(Class<Any?> type)
+    {
+        List<JsonMember> members = [];
         List<string> covered = [];
         if (type.constructor() is Constructor constructor) {
             for (const parameter of constructor.parameters()) {
-                const key = JsonSchema.keyOf(parameter.attributeData<Key>(), parameter.name);
                 const property = type.property(parameter.name);
-                const written =
+                covered.add(parameter.name);
+                members.add(new JsonMember(
+                    JsonSchema.keyOf(parameter.attributeData<Key>(), parameter.name),
+                    parameter.type,
                     JsonSchema.textOf(parameter.attributeData<Description>()) ?? JsonSchema.textOf(
                         property?.attributeData<Description>() ?? [],
-                    );
-                covered.add(parameter.name);
-                properties[key] = JsonSchema.described(
-                    JsonSchema.describe(parameter.type, JsonSchema.property(at, key), around, titled),
-                    written,
-                );
-                if (!parameter.isOptional && !parameter.type.isNullable()) {
-                    mandatory.add(key);
-                }
+                    ),
+                    !parameter.isOptional && !parameter.type.isNullable(),
+                ));
             }
         }
         for (const field of type.fields()) {
             if (field.isStatic || covered.contains(field.name)) {
                 continue;
             }
-            const key = JsonSchema.keyOf(type.property(field.name)?.attributeData<Key>() ?? [], field.name);
-            properties[key] = JsonSchema.described(
-                JsonSchema.describe(field.type, JsonSchema.property(at, key), around, titled),
+            members.add(new JsonMember(
+                JsonSchema.keyOf(type.property(field.name)?.attributeData<Key>() ?? [], field.name),
+                field.type,
                 JsonSchema.textOf(type.property(field.name)?.attributeData<Description>() ?? []),
+                !field.hasDefaultValue && !field.type.isNullable(),
+            ));
+        }
+
+        return members;
+    }
+
+    private static Map<string, Any?> describeObject(Class<Any?> type, string at, Map<string, string> around)
+    {
+        Map<string, Any?> properties = [:];
+        List<string> mandatory = [];
+        for (const member of JsonSchema.members(type)) {
+            properties[member.key] = JsonSchema.described(
+                JsonSchema.describe(member.type, JsonSchema.property(at, member.key), around),
+                member.description,
             );
-            if (!field.hasDefaultValue && !field.type.isNullable()) {
-                mandatory.add(JsonSchema.keyOf(type.property(field.name)?.attributeData<Key>() ?? [], field.name));
+            if (member.required) {
+                mandatory.add(member.key);
             }
         }
         Map<string, Any?> object = ["type": "object", "properties": properties];
-        // GraphQL names each object's type, which no other reader of a schema needs.
-        if (titled) {
-            const names = type.name().split(".");
-            object["title"] = names[names.count() - 1];
-        }
         if (mandatory.isNotEmpty()) {
             object["required"] = mandatory;
         }
@@ -142,12 +139,15 @@ internal static class JsonSchema
         return JsonSchema.described(object, JsonSchema.textOf(type.attributeData<Description>()));
     }
 
-    private static List<Class<Any?>> variantsOf(Class<Any?> type) =>
+    internal static List<Class<Any?>> variantsOf(Class<Any?> type) =>
         Internal.variants(type).map(
             (Any? variant) => variant as Class<Any?> ?? throw new InvalidOperationException(
                 "Json.schema: a variant is no class.",
             ),
         );
+
+    /// The type whose values a struct over one value holds, or null.
+    internal static string? backingOf(Class<Any?> type) => Internal.backingType(type) as string;
 
     private static Map<string, Any?> describeFamily(
         Class<Any?> type,
@@ -159,7 +159,7 @@ internal static class JsonSchema
         List<Map<string, Any?>> alternatives = [];
         for (const variant of JsonSchema.variantsOf(type)) {
             alternatives.add(JsonSchema.tagged(
-                JsonSchema.describeObject(variant, `${at}/oneOf/${alternatives.count()}`, around, titled),
+                JsonSchema.describeObject(variant, `${at}/oneOf/${alternatives.count()}`, around),
                 key,
                 variant.tag() ?? "",
             ));
@@ -219,9 +219,9 @@ internal static class JsonSchema
         return result;
     }
 
-    private static string keyOf(List<AttributeData> attributes, string name) =>
+    internal static string keyOf(List<AttributeData> attributes, string name) =>
         attributes.count() > 0 && attributes[0].arguments[0] is string key ? key : name;
 
-    private static string? textOf(List<AttributeData> attributes) =>
+    internal static string? textOf(List<AttributeData> attributes) =>
         attributes.count() > 0 && attributes[0].arguments[0] is string text ? text : null;
 }

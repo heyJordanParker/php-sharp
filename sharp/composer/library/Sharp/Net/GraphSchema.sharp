@@ -1,0 +1,346 @@
+namespace Sharp.Net;
+
+import Sharp.Async;
+import Sharp.Encoding.Description;
+import Sharp.Encoding.JsonValue;
+import Sharp.JsonSchema;
+import Sharp.Time.Instant;
+
+/// The types of a GraphQL server, read from what the handlers of its routes take and give.
+internal final class GraphSchema
+{
+    internal Map<string, GraphType> types { get; private set; } = [:];
+    private Map<string, Class<Any?>> classes = [:];
+
+    internal static GraphSchema of(Map<string, GraphRoute> routes)
+    {
+        const schema = new GraphSchema();
+        schema.scalar("String");
+        schema.scalar("Boolean");
+        const query = new GraphType("OBJECT", "Query", null);
+        const mutation = new GraphType("OBJECT", "Mutation", null);
+        schema.types["Query"] = query;
+        for (const [name, route] of routes) {
+            Map<string, GraphMember> arguments = [:];
+            for (const member of JsonSchema.members(route.argument)) {
+                if (!route.defaults.has(member.key)) {
+                    arguments[member.key] = schema.input(member);
+                }
+            }
+            Class<Any?> answer = route.answer;
+            if (answer.genericDefinition() == typeof(Async)) {
+                answer = answer.typeArguments()[0];
+            }
+            if (answer.genericDefinition() == typeof(Result)) {
+                answer = answer.typeArguments()[0];
+            }
+            if (answer.genericDefinition() == typeof(Created)) {
+                answer = answer.typeArguments()[0];
+            }
+            // A field that fails answers null beside the others, so no field of a route promises a value.
+            const type = answer.name() == "void" ? schema.scalar("JSON") : schema.ref(answer, false).nullable();
+            const root = route.mutation ? mutation : query;
+            root.fields[name] = new GraphMember(name, type, arguments, null);
+        }
+        if (mutation.fields.isNotEmpty()) {
+            schema.types["Mutation"] = mutation;
+        }
+
+        return schema;
+    }
+
+    /// What `selections` asks of `owner` that it doesn't have, or null. `of` names the field that gives the object,
+    /// and is null for the request's own fields.
+    internal string? problem(GraphType owner, List<GraphSelection> selections, string? of)
+    {
+        if (owner.kind == "UNION") {
+            for (const selection of selections) {
+                if (selection.name != "__typename" && !selection.conditions.any(
+                    (string condition) => owner.variants.values().toList().contains(condition),
+                )) {
+                    return `Cannot query field "${selection.name}" of the union "${owner.name}": `
+                        + "spread a fragment on one of its types.";
+                }
+            }
+            for (const variant of owner.variants.values()) {
+                const problem = this.problem(
+                    this.named(variant),
+                    GraphSelection.merged(selections, [owner.name, variant]),
+                    of,
+                );
+                if (problem != null) {
+                    return problem;
+                }
+            }
+
+            return null;
+        }
+        const names = [owner.name, ...owner.unions];
+        for (const selection of selections) {
+            if (!selection.conditions.all((string condition) => names.contains(condition))) {
+                return `A fragment on another type can't be spread on "${owner.name}".`;
+            }
+        }
+        for (const selection of GraphSelection.merged(selections, names)) {
+            if (selection.name == "__typename" && selection.fields.isEmpty()) {
+                continue;
+            }
+            if (of == null && owner.name == "Query" && (selection.name == "__schema" || selection.name == "__type")) {
+                continue;
+            }
+            const member = owner.fields.get(selection.name);
+            if (member == null) {
+                return of == null
+                    ? `Cannot query field "${selection.name}" on type "${owner.name}".`
+                    : `Cannot query field "${selection.name}" of "${of}".`;
+            }
+            for (const argument of selection.arguments.keys()) {
+                if (!member.arguments.has(argument)) {
+                    return `Unknown argument "${argument}" on field "${owner.name}.${selection.name}".`;
+                }
+            }
+            const type = this.named(member.type.named());
+            if (!type.isComposite) {
+                if (selection.fields.isNotEmpty()) {
+                    return `Field "${selection.name}" has no subfields.`;
+                }
+                continue;
+            }
+            if (selection.fields.isEmpty()) {
+                return `Field "${selection.name}" must have a selection of subfields.`;
+            }
+            const problem = this.problem(type, selection.fields, selection.name);
+            if (problem != null) {
+                return problem;
+            }
+        }
+
+        return null;
+    }
+
+    /// A request's arguments as JSON writes them: an enum's case as its value.
+    internal Map<string, Any?> arguments(Map<string, GraphMember> takes, Map<string, Any?> given)
+    {
+        Map<string, Any?> arguments = [:];
+        for (const [name, value] of given) {
+            const member = takes.get(name);
+            arguments[name] = member == null ? value : this.taken(member.type, value);
+        }
+
+        return arguments;
+    }
+
+    /// What `selection` asks of `value`, which a field of the type `type` gave.
+    internal Any? answered(GraphRef type, Any? value, GraphSelection selection)
+    {
+        if (value == null) {
+            return null;
+        }
+        if (type.kind == "NON_NULL") {
+            return this.answered(type.nullable(), value, selection);
+        }
+        if (type.kind == "LIST") {
+            const item = type.of ?? type;
+
+            return value is List<Any?> items
+                ? items.map((Any? each) => this.answered(item, each, selection))
+                : value;
+        }
+        const named = this.named(type.name);
+        if (named.kind == "ENUM") {
+            for (const [name, backing] of named.values) {
+                if (backing == value) {
+                    return name;
+                }
+            }
+
+            return value;
+        }
+        if (value is not Map<string, Any?> object || !named.isComposite) {
+            return value;
+        }
+        const concrete = named.kind == "UNION"
+            ? this.named(named.variants.get(object.get(named.tagKey) as string ?? "") ?? "")
+            : named;
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, [concrete.name, ...concrete.unions])) {
+            const member = concrete.fields.get(field.name);
+            answered[field.alias] = member == null
+                ? concrete.name
+                : this.answered(member.type, object.get(field.name), field);
+        }
+
+        return answered;
+    }
+
+    internal GraphType named(string name) =>
+        this.types.get(name) ?? throw new InvalidOperationException(`GraphQL: no type \`${name}\``);
+
+    private Any? taken(GraphRef type, Any? value)
+    {
+        if (value == null) {
+            return null;
+        }
+        if (type.kind == "NON_NULL") {
+            return this.taken(type.nullable(), value);
+        }
+        if (type.kind == "LIST") {
+            const item = type.of ?? type;
+            // One value where a list is taken is a list of it, as GraphQL reads it.
+            const items = value as List<Any?> ?? [value];
+
+            return items.map((Any? each) => this.taken(item, each));
+        }
+        const named = this.named(type.name);
+        if (named.kind == "ENUM" && value is string name && named.values.has(name)) {
+            return named.values.get(name);
+        }
+        if (named.kind == "INPUT_OBJECT" && value is Map<string, Any?> object) {
+            return this.arguments(named.fields, object);
+        }
+
+        return value;
+    }
+
+    private GraphMember input(JsonMember member)
+    {
+        const type = this.ref(member.type, true);
+
+        return new GraphMember(member.key, member.required ? type : type.nullable(), [:], member.description);
+    }
+
+    private GraphRef ref(Class<Any?> type, bool input)
+    {
+        if (type.isNullable()) {
+            return this.ref(type.nonNullable(), input).nullable();
+        }
+
+        return new GraphRef("NON_NULL", "", this.bare(type, input));
+    }
+
+    private GraphRef bare(Class<Any?> type, bool input)
+    {
+        if (type == typeof(string)) {
+            return this.scalar("String");
+        }
+        if (type == typeof(int)) {
+            // GraphQL's Int has 32 bits.
+            return this.scalar("Long");
+        }
+        if (type == typeof(float)) {
+            return this.scalar("Float");
+        }
+        if (type == typeof(bool)) {
+            return this.scalar("Boolean");
+        }
+        if (type == typeof(Instant)) {
+            return this.scalar("DateTime");
+        }
+        if (type == typeof(Bytes)) {
+            return this.scalar("Base64");
+        }
+        if (type == typeof(JsonValue) || type.genericDefinition() == typeof(Map)) {
+            return this.scalar("JSON");
+        }
+        if (type.genericDefinition() == typeof(List) || type.genericDefinition() == typeof(Set)) {
+            return new GraphRef("LIST", "", this.ref(type.typeArguments()[0], input));
+        }
+        if (type.isEnum()) {
+            return this.enumeration(type);
+        }
+        if (type.isStruct() && JsonSchema.backingOf(type) is string backing) {
+            return this.scalar(
+                backing == "int" ? "Long" : backing == "float" ? "Float" : backing == "bool" ? "Boolean" : "String",
+            );
+        }
+        if (JsonSchema.variantsOf(type).isNotEmpty()) {
+            // GraphQL takes no union as an argument.
+            return input ? this.scalar("JSON") : this.union(type);
+        }
+
+        return this.object(type, input);
+    }
+
+    private GraphRef scalar(string name)
+    {
+        if (!this.types.has(name)) {
+            this.types[name] = new GraphType("SCALAR", name, null);
+        }
+
+        return new GraphRef("NAMED", name, null);
+    }
+
+    private GraphRef enumeration(Class<Any?> type)
+    {
+        const name = GraphSchema.short(type);
+        if (!this.declared(name, type)) {
+            const declared = this.declare("ENUM", name, type);
+            for (const each of type.enumCases()) {
+                declared.values[each.name] = each.backingValue ?? each.name;
+            }
+        }
+
+        return new GraphRef("NAMED", name, null);
+    }
+
+    private GraphRef object(Class<Any?> type, bool input)
+    {
+        const name = input ? `${GraphSchema.short(type)}Input` : GraphSchema.short(type);
+        if (!this.declared(name, type)) {
+            const declared = this.declare(input ? "INPUT_OBJECT" : "OBJECT", name, type);
+            for (const member of JsonSchema.members(type)) {
+                declared.fields[member.key] = input
+                    ? this.input(member)
+                    : new GraphMember(member.key, this.ref(member.type, false), [:], member.description);
+            }
+        }
+
+        return new GraphRef("NAMED", name, null);
+    }
+
+    private GraphRef union(Class<Any?> type)
+    {
+        const name = GraphSchema.short(type);
+        if (!this.declared(name, type)) {
+            const declared = this.declare("UNION", name, type);
+            declared.tagKey = JsonSchema.keyOf(type.attributeData<Tag>(), "type");
+            for (const variant of JsonSchema.variantsOf(type)) {
+                const member = this.object(variant, false).name;
+                declared.variants[variant.tag() ?? ""] = member;
+                const object = this.named(member);
+                object.unions = [...object.unions, name];
+            }
+        }
+
+        return new GraphRef("NAMED", name, null);
+    }
+
+    private bool declared(string name, Class<Any?> type)
+    {
+        const same = this.classes.get(name);
+        if (same != null && same != type) {
+            throw new InvalidOperationException(
+                `\`${same.name()}\` and \`${type.name()}\` are both the GraphQL type \`${name}\``,
+            );
+        }
+
+        return same != null;
+    }
+
+    /// The type is known before its fields are read, so a type that holds itself ends.
+    private GraphType declare(string kind, string name, Class<Any?> type)
+    {
+        const declared = new GraphType(kind, name, JsonSchema.textOf(type.attributeData<Description>()));
+        this.types[name] = declared;
+        this.classes[name] = type;
+
+        return declared;
+    }
+
+    private static string short(Class<Any?> type)
+    {
+        const parts = type.name().split(".");
+
+        return parts[parts.count() - 1];
+    }
+}

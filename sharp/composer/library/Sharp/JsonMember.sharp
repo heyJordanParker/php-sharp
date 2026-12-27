@@ -1,0 +1,12 @@
+namespace Sharp;
+
+/// One value an object writes into JSON, under `key`.
+internal struct JsonMember
+{
+    internal JsonMember(
+        internal string key { get; },
+        internal Class<Any?> type { get; },
+        internal string? description { get; },
+        internal bool required { get; },
+    ) {}
+}

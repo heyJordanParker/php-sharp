@@ -1,0 +1,12 @@
+namespace Sharp.Net;
+
+/// One field of a GraphQL type, or one argument of a field.
+internal final class GraphMember
+{
+    internal GraphMember(
+        internal string name { get; },
+        internal GraphRef type { get; },
+        internal Map<string, GraphMember> arguments { get; },
+        internal string? description { get; },
+    ) {}
+}

@@ -1,0 +1,15 @@
+namespace Sharp.Net;
+
+/// A type as a field names it, such as `[Order!]!`: a list or a non-null wrapper `of` another, or a named type.
+internal final class GraphRef
+{
+    internal GraphRef(
+        internal string kind { get; },
+        internal string name { get; },
+        internal GraphRef? of { get; },
+    ) {}
+
+    internal string named() => this.of?.named() ?? this.name;
+
+    internal GraphRef nullable() => this.kind == "NON_NULL" ? this.of ?? this : this;
+}

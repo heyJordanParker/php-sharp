@@ -1,0 +1,181 @@
+namespace Sharp.Net;
+
+/// Answers `__schema` and `__type`, the fields a GraphQL client reads a server's types from.
+internal final class GraphIntrospection
+{
+    internal GraphIntrospection(private GraphSchema schema) {}
+
+    internal Any? field(GraphSelection selection)
+    {
+        if (selection.name == "__type") {
+            const name = selection.arguments.get("name") as string ?? "";
+
+            return this.schema.types.has(name) ? this.type(new GraphRef("NAMED", name, null), selection) : null;
+        }
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, ["__Schema"])) {
+            answered[field.alias] = this.schemaField(field);
+        }
+
+        return answered;
+    }
+
+    private Any? schemaField(GraphSelection field)
+    {
+        if (field.name == "__typename") {
+            return "__Schema";
+        }
+        if (field.name == "types") {
+            return this.schema.types.keys().toList().map(
+                (string name) => this.type(new GraphRef("NAMED", name, null), field),
+            );
+        }
+        if (field.name == "queryType") {
+            return this.type(new GraphRef("NAMED", "Query", null), field);
+        }
+        if (field.name == "mutationType") {
+            return this.schema.types.has("Mutation")
+                ? this.type(new GraphRef("NAMED", "Mutation", null), field)
+                : null;
+        }
+        if (field.name == "directives") {
+            return ["skip", "include"].map((string name) => this.directive(name, field));
+        }
+        if (field.name == "subscriptionType" || field.name == "description") {
+            return null;
+        }
+        throw new FormatException(`Cannot query field "${field.name}" of "__Schema".`);
+    }
+
+    private Any? type(GraphRef reference, GraphSelection selection)
+    {
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, ["__Type"])) {
+            answered[field.alias] = this.typeField(reference, field);
+        }
+
+        return answered;
+    }
+
+    private Any? typeField(GraphRef reference, GraphSelection field)
+    {
+        const named = reference.kind == "NAMED" ? this.schema.named(reference.name) : null;
+        if (field.name == "__typename") {
+            return "__Type";
+        }
+        if (field.name == "kind") {
+            return named?.kind ?? reference.kind;
+        }
+        if (field.name == "name") {
+            return named?.name;
+        }
+        if (field.name == "description") {
+            return named?.description;
+        }
+        if (field.name == "ofType") {
+            const of = reference.of;
+
+            return of == null ? null : this.type(of, field);
+        }
+        if (field.name == "fields") {
+            return named?.kind == "OBJECT"
+                ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__Field", field))
+                : null;
+        }
+        if (field.name == "inputFields") {
+            return named?.kind == "INPUT_OBJECT"
+                ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__InputValue", field))
+                : null;
+        }
+        if (field.name == "interfaces") {
+            return named?.kind == "OBJECT" ? [] : null;
+        }
+        if (field.name == "possibleTypes") {
+            return named?.kind == "UNION"
+                ? named.variants.values().toList().map(
+                    (string name) => this.type(new GraphRef("NAMED", name, null), field),
+                )
+                : null;
+        }
+        if (field.name == "enumValues") {
+            return named?.kind == "ENUM"
+                ? named.values.keys().toList().map((string name) => this.named("__EnumValue", name, field))
+                : null;
+        }
+        if (field.name == "specifiedByURL") {
+            return null;
+        }
+        if (field.name == "isOneOf") {
+            return false;
+        }
+        throw new FormatException(`Cannot query field "${field.name}" of "__Type".`);
+    }
+
+    /// One field of an object, or one argument or input field, which `kind` says.
+    private Any? member(GraphMember member, string kind, GraphSelection selection)
+    {
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, [kind])) {
+            if (field.name == "type") {
+                answered[field.alias] = this.type(member.type, field);
+            } else if (field.name == "args") {
+                answered[field.alias] = member.arguments.values().toList().map(
+                    (GraphMember each) => this.member(each, "__InputValue", field),
+                );
+            } else {
+                answered[field.alias] = this.common(kind, member.name, member.description, field.name);
+            }
+        }
+
+        return answered;
+    }
+
+    private Any? named(string kind, string name, GraphSelection selection)
+    {
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, [kind])) {
+            answered[field.alias] = this.common(kind, name, null, field.name);
+        }
+
+        return answered;
+    }
+
+    private Any? directive(string name, GraphSelection selection)
+    {
+        const condition = new GraphMember("if", new GraphRef("NON_NULL", "", new GraphRef("NAMED", "Boolean", null)), [:], null);
+        Map<string, Any?> answered = [:];
+        for (const field of GraphSelection.merged(selection.fields, ["__Directive"])) {
+            if (field.name == "args") {
+                answered[field.alias] = [this.member(condition, "__InputValue", field)];
+            } else if (field.name == "locations") {
+                answered[field.alias] = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"];
+            } else if (field.name == "isRepeatable") {
+                answered[field.alias] = false;
+            } else {
+                answered[field.alias] = this.common("__Directive", name, null, field.name);
+            }
+        }
+
+        return answered;
+    }
+
+    private Any? common(string kind, string name, string? description, string field)
+    {
+        if (field == "__typename") {
+            return kind;
+        }
+        if (field == "name") {
+            return name;
+        }
+        if (field == "description") {
+            return description;
+        }
+        if (field == "isDeprecated") {
+            return false;
+        }
+        if (field == "deprecationReason" || field == "defaultValue") {
+            return null;
+        }
+        throw new FormatException(`Cannot query field "${field}" of "${kind}".`);
+    }
+}
