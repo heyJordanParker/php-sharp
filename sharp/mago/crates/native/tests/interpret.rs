@@ -8498,3 +8498,65 @@ class Outside
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_object_as_text_gives_what_its_to_string_gives() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Named extends Stringable {}
+
+class Name implements Named
+{
+    public function __construct(private string $held) {}
+
+    public function __toString(): string
+    {
+        return "name " . $this->held;
+    }
+}
+
+class Plain {}
+
+class Held
+{
+    private static function cast(Named $named): string
+    {
+        return (string) $named;
+    }
+
+    private static function joined(Name $name): string
+    {
+        return "a " . $name . " {$name}";
+    }
+
+    private static function refused(Plain $plain): string
+    {
+        try {
+            return (string) $plain;
+        } catch (Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function start(int $none): int
+    {
+        $name = new Name("x");
+        echo json_encode([self::cast($name), self::joined($name), self::refused(new Plain())]), "\n";
+
+        return $none;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Name.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected =
+        concat!(r#"["name x","a name x name x","Object of class Plain could not be converted to string"]"#, "\n0\n",);
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
