@@ -527,9 +527,9 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         database.update(id, Cow::Borrowed(contents));
     }
     // The classes only a native program's library has, each beside `ChildProcess`.
-    let beside = database
-        .files()
-        .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/system/childprocess.sharp"));
+    let beside = database.files().find(|file| {
+        file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/system/childprocess.sharp")
+    });
     if let Some(beside) = beside.map(|file| file.clone()) {
         for (name, contents) in front::ADDED {
             database.add(added(&beside, name, contents));

@@ -42,8 +42,12 @@ pub fn waited(longest: Option<Duration>) -> impl Future<Output = ()> {
         if wanted.is_empty() {
             return database::waited(longest).await;
         }
-        let watched: Vec<AsyncFd<RawFd>> =
-            wanted.into_iter().filter_map(|fd| AsyncFd::with_interest(fd, Interest::READABLE).ok()).collect();
+        let watched: Vec<AsyncFd<RawFd>> = wanted
+            .into_iter()
+            // SAFETY: each descriptor belongs to a program a paused call holds, and no call runs while this one sleeps,
+            // so it stays open until the watch is dropped.
+            .filter_map(|fd| unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.ok())
+            .collect();
         // One the loop can't watch is asked again at once.
         if watched.is_empty() {
             return;

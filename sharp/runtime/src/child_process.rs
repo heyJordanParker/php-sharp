@@ -35,8 +35,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::clock::hrtime;
 use crate::child::Setting;
+use crate::clock::hrtime;
 use crate::console;
 use crate::mixed::Mixed;
 use crate::names::Words;
@@ -48,7 +48,6 @@ use crate::value::Slot;
 use crate::value::Text;
 use crate::waits::sharp_wait_over;
 use crate::waits::want;
-
 
 /// How often a paused call looks whether what it waits for has happened.
 const TURN: i64 = 1_000_000;
@@ -100,8 +99,6 @@ pub(crate) struct Started {
     /// Whether its output ended.
     ended: bool,
     code: Option<i64>,
-    /// Why the last call of it failed.
-    failure: String,
 }
 
 enum Of {
@@ -440,14 +437,7 @@ fn start(mut command: Command, streams: [Stream; 3]) -> std::io::Result<Started>
     }
     let mut child = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn()?;
     let ending = i32::try_from(child.id()).map_err(std::io::Error::other).and_then(pty::ending)?;
-    let piped = Piped {
-        input: child.stdin.take(),
-        output: child.stdout.take(),
-        child,
-        errors: file,
-        group,
-        ending,
-    };
+    let piped = Piped { input: child.stdin.take(), output: child.stdout.take(), child, errors: file, group, ending };
 
     Ok(Started::of(Of::Piped(Box::new(piped))))
 }
@@ -511,7 +501,7 @@ fn readable(descriptor: RawFd) -> bool {
 
 impl Started {
     fn of(of: Of) -> Self {
-        Self { of, received: Vec::new(), ended: false, code: None, failure: String::new() }
+        Self { of, received: Vec::new(), ended: false, code: None }
     }
 
     /// Takes one piece of the output that is there, without waiting, and says whether it did or the output ended.
@@ -587,7 +577,8 @@ impl Started {
             match &self.of {
                 Of::Piped(piped) => {
                     let output = piped.output.as_ref().map(AsRawFd::as_raw_fd);
-                    let exit = (ending && self.ended || matches!(awaited, Awaited::Exit)).then(|| piped.ending.as_raw_fd());
+                    let exit =
+                        (ending && self.ended || matches!(awaited, Awaited::Exit)).then(|| piped.ending.as_raw_fd());
                     output.into_iter().chain(exit).for_each(want);
                 }
                 Of::Terminal(terminal) => terminal.waits_on(ending).into_iter().for_each(want),
