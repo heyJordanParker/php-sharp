@@ -2023,7 +2023,7 @@ workers = ["jobs:work"]/' "$shop/sharp.toml" > "$scratch/sharp.toml"
 
 # `sharp database upgrade` of a project held at an older PostgreSQL: the rows are there in the newer one.
 check_database_upgrade() {
-  local scratch="$TMPDIR/database-upgrade" shop install sharp first upgraded second
+  local scratch="$TMPDIR/database-upgrade" shop install sharp first updated upgraded second
   rm -rf "$scratch"
   mkdir -p "$scratch"
   shop="$scratch/shop"
@@ -2058,11 +2058,14 @@ check_database_upgrade() {
     > "$shop/app/Commands.sharp"
   first="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
   cp "$scratch/sharp.toml" "$shop/sharp.toml"
+  # An update keeps the server at its major version, and says that a newer one is there.
+  updated="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" update 2>&1)" || true
   upgraded="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database upgrade 2>&1)" || true
   second="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
   if [[ $first != *"visit 1 on 17"* || $upgraded != *"Moved the rows from PostgreSQL 17."* ||
-    $second != *"visit 2 on "* || $second == *"visit 2 on 17"* ]]; then
-    printf '%s\n' "$first" "$upgraded" "$second" >&2
+    $second != *"visit 2 on "* || $second == *"visit 2 on 17"* ||
+    $updated != *"is out. Run \`sharp database upgrade\`."* || $updated == *"error:"* ]]; then
+    printf '%s\n' "$first" "$updated" "$upgraded" "$second" >&2
     cat "$shop/.data/session.log" >&2 || true
     failed+=("sharp database upgrade keeps the rows in a newer PostgreSQL")
   fi

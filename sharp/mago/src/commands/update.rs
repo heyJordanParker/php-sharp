@@ -37,7 +37,7 @@ impl UpdateCommand {
                 ExitCode::SUCCESS
             }
             Err(message) => {
-                eprintln!("error: {message}");
+                eprintln!("{message}");
 
                 ExitCode::FAILURE
             }

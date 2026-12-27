@@ -450,16 +450,25 @@ pub fn update_servers(root: &Path, major: bool) -> Result<Vec<Moved>, String> {
                 .map(|program| program.name().to_owned())
                 .filter(|name| extensions.contains(name) || name == "mysql-client")
                 .collect();
-            let repin = |limits: &[(String, String)]| {
+            // Each platform stays at its own major version: a newer one may not run on every system.
+            let repin = |same_major: bool| {
+                let platforms = lock.servers.get(server).into_iter().flatten();
+                let listed: BTreeMap<&str, Vec<(String, Option<String>)>> = platforms
+                    .map(|(platform, held)| {
+                        let major = version(held).filter(|_| same_major).map(|from| format!("{}.*", major_part(&from)));
+                        let with = with.iter().map(|name| (name.clone(), None));
+
+                        (platform.as_str(), std::iter::once((server.to_owned(), major)).chain(with).collect())
+                    })
+                    .collect();
                 let mut fresh = lock.clone();
                 fresh.servers.remove(server);
-                fresh.pin_server(server, &with, limits, CHANNEL, &cache)?;
+                fresh.pin_programs(server, &listed, constraints, CHANNEL, &cache)?;
 
                 Ok::<_, String>(fresh)
             };
-            let newest = repin(constraints);
-            let same = [constraints, &[(server.to_owned(), format!("{}.*", major_part(&from)))]].concat();
-            let fresh = match (major, repin(&same)) {
+            let newest = repin(false);
+            let fresh = match (major, repin(true)) {
                 (false, Ok(fresh)) => fresh,
                 (false, Err(_)) => {
                     newest?;
