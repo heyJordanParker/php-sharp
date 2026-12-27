@@ -1,6 +1,7 @@
 //! A question's goal and the solver's values, written as PHP# writes them.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use super::term::Term;
 
@@ -28,13 +29,16 @@ pub(crate) struct Shown {
 impl Shown {
     pub(crate) fn new(commands: &[Term]) -> Shown {
         let mut shown = Shown { defines: HashMap::new(), recursive: HashMap::new(), fields: HashMap::new() };
+        // A member an implementation gives is written as the member, never as the check around what it gives.
+        let given: HashSet<&str> =
+            commands.iter().filter_map(Term::declares).filter_map(|name| name.strip_suffix(".$given")).collect();
         for command in commands {
             let Some(items) = command.items() else {
                 continue;
             };
             match (command.head(), items) {
                 (Some("define-fun"), [_, name, rows, _, body]) => {
-                    if let Some(name) = name.name() {
+                    if let Some(name) = name.name().filter(|name| !given.contains(name)) {
                         shown.defines.insert(name.to_owned(), (names(rows), body.clone()));
                     }
                 }
