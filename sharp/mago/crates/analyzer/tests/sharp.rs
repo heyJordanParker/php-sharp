@@ -21301,31 +21301,23 @@ fn a_parameter_a_local_and_a_property_named_effect_compile() {
     assert_eq!(issues(potion, &[]), Vec::<String>::new());
 }
 
-/// Spec section 29: an `effect` class that isn't abstract extends an `effect abstract` class, the boundary that declares
-/// its members and that code holds, so a test can pass a fake in its place.
+/// Spec section 29: `effect` marks an abstract class alone, since the code of any other class says what it reaches.
 #[test]
-fn an_effect_class_without_an_abstract_boundary_is_refused() {
-    let unbounded = (
+fn effect_on_a_class_that_is_not_abstract_is_refused() {
+    let concrete = (
         "app/Cache/RedisStore.sharp",
-        "namespace App.Cache;\n\npublic effect class RedisStore\n{\n    public string? get(string key) => null;\n}\n",
+        "namespace App.Cache;\n\npublic effect class RedisStore : Store\n{\n    public override string? get(string key) => null;\n}\n",
     );
     let store = (
         "app/Cache/Store.sharp",
         "namespace App.Cache;\n\npublic effect abstract class Store\n{\n    public abstract string? get(string key);\n}\n",
     );
-    let bounded = (
-        "app/Cache/RedisStore.sharp",
-        "namespace App.Cache;\n\npublic effect class RedisStore : Store\n{\n    public override string? get(string key) => null;\n}\n",
-    );
 
     assert_eq!(
-        worded(unbounded, &[]),
-        [
-            "3:21 invalid-effect `RedisStore` is an effect class, so it extends an abstract effect class that declares its members. Declare `public effect abstract class` with its methods, and extend it."
-        ]
+        worded(concrete, &[store]),
+        ["3:21 invalid-effect `RedisStore` is not abstract, so it can't be an effect."]
     );
     assert_eq!(worded(store, &[]), Vec::<String>::new());
-    assert_eq!(worded(bounded, &[store]), Vec::<String>::new());
 }
 
 /// Spec section 29: a class that extends an abstract effect class without being `effect` is a fake, which any code
@@ -21784,7 +21776,7 @@ fn uses_none_warns_on_a_method_and_is_refused_beside_another_effect() {
                 format!("7:22 invalid-effect {beside}"),
                 format!("9:45 invalid-effect {beside}"),
                 format!("11:38 invalid-effect {beside}"),
-                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Locks, Logger, Mail, PhpGlobals, PostgresDatabase, Process, Random, RateLimits, SecurityStamps, TenantStore, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
+                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Locks, Logger, Mail, PhpGlobals, PostgresDatabase, Process, Random, RateLimits, RedisConnection, SecurityStamps, TenantStore, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
             ],
             Vec::<String>::new(),
         )
@@ -24110,7 +24102,7 @@ fn a_method_reaching_through_an_effect_object_has_the_effect_of_its_class() {
     );
     assert_eq!(reported(named, &[payments]), ["9:39 parse Unexpected `{`"]);
 
-    // A fake of an abstract effect class has the effect, as the class it extends does.
+    // Code that holds a class behind an effect by its own type has the effects of the method's body.
     let gateway = (
         "app/Billing/Gateway.sharp",
         "namespace App.Billing;\n\npublic abstract effect class Gateway\n{\n    public virtual int fee() => 1;\n}\n",
@@ -24123,19 +24115,13 @@ fn a_method_reaching_through_an_effect_object_has_the_effect_of_its_class() {
         "app/Shop/Checkout.sharp",
         "namespace App.Shop;\n\nimport App.Billing.Stripe;\n\npublic class Checkout\n{\n    public Checkout(private Stripe stripe) { }\n\n    public int total() => this.stripe.fee();\n\n    law totaled(Checkout checkout) => checkout.total() > 0;\n}\n",
     );
-    assert_eq!(
-        effect_issues(&[subclass, gateway, stripe]),
-        [
-            "app/Shop/Checkout.sharp:11:39 impure-law: Law `totaled` reaches `Checkout.total`, which calls `Stripe.fee` with the effect `Gateway`. Laws hold only over pure code."
-        ]
-    );
+    assert_eq!(effect_issues(&[subclass, gateway, stripe]), Vec::<String>::new());
 }
 
-/// Spec section 29: code that reaches an object of an abstract effect class has that effect, whatever its members do,
-/// so each member of its class has that effect too. A pure interface method refuses the effect's implementation, and a
-/// call through an interface or a base class has the effect of the implementation it reaches.
+/// Spec section 29: a method of a class behind an effect has the effects of its body, so a pure one passes through a
+/// pure interface or base class, and a `uses` of the effect on the interface is the interface's own.
 #[test]
-fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class() {
+fn a_method_behind_an_effect_has_its_body_s_effects_behind_an_interface_or_a_base_class() {
     let store = |uses: &'static str| {
         (
             "app/Cache/Store.sharp",
@@ -24151,7 +24137,7 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
     );
     let quiet = (
         "app/Cache/QuietStore.sharp",
-        "namespace App.Cache;\n\npublic effect class QuietStore : Quiet\n{\n    public override int size() => 3;\n}\n",
+        "namespace App.Cache;\n\npublic class QuietStore : Quiet\n{\n    public override int size() => 3;\n}\n",
     );
     let quiet_reader = (
         "app/Cache/QuietReader.sharp",
@@ -24164,19 +24150,14 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
     let loud = ("app/Cache/Loud.sharp", "namespace App.Cache;\n\npublic effect abstract class Loud : Plain\n{\n}\n");
     let sneaky = (
         "app/Cache/Sneaky.sharp",
-        "namespace App.Cache;\n\npublic effect class Sneaky : Loud\n{\n    public override int size() => 2;\n}\n",
+        "namespace App.Cache;\n\npublic class Sneaky : Loud\n{\n    public override int size() => 2;\n}\n",
     );
     let plain_reader = (
         "app/Cache/PlainReader.sharp",
         "namespace App.Cache;\n\npublic class PlainReader\n{\n    public PlainReader(private Plain plain) { }\n\n    public int count() => this.plain.size();\n\n    public Function<int()> counter() => () => this.plain.size();\n\n    law counted(PlainReader reader) => reader.count() > 0;\n}\n",
     );
 
-    assert_eq!(
-        effect_issues(&[quiet, quiet_effect, store(""), quiet_reader]),
-        [
-            "app/Cache/QuietStore.sharp:5:35 incompatible-effects: `QuietStore.size` is a member of the effect class `Quiet`, so the pure `Store.size` cannot accept it."
-        ]
-    );
+    assert_eq!(effect_issues(&[quiet, quiet_effect, store(""), quiet_reader]), Vec::<String>::new());
     assert_eq!(
         effect_issues(&[quiet, quiet_effect, store(" uses Quiet"), quiet_reader]),
         [
@@ -24184,13 +24165,7 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
             "app/Cache/QuietReader.sharp:9:41 invalid-return-statement: This lambda calls `Store.size`, which has the effect `Quiet`, so a pure `Function<int()>` cannot hold it.",
         ]
     );
-    assert_eq!(
-        effect_issues(&[sneaky, loud, plain, plain_reader]),
-        [
-            "app/Cache/PlainReader.sharp:11:40 impure-law: Law `counted` reaches `Sneaky.size`, a member of the effect class `Loud`. Laws hold only over pure code.",
-            "app/Cache/PlainReader.sharp:9:41 invalid-return-statement: This lambda reaches `Sneaky.size`, a member of the effect class `Loud`, so a pure `Function<int()>` cannot hold it.",
-        ]
-    );
+    assert_eq!(effect_issues(&[sneaky, loud, plain, plain_reader]), Vec::<String>::new());
 }
 
 /// Spec section 29: a static method of an effect class holds no object of it, so it has the effects of its body, and a
@@ -24232,7 +24207,7 @@ fn a_static_method_of_an_effect_class_has_the_effects_of_its_body() {
     assert_eq!(
         effect_issues(&[LOCKS, TICKS, SYSTEM_LOCKS, INSTALLER, stamps]),
         [
-            "app/Shop/Stamps.sharp:5:35 incompatible-effects: `Stamps.up` reaches `App.Shop.SystemLocks.stamp`, which calls `Ticks.now` with the effect `Ticks`, so the pure `Installer.up` cannot accept it."
+            "app/Shop/Stamps.sharp:5:35 incompatible-effects: `Stamps.up` reaches `SystemLocks.stamp`, which calls `Ticks.now` with the effect `Ticks`, so the pure `Installer.up` cannot accept it."
         ]
     );
     assert_eq!(effect_issues(&[LOCKS, TICKS, SYSTEM_LOCKS, values]), Vec::<String>::new());
@@ -24321,48 +24296,44 @@ fn a_fake_of_an_effect_that_extends_another_overrides_the_members_of_both() {
 fn a_member_of_an_effect_that_extends_another_has_the_root_s_effect() {
     let job = (
         "app/Cache/Job.sharp",
-        "namespace App.Cache;\n\npublic class Job : Runner\n{\n    public Job(private MemoryCache cache) { }\n\n    public void go()\n    {\n        this.cache.listen(\"orders\");\n    }\n\n    public void quiet()\n    {\n        this.cache.listen(\"orders\");\n    }\n}\n",
+        "namespace App.Cache;\n\npublic class Job : Runner\n{\n    public Job(private Cache cache) { }\n\n    public void go()\n    {\n        this.cache.listen(\"orders\");\n    }\n\n    public void quiet()\n    {\n        this.cache.listen(\"orders\");\n    }\n}\n",
     );
 
     assert_eq!(
         effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE, STORE_RUNNER, job]),
         [
-            "app/Cache/Job.sharp:14:9 incompatible-effects: `Job.quiet` calls `MemoryCache.listen`, which has the effect `Store`, so the pure `Runner.quiet` cannot accept it."
+            "app/Cache/Job.sharp:14:9 incompatible-effects: `Job.quiet` calls `Cache.listen`, which has the effect `Store`, so the pure `Runner.quiet` cannot accept it."
         ]
     );
 }
 
+/// Spec section 29: a class behind an effect whose code uses plain PHP that has one is real, and only a module binding
+/// creates it. A class behind an effect that reaches nothing is created anywhere.
 #[test]
-fn an_effect_object_is_created_only_in_a_module_binding() {
-    let store = ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic effect class RedisStore\n{\n}\n");
-    let fake = ("app/Cache/FakeStore.sharp", "namespace App.Cache;\n\npublic class FakeStore : RedisStore\n{\n}\n");
+fn a_real_effect_is_created_only_in_a_module_binding() {
+    let effect = (
+        "app/Cache/Store.sharp",
+        "namespace App.Cache;\n\npublic effect abstract class Store\n{\n    public abstract int size();\n}\n",
+    );
+    let store = (
+        "app/Cache/RedisStore.sharp",
+        "namespace App.Cache;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Store;\n\npublic class RedisStore : Store\n{\n    public RedisStore(private StripeClient client) { }\n\n    public override int size() => this.client.total();\n}\n",
+    );
+    let fake = (
+        "app/Cache/FakeStore.sharp",
+        "namespace App.Cache;\n\npublic class FakeStore : Store\n{\n    public override int size() => 0;\n}\n",
+    );
     let factory = (
         "app/Cache/Factory.sharp",
-        "namespace App.Cache;\n\npublic class Factory\n{\n    public RedisStore make() => new RedisStore();\n\n    public RedisStore fake()\n    {\n        const make = () => new FakeStore();\n        return make();\n    }\n}\n",
+        "namespace App.Cache;\n\nimport Stripe.StripeClient;\n\npublic class Factory\n{\n    public Store make(StripeClient client) => new RedisStore(client);\n\n    public Store fake() => new FakeStore();\n}\n",
     );
-    let help = "A module binding decides how often an effect object is created. | Take it as a constructor or method parameter, and create it in a module binding.";
 
     assert_eq!(
-        worded(factory, &[store, fake]),
+        effect_issues(&[effect, store, fake, factory, STRIPE]),
         [
-            format!(
-                "5:37 effect-object-outside-module `RedisStore` is an effect class, so only a module binding creates it. | {help}"
-            ),
-            format!(
-                "9:32 effect-object-outside-module `FakeStore` extends the effect class `RedisStore`, so only a module binding creates it. | {help}"
-            ),
+            "app/Cache/Factory.sharp:7:51 effect-object-outside-module: `RedisStore` is a real effect, so only a module binding creates it."
         ]
     );
-    let module = (
-        "app/Cache/Module.sharp",
-        "namespace App.Cache;\n\nmodule\n{\n    singleton RedisStore = new RedisStore();\n\n    singleton Function<RedisStore()> = () => new FakeStore();\n}\n",
-    );
-    assert_eq!(worded(module, &[store, fake]), Vec::<String>::new());
-    let php = (
-        "src/Make.php",
-        "<?php\n\nnamespace App;\n\nfinal class Make\n{\n    public function store(): \\App\\Cache\\RedisStore\n    {\n        return new \\App\\Cache\\RedisStore();\n    }\n}\n",
-    );
-    assert_eq!(worded(php, &[store]), Vec::<String>::new());
 }
 
 /// The standard library's reflection of a class's members, spec section 25, as a project installs it.
@@ -25444,7 +25415,8 @@ fn an_effect_allows_only_its_own_class_and_not_its_twin() {
 fn an_effect_object_written_into_a_static_is_refused() {
     let store = ("app/Cache/Store.sharp", "namespace App.Cache;\n\npublic interface Store\n{\n}\n");
     let redis =
-        ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic effect class RedisStore : Store\n{\n}\n");
+        ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic class RedisStore : Vault, Store\n{\n}\n");
+    let vault = ("app/Cache/Vault.sharp", "namespace App.Cache;\n\npublic effect abstract class Vault\n{\n}\n");
     let message = "effect-object-in-static `App.Cache.Cache.loose` is static, so it cannot hold a `RedisStore`. | A module binding decides how often an effect object is created, and a static outlives every binding, so no static holds one. | Take the `RedisStore` as a constructor or method parameter instead.";
 
     for (field, write, column) in [
@@ -25461,7 +25433,7 @@ fn an_effect_object_written_into_a_static_is_refused() {
         );
 
         assert_eq!(
-            worded(("app/Cache/Cache.sharp", cache), &[store, redis]),
+            worded(("app/Cache/Cache.sharp", cache), &[store, redis, vault]),
             [format!("9:{column} {message}")],
             "{write}"
         );
@@ -25475,7 +25447,8 @@ fn an_effect_object_written_into_a_static_is_refused() {
 fn an_effect_object_behind_a_type_parameter_or_a_type_argument_is_refused_in_a_static() {
     let store = ("app/Cache/Store.sharp", "namespace App.Cache;\n\npublic interface Store\n{\n}\n");
     let redis =
-        ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic effect class RedisStore : Store\n{\n}\n");
+        ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic class RedisStore : Vault, Store\n{\n}\n");
+    let vault = ("app/Cache/Vault.sharp", "namespace App.Cache;\n\npublic effect abstract class Vault\n{\n}\n");
     let shelf = ("app/Cache/Shelf.sharp", "namespace App.Cache;\n\npublic class Shelf<TItem>\n{\n}\n");
     let refused = |property: &str, column: usize| {
         vec![format!(
@@ -25494,7 +25467,7 @@ fn an_effect_object_behind_a_type_parameter_or_a_type_argument_is_refused_in_a_s
                 .into_boxed_str(),
         );
 
-        assert_eq!(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf]), expected, "{member}");
+        assert_eq!(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf, vault]), expected, "{member}");
     }
 }
 
