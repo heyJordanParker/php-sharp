@@ -107,6 +107,9 @@ public effect class SystemProcess : Process
         if (started is string why) {
             throw new IOException(`Process.startInTerminal: ${why}`);
         }
+        if (started is null) {
+            throw new IOException(`Process.startInTerminal: ${program} cannot start`);
+        }
 
         return new SystemTerminalProcess(started);
     }
