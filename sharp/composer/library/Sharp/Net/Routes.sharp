@@ -174,7 +174,9 @@ public final class Routes
                 `RoutePath \`${path.pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
             );
         }
-        this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
+        if (this.describing) {
+            this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
+        }
         if (this.answered || this.outside) {
             return this;
         }

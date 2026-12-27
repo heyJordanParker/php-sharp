@@ -75,11 +75,19 @@ struct ClassName {
 /// when one of those lines is there.
 #[derive(Default)]
 struct Side {
-    /// Each `.openapi` line: where its name stands, and the path it writes.
-    openapi: Vec<(Span, String)>,
-    /// Where the first `group` beside them stands.
-    grouped: Option<u32>,
+    /// Where the name of each `.openapi` line stands.
+    openapi: Vec<Span>,
+    /// Where the first route or group beside them stands.
+    mapped: Option<u32>,
     refused: Vec<(Span, String)>,
+}
+
+impl Side {
+    /// Keeps where a route or a group stands, by its name.
+    fn map_at(&mut self, name: Span) {
+        let at = name.start.offset;
+        self.mapped = Some(self.mapped.map_or(at, |first| first.min(at)));
+    }
 }
 
 /// What the walk knows of the method it is in.
@@ -214,12 +222,8 @@ impl Chains<'_, '_, '_> {
             call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
         let (path_at, handler_at) = match name.value {
             b"openapi" => {
-                let Some(path) = arguments.first() else {
-                    return;
-                };
-                let pattern = self.pattern(path);
                 if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
-                    side.openapi.push((name.span, pattern));
+                    side.openapi.push(name.span);
                 }
 
                 return;
@@ -228,9 +232,15 @@ impl Chains<'_, '_, '_> {
                 if let (Some(map), Some(method)) = (arguments.get(2), self.method.as_mut()) {
                     method.maps.push(map.span().start.offset);
                     if let Some(side) = method.sides.last_mut() {
-                        let at = name.span.start.offset;
-                        side.grouped = Some(side.grouped.map_or(at, |first| first.min(at)));
+                        side.map_at(name.span);
                     }
+                }
+
+                return;
+            }
+            b"mcp" => {
+                if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
+                    side.map_at(name.span);
                 }
 
                 return;
@@ -261,6 +271,7 @@ impl Chains<'_, '_, '_> {
         let Some(side) = method.sides.last_mut() else {
             return;
         };
+        side.map_at(name.span);
         if let Some((inside, outside)) = guard {
             side.refused.push((
                 path.span(),
@@ -300,14 +311,9 @@ impl Chains<'_, '_, '_> {
             return;
         }
         let mut refused = side.refused;
-        for (span, path) in side.openapi {
-            if side.grouped.is_some_and(|first| first < span.start.offset) {
-                refused.push((
-                    span,
-                    format!(
-                        "`{qualified}` writes `.openapi` for `{path}` below a group beside it, which the file doesn't list. Write the line above the groups."
-                    ),
-                ));
+        for span in side.openapi {
+            if side.mapped.is_some_and(|first| first < span.start.offset) {
+                refused.push((span, format!("`{qualified}` writes `.openapi` below a route or a group. Write it first.")));
             }
         }
         refused.sort_by_key(|(span, _)| span.start.offset);
