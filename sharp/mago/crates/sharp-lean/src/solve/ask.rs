@@ -113,12 +113,12 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
 
 /// The steps of the first check on a first build.
 pub(crate) const BUILD_STEPS: u32 = 600_000;
-/// The steps of the last check: what 3 processor seconds at the slowest rate leave after the earlier rounds.
-pub(crate) const LAST_STEPS: u32 = 1_800_000;
+/// The steps of the last check: what 1 processor second at the slowest rate leaves after the earlier rounds.
+pub(crate) const LAST_STEPS: u32 = 1_250_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 /// The steps of each check over short lists, and of one that confirms values.
-const SHORT_STEPS: u32 = 1_500_000;
+const SHORT_STEPS: u32 = 250_000;
 /// The steps of the second check of a proven case, which asks whether its facts contradict each other.
 const SECOND_STEPS: u32 = 25_000;
 /// The steps of the whole search for smaller values, so that a false law ends within a processor second on a save.
