@@ -146,13 +146,13 @@ static __thread bool response_finished;
 
 /* Sends the response's head, once. PHP sends a head before the first byte a request prints, and a print here is no
  * response, so a request runs with no_headers set, which holds PHP's send back, until its response sends its head
- * through this: writeResponse, flush, fastcgi_finish_request and the request's end. A thread that runs no request has no
- * response, and keeps the flag as it set it. */
+ * through this: writeResponse, flush, fastcgi_finish_request and the request's end. A thread that runs no request keeps
+ * the flag as it set it, and PHP's own rules of its head. */
 static void send_head(void) {
   if (current_request) {
     SG(request_info).no_headers = 0;
-    php_header();
   }
+  php_header();
 }
 
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
@@ -336,7 +336,9 @@ void http_fetch_init(void) {
 static PHP_RSHUTDOWN_FUNCTION(http) {
   (void)type;
   (void)module_number;
-  send_head();
+  if (current_request) {
+    send_head();
+  }
   return SUCCESS;
 }
 
