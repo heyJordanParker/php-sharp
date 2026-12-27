@@ -185,9 +185,9 @@ impl<'context> Writer<'context, '_, '_> {
             _ => self.table_of_asyncs(gives, taken)?,
         };
         self.builder.build_store(table, entries)?;
-        let side = self.side();
+        let owner = self.side();
         let close =
-            gives.and_then(|gives| self.module.get_function(&format!("close.generator.{side}{gives:?}.{taken:?}")));
+            gives.and_then(|gives| self.module.get_function(&format!("close.generator.{owner}{gives:?}.{taken:?}")));
         let close = close.filter(|_| generator);
         let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
         // SAFETY: `llvm.coro.begin` gives a pointer.
