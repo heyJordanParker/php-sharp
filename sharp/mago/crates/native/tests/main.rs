@@ -34,7 +34,8 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     mago_native::llvm::write_object(program, &object)?;
     mago_native::link::link(&object, &runtime, None, &system, &executable)?;
 
-    Ok(process::output(&mut Command::new(&executable))?)
+    // The locale of C, so no program answers by the locale of the machine that tests it.
+    Ok(process::output(Command::new(&executable).env("LC_ALL", "C"))?)
 }
 
 fn int(value: i64) -> Expression {
