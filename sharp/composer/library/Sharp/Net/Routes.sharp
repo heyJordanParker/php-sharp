@@ -45,20 +45,22 @@ public final class Routes
             );
         }
         this.opened.add(path.pattern);
-        this.scope.cover(path.pattern);
-        if (this.answered || this.outside || path.values(this.requestSegments) is null) {
-            return this;
-        }
-        if (this.context.request.method != HttpMethod.Get) {
-            this.elsewhere = true;
-            this.refuse();
+        if (!this.answered && !this.outside && path.values(this.requestSegments) is not null) {
+            if (this.context.request.method != HttpMethod.Get) {
+                this.elsewhere = true;
+                this.refuse();
 
-            return this;
+                return this;
+            }
+            this.answered = true;
+            this.describing = true;
+            this.context.endpoint = path;
+            Internal.endpoint(this.document, path);
         }
-        this.answered = true;
-        this.describing = true;
-        this.context.endpoint = path;
-        Internal.endpoint(this.document, path);
+        // Only a request for a file lists routes, so no other request notes which lines cover them.
+        if (this.describing) {
+            this.scope.cover(path.pattern);
+        }
 
         return this;
     }
@@ -174,7 +176,9 @@ public final class Routes
                 `RoutePath \`${path.pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
             );
         }
-        this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
+        if (this.describing) {
+            this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
+        }
         if (this.answered || this.outside) {
             return this;
         }
