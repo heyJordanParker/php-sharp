@@ -62,7 +62,7 @@ RUN apk add --no-cache g++ icu-data-full icu-static \
 
 # What a native program that calls libcurl links: libcurl, nghttp2 and OpenSSL built for musl from the releases and with the
 # options sharp/bin/build-mago builds the engine's from, so both answer alike, and Alpine's static zlib.
-FROM public.ecr.aws/docker/library/alpine:3.23 AS curl
+FROM ${ALPINE_IMAGE} AS curl
 RUN apk add --no-cache build-base cmake linux-headers perl zlib-dev zlib-static
 RUN set -eux; \
 	fetch() { wget -q -O "$1" "$2" && echo "$3  $1" | sha256sum -c; }; \
