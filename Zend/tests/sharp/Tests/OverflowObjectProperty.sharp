@@ -13,39 +13,15 @@ public class OverflowObjectProperty
 
     public void main()
     {
-        this.attempt(() => OverflowObjectProperty.increment(new Meter(Int.MAX - 1)));
-        this.attempt(() => OverflowObjectProperty.increment(new Meter(Int.MAX)));
-        this.attempt(() => OverflowObjectProperty.decrement(new Meter(Int.MIN)));
-        this.attempt(() => OverflowObjectProperty.add(new Meter(Int.MAX)));
-        this.attempt(() => OverflowObjectProperty.power(new Meter(3037000500)));
+        this.attempt(() => Meter.increment(new Meter(Int.MAX - 1)));
+        this.attempt(() => Meter.increment(new Meter(Int.MAX)));
+        this.attempt(() => Meter.decrement(new Meter(Int.MIN)));
+        this.attempt(() => Meter.add(new Meter(Int.MAX)));
+        this.attempt(() => Meter.power(new Meter(3037000500)));
 
         const meter = new Meter(Int.MAX);
-        this.attempt(() => OverflowObjectProperty.increment(meter));
+        this.attempt(() => Meter.increment(meter));
         this.console.writeLine(`int(${meter.value})`);
-    }
-
-    private static int increment(Meter meter)
-    {
-        meter.value++;
-        return meter.value;
-    }
-
-    private static int decrement(Meter meter)
-    {
-        --meter.value;
-        return meter.value;
-    }
-
-    private static int add(Meter meter)
-    {
-        meter.value += 1;
-        return meter.value;
-    }
-
-    private static int power(Meter meter)
-    {
-        meter.value **= 2;
-        return meter.value;
     }
 
     private void attempt(Function<int()> call)
