@@ -9622,7 +9622,7 @@ fn every_check_of_php_sharp_code_is_an_error() {
         ),
         (
             "app/Program.sharp",
-            "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n        let n = 5;\n        if (n > 3) {\n            Total.days(n);\n        }\n        let on = true;\n        if (on && n != 0) {\n            Total.days(n);\n        }\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
+            "namespace App;\n\nextern Total uses none;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n        let n = 5;\n        if (n > 3) {\n            Total.days(n);\n        }\n        let on = true;\n        if (on && n != 0) {\n            Total.days(n);\n        }\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
         ),
     ]);
 
