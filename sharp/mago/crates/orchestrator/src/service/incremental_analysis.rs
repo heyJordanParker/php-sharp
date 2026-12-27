@@ -3880,6 +3880,27 @@ impl IncrementalAnalysisService {
             );
             naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| renaming.contains(file_id)));
         }
+        // A file that declares a class-like name an edit or a removal gave up is scanned again, so the codebase holds
+        // its declaration as a first build does. Only such a save reads what every file declares.
+        let lowercase = |name: &mago_word::Word| mago_word::ascii_lowercase_word(name.as_bytes());
+        let mut given_up = WordSet::default();
+        for ((file_id, metadata, _, _), _) in &scans {
+            if let Some(state) = self.file_states.get(file_id) {
+                let declared: WordSet = declared_in(metadata).iter().map(|(name, _)| lowercase(name)).collect();
+                let names = state.entry_keys.class_like_names.iter().map(lowercase);
+                given_up.extend(names.filter(|name| !declared.contains(name)));
+            }
+        }
+        for (_, state) in self.file_states.iter().filter(|(file_id, _)| !current_file_ids.contains(file_id)) {
+            given_up.extend(state.entry_keys.class_like_names.iter().map(lowercase));
+        }
+        if !given_up.is_empty() {
+            naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| {
+                self.file_states.get(file_id).is_some_and(|state| {
+                    state.declared_class_likes.iter().any(|(name, _)| given_up.contains(&lowercase(name)))
+                })
+            }));
+        }
         // Population refuses a PHP# bound that names a missing type, and only a scan reads the bound again, so each
         // unchanged file with a bound that names a class-like a changed file now declares is scanned again too.
         let declared_class_likes: WordSet = scans
