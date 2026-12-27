@@ -4454,19 +4454,22 @@ impl<'program, 'check> Front<'program, 'check> {
         Some((self.info(body.tables, &Instance { class, arguments })?, template))
     }
 
-    /// The call that works out the computed property `access` reads, when it reads one.
+    /// The call that works out the computed property `property` of `object`, when it reads one. `receiver` is the
+    /// object a `?.` has tested.
     fn computed(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'_>,
-        access: &PropertyAccess<'_>,
+        object: &Expression<'_>,
+        property: &ClassLikeMemberSelector<'_>,
+        receiver: Option<mir::Expression>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
-        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+        let ClassLikeMemberSelector::Identifier(name) = property else {
             return Ok(None);
         };
-        let named = self.named_class(body, access.object);
+        let named = self.named_class(body, object);
         let on_a_class = named.is_some();
-        let Some(instance) = named.or_else(|| self.class_of(body, access.object)) else {
+        let Some(instance) = named.or_else(|| self.class_of(body, object)) else {
             return Ok(None);
         };
         let template = body.tables.templates.get(&instance.class);
@@ -4476,7 +4479,10 @@ impl<'program, 'check> Front<'program, 'check> {
             && !on_a_class
             && let Some(slot) = inheritance::virtual_slot(body.tables, &instance.class, name.value)
         {
-            let object = self.expression(body, access.object)?;
+            let object = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
             let called = mir::Expression::Invoke(slot.index, slot.returns, vec![object]);
 
             return Ok(Some(match slot.returns {
@@ -4493,7 +4499,10 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(slot) = slot.filter(|_| !held && !on_a_class) else {
                 return Ok(None);
             };
-            let object = self.expression(body, access.object)?;
+            let object = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
             let called = mir::Expression::Invoke(slot.index, slot.returns, vec![object]);
 
             return Ok(Some(match slot.returns {
@@ -4506,7 +4515,10 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut values = Vec::new();
         if !signature.is_static {
-            values.push(self.expression(body, access.object)?);
+            values.push(match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            });
         } else if !on_a_class {
             return self.refuse(expression, "A static property read on an object");
         }
@@ -5839,7 +5851,21 @@ impl<'program, 'check> Front<'program, 'check> {
         let initial = self.checked.file().is_standard_library
             && owner == b"ClassMembers"
             && matches!(method.name, b"hasDefaultValue" | b"defaultValue");
+        // What `TimeZone` asks PHP's `DateTimeZone`, which timelib answers.
+        let zone = match method.name {
+            b"listed" => Some(("sharp_zone_names", Type::List(mir::Element::Counted))),
+            b"offsetSeconds" => Some(("sharp_zone_offset", Type::Int)),
+            b"changes" => Some(("sharp_zone_changes", Type::Bool)),
+            b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
+            _ => None,
+        };
+        let zone = zone.filter(|_| self.checked.file().is_standard_library && owner == b"TimeZone");
         let statements = match method.body {
+            _ if let Some((symbol, gives)) = zone => {
+                let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
+
+                vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
+            }
             _ if initial => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
                 let read = self.initial_read(body.tables, values, method.name == b"defaultValue");
@@ -6137,24 +6163,14 @@ impl<'program, 'check> Front<'program, 'check> {
             receiver = mir::Expression::Unwrap(Box::new(receiver));
         }
         let mut value = self.call(body, expression, Some(receiver))?;
-        let gives_maybe = match &value {
-            mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
-            mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
-            mir::Expression::Call(id, _) => body
-                .tables
-                .signatures
-                .values()
-                .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
-            _ => false,
-        };
-        if kind.is_maybe() && !gives_maybe {
+        if kind.is_maybe() && !gives_maybe(body, &value) {
             value = mir::Expression::Some(Box::new(value));
         }
 
         Ok(mir::Expression::Conditional(Box::new(tested), Box::new(mir::Expression::Null(kind)), Box::new(value)))
     }
 
-    /// The field the access at `expression` reads, only when `object` is not null.
+    /// The property the access at `expression` reads, only when `object` is not null.
     fn safe_property(
         &self,
         body: &mut Body<'_>,
@@ -6167,11 +6183,16 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let (tested, held) = self.tested(body, object)?;
         let kind = self.type_of(body, expression)?;
-        let (class, index, stored) = self.member(body, object, name.value)?;
-        let mut value = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, index);
-        if kind.is_maybe() && !stored.is_maybe() {
-            value = mir::Expression::Some(Box::new(value));
-        }
+        let receiver = mir::Expression::Local(held);
+        let value = match self.computed(body, expression, object, property, Some(receiver.clone()))? {
+            Some(value) if kind.is_maybe() && !gives_maybe(body, &value) => mir::Expression::Some(Box::new(value)),
+            Some(value) => value,
+            None => {
+                let (class, index, stored) = self.member(body, object, name.value)?;
+                let value = mir::Expression::Field(Box::new(receiver), class, index);
+                if kind.is_maybe() && !stored.is_maybe() { mir::Expression::Some(Box::new(value)) } else { value }
+            }
+        };
 
         Ok(mir::Expression::Conditional(Box::new(tested), Box::new(mir::Expression::Null(kind)), Box::new(value)))
     }
@@ -7698,7 +7719,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         return self.number_member(body, expression, access.object, name.value, None);
                     }
                 }
-                if let Some(value) = self.computed(body, expression, access)? {
+                if let Some(value) = self.computed(body, expression, access.object, &access.property, None)? {
                     return Ok(value);
                 }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
@@ -7946,6 +7967,8 @@ impl<'program, 'check> Front<'program, 'check> {
                         (UnaryPrefixOperator::IntCast(..), Type::Int) => *operand,
                         (UnaryPrefixOperator::FloatCast(..), Type::Int) => mir::Expression::IntToFloat(operand),
                         (UnaryPrefixOperator::FloatCast(..), Type::Float) => *operand,
+                        (UnaryPrefixOperator::StringCast(..), Type::Int) => mir::Expression::IntToText(operand),
+                        (UnaryPrefixOperator::StringCast(..), Type::Text) => *operand,
                         _ => return self.refuse(expression, "This operator"),
                     }
                 }
@@ -11246,6 +11269,20 @@ fn is_static_property(property: &Property<'_>) -> bool {
     };
 
     modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_)))
+}
+
+/// Whether the call `value` gives a `T?`.
+fn gives_maybe(body: &Body<'_>, value: &mir::Expression) -> bool {
+    match value {
+        mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
+        mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
+        mir::Expression::Call(id, _) => body
+            .tables
+            .signatures
+            .values()
+            .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
+        _ => false,
+    }
 }
 
 /// Whether working out `value` can't throw: it writes its values itself.

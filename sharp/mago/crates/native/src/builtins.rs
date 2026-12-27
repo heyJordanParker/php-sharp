@@ -120,6 +120,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"mb_chr" => ("sharp_mb_chr", &[INT, TEXT], TEXT, false),
         b"substr" if arguments == 2 => ("sharp_substr_from", &[TEXT, INT], TEXT, false),
         b"substr" => ("sharp_substr", &[TEXT, INT, INT], TEXT, false),
+        // Padded on the right, PHP's default side.
+        b"str_pad" if arguments == 3 => ("sharp_str_pad", &[TEXT, INT, TEXT], TEXT, false),
         b"str_repeat" => ("sharp_str_repeat", &[TEXT, INT], TEXT, false),
         b"implode" => ("sharp_implode", &[TEXT, TEXTS], TEXT, false),
         b"explode" => ("sharp_explode", &[TEXT, TEXT, INT], TEXTS, false),

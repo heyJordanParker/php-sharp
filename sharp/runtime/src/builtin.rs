@@ -484,6 +484,28 @@ mod text {
         List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
     }
 
+    // What `Sharp.Time.TimeZone` asks PHP's `DateTimeZone`. A `TimeZone` holds only names that say a zone.
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_names(old_names: bool) -> List<Text> {
+        texts(crate::date::timezone_identifiers_list(old_names).iter().map(|name| name.as_bytes()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_offset(name: Taken, timestamp: i64) -> i64 {
+        crate::date::zone_of(&name, timestamp).map_or(0, |zone| zone.offset)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_changes(name: Taken) -> bool {
+        crate::date::zone_of(&name, 0).is_some_and(|zone| zone.changes)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_has_rules(name: Taken) -> bool {
+        crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
         quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
@@ -595,6 +617,12 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_pad(text: Taken, length: i64, pad: Taken) -> Text {
+        // `STR_PAD_RIGHT`.
+        Text::new(string::str_pad(&text, length, &pad, 1).unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]

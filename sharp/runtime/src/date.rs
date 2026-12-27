@@ -131,6 +131,12 @@ mod timelib {
 
     unsafe extern "C" {
         pub(super) fn sharp_date_zone_valid(name: *const c_char) -> c_int;
+        pub(super) fn sharp_date_zone_at(
+            name: *const c_char,
+            timestamp: c_longlong,
+            offset: *mut c_longlong,
+            changes: *mut c_int,
+        ) -> c_int;
         pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
         pub(super) fn sharp_date_offset(
             zone: *mut c_void,
@@ -185,6 +191,28 @@ fn valid(name: &[u8]) -> bool {
     let name = CString::new(name.split(|&byte| byte == 0).next().unwrap_or_default()).unwrap_or_default();
     // SAFETY: the name ends in a NUL.
     unsafe { timelib::sharp_date_zone_valid(name.as_ptr()) != 0 }
+}
+
+/// What PHP's `DateTimeZone` of a name answers at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneAt {
+    /// Its `getOffset`, the seconds it is ahead of UTC.
+    pub offset: i64,
+    /// Whether it has the database's rules, which an offset and an abbreviation have not.
+    pub rules: bool,
+    /// Whether its `getTransitions` lists a change.
+    pub changes: bool,
+}
+
+/// PHP's `new DateTimeZone($name)` at `timestamp`, or none where the name says no zone.
+#[must_use]
+pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
+    let name = CString::new(name).ok()?;
+    let (mut offset, mut changes) = (0, 0);
+    // SAFETY: the name ends in a NUL, and each place takes what its type says.
+    let rules = unsafe { timelib::sharp_date_zone_at(name.as_ptr(), timestamp, &raw mut offset, &raw mut changes) };
+
+    (rules >= 0).then_some(ZoneAt { offset, rules: rules == 1, changes: changes == 1 })
 }
 
 /// PHP's `date_default_timezone_set`: false for a name no zone has.
