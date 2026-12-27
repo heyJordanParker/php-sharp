@@ -602,6 +602,27 @@ fn a_project_that_requires_a_range_without_this_release_is_refused() {
     assert!(stderr.contains(&refusal), "{stderr}");
 }
 
+/// A build that writes `vendor/` again when nothing changed would start the next one of `sharp watch`, for ever.
+#[test]
+fn a_second_build_leaves_the_installed_packages_as_they_are() {
+    let directory = pinned(&format!(">={}", env!("MAGO_RELEASE")));
+    let settings = directory.path().join("sharp.toml");
+    let listed = std::fs::read_to_string(&settings).unwrap() + "\n[dependencies]\n";
+    std::fs::write(&settings, listed).unwrap();
+    let autoload = directory.path().join("vendor/autoload.php");
+    let written = || std::fs::metadata(&autoload).and_then(|autoload| autoload.modified()).unwrap();
+    let build = || {
+        let output = run(directory.path(), "build", &[]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+
+    build();
+    let first = written();
+    build();
+
+    assert_eq!(written(), first);
+}
+
 #[test]
 fn a_project_that_pins_another_release_runs_it() {
     let directory = pinned("0.0.1");

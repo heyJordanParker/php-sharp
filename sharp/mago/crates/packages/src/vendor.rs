@@ -263,6 +263,11 @@ fn save(path: &Path, text: &str) -> Result<(), InstallError> {
         fs::create_dir_all(folder).map_err(unwritten(folder))?;
     }
 
+    // A file that holds it already stays, so nothing that watches `vendor/` sees a change.
+    if fs::read(path).is_ok_and(|held| held == text.as_bytes()) {
+        return Ok(());
+    }
+
     fs::write(path, text).map_err(unwritten(path))
 }
 
