@@ -2221,7 +2221,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (list, lent) = self.lend(list)?;
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
-        self.done(list, lent)?;
+        self.let_go(list, lent)?;
 
         Ok(value)
     }
@@ -2874,7 +2874,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::TextLength(text) => {
                 let (text, lent) = self.lend(text)?;
                 let [_, length] = self.held_text(text.into_pointer_value())?;
-                self.done(text, lent)?;
+                self.let_go(text, lent)?;
                 length.into_int_value().into()
             }
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
@@ -2937,7 +2937,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Count(list) => {
                 let (list, lent) = self.lend(list)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
-                self.done(list, lent)?;
+                self.let_go(list, lent)?;
                 length.into()
             }
             Expression::IntToText(value) => {
@@ -3065,14 +3065,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = self.builder.build_load(kind, slot, "")?;
                 self.written(object, lent, value, *class, *index)?;
                 self.retain(value)?;
-                self.done(object, lent)?;
+                self.let_go(object, lent)?;
                 value
             }
             Expression::IsWritten(object, class, index) => {
                 let (object, lent, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
                 let written = self.builder.build_is_not_null(value.into_pointer_value(), "")?;
-                self.done(object, lent)?;
+                self.let_go(object, lent)?;
                 written.into()
             }
             Expression::ClassOf(object) => {
@@ -3098,7 +3098,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
-                self.done(object, lent)?;
+                self.let_go(object, lent)?;
                 value
             }
             Expression::Unary(unary, operand) => {
@@ -3392,7 +3392,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Releases a value that [`Self::lend`] gave, unless another holder keeps it.
-    fn done(&self, value: BasicValueEnum<'context>, lent: bool) -> Result<(), Failure> {
+    fn let_go(&self, value: BasicValueEnum<'context>, lent: bool) -> Result<(), Failure> {
         if lent { Ok(()) } else { self.release(value) }
     }
 
@@ -4261,7 +4261,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
-        self.done(object, lent)?;
+        self.let_go(object, lent)?;
         let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
