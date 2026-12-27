@@ -2321,7 +2321,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let left = self.pattern(subject, r#type, binary.left)?;
                 let right = self.pattern(subject, r#type, binary.right)?;
 
-                Some(format!("({left} {} {right})", if binary.is_and() { "&&" } else { "||" }))
+                Some(format!("({} {left} {right})", if binary.is_and() { "and" } else { "or" }))
             }
             Pattern::Parenthesized(parenthesized) => self.pattern(subject, r#type, parenthesized.pattern),
             Pattern::Type(_) | Pattern::List(_) if !names_values(pattern) => {
