@@ -27,11 +27,12 @@ const STD_CLASS: &[u8] = include_bytes!("extended/std_class.php");
 const INTERVAL_BOUNDARY: &[u8] = include_bytes!("extended/interval_boundary.php");
 const USER_FILTER: &[u8] = include_bytes!("extended/user_filter.php");
 const PDO_EXCEPTION: &[u8] = include_bytes!("extended/pdo_exception.php");
+const PDO: &[u8] = include_bytes!("extended/pdo.php");
 const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 const PROPERTY_HOOK_TYPE: &[u8] = include_bytes!("extended/property_hook_type.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 18] = [
+const NAMED: [&[u8]; 20] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
@@ -50,9 +51,11 @@ const NAMED: [&[u8]; 18] = [
     b"SharpDateTimeZone",
     b"SharpDateInterval",
     b"SharpStdClass",
+    b"SharpPDO",
+    b"SharpPDOStatement",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 12] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 13] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
@@ -65,6 +68,7 @@ const WRITTEN: [(&[&[u8]], &[u8]); 12] = [
     (&[b"DateTimeZone"], DATE_ZONE),
     (&[b"DateInterval"], DATE_INTERVAL),
     (&[b"stdClass"], STD_CLASS),
+    (&[b"PDO", b"PDOStatement"], PDO),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
