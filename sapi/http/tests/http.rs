@@ -1647,6 +1647,89 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
 }
 
+/// Plain PHP that calls an `async` member inside a running call chain, and ends the request there as the target asks.
+/// `fatal-in-shutdown` registers a shutdown function that calls the member again after the fatal error.
+const ENDS_IN_A_CALL: &str = r"<?php
+
+namespace App;
+
+final class Legacy
+{
+    public static function call(Work $work): string
+    {
+        if (str_contains($_SERVER['REQUEST_URI'], 'shutdown')) {
+            register_shutdown_function(static function () use ($work): void {
+                $_SERVER['REQUEST_URI'] = '/';
+                error_log('after the fatal error: ' . trim($work->run()));
+            });
+        }
+
+        return $work->run();
+    }
+
+    public static function end(): string
+    {
+        $target = $_SERVER['REQUEST_URI'];
+        if (str_contains($target, 'fatal')) {
+            trigger_error('a fatal error inside the call', E_USER_ERROR);
+        }
+        if (str_contains($target, 'spin')) {
+            while (true) {
+            }
+        }
+        if (str_contains($target, 'memory')) {
+            str_repeat('x', 1 << 30);
+        }
+        echo 'done';
+
+        return 'done';
+    }
+}
+";
+
+/// A request can end inside a plain PHP call of an `async` member, by a fatal error, its time limit or its memory
+/// limit. It ends alone: the thread's next requests, which make the same call, are all answered.
+#[test]
+fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_answered() {
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+               await this.work.outer();\n    }\n}\n";
+    let work = "namespace App;\n\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                extern Legacy uses none;\n\ninternal class Work\n{\n    internal Work(private Clock clock) {}\n\n    \
+                internal async string run()\n    {\n        await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        \
+                return Legacy.end();\n    }\n\n    internal async string outer()\n    {\n        \
+                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this);\n    }\n}\n";
+    let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
+                  transient Work(Clock clock) = new Work(clock);\n}\n";
+    let project = Project::new(
+        "ends-in-a-call",
+        &[
+            ("app/Legacy.php", ENDS_IN_A_CALL),
+            ("app/Web.sharp", web),
+            ("app/Work.sharp", work),
+            ("app/Module.sharp", module),
+        ],
+    );
+    project.server("request-timeout = 1\n");
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    for (target, status) in [("/?fatal", 500), ("/?spin", 504), ("/?memory", 500), ("/?fatal-in-shutdown", 500)] {
+        let mut targets = vec![target];
+        targets.extend(["/"; 8]);
+        let answered: Vec<u16> = server.get_each(&targets).iter().map(|reply| reply.status).collect();
+
+        let mut expected = vec![status];
+        expected.extend([200; 8]);
+        assert_eq!(answered, expected, "{target}: {}", server.stderr.lock().expect("the stderr buffer"));
+    }
+    let ran = within_two_seconds(
+        || server.stderr.lock().expect("the stderr buffer").clone(),
+        |written| written.contains("after the fatal error: done"),
+    );
+    assert!(ran.contains("after the fatal error: done"), "{ran}");
+}
+
 #[test]
 fn a_request_past_its_timeout_answers_504() {
     let project = project_serving_with("request-timeout", "request-timeout = 1\n");
