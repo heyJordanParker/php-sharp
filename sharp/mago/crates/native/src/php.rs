@@ -3469,7 +3469,7 @@ impl<'program> Front<'program> {
 
     /// What `+=` and its like write: the current value with the operand, or with `.` for none.
     fn combined(
-        &self,
+        &mut self,
         node: &Expression<'_>,
         operator: Option<mir::Binary>,
         current: Value,
@@ -4909,6 +4909,7 @@ impl<'program> Front<'program> {
     fn cast(&mut self, body: &mut Body, operand: &Expression<'_>, kind: Type) -> Result<Value, Unsupported> {
         match self.value(body, operand)? {
             (value, found) if found == kind => Ok((value, kind)),
+            (value, Type::Object) if kind == Type::Text => Ok((self.text_of_object(value), kind)),
             (value, Type::Int) if kind == Type::Float => Ok((mir::Expression::IntToFloat(Box::new(value)), kind)),
             (value, Type::Mixed) => Ok((mir::Expression::Cast(kind, Box::new(value)), kind)),
             // A value of a known type casts as a value of any type does.
@@ -4939,19 +4940,26 @@ impl<'program> Front<'program> {
         self.as_text(expression, value)
     }
 
-    fn as_text(&self, node: &Expression<'_>, value: Value) -> Result<mir::Expression, Unsupported> {
+    fn as_text(&mut self, node: &Expression<'_>, value: Value) -> Result<mir::Expression, Unsupported> {
         match value {
             (value, Type::Text) => Ok(value),
             (value, Type::Int) => Ok(mir::Expression::IntToText(Box::new(value))),
             (value, kind @ (Type::Mixed | Type::Float | Type::Bool)) => {
                 Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
             }
-            // A script's object gives its own text while it runs.
-            (value, Type::Object) if self.script => {
-                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Object, value))))
-            }
+            (value, Type::Object) => Ok(self.text_of_object(value)),
             _ => self.refuse(node, "A value of this type as text"),
         }
+    }
+
+    /// What the object's `__toString` gives, which the program then holds, with PHP's `Error` for an object with none.
+    fn text_of_object(&mut self, value: mir::Expression) -> mir::Expression {
+        if !self.script {
+            self.named.insert(b"__tostring".to_vec());
+            self.raises = true;
+        }
+
+        mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Object, value)))
     }
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
