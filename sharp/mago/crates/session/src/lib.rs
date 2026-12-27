@@ -2,8 +2,10 @@
 //! starts the server when something first connects, passes the bytes on, and stops it once it has been unused.
 
 pub mod folder;
+pub mod mysql;
 pub mod postgres;
 pub mod redis;
+pub mod unprivileged;
 
 use std::io;
 use std::net::Ipv4Addr;

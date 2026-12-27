@@ -338,6 +338,27 @@ pub fn field<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
     Ok(value)
 }
 
+/// Takes `sharp run`'s mark out of `settings`, and says whether it was there. It stands in the address the migrations
+/// get, whose own user makes the roles whatever user the app passes, so only the database `sharp` starts takes it.
+pub fn owner_mark(settings: &mut Vec<(String, String)>) -> Result<bool, Failure> {
+    let marked = settings.iter().any(|(key, _)| key == "sharp_owner");
+    let local = settings.iter().any(|(key, _)| key == "host")
+        && settings.iter().all(|(key, value)| match key.as_str() {
+            "host" => value == "127.0.0.1",
+            "hostaddr" | "unix_socket" => false,
+            _ => true,
+        });
+    if marked && !local {
+        return Err(Failure::from(
+            "sharp_owner is only for the database `sharp run` starts at 127.0.0.1: take it out of the address."
+                .to_owned(),
+        ));
+    }
+    settings.retain(|(key, _)| key != "sharp_owner");
+
+    Ok(marked)
+}
+
 /// The settings PDO reads from a DSN's body, as "host=db;dbname=shop", in their order.
 pub fn settings(dsn: &str) -> Vec<(String, String)> {
     dsn.split(';')

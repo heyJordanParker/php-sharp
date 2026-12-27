@@ -19,7 +19,9 @@ use std::time::Duration;
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_analyzer::effects::Server;
 use mago_database::process;
+use mago_session::mysql;
 use mago_session::postgres;
 use mago_sharp_bridge::unit;
 
@@ -159,11 +161,14 @@ impl App {
             }
         }
 
-        let Some(server) = &databases.postgres else {
-            return Ok(());
-        };
-        postgres::give_logins(&server.programs, server.port, &server.password, &server.users)
-            .map_err(|error| failed(format!("error: sharp can't give the database's users their logins: {error}")))
+        for logins in &databases.servers {
+            let give = if logins.server == Server::MySql { mysql::give_logins } else { postgres::give_logins };
+            give(&logins.programs, logins.port, &logins.password, &logins.users).map_err(|error| {
+                failed(format!("error: sharp can't give the database's users their logins: {error}"))
+            })?;
+        }
+
+        Ok(())
     }
 
     /// Runs the project's settings check before the app starts. The error is the code the check exits with, after it
