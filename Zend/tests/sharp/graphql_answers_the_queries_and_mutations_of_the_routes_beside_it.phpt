@@ -78,13 +78,13 @@ public class OrderDesk
 {
     public OrderDesk(private Console console) {}
 
-    public List<Order> search(Search search) =>
+    internal List<Order> search(Search search) =>
         [new Order(7, `${search.text} ${search.state}`, new Order(6, "Mia", null))];
 
-    public Result<Order, Missing> find(Find find) =>
+    internal Result<Order, Missing> find(Find find) =>
         find.id == 7 ? Result.Ok(new Order(7, "Ada", null)) : Result.Err(new Missing());
 
-    public void pay(Find find)
+    internal void pay(Find find)
     {
         this.console.writeLine(`paid ${find.id}`);
     }
