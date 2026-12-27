@@ -2612,6 +2612,7 @@ dependencies = [
  "addr2line",
  "cc",
  "inkwell",
+ "libc",
  "mago-allocator",
  "mago-analyzer",
  "mago-codex",
