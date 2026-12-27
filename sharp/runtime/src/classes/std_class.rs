@@ -5,6 +5,7 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
 use crate::classes;
+use crate::classes::array_object;
 use crate::classes::date_time;
 use crate::compiled::key_value;
 use crate::mixed::Array;
