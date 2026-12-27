@@ -23,11 +23,12 @@ const PRIORITY_QUEUE: &[u8] = include_bytes!("extended/priority_queue.php");
 const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
 const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
 const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
+const STD_CLASS: &[u8] = include_bytes!("extended/std_class.php");
 const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 const PROPERTY_HOOK_TYPE: &[u8] = include_bytes!("extended/property_hook_type.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 17] = [
+const NAMED: [&[u8]; 18] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
@@ -45,9 +46,10 @@ const NAMED: [&[u8]; 17] = [
     b"SharpDateTimeImmutable",
     b"SharpDateTimeZone",
     b"SharpDateInterval",
+    b"SharpStdClass",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 12] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
@@ -59,6 +61,7 @@ const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
     (&[b"DateTime", b"DateTimeImmutable"], DATE_TIME),
     (&[b"DateTimeZone"], DATE_ZONE),
     (&[b"DateInterval"], DATE_INTERVAL),
+    (&[b"stdClass"], STD_CLASS),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
