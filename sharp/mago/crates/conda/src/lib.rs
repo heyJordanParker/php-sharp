@@ -95,13 +95,13 @@ pub fn install(programs: &[Program], platform: &str, prefix: &Path, cache: &Path
     Ok(())
 }
 
-/// What every computer of `platform` is taken to have, the oldest systems pixi takes: Linux 4.18 with glibc 2.28, and
-/// macOS 13.
+/// What every computer of `platform` is taken to have: Linux 4.18 with glibc 2.28, the oldest pixi takes, and macOS
+/// 13.3, which every Mac on 13 can install and PostgreSQL 19 needs.
 fn assumed(platform: Subdir) -> Result<Vec<GenericVirtualPackage>, CondaError> {
     let has: &[(&str, &str)] = if platform.is_linux() {
         &[("__unix", "0"), ("__linux", "4.18"), ("__glibc", "2.28")]
     } else if platform.is_osx() {
-        &[("__unix", "0"), ("__osx", "13.0")]
+        &[("__unix", "0"), ("__osx", "13.3")]
     } else {
         &[]
     };
