@@ -374,6 +374,8 @@ impl Project<'_> {
             .chain(std::env::split_paths(&inherited));
         let path = std::env::join_paths(programs).map_err(|error| format!("PATH can't be set: {error}."))?;
         variables.insert("PATH".into(), path);
+        // Lets a database server that keeps its times only once switched on be switched on.
+        variables.insert("SHARP_STARTED".into(), "1".into());
         for (name, value) in &step.task.env {
             variables.insert(name.into(), self.render(step.name, value, &step.arguments)?.into());
         }

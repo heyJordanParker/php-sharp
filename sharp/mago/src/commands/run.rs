@@ -289,6 +289,8 @@ impl RunCommand {
         };
         // The first line of the table of the program's steps names the command that runs it.
         app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
+        // Lets a database server that keeps its times only once switched on be switched on.
+        app.environment.push(("SHARP_STARTED".to_owned(), "1".to_owned()));
         if !self.no_build {
             let outcome = BuildCommand::default().execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {

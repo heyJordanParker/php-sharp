@@ -437,6 +437,8 @@ function processorCount(): int {}
  */
 function timeInLine(): int {}
 
+function serversUsed(bool $switchOn): string {}
+
 /**
  * The step of `Sharp.Diagnostics` the running task is in, or 0 for none. A task starts in the step of the code that
  * starts it.
