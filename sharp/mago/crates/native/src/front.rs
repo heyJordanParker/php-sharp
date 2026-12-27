@@ -7804,13 +7804,31 @@ impl<'program, 'check> Front<'program, 'check> {
             // The checker types a written list by its items, so what they share is what it holds.
             _ => match expression.unparenthesized() {
                 Expression::Array(array) if array.colon.is_none() => {
-                    let mut kinds = array.elements.iter().map(|element| match element {
-                        ArrayElement::Value(value) => self.type_of(body, value.value).ok(),
-                        _ => None,
-                    });
-                    match kinds.next().flatten() {
-                        Some(kind) if kinds.all(|other| other == Some(kind)) => Ok(kind),
-                        _ => self.refuse(expression, "A collection other than a `List`"),
+                    let kinds: Option<Vec<Type>> = array
+                        .elements
+                        .iter()
+                        .map(|element| match element {
+                            ArrayElement::Value(value) => self.type_of(body, value.value).ok(),
+                            _ => None,
+                        })
+                        .collect();
+                    let kinds = kinds.unwrap_or_default();
+                    let Some(&first) = kinds.first() else {
+                        return self.refuse(expression, "A collection other than a `List`");
+                    };
+                    if kinds.iter().all(|&kind| kind == first) {
+                        return Ok(first);
+                    }
+                    // Items of one value type, of which some may be null, are held as `T?`s.
+                    let held = [Type::Int, Type::Float, Type::Bool, Type::Text]
+                        .into_iter()
+                        .find(|held| kinds.iter().all(|kind| kind == held || *kind == held.maybe()));
+                    match held {
+                        Some(held) => Ok(Concrete::Nullable(Box::new(Concrete::Value(held))).slot()),
+                        None => self.refuse(expression, "A collection other than a `List`"),
+                    }
+                }
+                _ => self.refuse(expression, "A collection other than a `List`"),
                     }
                 }
                 _ => self.refuse(expression, "A collection other than a `List`"),
