@@ -452,6 +452,158 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
     Some((lemma, parts))
 }
 
+/// Each `(seq.contains keys (seq.unit key))` of `term`, a map asked whether it has a key, as its keys and the key.
+fn asked_keys(term: &Term, out: &mut Vec<(Term, Term)>) {
+    let Some(items) = term.items() else {
+        return;
+    };
+    if let [head, keys, unit] = items
+        && *head == Term::atom("seq.contains")
+        && keys.head() == Some("Map.keys")
+        && let Some([under, key]) = unit.items()
+        && *under == Term::atom("seq.unit")
+    {
+        out.push((keys.clone(), key.clone()));
+    }
+    for item in items {
+        asked_keys(item, out);
+    }
+}
+
+/// The fact an induction over `call`, a filter of a map, gives of the key `key`: a filter keeps a key the map has whose
+/// value passes. `body` is `(ite past empty (let ((item …)) (ite passes (Map.mk …) (f …))))`, over the values, the keys
+/// and the place.
+fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Option<Term> {
+    let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
+    let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
+    let [list, keys, at, ..] = params.as_slice() else {
+        return None;
+    };
+    let zero = || Term::atom("0");
+    let [_, _, _, walked] = body.items()? else {
+        return None;
+    };
+    let [_, bound, chosen] = walked.items()? else {
+        return None;
+    };
+    let [binding] = bound.items()? else {
+        return None;
+    };
+    let [Term::Atom(element), _] = binding.items()? else {
+        return None;
+    };
+    let [ite, passes, then, rest] = chosen.items()? else {
+        return None;
+    };
+    if sort.head() != Some("Map")
+        || walked.head() != Some("let")
+        || *ite != Term::atom("ite")
+        || then.head() != Some("Map.mk")
+        || rest.head() != Some(head)
+        || items.get(3) != Some(&zero())
+    {
+        return None;
+    }
+
+    let sorts: Vec<Term> = rows.items()?.iter().filter_map(|row| row.items()?.get(1).cloned()).collect();
+    let (x, y, i) = (Term::atom("walk!x"), Term::atom("walk!y"), Term::atom("walk!i"));
+    let (p, k) = (Term::atom("walk!p"), Term::atom("walk!k"));
+    let captured: Vec<Term> = (3..sorts.len()).map(|place| Term::atom(&format!("walk!c{place}"))).collect();
+    let function = format!("{head}!walk");
+    let constant = |name: &Term, sort: &Term| call_of("declare-const", vec![name.clone(), sort.clone()]);
+    let key_sort = sorts.get(1)?.items()?.get(1)?.clone();
+    let mut declared = vec![
+        constant(&x, &sorts[0]),
+        constant(&y, &sorts[1]),
+        constant(&i, &sorts[2]),
+        constant(&p, &sorts[2]),
+        constant(&k, &key_sort),
+    ];
+    declared.extend(captured.iter().zip(&sorts[3..]).map(|(name, sort)| constant(name, sort)));
+    declared.push(call_of("declare-fun", vec![Term::atom(&function), Term::list(sorts.clone()), sort.clone()]));
+
+    let of = |at: &Term| call_of(&function, [vec![x.clone(), y.clone(), at.clone()], captured.clone()].concat());
+    let scope_of = |at: &Term, list_of: &Term, keys_of: &Term, captured: &[Term]| {
+        let mut scope: HashMap<Arc<str>, Term> = HashMap::new();
+        scope.insert(params[0].clone(), list_of.clone());
+        scope.insert(params[1].clone(), keys_of.clone());
+        scope.insert(params[2].clone(), at.clone());
+        scope.extend(params[3..].iter().cloned().zip(captured.iter().cloned()));
+        scope
+    };
+    let written = |at: &Term| {
+        let mut scope = scope_of(at, &x, &y, &captured);
+        scope.insert(Arc::from(head), Term::atom(&function));
+        call_of("assert", vec![call_of("=", vec![of(at), inline(body, &scope, &Defines::new())])])
+    };
+    let passing = |place: &Term, list_of: &Term, keys_of: &Term, captured: &[Term]| {
+        let mut scope = scope_of(place, list_of, keys_of, captured);
+        scope.insert(element.clone(), call_of("seq.nth", vec![list_of.clone(), place.clone()]));
+        inline(passes, &scope, &Defines::new())
+    };
+    let holds = |claim: Term| call_of("assert", vec![claim]);
+    let fails = |claim: Term| holds(call_of("not", vec![claim]));
+    let unit = |item: Term| call_of("seq.unit", vec![item]);
+    let has = |seq: Term, key: Term| call_of("seq.contains", vec![seq, unit(key)]);
+    let kept_has = |at: &Term| has(call_of("Map.keys", vec![of(at)]), call_of("seq.nth", vec![y.clone(), p.clone()]));
+    let length = |list: &Term| call_of("seq.len", vec![list.clone()]);
+    let within =
+        holds(call_of("and", vec![call_of("<=", vec![zero(), i.clone()]), call_of("<", vec![p.clone(), length(&x)])]));
+    let ahead = call_of("+", vec![i.clone(), Term::atom("1")]);
+    let place_of = |keys: &Term, key: &Term| call_of("seq.indexof", vec![keys.clone(), unit(key.clone()), zero()]);
+    let found = place_of(&y, &k);
+    let steps = vec![
+        // By induction from the key's place down.
+        vec![
+            within.clone(),
+            holds(call_of("=", vec![i.clone(), p.clone()])),
+            holds(passing(&p, &x, &y, &captured)),
+            written(&i),
+            fails(kept_has(&i)),
+        ],
+        vec![
+            within,
+            holds(call_of("<", vec![i.clone(), p.clone()])),
+            holds(passing(&p, &x, &y, &captured)),
+            written(&i),
+            holds(kept_has(&ahead)),
+            fails(kept_has(&i)),
+        ],
+        // A key a list has is at the place `seq.indexof` finds.
+        vec![
+            holds(has(y.clone(), k.clone())),
+            fails(call_of(
+                "and",
+                vec![
+                    call_of("<=", vec![zero(), found.clone()]),
+                    call_of("<", vec![found.clone(), length(&y)]),
+                    call_of("=", vec![call_of("seq.nth", vec![y.clone(), found.clone()]), k.clone()]),
+                ],
+            )),
+        ],
+    ];
+
+    let (list_of, keys_of) = (items.get(1)?.clone(), items.get(2)?.clone());
+    let place = place_of(&keys_of, key);
+    let fact = call_of(
+        "=>",
+        vec![
+            call_of(
+                "and",
+                vec![
+                    has(keys_of.clone(), key.clone()),
+                    call_of("=", vec![length(&keys_of), length(&list_of)]),
+                    passing(&place, &list_of, &keys_of, &items[4..]),
+                ],
+            ),
+            has(call_of("Map.keys", vec![call.clone()]), key.clone()),
+        ],
+    );
+    let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
+
+    Some(call_of("lemma", [vec![fact], checks.collect()].concat()))
+}
+
 fn step(name: &str) -> Term {
     Term::atom(&format!("{name}!step"))
 }
@@ -483,6 +635,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
     }
 
     let is_recursive = |name: &str| recursive.contains_key(name);
+    let mut asked = Vec::new();
     let named: Vec<Vec<Term>> = commands
         .iter()
         .map(|command| {
@@ -490,7 +643,9 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
             if let Some([assert, claim]) = command.items()
                 && assert.name() == Some("assert")
             {
-                calls(&inline(claim, &HashMap::new(), &defines), &is_recursive, &mut found, &mut HashSet::new());
+                let claim = inline(claim, &HashMap::new(), &defines);
+                asked_keys(&claim, &mut asked);
+                calls(&claim, &is_recursive, &mut found, &mut HashSet::new());
             }
             found
         })
@@ -576,6 +731,10 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 {
                     out.push(lemma);
                     pending.extend(parts);
+                }
+                if let Some((rows, sort, body)) = written.get(head) {
+                    let of_call = asked.iter().filter(|(keys, _)| items.get(2) == Some(keys));
+                    out.extend(of_call.filter_map(|(_, key)| kept(call, rows, sort, body, key)));
                 }
                 if let Some((params, body)) = recursive.get(head) {
                     let scope = params.iter().cloned().zip(items[1..].iter().cloned()).collect();
