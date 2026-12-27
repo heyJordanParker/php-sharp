@@ -1948,7 +1948,51 @@ impl Tables {
                         .get(&code)
                         .and_then(|info| Some((info.id, info.fields.get(b"code".as_slice())?.0)))
                         .ok_or_else(|| "The standard library's `ExitCode` holds no `code`.".to_owned())?;
-                    called = mir::Expression::Field(Box::new(called), class, field);
+                    let code_of = |value| mir::Expression::Field(Box::new(value), class, field);
+                    let returned = inheritance::declaration(&templates, &instance.class, b"main")
+                        .and_then(|(_, main)| main.returns.as_ref());
+                    called = match result_of(returned) {
+                        None => code_of(called),
+                        // A `Result`'s `Ok` ends the program with its code, and its `Err` with 1 after it says why.
+                        Some(written) => {
+                            let unheld = || "The standard library's `Result` is not as `main` reads it.".to_owned();
+                            let Some(Concrete::Object(result)) = written.with(&[]) else {
+                                return Err(unheld());
+                            };
+                            let id = classes.get(&result).map(|info| info.id).ok_or_else(unheld)?;
+                            let tag = templates
+                                .get(b"sharp\\result\\ok".as_slice())
+                                .and_then(|ok| match ok.cases.first() {
+                                    Some((_, Some(mir::CaseValue::Int(tag)))) => Some(*tag),
+                                    _ => None,
+                                })
+                                .ok_or_else(unheld)?;
+                            let error = Instance { class: b"sharp\\error".to_vec(), arguments: Vec::new() };
+                            let message = slots.get(&(error, b"message".to_vec())).ok_or_else(unheld)?.index;
+                            let held = mir::Local(container.locals.len());
+                            container.locals.push(Type::Object);
+                            // Each case holds its value in the one field after the tag.
+                            let data = || mir::Expression::Field(Box::new(mir::Expression::Local(held)), id, 1);
+                            let why = mir::Expression::Invoke(message, Some(Type::Text), vec![data()]);
+                            let line = mir::Expression::Join(vec![
+                                mir::Expression::Text(b"Error: ".to_vec()),
+                                why,
+                                mir::Expression::Text(b"\n".to_vec()),
+                            ]);
+                            let said = mir::Expression::Runtime("sharp_console_write_error", Type::Bool, vec![line]);
+                            let failed = mir::Expression::Then(Box::new(said), Box::new(mir::Expression::Int(1)));
+                            let chosen = mir::Expression::Conditional(
+                                Box::new(is_case(held, id, tag)),
+                                Box::new(code_of(data())),
+                                Box::new(failed),
+                            );
+
+                            mir::Expression::Then(
+                                Box::new(mir::Expression::Assign(held, Box::new(called))),
+                                Box::new(chosen),
+                            )
+                        }
+                    };
                     kind = Some(Type::Int);
                 }
                 let mut start = start_of(called, kind);
@@ -3418,9 +3462,22 @@ fn either_async(one: Concrete, other: Concrete) -> Option<Concrete> {
 /// Whether a method that returns `returns` gives an `ExitCode`, as `main` may, at once or once it is awaited.
 fn gives_exit_code(returns: Option<&Written>) -> bool {
     match returns {
-        Some(Written::Class(class, _)) => class.eq_ignore_ascii_case(EXIT_CODE),
+        Some(Written::Class(class, _)) if class.eq_ignore_ascii_case(EXIT_CODE) => true,
         Some(Written::Async(gives)) => gives_exit_code(gives.as_deref()),
-        _ => false,
+        _ => matches!(
+            result_of(returns),
+            Some(Written::Class(_, arguments))
+                if matches!(arguments.first(), Some(Written::Class(class, _)) if class.eq_ignore_ascii_case(EXIT_CODE))
+        ),
+    }
+}
+
+/// The `Result` a method that returns `returns` gives, at once or once it is awaited, where it gives one.
+fn result_of(returns: Option<&Written>) -> Option<&Written> {
+    match returns {
+        Some(written @ Written::Class(class, _)) if class.eq_ignore_ascii_case(b"sharp\\result") => Some(written),
+        Some(Written::Async(gives)) => result_of(gives.as_deref()),
+        _ => None,
     }
 }
 

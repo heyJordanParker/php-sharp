@@ -121,9 +121,6 @@ cd "$project"
 commands() {
 "$sharp" new console cli
 cd cli
-# The template's main returns an ExitCode, a struct, which the native compiler doesn't compile yet.
-sed -e 's/public ExitCode main()/public void main()/' -e '/return ExitCode\.success;/d' app/Commands.sharp > Commands.sharp
-mv Commands.sharp app/Commands.sharp
 "$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/program")"
 if [[ $output != "Hello from cli." ]]; then
@@ -131,6 +128,51 @@ if [[ $output != "Hello from cli." ]]; then
   exit 1
 fi
 echo "The native program printed: $output"
+
+# A `main` may return a `Result`, spec section 27: its `Ok` code ends the program, and its `Err` says why.
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Error;
+
+internal class Refused : Error
+{
+    public Refused(
+        public string message { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+    ) {}
+
+    public Result<ExitCode, Refused> main() => this.environment.arguments().count() == 1
+        ? Result.Ok(new ExitCode(3))
+        : Result.Err(new Refused("file missing"));
+}
+SHARP
+"$sharp" debug native "$project/resulting" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+output="$("$project/resulting" 2>&1)" || status=$?
+if [[ $status != 3 || -n $output ]]; then
+  echo "The native program whose main gives an Ok exited with $status and printed: $output" >&2
+  exit 1
+fi
+status=0
+output="$("$project/resulting" refused 2>&1)" || status=$?
+if [[ $status != 1 || $output != "Error: file missing" ]]; then
+  echo "The native program whose main gives an Err exited with $status and printed: $output" >&2
+  exit 1
+fi
+echo "The native program ended as its main's Result says."
 
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
