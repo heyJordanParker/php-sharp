@@ -104,7 +104,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("gettype(mixed $value)", |a| Ok(Mixed::text(at(a, 0).gettype()))),
     ("get_debug_type(mixed $value)", get_debug_type),
     ("get_class(object $object=)", get_class),
-    ("function_exists(string $function)", |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
+    ("function_exists(string $function)", |a| {
+        let name = bytes(at(a, 0));
+        Ok(Mixed::Bool(names::has_function(&name) || row(&name).is_some()))
+    }),
     ("call_user_func(callable $callback, mixed ...$args)", |a| call(at(a, 0), a[1..].to_vec())),
     ("call_user_func_array(callable $callback, array $args)", |a| call(at(a, 0), values(at(a, 1))?)),
     ("array_map(?callable $callback, array $array, array ...$arrays)", array_map),
@@ -2664,7 +2667,13 @@ fn get_class(arguments: &[Mixed]) -> Given {
         return Err((b"TypeError", "get_class(): Argument #1 ($object) must be of type object".to_owned()));
     }
 
-    Ok(written(names::written(&class)))
+    let mut name = names::written(&class);
+    // A PHP# class is declared with dots, and only an anonymous class has one of its own.
+    if !name.contains(&b'@') {
+        name.iter_mut().filter(|byte| **byte == b'.').for_each(|byte| *byte = b'\\');
+    }
+
+    Ok(written(name))
 }
 
 fn implode(arguments: &[Mixed]) -> Given {

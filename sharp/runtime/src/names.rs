@@ -2332,11 +2332,21 @@ pub fn makes(class: &[u8]) -> bool {
 }
 
 impl Names {
-    /// The folded name of the class that the name stands for.
+    /// The folded name of the class that the name stands for. A PHP# class is declared by its name with dots, and PHP
+    /// writes it with backslashes.
     fn named(&self, class: &[u8]) -> Vec<u8> {
         let key = folded(class);
+        if let Some(named) = self.aliases.get(&key) {
+            return named.clone();
+        }
+        if key.contains(&b'\\') && !self.classes.contains_key(&key) {
+            let dotted: Vec<u8> = key.iter().map(|&byte| if byte == b'\\' { b'.' } else { byte }).collect();
+            if self.classes.contains_key(&dotted) {
+                return dotted;
+            }
+        }
 
-        self.aliases.get(&key).cloned().unwrap_or(key)
+        key
     }
 
     /// The closest class at or above the one of the folded name that is compiled, where PHP throws it.

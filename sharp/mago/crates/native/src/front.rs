@@ -401,6 +401,7 @@ fn table_row(expression: &Expression<'_>) -> Option<i64> {
     (names_global(call.object) && name.value != b"get_class" && builtins::function(name.value, count).is_none())
         .then(|| row_number(name.value, count))
         .flatten()
+        .map(|(row, _)| row)
 }
 
 /// How what a row of the table gives, a value of any type, is read.
@@ -4011,8 +4012,8 @@ impl<'program, 'check> Front<'program, 'check> {
             Some(builtin) if builtin.parameters == types => {
                 Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values))
             }
-            None if row_number(name, values.len()).is_some() => {
-                let mut passed = vec![mir::Expression::Int(row_number(name, values.len()).unwrap_or_default())];
+            None if let Some((row, 0)) = row_number(name, values.len()) => {
+                let mut passed = vec![mir::Expression::Int(row)];
                 for (value, kind) in values.into_iter().zip(types) {
                     passed.push(match kind {
                         Type::Mixed => value,
@@ -6940,7 +6941,12 @@ impl<'program, 'check> Front<'program, 'check> {
     /// What a call the table answers is read as: the scalar or collection the checker gives it, and a value of any
     /// type otherwise, which `is`, `as` and `??` then read.
     fn table_kind(&self, body: &Body<'_>, expression: &Expression<'_>) -> (Type, TableAnswer) {
-        let Some(found) = self.concrete(self.checked.types().expression_type(expression), body.arguments) else {
+        let union = self.checked.types().expression_type(expression);
+        // A resource has no type of its own, and the checker's type of what else it may be is not all it can be.
+        if union.types.iter().any(|atomic| matches!(atomic, TAtomic::Resource(_))) {
+            return (Type::Mixed, TableAnswer::Any);
+        }
+        let Some(found) = self.concrete(union, body.arguments) else {
             return (Type::Mixed, TableAnswer::Any);
         };
         let nullable = matches!(found, Concrete::Nullable(_));
@@ -6968,23 +6974,57 @@ impl<'program, 'check> Front<'program, 'check> {
         name: &[u8],
         arguments: &ArgumentList<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
-        let Some(row) = row_number(name, arguments.arguments.len()) else {
+        let Some((row, written)) = row_number(name, arguments.arguments.len()) else {
             return Ok(None);
         };
+        let writes = |place: usize| place < 32 && written & (1 << place) != 0;
         let mut passed = vec![mir::Expression::Int(row)];
-        for argument in arguments.arguments.iter() {
+        let mut outputs = Vec::new();
+        for (place, argument) in arguments.arguments.iter().enumerate() {
             let Argument::Positional(argument) = argument else {
                 return self.refuse(expression, "A named argument to a function of the runtime's table");
             };
             if argument.ellipsis.is_some() {
                 return self.refuse(expression, "A spread argument to a function of the runtime's table");
             }
-            passed.push(self.expression_as(body, argument.value, Some(Type::Mixed))?);
+            if !writes(place) {
+                passed.push(self.expression_as(body, argument.value, Some(Type::Mixed))?);
+                continue;
+            }
+            // What the row writes is all it has of the argument, so the local's value is never read.
+            let Expression::ConstantAccess(output) = argument.value else {
+                return self.refuse(expression, "An argument a function writes that is no local");
+            };
+            let Some((mir::Expression::Local(local), held)) = body.read(output.name.value()) else {
+                return self.refuse(expression, "An argument a function writes that is no local");
+            };
+            let (kind, answer) = self.table_kind(body, argument.value);
+            if kind != held {
+                return self.refuse(expression, "An argument a function writes into a local of another type");
+            }
+            passed.push(mir::Expression::Null(Type::Mixed));
+            outputs.push((place, local, (kind, answer)));
         }
         let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
         let (kind, answer) = self.table_kind(body, expression);
+        if outputs.is_empty() {
+            return Ok(Some(table_answer(body, name, called, kind, answer)));
+        }
+        let left = body.temporary(Type::Mixed);
+        let entry = |at: usize| {
+            let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));
+            let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
 
-        Ok(Some(table_answer(body, name, called, kind, answer)))
+            mir::Expression::ArrayGet(Box::new(array), Box::new(mir::Expression::Boxed(Type::Int, Box::new(at))))
+        };
+        let mut value = table_answer(body, name, entry(0), kind, answer);
+        for (place, local, (kind, answer)) in outputs.into_iter().rev() {
+            let written = table_answer(body, name, entry(place + 1), kind, answer);
+            let written = mir::Expression::Assign(local, Box::new(written));
+            value = mir::Expression::Then(Box::new(written), Box::new(value));
+        }
+
+        Ok(Some(mir::Expression::Then(Box::new(mir::Expression::Assign(left, Box::new(called))), Box::new(value))))
     }
 
     fn type_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Result<Type, Unsupported> {
