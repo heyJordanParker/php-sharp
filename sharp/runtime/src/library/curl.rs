@@ -269,8 +269,12 @@ fn give(transfer: &Transfer<'_>, sink: &Sink, data: &[u8]) -> usize {
         Sink::Called(callable) => {
             let arguments = vec![transfer.object.clone(), Mixed::String(Text::new(data.to_vec()))];
 
+            // A callback may set another in its place, so this call holds it, and what it destructs on its way out
+            // still runs inside the callback.
+            let callable = callable.clone();
             let was = transfer.held.calling.replace(true);
-            let answered = super::call(callable, arguments);
+            let answered = super::call(&callable, arguments);
+            drop(callable);
             transfer.held.calling.set(was);
 
             return match answered {
