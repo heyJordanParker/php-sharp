@@ -67,8 +67,17 @@ impl Header {
         self.counted().load(Ordering::Relaxed) & BUFFERED != 0
     }
 
-    /// Says whether the collector holds the object as a root. No other thread reads the object now.
+    /// Says whether the collector holds the object as a root.
     pub(crate) fn buffer(&self, buffered: bool) {
+        if parallel::running() {
+            // Other threads count its holders now, so the bit alone changes.
+            if buffered {
+                self.counted().fetch_or(BUFFERED, Ordering::Relaxed);
+            } else {
+                self.counted().fetch_and(!BUFFERED, Ordering::Relaxed);
+            }
+            return;
+        }
         let held = self.holders.get() & !BUFFERED;
         self.holders.set(if buffered { held | BUFFERED } else { held });
     }
@@ -238,7 +247,8 @@ impl<T: Body> Object<T> {
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
-            sharp_cycle_forget(object);
+            // SAFETY: the object is not freed yet.
+            unsafe { sharp_cycle_forget(object) };
         }
         // SAFETY: the caller's contract, which is this function's.
         unsafe { Self::drop_box(object) };
