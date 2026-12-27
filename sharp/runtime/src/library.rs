@@ -2699,6 +2699,11 @@ fn implode(arguments: &[Mixed]) -> Given {
     Ok(written(array::implode(&separator, &pieces, &mut names::warn)))
 }
 
+/// PHP's `filter_var` of a filter and its flags, where no flag makes it throw.
+pub(crate) fn filtered(value: Mixed, filter: i64, flags: i64) -> Mixed {
+    filtering::filter_var(&[value, Mixed::Int(filter), Mixed::Int(flags)]).unwrap_or(Mixed::Null)
+}
+
 fn htmlspecialchars(arguments: &[Mixed]) -> Given {
     let text = bytes(at(arguments, 0));
     // `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`, PHP's own default.

@@ -419,7 +419,7 @@ fn known(function: &str, filter: i64) -> bool {
     known
 }
 
-fn filter_var(a: &[Mixed]) -> Given {
+pub(super) fn filter_var(a: &[Mixed]) -> Given {
     let filter = a.get(1).map_or(UNSAFE_RAW, int);
     if !known("filter_var", filter) {
         return Ok(Mixed::Bool(false));

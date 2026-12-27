@@ -256,11 +256,14 @@ mod text {
     use crate::Warn;
     use crate::base64;
     use crate::csv;
+    use crate::file;
     use crate::filter;
     use crate::format;
     use crate::hash;
+    use crate::html;
     use crate::json;
     use crate::json::JsonError;
+    use crate::library;
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::names::Words;
@@ -739,6 +742,62 @@ mod text {
         };
 
         valid.then(|| Text::clone(&text))
+    }
+
+    /// PHP's `filter_var` of a value of any type, for a filter that gives a value of another type.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_filter_value(value: *const Slot, filter: i64, flags: i64) -> Words {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+
+        Words::new(library::filtered(value, filter, flags))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_path_name(path: Taken) -> Text {
+        Text::new(string::basename(&path, b"").to_vec())
+    }
+
+    /// PHP's `dirname`, one level up.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_path_directory(path: Taken) -> Text {
+        Text::new(string::dirname(&path, 1).map(<[u8]>::to_vec).unwrap_or_default())
+    }
+
+    /// PHP's `pathinfo` with `PATHINFO_EXTENSION` or `PATHINFO_FILENAME`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_path_part(path: Taken, part: i64) -> Text {
+        let found = if part == 4 { file::pathinfo_extension(&path) } else { file::pathinfo_filename(&path) };
+
+        Text::new(found.to_vec())
+    }
+
+    /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
+        Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
+    }
+
+    /// PHP's `htmlspecialchars_decode` with its default flags.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_html_unescape(text: Taken) -> Text {
+        Text::new(html::htmlspecialchars_decode(&text, 11).into_owned())
+    }
+
+    /// PHP's `html_entity_decode` with its default flags.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_html_decode_entities(text: Taken) -> Text {
+        Text::new(quietly(|warn| html::html_entity_decode(&text, 11, None, warn).into_owned()))
+    }
+
+    /// PHP's `strip_tags`, which allows no tag.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_html_strip_tags(text: Taken) -> Text {
+        Text::new(string::strip_tags(&text, None))
     }
 
     /// PHP's `sprintf` of values that are no array and no object.
