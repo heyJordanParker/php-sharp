@@ -30,6 +30,7 @@ use crate::translate::TestClaim;
 use crate::translate::Translation;
 use ask::BUILD_STEPS;
 use ask::Ended;
+use ask::Failing;
 use ask::Parts;
 use ask::SAVE_STEPS;
 use ask::Solved;
@@ -549,18 +550,10 @@ pub(crate) fn check<'translation>(
         if outcome.slowest.all() > slowest.all() {
             slowest = outcome.slowest;
         }
-        for ((((&law, ended), long), failing), goal) in
-            job.laws.iter().zip(outcome.laws).zip(outcome.long).zip(outcome.failing).zip(outcome.goals)
+        for (((&law, ended), long), failing) in job.laws.iter().zip(outcome.laws).zip(outcome.long).zip(outcome.failing)
         {
             let law = laws[law];
-            // A case's place among the law's questions is a call's condition or a case of its body.
-            let call = law.proof.asked_calls.iter().find(|(case, _)| Some(*case) == failing);
-            let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
-            let case = failing.and_then(|at| {
-                let calls = law.proof.asked_calls.iter().filter(|(case, _)| *case < at).count();
-                law.proof.cases.get(at - calls)
-            });
-            let note = match ended {
+            match &ended {
                 Ended::Proven => {
                     proven += 1;
                     tests.extend(law.test.as_ref());
@@ -579,39 +572,50 @@ pub(crate) fn check<'translation>(
                 Ended::Broken(values) => {
                     broken += 1;
                     match values {
-                        Some(values) if values.is_empty() => {
-                            bare += 1;
-                            "it takes no value".to_owned()
-                        }
-                        Some(values) => {
-                            shown += 1;
-                            format!("fails for: {values}")
-                        }
-                        None => {
-                            unshown += 1;
-                            "no value of it is confirmed".to_owned()
-                        }
+                        Some(values) if values.is_empty() => bare += 1,
+                        Some(_) => shown += 1,
+                        None => unshown += 1,
                     }
                 }
                 Ended::Unknown(why) => {
                     unknown += 1;
                     eprintln!("Z3 open: {why}");
-                    let needs = match law.proof.opening {
-                        Some(_) => "write a proof body that shows it",
-                        None => "its proof body has to show this case",
-                    };
-                    format!("no small value breaks it, so it may be true: {needs}")
                 }
-            };
-            let after = failing.and_then(|at| law.proof.after.get(at));
-            let issue = match (call, case, after) {
-                (Some(call), ..) => crate::issues::unshown_condition(law, call, goal.as_deref()),
-                (None, Some(case), _) => crate::issues::unproven_case(law, case, &[], goal.as_deref()),
-                (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
-                (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
-            };
+            }
             // A test's law that is not proven says nothing: its test runs.
-            if law.test.is_none() {
+            if law.test.is_some() {
+                continue;
+            }
+            // A law with no case to ask fails as a whole.
+            if failing.is_empty() {
+                issues.push((*translation, unproven(law, "no case of it was asked")));
+            }
+            for Failing { at, ended, goal } in failing {
+                // A case's place among the law's questions is a call's condition or a case of its body.
+                let call = law.proof.asked_calls.iter().find(|(case, _)| *case == at);
+                let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
+                let calls = law.proof.asked_calls.iter().filter(|(case, _)| *case < at).count();
+                let case = law.proof.cases.get(at - calls);
+                let note = match ended {
+                    Ended::Broken(Some(values)) if values.is_empty() => "it takes no value".to_owned(),
+                    Ended::Broken(Some(values)) => format!("fails for: {values}"),
+                    Ended::Broken(None) => "no value of it is confirmed".to_owned(),
+                    Ended::Proven | Ended::Unknown(_) => {
+                        let needs = match law.proof.opening {
+                            Some(_) => "write a proof body that shows it",
+                            None => "its proof body has to show this case",
+                        };
+                        format!("no small value breaks it, so it may be true: {needs}")
+                    }
+                };
+                let after = law.proof.after.get(at);
+                let issue = match (call, case, after) {
+                    (Some(call), ..) => crate::issues::unshown_condition(law, call, goal.as_deref()),
+                    // The claim as written is what a developer reads; the case says which values it is left for.
+                    (None, Some(case), _) => crate::issues::unproven_case(law, case, &[], None),
+                    (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
+                    (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
+                };
                 issues.push((*translation, issue.with_note(note)));
             }
         }

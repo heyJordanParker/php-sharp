@@ -304,7 +304,11 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             lines.push("intros".to_owned());
         }
         match &self.law.proof {
-            LawProof::Checker(_) => lines.push(self.close(&scope, "sharp_prove")),
+            LawProof::Checker(_) => {
+                for case in self.case_scopes(&scope, parameters) {
+                    lines.push(self.close(&case, "sharp_prove"));
+                }
+            }
             LawProof::Body(body) => {
                 // Each question of the body knows the law's `when`, as the statement defines it.
                 if self.law.condition.is_some() {
@@ -755,6 +759,65 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             .collect();
 
         Some((self.parameter_written(place), format!("{}({})", self.place, arguments.join(", "))))
+    }
+
+    /// `scope` once for each way the values the law takes are a case each of their enum or sealed interface, so each
+    /// case a law fails for is reported on its own, with `retry is Retry.ExponentialRamp` among its conditions.
+    fn case_scopes(
+        &self,
+        scope: &Scope<'prover, 'program, 'ast, 'arena>,
+        parameters: &[String],
+    ) -> Vec<Scope<'prover, 'program, 'ast, 'arena>> {
+        let mut scopes = vec![scope.clone()];
+        let resolved = self.checked.names();
+        for (parameter, held) in self.law.parameter_list.parameters.iter().zip(parameters) {
+            let Some(Hint::Identifier(identifier)) = &parameter.hint else {
+                continue;
+            };
+            if resolved.is_type_parameter(identifier) {
+                continue;
+            }
+            let class = word(resolved.get(identifier));
+            let lean = names::full_name(class.as_bytes());
+            let short = names::short_name(class.as_bytes());
+            let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
+            let name = String::from_utf8_lossy(name);
+            // Each case by its constructor, with how PHP# names it.
+            let cases: Vec<(String, String)> = match self.reach.implementers(class) {
+                Some(implementers) => implementers
+                    .iter()
+                    .map(|implementer| {
+                        let case = names::short_name(implementer.as_bytes());
+                        (names::member(&lean, case.as_bytes()), case)
+                    })
+                    .collect(),
+                None => self
+                    .reach
+                    .cases(class)
+                    .iter()
+                    .map(|case| {
+                        let written = format!("{short}.{}", String::from_utf8_lossy(case.as_bytes()));
+                        (names::member(&lean, case.as_bytes()), written)
+                    })
+                    .collect(),
+            };
+            if cases.is_empty() {
+                continue;
+            }
+            scopes = scopes
+                .iter()
+                .flat_map(|scope| {
+                    cases.iter().map(|(constructor, written)| {
+                        let mut case = scope.clone();
+                        case.known.push(Known::Holds(format!("((_ is {constructor}) {held})")));
+                        case.hypotheses.push((String::new(), format!("{name} is {written}")));
+                        case
+                    })
+                })
+                .collect();
+        }
+
+        scopes
     }
 
     /// The split [`Proof::split`] holds: `cases «a» <;> ` for each parameter of the law whose declared type is an enum.

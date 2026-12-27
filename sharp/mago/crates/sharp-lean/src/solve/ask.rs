@@ -64,13 +64,20 @@ pub(crate) enum Ended {
     Unknown(String),
 }
 
+/// A case of a law that is not proven.
+pub(crate) struct Failing {
+    /// Its place among the law's cases.
+    pub(crate) at: usize,
+    pub(crate) ended: Ended,
+    /// What is still to show of it, in PHP#.
+    pub(crate) goal: Option<String>,
+}
+
 pub(crate) struct Solved {
     pub(crate) parts: Parts,
     pub(crate) laws: Vec<Ended>,
-    /// The first case of each law that is not proven, counted among the law's own.
-    pub(crate) failing: Vec<Option<usize>>,
-    /// What is still to show of that case, in PHP#.
-    pub(crate) goals: Vec<Option<String>>,
+    /// Each case of each law that is not proven, in their order.
+    pub(crate) failing: Vec<Vec<Failing>>,
     pub(crate) slowest: Took,
     pub(crate) wall: f64,
     pub(crate) processor: f64,
@@ -299,22 +306,26 @@ pub(crate) fn ask(
             slowest = *took;
         }
     }
-    let mut from = answers.iter();
+    let mut first = 0;
     let failing = counts
         .iter()
-        .map(|count| {
-            let mine: Vec<_> = from.by_ref().take(*count).collect();
-            mine.iter().position(|(answer, ..)| !matches!(answer, build::Answer::Proven))
-        })
-        .collect();
-    let mut first = 0;
-    let goals = counts
-        .iter()
-        .zip(&failing)
-        .map(|(count, failing): (&usize, &Option<usize>)| {
-            let case = failing.and_then(|at| written_cases.get(first + at));
+        .map(|&count| {
+            let mine = first..first + count;
             first += count;
-            case.and_then(|case| printer.goal(&case.iter().cloned().collect::<Vec<_>>()))
+            mine.enumerate()
+                .filter_map(|(at, place)| {
+                    let (answer, shown, _) = answers.get(place)?;
+                    let ended = match answer {
+                        build::Answer::Proven => return None,
+                        build::Answer::Broken(_) => Ended::Broken(shown.clone()),
+                        build::Answer::Unknown(why) => Ended::Unknown(why.clone()),
+                    };
+                    let case = written_cases.get(place);
+                    let goal = case.and_then(|case| printer.goal(&case.iter().cloned().collect::<Vec<_>>()));
+
+                    Some(Failing { at, ended, goal })
+                })
+                .collect()
         })
         .collect();
     let mut next = answers.into_iter();
@@ -367,7 +378,6 @@ pub(crate) fn ask(
         long,
         laws: ended,
         failing,
-        goals,
         slowest,
         wall: wall.elapsed().as_secs_f64(),
         processor: spent() - started,
