@@ -2685,6 +2685,9 @@ fn get_class(arguments: &[Mixed]) -> Given {
         return Err((b"TypeError", "get_class(): Argument #1 ($object) must be of type object".to_owned()));
     }
 
+    // A closure's own class only says which code made it.
+    let class = if class.starts_with(b"Closure@") { b"Closure".to_vec() } else { class };
+
     Ok(written(names::written(&class)))
 }
 
