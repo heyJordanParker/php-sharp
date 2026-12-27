@@ -452,9 +452,7 @@ fn transaction(database: &Database, open: bool, sql: &[u8], function: &str) -> M
 on_database!(begin, |database: &Rc<Database>, _, _| transaction(database, false, b"BEGIN", "PDO::beginTransaction"));
 on_database!(commit, |database: &Rc<Database>, _, _| transaction(database, true, b"COMMIT", "PDO::commit"));
 on_database!(roll_back, |database: &Rc<Database>, _, _| transaction(database, true, b"ROLLBACK", "PDO::rollBack"));
-on_database!(in_transaction, |database: &Rc<Database>, _, _| {
-    Mixed::Bool(database.connection.in_transaction())
-});
+on_database!(in_transaction, |database: &Rc<Database>, _, _| { Mixed::Bool(database.connection.in_transaction()) });
 on_database!(last_insert_id, |database: &Rc<Database>, _, _| {
     Mixed::text(database.connection.last_insert_rowid().to_string().as_bytes())
 });

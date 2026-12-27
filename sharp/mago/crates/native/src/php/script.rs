@@ -33,8 +33,8 @@ use mago_syntax::cst::Variable;
 use mago_syntax::error::ParseError;
 use mago_syntax::parser::parse_file_content;
 
-use super::BARE;
 use super::Attribute;
+use super::BARE;
 use super::BUILT_IN;
 use super::Body;
 use super::Declared;

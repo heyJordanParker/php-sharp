@@ -251,22 +251,24 @@ pub(crate) const CLASS_CONSTANTS: &[Held] = &[
 type TextHeld = (&'static [&'static [u8]], &'static [(&'static [u8], &'static str)]);
 
 pub(crate) const CLASS_TEXT_CONSTANTS: &[TextHeld] = &[
-    (&[b"PDO"], &[(b"ERR_NONE", "00000")]),(
-    &[b"DateTimeInterface", b"DateTime", b"DateTimeImmutable"],
-    &[
-        (b"ATOM", "Y-m-d\\TH:i:sP"),
-        (b"COOKIE", "l, d-M-Y H:i:s T"),
-        (b"ISO8601", "Y-m-d\\TH:i:sO"),
-        (b"ISO8601_EXPANDED", "X-m-d\\TH:i:sP"),
-        (b"RFC822", "D, d M y H:i:s O"),
-        (b"RFC850", "l, d-M-y H:i:s T"),
-        (b"RFC1036", "D, d M y H:i:s O"),
-        (b"RFC1123", "D, d M Y H:i:s O"),
-        (b"RFC7231", "D, d M Y H:i:s \\G\\M\\T"),
-        (b"RFC2822", "D, d M Y H:i:s O"),
-        (b"RFC3339", "Y-m-d\\TH:i:sP"),
-        (b"RFC3339_EXTENDED", "Y-m-d\\TH:i:s.vP"),
-        (b"RSS", "D, d M Y H:i:s O"),
-        (b"W3C", "Y-m-d\\TH:i:sP"),
-    ],
-)];
+    (&[b"PDO"], &[(b"ERR_NONE", "00000")]),
+    (
+        &[b"DateTimeInterface", b"DateTime", b"DateTimeImmutable"],
+        &[
+            (b"ATOM", "Y-m-d\\TH:i:sP"),
+            (b"COOKIE", "l, d-M-Y H:i:s T"),
+            (b"ISO8601", "Y-m-d\\TH:i:sO"),
+            (b"ISO8601_EXPANDED", "X-m-d\\TH:i:sP"),
+            (b"RFC822", "D, d M y H:i:s O"),
+            (b"RFC850", "l, d-M-y H:i:s T"),
+            (b"RFC1036", "D, d M y H:i:s O"),
+            (b"RFC1123", "D, d M Y H:i:s O"),
+            (b"RFC7231", "D, d M Y H:i:s \\G\\M\\T"),
+            (b"RFC2822", "D, d M Y H:i:s O"),
+            (b"RFC3339", "Y-m-d\\TH:i:sP"),
+            (b"RFC3339_EXTENDED", "Y-m-d\\TH:i:s.vP"),
+            (b"RSS", "D, d M Y H:i:s O"),
+            (b"W3C", "Y-m-d\\TH:i:sP"),
+        ],
+    ),
+];
