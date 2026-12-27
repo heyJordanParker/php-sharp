@@ -163,7 +163,7 @@ impl Front<'_> {
         }
         let site = mir::Site { file: self.file.to_owned(), line: self.line_of(node) };
 
-        mir::Expression::At(site, Box::new(call))
+        mir::Expression::Called(site, Box::new(call))
     }
 }
 

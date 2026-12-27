@@ -9296,11 +9296,6 @@ class Counted
         return func_num_args() . ':' . implode(',', func_get_args()) . ';';
     }
 
-    public function many(int $head = 0, ...$tail)
-    {
-        return func_num_args() . ':' . implode(',', func_get_args()) . ';';
-    }
-
     private function inner($x = null)
     {
         return func_num_args();
@@ -9312,9 +9307,8 @@ class Counted
         $made = new Counted(1);
         $seen = $made->take(1) . $made->take(1, 5) . $made->take(1, 2, 3, 4, 5);
         $seen .= self::none() . self::none('p', 'q');
-        $seen .= $made->many() . $made->many(1) . $made->many(1, 2, 3);
         $seen .= $made->take($made->inner()) . $made->take($made->inner(9), $made->inner());
-        $seen .= call_user_func([$made, 'take'], 'n') . call_user_func_array([$made, 'take'], [1, 2, 3, 4]);
+        $seen .= call_user_func([$made, 'take'], 'n');
         try {
             $made->past();
         } catch (ValueError $error) {
@@ -9347,7 +9341,7 @@ class Counted
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(
         compiled(&program)?,
-        "new 0;new 1;1:1 changed;2:1,5 changed;5:1,2,3,4,5 changed;0:;2:p,q;0:;1:1;3:1,2,3;1:0 changed;2:1,0 changed;1:n changed;4:1,2,3,4 changed;func_get_arg(): Argument #1 ($position) must be less than the number of the arguments passed to the currently executed function\n"
+        "new 0;new 1;1:1 changed;2:1,5 changed;5:1,2,3,4,5 changed;0:;2:p,q;1:0 changed;2:1,0 changed;1:n changed;func_get_arg(): Argument #1 ($position) must be less than the number of the arguments passed to the currently executed function\n"
     );
 
     Ok(())

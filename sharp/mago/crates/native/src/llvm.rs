@@ -426,6 +426,7 @@ fn emit<'context>(
         kept: Vec::new(),
         mark: 0,
         site: None,
+        called_at: None,
         exception: &exception,
         literal,
         facts,
@@ -1324,6 +1325,8 @@ struct Writer<'context, 'program, 'body> {
     mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
+    /// Where PHP's code makes the call by name whose value is being worked out.
+    called_at: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
@@ -1778,11 +1781,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Some(BasicValueEnum::StructValue(pair)) => {
                 let value = self.builder.build_extract_value(pair, 0, "")?;
                 let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+                self.place_call(thrown)?;
                 self.placed(thrown)?;
                 self.rethrow(thrown)?;
                 Ok(Some(value))
             }
             Some(thrown) => {
+                self.place_call(thrown.into_pointer_value())?;
                 self.placed(thrown.into_pointer_value())?;
                 self.rethrow(thrown.into_pointer_value())?;
                 Ok(None)
@@ -1970,17 +1975,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let fine = self.builder.build_is_null(thrown, "")?;
         self.builder.build_conditional_branch(fine, goes_on, raises)?;
         self.builder.position_at_end(raises);
-        if let Some(site) = self.site {
-            self.placed(thrown, site)?;
-        }
+        self.place_call(thrown)?;
+        self.placed(thrown)?;
         self.raise(thrown)?;
         self.builder.position_at_end(goes_on);
 
         Ok(())
     }
 
-    /// Gives what a call at the site threw its file and line, where it has none.
-    fn placed(&self, thrown: PointerValue<'context>, site: &'body Site) -> Result<(), Failure> {
+    /// Gives what a call by name of PHP's code threw, if anything, that code's file and line, where it has none.
+    fn place_call(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
+        let Some(site) = self.called_at else {
+            return Ok(());
+        };
         let file = self.literal(site.file.as_bytes());
         let line = self.context.i64_type().const_int(u64::from(site.line), false);
         let function = self.module.get_function("sharp_place_thrown").unwrap_or_else(|| {
@@ -2894,6 +2901,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.retain(message)?;
                 self.release(exception)?;
                 message
+            }
+            Expression::Called(site, expression) => {
+                let outer = self.called_at.replace(site);
+                let value = self.expression(expression);
+                self.called_at = outer;
+                return value;
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);

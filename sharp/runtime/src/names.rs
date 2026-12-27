@@ -2444,6 +2444,9 @@ fn place(exception: &Mixed, file: &[u8], line: i64) {
 /// `exception` points at the thrown object, and `file` is a text of the program's own.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_place_thrown(exception: *const c_void, file: std::mem::ManuallyDrop<Text>, line: i64) {
+    if exception.is_null() {
+        return;
+    }
     let words = Words { word: exception.addr() as u64, tag: crate::mixed::OBJECT };
     // SAFETY: what compiled code raised is an object, whose holder stays with the code.
     let held = std::mem::ManuallyDrop::new(unsafe { words.take() });

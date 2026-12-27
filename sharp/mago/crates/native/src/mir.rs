@@ -685,6 +685,9 @@ pub enum Expression {
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
+    /// The expression, which calls by name from PHP's code at the site. What it throws with no line of its own, as
+    /// an `Error` the runtime raises has none, gets the site's.
+    Called(Site, Box<Expression>),
     IntToFloat(Box<Expression>),
     /// A PHP array of the values, each of any type.
     ArrayOf(Vec<Item>),

@@ -226,7 +226,10 @@ fn writes(expression: &Expression) -> bool {
         | Expression::Bool(_)
         | Expression::Text(_)
         | Expression::Local(_) => false,
-        Expression::Unary(_, value) | Expression::IntToFloat(value) | Expression::At(_, value) => writes(value),
+        Expression::Unary(_, value)
+        | Expression::IntToFloat(value)
+        | Expression::At(_, value)
+        | Expression::Called(_, value) => writes(value),
         Expression::Binary(_, _, left, right) | Expression::And(left, right) | Expression::Or(left, right) => {
             writes(left) || writes(right)
         }
@@ -251,7 +254,7 @@ const fn is_comparison(operator: Binary) -> bool {
 fn immediate(expression: &Expression) -> Option<i32> {
     match expression {
         Expression::Int(value) => i32::try_from(*value).ok(),
-        Expression::At(_, inner) => immediate(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) => immediate(inner),
         _ => None,
     }
 }
@@ -259,7 +262,7 @@ fn immediate(expression: &Expression) -> Option<i32> {
 /// Whether the condition is one comparison.
 fn compares(condition: &Expression) -> bool {
     match condition {
-        Expression::At(_, inner) => compares(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) => compares(inner),
         Expression::Binary(operator, Type::Int | Type::Bool, ..) => is_comparison(*operator),
         _ => false,
     }
@@ -285,7 +288,7 @@ fn looping(test: &Instruction, top: u32) -> Option<Instruction> {
 /// The expression under the sites that say where it is written.
 fn beneath(expression: &Expression) -> &Expression {
     match expression {
-        Expression::At(_, inner) => beneath(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) => beneath(inner),
         _ => expression,
     }
 }
@@ -422,9 +425,10 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
-            Expression::Then(_, value) | Expression::At(_, value) | Expression::Around(_, value, _) => {
-                self.file_of(value)?
-            }
+            Expression::Then(_, value)
+            | Expression::At(_, value)
+            | Expression::Called(_, value)
+            | Expression::Around(_, value, _) => self.file_of(value)?,
             Expression::Conditional(_, then, _) => self.file_of(then)?,
             Expression::Cast(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
@@ -1003,7 +1007,7 @@ impl Writer<'_> {
     fn unless(&mut self, condition: &Expression, no: &mut Vec<usize>) -> Result<(), String> {
         let mark = self.next;
         match condition {
-            Expression::At(_, inner) => self.unless(inner, no)?,
+            Expression::At(_, inner) | Expression::Called(_, inner) => self.unless(inner, no)?,
             Expression::And(left, right) => {
                 self.unless(left, no)?;
                 self.unless(right, no)?;
@@ -1154,7 +1158,7 @@ impl Writer<'_> {
     fn operand(&mut self, expression: &Expression) -> Result<Register, String> {
         match expression {
             Expression::Local(local) => Ok(self.local(*local)?.at),
-            Expression::At(_, inner) => self.operand(inner),
+            Expression::At(_, inner) | Expression::Called(_, inner) => self.operand(inner),
             _ => {
                 let file = self.file_of(expression)?;
                 let at = self.take(file)?;
@@ -1654,7 +1658,7 @@ impl Writer<'_> {
                 let array = self.operand(array)?;
                 self.instructions.push(Instruction::Count { to, array });
             }
-            Expression::At(_, value) => self.write_to(value, into)?,
+            Expression::At(_, value) | Expression::Called(_, value) => self.write_to(value, into)?,
             // The interpreter's calls are on no stack a trace is read from, so its exceptions keep none.
             Expression::Runtime("sharp_trace", ..) => self.write_to(&Expression::ArrayOf(Vec::new()), into)?,
             Expression::Runtime("sharp_trace_text", ..) => {
