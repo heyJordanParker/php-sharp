@@ -340,6 +340,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * program's around its own. */
 	zval route_groups;
 	zval route_endpoint;
+	/* Whether the request kept a callback to run once its response is written, so a request that kept none
+	 * calls nothing. */
+	bool response_callbacks;
 	sharp_fiber_scopes container_main_scopes;
 	/* Whether the container has registered its disposal as a shutdown function this request. See
 	 * sharp_container_kept. */
@@ -17446,7 +17449,9 @@ static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *conte
 /* Spec section 27: once the program's response is written, the client gets all of it, and what `onCompleted` kept runs. */
 static void sharp_response_complete(zval *context)
 {
-	sharp_context_call(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"), ZEND_STRL("complete"), context);
+	if (SHARP_G(response_callbacks)) {
+		sharp_context_call(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"), ZEND_STRL("complete"), context);
+	}
 }
 
 ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
@@ -19610,7 +19615,7 @@ ZEND_FUNCTION(Sharp_Internal_reportException)
 	zval_ptr_dtor(&returned);
 }
 
-/* Gives `callback` back, for a library method that keeps a function it is given: the checker types the result with no
+/* Gives `callback` back, which `onCompleted` keeps for the end of the response: the checker types the result with no
  * effects, since passing the function here gave the method's caller its effects. */
 ZEND_FUNCTION(Sharp_Internal_kept)
 {
@@ -19620,6 +19625,7 @@ ZEND_FUNCTION(Sharp_Internal_kept)
 		Z_PARAM_OBJECT_OF_CLASS(callback, zend_ce_closure)
 	ZEND_PARSE_PARAMETERS_END();
 
+	SHARP_G(response_callbacks) = true;
 	RETURN_COPY(callback);
 }
 
@@ -23812,6 +23818,7 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 
 static PHP_RINIT_FUNCTION(sharp)
 {
+	SHARP_G(response_callbacks) = false;
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(open_scopes), 8, NULL, NULL, false);
 	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
