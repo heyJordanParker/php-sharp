@@ -107,6 +107,30 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     value::Text::new(format!("{namespace}{name}").into_bytes())
 }
 
+/// The file an exception object was thrown in.
+///
+/// # Safety
+///
+/// `exception` points at an exception object whose file points at its bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_file(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let file = unsafe { (*exception).file.read() };
+
+    value::Text::new(file.into_owned().into_bytes())
+}
+
+/// The line an exception object was thrown at.
+///
+/// # Safety
+///
+/// `exception` points at an exception object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_line(exception: *const Exception) -> i64 {
+    // SAFETY: the caller's contract above.
+    unsafe { (*exception).line }
+}
+
 /// The class value of an exception object, as a class's table holds it, with `\` between its namespace's parts.
 ///
 /// # Safety

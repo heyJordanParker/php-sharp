@@ -10897,7 +10897,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => return self.refuse(expression, "This method of a `List`"),
             });
         }
-        if matches!(name.value, b"getMessage" | b"getPrevious")
+        if matches!(name.value, b"getMessage" | b"getPrevious" | b"getFile" | b"getLine")
             && let Some(object) = object
             && self.class_of(body, object).is_some_and(|instance| Self::is_exception(tables, &instance))
         {
@@ -10908,6 +10908,8 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(match name.value {
                 b"getMessage" => mir::Expression::ExceptionMessage(Box::new(exception)),
+                b"getFile" => mir::Expression::Runtime("sharp_exception_file", Type::Text, vec![exception]),
+                b"getLine" => mir::Expression::Runtime("sharp_exception_line", Type::Int, vec![exception]),
                 _ => mir::Expression::ExceptionPrevious(Box::new(exception)),
             });
         }
