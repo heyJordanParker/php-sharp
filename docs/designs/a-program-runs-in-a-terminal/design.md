@@ -209,13 +209,13 @@ async TerminalProcess? attach(string path);
 ```sharp
 public enum Stdio { case Piped; case Inherit; case Discard; }
 
-public synchronized abstract class TerminalProcess : ChildProcess
+public abstract class TerminalProcess : ChildProcess
 {
     async void resize(TerminalSize size);
 }
 ```
 
-One loop drives either kind. In a terminal, `readError` is empty, because it has one output, `closeInput` types Ctrl+D, and `wait` leaves the input open. `attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.Discard` is Rust's `null`, which is a value in PHP#.
+One loop drives either kind. Neither class is `synchronized`, because one call reads while another writes: a waiting `readOutputChunk` would hold back every key. The runtime keeps each write whole. In a terminal, `readError` is empty, because it has one output, `closeInput` types Ctrl+D, and `wait` leaves the input open. `attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.Discard` is Rust's `null`, which is a value in PHP#.
 
 ```sharp
 // ChildProcess, beside today's calls. It becomes abstract, so a test can fake it
