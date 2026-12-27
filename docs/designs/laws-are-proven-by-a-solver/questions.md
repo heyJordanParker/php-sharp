@@ -69,13 +69,13 @@ Dafny stops a proof the same way, after 30 seconds by default. The sum comes fro
 A question `sharp` writes wrong can hold facts that contradict each other, and then Z3 proves any claim from them. The prototype did that for two methods that call each other, and proved `n == 7` for every `n`. So each proven question is asked once more:
 
 - **The same facts, with the whole case held true:** its conditions together with its claim. A refusal means the facts contradict each other.
-- **1,000 steps, and only a refusal counts.** Any other answer leaves the law proven. At the fault, 500 steps refused all three wrong proofs and 200 let them pass, so 1,000 is twice what that fault needed. All 830 true laws stay proven at 1,000.
+- **Only values let the proof stand.** Z3 gets 1,000 steps to find values for which the facts and the whole case hold. A refusal, or no answer within the steps, stops the build. So a contradiction proves no law however many steps it would take to find, and a true law whose values Z3 can't find in 1,000 steps stops the build with the same error. How many of the 874 questions get values within 1,000 steps is measured before this revision goes to review.
 - **Every proven question,** 874 for 830 laws, 0.57 processor seconds together on the Mac. A filter for questions that state a fact of their own would still ask 708 of them and save about 0.06, so it is not built.
 - **The case's tests stand before its claim,** so holding the claim true turns the right line, wherever it stands. With the tests after it, 4 true laws went unproven.
 - **A law's proof only, never an invariant's trace question.** There a refusal means "no run of this length", from facts false by design.
 - **Conditions belong to the case, not to the facts,** so a law whose `when` nothing can meet stays proven, as today.
 
-A refusal both ways stops the build with an error of the checker that names the law: "the facts of its question contradict each other". It is a fault of `sharp`, never of the law. On the prototype at the fault it refused `alwaysEven`, `neverEven` and `nonsense`, and with the check cut to 1 step all three were proven. On today's prototype it refuses no true law, no law test and no spec example.
+No values for the other way round stops the build with an error of the checker that names the law: "the facts of its question contradict each other". It is a fault of `sharp`, never of the law. On the prototype at the fault it refused `alwaysEven`, `neverEven` and `nonsense`, and with the check cut to 1 step all three were proven. On today's prototype it refuses no true law, no law test and no spec example.
 
 ## Each part of a claim turned false
 

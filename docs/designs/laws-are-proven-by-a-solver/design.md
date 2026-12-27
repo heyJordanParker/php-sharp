@@ -81,7 +81,7 @@ The other 103 false laws take no value.
 - **They download** about 90 MB less.
 - **Stays:** every law, proof body and error text.
 - **Every law ends as it does today.** The prototype proves every true law and refuses each one turned false. The 212 law tests and the spec's 492 examples pass. 1 of 720 false laws loses its values and stays refused.
-- **A question `sharp` writes wrong can't prove a law.** Each proof is asked once more the other way round, which caught all three wrong proofs of the prototype, and twins catch one that drops part of a claim, as `questions.md` says.
+- **A question `sharp` writes wrong can't prove a law.** Each proof is asked once more the other way round, and only values Z3 finds for its facts let it stand, so a contradiction stops the build however hard it is to find, and twins catch one that drops part of a claim, as `questions.md` says.
 - **A fault in Z3 itself** could pass a false law, as in Dafny. cvc5 gave the same answers on every law and false twin, and is asked once more before this ships. Asking it in every build would add 5.9 processor seconds.
 
 ## UX
@@ -96,7 +96,23 @@ The other 103 false laws take no value.
     help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)
 ```
 
-He approved `fails for` on 12-24. UX.md: none.
+3. It writes a law whose claim uses a form no twin of `sharp`'s tests covers:
+
+```text title="sharp build"
+error[law-form-untested]: law sortedStaysSorted uses a form sharp can't prove yet
+  form: a `match` in the claim
+  help: write the claim with `if` and comparisons
+```
+
+4. `sharp` writes a question whose facts it can't show agree:
+
+```text title="sharp build"
+error[law-question-unchecked]: law timesIsZero has a question sharp could not check
+  no values were found for its facts in 1,000 steps
+  help: this is a fault of sharp, not of the law; report it
+```
+
+He approved `fails for` on 12-24. UX.md of `sharp/mago` gains one section, "A law sharp can't prove", for steps 3 and 4.
 
 ## Architecture
 
@@ -129,7 +145,7 @@ A changed law gets a short check, a search for a value that breaks it, and a lon
 
 ### Each proof asked the other way round
 
-A proven question is asked once more with its whole case held true. When that is refused too, its facts contradict each other, so `sharp` wrote it wrong, and the build stops with an error of the checker. `questions.md` holds the rule.
+A proven question is asked once more with its whole case held true. Unless Z3 finds values for that within 1,000 steps, its facts may contradict each other, so the build stops with an error of the checker. `questions.md` holds the rule.
 
 `how-it-is-built.md` holds what goes, where Z3 comes from, and the other provers.
 
