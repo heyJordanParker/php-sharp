@@ -1749,7 +1749,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, UsesNames<'ast, 'arena>> for UsesWalker 
 }
 
 /// Spec section 29: `effect` marks an abstract class alone, which has no code to read, so the word is its promise to
-/// every caller. The code of any other class says what it reaches, so the word there is an error `--fix` takes off.
+/// every caller. The code of any other class says what it reaches, so the word there is an error `sharp format` takes off.
 pub(crate) fn check_effect_modifier(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     if !class.flags.is_effect_class() || class.flags.is_abstract() {
         return;
