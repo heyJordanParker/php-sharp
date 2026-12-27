@@ -129,7 +129,7 @@ public class OrdersController
     [Route("/limited", middleware: [new Throttle(this.limit())])]     // compile error: an attribute argument is a constant or a new of constants, and this.limit() runs code
     public void limited() { }
 
-    private int limit() => 60;
+    public int limit() => 60;
 }
 ```
 
@@ -176,7 +176,7 @@ let total = 0;
 **A local can also be declared with its type written,** when the right side cannot say it, such as `null`. A typed local can be reassigned like `let`, and `const` can carry a type too.
 
 <!-- example typed-locals: statements alone
-private Plan plan() => new Plan();
+public Plan plan() => new Plan();
 -->
 ```csharp
 let total = 0;              // type inferred, can be reassigned
@@ -288,12 +288,12 @@ private static int next(int n)
 
 <!-- example parameters-never-change: members -->
 ```csharp
-private static void add(Map<string, List<string>> index, string name)
+public static void add(Map<string, List<string>> index, string name)
 {
     index[name] = [name];        // compile error: `index` is a parameter, so it never changes, and its caller never sees this write. Change the caller's map with a `ref` extension, or return a changed copy.
 }
 
-private static int next(int n)
+public static int next(int n)
 {
     n = n + 1;                   // compile error: `n` is a parameter, so it never changes. Declare a local: `let changed = n + 1;`
     return n;
@@ -437,7 +437,7 @@ public class Billing {
     };
     public const int RATE = Rates.current();                               // compile error: a constant's value is known before the code runs, and Rates.current() runs code
     public const Money PRICE = new Money(999);                             // compile error: a constant's value is known before the code runs, and new Money(999) runs code
-    private static int rate = Rates.current();                             // compiles: a static field's initial value may call code
+    public static int rate = Rates.current();                             // compiles: a static field's initial value may call code
 }
 ```
 
@@ -776,6 +776,7 @@ Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public string name { get; internal set => field = value.trim(); } = "";
 public string slug => Str.slug(this.name);                      // computed
+public int plans => this.cache.count();                          // reads the field
 ```
 
 ### Initial values
@@ -789,6 +790,7 @@ Write a field's or an auto-property's starting value after its declaration, as `
 Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public List<Tag> tags { get; set; } = [];
+public int plans => this.cache.count();                          // reads the field
 ```
 
 Initial values run before the parent's constructor, in the order the members are declared, and can't read `this`.
@@ -812,7 +814,7 @@ namespace App;
 
 public class Profile
 {
-    private int? total = null;               // compiles: starts as null
+    public int? total = null;                // compiles: starts as null
     private int? count;                      // compile error: give count an initial value, or set it on every path through the constructor
     public string? nickname { get; set; }    // compile error: give nickname an initial value, or set it on every path through the constructor
     public string? note { get; }             // compiles: the constructor sets it once
@@ -928,11 +930,11 @@ public class Visits
 
 <!-- example static-initial-values: members -->
 ```csharp
-private static int hits = 0;                     // compiles
+public static int hits = 0;                      // compiles
 private static int misses;                       // compile error: give misses an initial value
 public static string? region { get; set; } = null;   // compiles: starts as null
 public static string? zone { get; set; }         // compile error: give zone an initial value
-private static List<int> sizes = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
+public static List<int> sizes = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
 public static int limit { get; } = 10;           // compiles: get-only, set only by its initial value and the static constructor
 ```
 
@@ -1273,6 +1275,7 @@ public class OrdersController
     public string index() => "orders";
     public string show(int id) => `order ${id}`;
     private string audit() => "audit";
+    public string log() => this.audit();
 }
 ```
 
@@ -1735,7 +1738,7 @@ A constructor is named after its class. A parameter with an access modifier decl
 <!-- example parameter-members: members in StoreService -->
 ```csharp
 public StoreService(
-    private Planner planner,
+    public Planner planner,
     [Field(label: "Account")] public Account account { get; private set; },
 ) {
     if (!account.active) { throw new InactiveAccount(account); }
@@ -2982,7 +2985,7 @@ stock[sku] = counts;                          // stores the changed list back
 
 <!-- example map-reads: statements alone
 string plan = "pro";
-private void charge(int price) { }
+public void charge(int price) { }
 -->
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
@@ -3457,7 +3460,8 @@ for (const order of bag) { count += 1; }                   // compiles: a Bag<Or
 bag.filter(o => o.paid).toList().count();                  // compiles: Iterable<T>'s lazy operations
 report.tally(bag);                                         // compiles: tally takes an Iterable<Order>
 for (const [name, n] of new Tally()) { count += n; }       // compiles: each element is a [string, int]
-bag is Iterable<Order>;                                    // true, read from Bag's type argument with no element read
+Any? held = bag;
+held is Iterable<Order>;                                   // true, read from Bag's type argument with no element read
 ```
 
 **Plain PHP receives the object as a `Traversable` whose `foreach` reads `elements()`.** An element that is a `[key, value]` tuple comes as that key and value, as a `Map` reaches plain PHP as the array of its entries, and any other element comes under the keys 0, 1, 2 and on. So plain PHP's `foreach ($tally as $pair)` gets only the value of each pair, as it does for a `Map`:
@@ -3567,7 +3571,7 @@ public class Order
 
 public void render(readonly Order order)
 {
-    order.number;              // compiles: a get accessor
+    const number = order.number;   // compiles: a get accessor
     order.totalIn("USD");      // compiles: totalIn is marked readonly
     order.markPaid();          // compile error: markPaid is not marked readonly
     order.number = "A-1";      // compile error: order is readonly
@@ -3736,8 +3740,8 @@ A function type is written as `Function<ReturnType(ParameterTypes)>`, in the sam
 
 <!-- example function-types: members -->
 ```csharp
-Function<Money?(readonly Line, string)> priceOf = (line, currency) => null
-Function<void(Order)>? onPaid = null
+public Function<Money?(readonly Line, string)> priceOf = (line, currency) => null
+public Function<void(Order)>? onPaid = null
 public Function<bool(Order)> eligibleFor(Account account)
 ```
 
@@ -4089,6 +4093,7 @@ public class Invoice : Ledger
     public extern string reference { get; set; }        // compiles: __set stores it
     private int printed = 0;                            // compiles: the class's own memory
     public string number { get; set; } = "";            // compile error: `Invoice`'s parent `Ledger` stores properties through `__get` and `__set`, so a public `number` would never be saved.
+    public int prints() => this.printed;
 }
 ```
 
@@ -5343,16 +5348,17 @@ public class Permissions
 bool isAdmin = true;
 bool isOwner = false;
 int count = -1;
+private int stored() => 0;
 -->
 ```csharp
-const READ = 1;
-const WRITE = 2;
-const DELETE = 4;
-let permissions = READ | WRITE;               // compiles
-permissions |= DELETE;                        // compiles
-if (permissions & WRITE != 0) { … }           // compiles: means (permissions & WRITE) != 0
-if ((permissions & WRITE) != 0) { … }         // compiles: the same meaning
-if (permissions & WRITE) { … }                // compile error: int is not bool
+const canRead = 1;
+const canWrite = 2;
+const canDelete = 4;
+let permissions = this.stored() | canRead | canWrite;               // compiles
+permissions |= canDelete;                        // compiles
+if (permissions & canWrite != 0) { … }           // compiles: means (permissions & canWrite) != 0
+if ((permissions & canWrite) != 0) { … }         // compiles: the same meaning
+if (permissions & canWrite) { … }                // compile error: int is not bool
 const shown = isAdmin | isOwner;              // compile error: | takes int; write ||
 const mask = 1 << count;                      // throws ArithmeticError when count is negative
 ```
@@ -5902,7 +5908,7 @@ Any? payment = new Paid();
 -->
 ```csharp
 if (response is { status: 200 }) { … }                          // ignores headers, body and the rest
-if (response is { status: 200, body: { type: string } }) { … }   // nests into a property that is itself an object
+if (response is { status: 200, body: { type: "json" } }) { … }   // nests into a property that is itself an object
 if (payment is Paid { amount: > 1000 } big) { … }               // tests the type and one property, and binds big
 ```
 
@@ -5987,7 +5993,7 @@ Payment result = new Paid();
 int? code = 7;
 -->
 ```csharp
-if (result is not Paid or Refunded) { … }      // compiles: (not Paid) or Refunded
+if (result is not Paid or Refunded) { … }      // compile error: (not Paid) or Refunded, so `or Refunded` adds no case
 if (result is not (Paid or Refunded)) { … }    // compiles: neither Paid nor Refunded
 if (code is not null and not 0) { … }          // compiles: (not null) and (not 0)
 ```
@@ -7462,7 +7468,7 @@ A `null` default needs the `?` too, for every type, on a field, a property or a 
 <!-- example null-defaults: members -->
 ```csharp
 private string name = null;              // compile error: write string? name = null
-private string? nickname = null;         // compiles
+public string? nickname = null;          // compiles
 public void tag(string label = null)     // compile error: write string? label = null
 ```
 
@@ -7889,7 +7895,7 @@ string body = "{}";
 Any? payload = Json.parse<JsonValue>(body).unwrap().value;
 payload.order;                              // compile error: check what payload is first
 if (payload is WebhookPayload) {
-    payload.order.total;                    // narrowed to WebhookPayload
+    const total = payload.order.total;      // narrowed to WebhookPayload
 }
 ```
 
@@ -8244,8 +8250,8 @@ import App.Field;
 
 public class Product
 {
-    [Field] List<string> tags = [];
-    [Field] int? stock = null;
+    [Field] public List<string> tags = [];
+    [Field] public int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
 }
@@ -8747,7 +8753,7 @@ namespace App.Shelf;
 
 internal class FieldAudit : Audit
 {
-    private int count = 1;
+    public int count = 1;
 
     public Any? read(Object target) => typeof(FieldAudit).fields()[0].get(target);   // compiles: a field's read runs no code
 }
@@ -8981,10 +8987,11 @@ public class Pages
 <!-- example class-value-equality: statements
 public class Box<T> { }
 public class Invoice { }
+Class<Any?> invoices = typeof(Box<Invoice>);
 -->
 ```csharp
 typeof(Box<Order>) == typeof(Box<Order>);       // true
-typeof(Box<Order>) == typeof(Box<Invoice>);     // false: the same class with other type arguments
+typeof(Box<Order>) == invoices;                 // false: the same class with other type arguments
 ```
 
 ### `Self`
@@ -11222,7 +11229,7 @@ Take an effect object as a constructor or method parameter, and return it, like 
 ```csharp
 public class TenantCache
 {
-    public TenantCache(private SessionStore store) { }
+    public TenantCache(public SessionStore store) { }
 }
 ```
 
@@ -11292,8 +11299,8 @@ public interface PaymentGateway
     Charge charge(Cart cart) uses Http;              // implementations may reach Http, nothing else
 }
 
-Function<Money(Offer)> priceOf = (offer) => Money.zero("USD");      // a pure function value
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();   // may reach Http
+public Function<Money(Offer)> priceOf = (offer) => Money.zero("USD");      // a pure function value
+public Function<Charge(Cart) uses Http> charge = (cart) => new Charge();   // may reach Http
 ```
 
 ### Effects in function types
@@ -11304,10 +11311,10 @@ List a function type's effects inside its brackets, after the parameter types.
 
 <!-- example function-type-effects: members -->
 ```csharp
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();          // compiles
-Function<Charge(Cart) uses Http>? fallback = null;                          // compiles
-Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];         // compiles: Http and Mail are both effects
-Function<int(Function<int(int) uses Http>)> apply = (step) => 0;            // compiles
+public Function<Charge(Cart) uses Http> charge = (cart) => new Charge();          // compiles
+public Function<Charge(Cart) uses Http>? fallback = null;                          // compiles
+public Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];         // compiles: Http and Mail are both effects
+public Function<int(Function<int(int) uses Http>)> apply = (step) => 0;            // compiles
 ```
 
 An implementation that calls plain PHP fits the declaration only through an `extern` line that names effects the declaration allows:
@@ -11584,6 +11591,7 @@ public class Rates
 public class Pricing
 {
     private Function<int(int)> rate = (cents) => cents;          // a field: no uses means pure, as today
+    public int price(int cents) => this.rate(cents);
 
     public void setRate(Function<int(int) uses none> rate)
         => this.rate = rate;                                      // compiles: the type states it's pure
@@ -11850,7 +11858,7 @@ import App.Features.Flags;          // compiles: App.Mail imports App.Features, 
 
 public class FlaggedMailer : Mailer
 {
-    public FlaggedMailer(private Flags flags) { }
+    public FlaggedMailer(public Flags flags) { }
 }
 ```
 
@@ -12084,7 +12092,7 @@ import App.PaymentGateway;
 
 public class Checkout
 {
-    public Checkout(private Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(public Mailer mailer, private PaymentGateway gateway) { }
 }
 ```
 
