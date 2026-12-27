@@ -1462,7 +1462,6 @@ struct Writer<'context, 'program, 'body> {
     functions: &'program [FunctionValue<'context>],
     counting: &'program Counting<'context, 'program>,
     copies: &'program Copies<'context, 'program>,
-    /// The counts of the copies.
     /// Whether it writes a copy.
     shared: bool,
     classes: &'program [Layout<'context>],
