@@ -293,9 +293,8 @@ impl Front<'_> {
     /// The classes whose objects are of the class `wanted`.
     pub(super) fn made_of(&mut self, wanted: usize) -> Result<Vec<mir::ClassId>, Unsupported> {
         let mut ids = Vec::new();
-        for declared in 0..self.classes.len() {
-            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
-            if made && self.closure(declared).contains(&wanted) {
+        for declared in self.below(wanted) {
+            if !self.is_interface(declared) && self.classes[declared].enumeration.is_none() {
                 ids.push(self.use_class(declared)?);
             }
         }
@@ -351,10 +350,9 @@ impl Front<'_> {
 
     /// Whether an object of the class `found` may also be of the class `wanted`.
     pub(super) fn may_be(&self, found: usize, wanted: usize) -> bool {
-        (0..self.classes.len()).any(|declared| {
-            let classes = self.closure(declared);
-            !self.is_interface(declared) && classes.contains(&found) && classes.contains(&wanted)
-        })
+        self.below(found)
+            .into_iter()
+            .any(|declared| !self.is_interface(declared) && self.closure(declared).contains(&wanted))
     }
 
     /// Whether the object's class may be one below `class` that declares the method `class` lacks.
