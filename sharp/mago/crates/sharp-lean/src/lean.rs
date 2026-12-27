@@ -353,13 +353,14 @@ impl Lean {
             let mut asked = Vec::new();
             for translation in &translations {
                 let mut proven = Vec::new();
-                for law in translation.laws.iter().filter(|law| law.test.is_none()) {
+                for law in &translation.laws {
                     let refusals = refused(law, &program, &laws, errored);
                     if refusals.is_empty() {
                         proven.push(law);
-                    }
-                    for issue in refusals {
-                        report(&mut issues, translation, issue);
+                    } else if law.test.is_none() {
+                        for issue in refusals {
+                            report(&mut issues, translation, issue);
+                        }
                     }
                 }
                 if !proven.is_empty() {
@@ -367,9 +368,15 @@ impl Lean {
                 }
             }
             let record = package.directory.with_file_name(PROOFS);
-            for (translation, issue) in solve::check(&translations, &asked, Path::new(&library), &record, self.threads)? {
+            let (found, tests) = solve::check(&translations, &asked, Path::new(&library), &record, self.threads)?;
+            for (translation, issue) in found {
                 report(&mut issues, translation, issue);
             }
+            let mut claimed = ProvedTests::default();
+            for claim in tests {
+                claimed.add(claim, &Judgment::Proved);
+            }
+            claimed.report(&mut issues);
             return Ok(Checked { issues, outcomes_kept: true });
         }
 

@@ -26,6 +26,7 @@ use sha2::Sha256;
 
 use crate::smt;
 use crate::translate::Law;
+use crate::translate::TestClaim;
 use crate::translate::Translation;
 use ask::BUILD_STEPS;
 use ask::Ended;
@@ -386,15 +387,16 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     Ok(solved)
 }
 
-/// Proves each law of `asked`, and returns the issue of each one that is not proven. A law whose question is the one
-/// `record` holds as proven is not asked again, unless its proof calls a law that changed.
+/// Proves each law of `asked`, and returns the issue of each written one that is not proven, with the claim of each
+/// test's law that is. A law whose question is the one `record` holds as proven is not asked again, unless its proof
+/// calls a law that changed.
 pub(crate) fn check<'translation>(
     translations: &'translation [std::sync::Arc<Translation>],
     asked: &[(&'translation Translation, Vec<&'translation Law>)],
     library: &'translation Path,
     record: &Path,
     threads: usize,
-) -> io::Result<Vec<(&'translation Translation, Issue)>> {
+) -> io::Result<(Vec<(&'translation Translation, Issue)>, Vec<&'translation TestClaim>)> {
     let wall = Instant::now();
     let process = processor();
     let mut declarations = Declarations::new(translations, library);
@@ -428,6 +430,7 @@ pub(crate) fn check<'translation>(
     let mut jobs: Vec<Job> = Vec::new();
     let mut keys = keys.into_iter();
     let mut digests = HashMap::new();
+    let mut tests = Vec::new();
     for (file, (_, laws)) in asked.iter().enumerate() {
         let mut job: Option<Job> = None;
         for (index, law) in laws.iter().enumerate() {
@@ -438,6 +441,7 @@ pub(crate) fn check<'translation>(
             if !changed.contains(law.statement.as_str()) && !calls {
                 let long = held.get(&law.statement).is_some_and(|(_, long)| *long);
                 proofs.insert(law.statement.clone(), (digest, long));
+                tests.extend(law.test.as_ref());
                 continue;
             }
             digests.insert(law.statement.clone(), digest);
@@ -515,7 +519,7 @@ pub(crate) fn check<'translation>(
             Err(why) => {
                 failed += job.laws.len();
                 *reasons.entry(why.chars().take(90).collect()).or_default() += 1;
-                for &law in &job.laws {
+                for &law in job.laws.iter().filter(|&&law| laws[law].test.is_none()) {
                     issues.push((*translation, unproven(laws[law], &why)));
                 }
                 continue;
@@ -548,6 +552,7 @@ pub(crate) fn check<'translation>(
             let note = match ended {
                 Ended::Proven => {
                     proven += 1;
+                    tests.extend(law.test.as_ref());
                     // A law proven both as written and with its claim turned false is proven from facts that contradict
                     // each other, or has a `when` nothing meets, so a run names each to compare.
                     if let Some(names) = std::env::var_os("SHARP_Z3_NAMES") {
@@ -590,7 +595,10 @@ pub(crate) fn check<'translation>(
                 (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
                 (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
             };
-            issues.push((*translation, issue.with_note(note)));
+            // A test's law that is not proven says nothing: its test runs.
+            if law.test.is_none() {
+                issues.push((*translation, issue.with_note(note)));
+            }
         }
     }
     // A named build has no .sharp/ yet.
@@ -630,7 +638,7 @@ pub(crate) fn check<'translation>(
         slowest.confirm,
     );
 
-    Ok(issues)
+    Ok((issues, tests))
 }
 
 fn unproven(law: &Law, why: &str) -> Issue {
