@@ -5,6 +5,7 @@ use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::ListPatternElement;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Pattern;
 use mago_syntax::cst::TypePattern;
@@ -314,6 +315,58 @@ impl<'program> Front<'program, '_> {
                 let named = mir::Expression::Then(Box::new(named), Box::new(mir::Expression::Bool(true)));
 
                 Ok(mir::Expression::And(Box::new(test), Box::new(named)))
+            }
+            // A written value is matched by a value of its own type.
+            Pattern::Value(value @ Expression::Literal(literal)) => {
+                let kind = match literal {
+                    Literal::Integer(_) => Type::Int,
+                    Literal::Float(_) => Type::Float,
+                    Literal::True(_) | Literal::False(_) => Type::Bool,
+                    Literal::String(_) => Type::Text,
+                    Literal::Null(_) => return self.refuse(subject, "This pattern of an `Any`"),
+                };
+                let read = Box::new(mir::Expression::Local(held));
+                let test = mir::Expression::IsKind(kind, read.clone());
+                let unboxed = Box::new(mir::Expression::Unboxed(kind, read));
+                let written = Box::new(self.expression(body, value)?);
+                let equal = mir::Expression::Binary(mir::Binary::Equal, kind, unboxed, written);
+
+                Ok(mir::Expression::And(Box::new(test), Box::new(equal)))
+            }
+            Pattern::List(list) => {
+                let any = Concrete::List(Box::new(Concrete::Value(Type::Mixed)));
+                let Some(shape) = any_shape(&any) else {
+                    return self.refuse(subject, "This pattern of an `Any`");
+                };
+                let read = body.temporary(any.kind());
+                let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
+                let value = Box::new(mir::Expression::Local(held));
+                let listed = mir::Expression::Parsed(shape, value, read, problems);
+                let count = i64::try_from(list.elements.len()).unwrap_or(i64::MAX);
+                let counted = mir::Expression::Binary(
+                    mir::Binary::Equal,
+                    Type::Int,
+                    Box::new(mir::Expression::Count(Box::new(mir::Expression::Local(read)))),
+                    Box::new(mir::Expression::Int(count)),
+                );
+                let mut test = mir::Expression::And(Box::new(listed), Box::new(counted));
+                for (index, element) in (0..).zip(list.elements.iter()) {
+                    let ListPatternElement::Pattern(pattern) = element else {
+                        return self.refuse(subject, "A rest in a pattern of an `Any`");
+                    };
+                    let each = body.temporary(Type::Mixed);
+                    let at = mir::Expression::Index(
+                        Box::new(mir::Expression::Local(read)),
+                        Box::new(mir::Expression::Int(index)),
+                        Type::Mixed,
+                    );
+                    let taken = mir::Expression::Assign(each, Box::new(at));
+                    let matched = self.pattern(body, each, subject, pattern)?;
+                    let matched = mir::Expression::Then(Box::new(taken), Box::new(matched));
+                    test = mir::Expression::And(Box::new(test), Box::new(matched));
+                }
+
+                Ok(test)
             }
             _ => self.refuse(subject, "This pattern of an `Any`"),
         }
