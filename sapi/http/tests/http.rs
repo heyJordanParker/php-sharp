@@ -1741,6 +1741,12 @@ public class Web
 
     public async void main(HttpContext context)
     {
+        if (!Legacy.is("plain")) {
+            context.response.onCompleted(async () => {
+                Legacy.log("callback");
+            });
+        }
+
         try {
             using held = new Held();
 
@@ -1845,6 +1851,84 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
         }
     }
     assert_eq!(written.matches("beside finally parallel.").count(), workers, "{written}");
+    for (way, expected) in [("plain", 0), ("timeout", workers), ("parallel", workers)] {
+        let ran = written.lines().filter(|written| written.ends_with(&format!("callback {way}."))).count();
+        assert_eq!(ran, expected, "`callback {way}.`: {written}");
+    }
+}
+
+/// What `onCompleted` kept runs once the client has the whole response, also the 500 of a program that threw.
+#[test]
+fn a_callback_runs_once_the_client_has_the_whole_response() {
+    let web = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+extern Legacy uses none;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.header("x-kept", "yes");
+        context.response.onCompleted(async () => {
+            Legacy.wait();
+        });
+        context.response.write("the page");
+
+        if (Legacy.throws()) {
+            throw new InvalidOperationException("thrown");
+        }
+    }
+}
+"#;
+    let legacy = r"<?php
+
+namespace App;
+
+final class Legacy
+{
+    public static function throws(): bool
+    {
+        return isset($_GET['throw']);
+    }
+
+    public static function wait(): void
+    {
+        file_get_contents((string) $_GET['until']);
+        error_log('the callback went on');
+    }
+}
+";
+    let project = Project::new("after-response", &[("app/Legacy.php", legacy), ("app/Web.sharp", web)]);
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Legacy.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    for (query, status, header) in [("", 200, Some("yes")), ("&throw", 500, None)] {
+        let fifo = Fifo::new(&format!("after-response{}", query.replace('&', "-")));
+        let head = format!("GET /?until={}{query} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+        let mut client = send(&server, head.as_bytes());
+
+        // The callback waits for the FIFO's writer, so the whole response came before it went on.
+        let reply = read_reply(&mut client);
+
+        assert_eq!((reply.status, reply.header("x-kept")), (status, header), "{query}");
+        if status == 200 {
+            assert_eq!(reply.body, "the page");
+        } else {
+            assert_eq!(reply.header("content-type"), Some("application/problem+json"));
+            assert!(reply.body.contains("\"status\":500"), "{}", reply.body);
+        }
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo.path).expect("the FIFO opens"));
+    }
+
+    assert!(server.writes_to_stderr("the callback went on"), "the callback goes on once the FIFO opens");
 }
 
 /// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
