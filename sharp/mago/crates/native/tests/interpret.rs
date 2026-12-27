@@ -9712,3 +9712,40 @@ class Looped
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_call_of_php_s_function_names_an_argument_past_one_it_leaves_out() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source: &[u8] = b"<?php
+
+class Skipped
+{
+    public static function run(): string
+    {
+        $seen = preg_replace_callback('/(a)|(b)/', static fn (array $found) => $found[0][1], 'abab', flags: PREG_OFFSET_CAPTURE);
+        $seen .= ';' . implode(',', preg_split('/-/', '1-2-3', flags: PREG_SPLIT_NO_EMPTY));
+
+        return $seen . ';' . preg_replace('/x/', 'y', 'xxx', limit: 2);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Skipped.php", source)], b"Skipped", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "0123;1,2,3;yyx\n");
+
+    Ok(())
+}

@@ -4515,6 +4515,9 @@ impl<'program> Front<'program> {
             return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
+        if let Some(called) = self.named_library_call(body, &name, written)? {
+            return Ok(called);
+        }
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
