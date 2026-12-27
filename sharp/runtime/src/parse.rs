@@ -401,6 +401,18 @@ pub unsafe extern "C" fn sharp_parse_get(value: *const Slot, name: ManuallyDrop<
     Given::of(field(value, &name).unwrap_or(Mixed::Null))
 }
 
+/// The value of the key in an array or a `Map` that holds that one key alone, or null.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_sealed(value: *const Slot, name: ManuallyDrop<Text>) -> Given {
+    let sole = entries(value).is_some_and(|entries| entries.len() == 1);
+
+    Given::of(field(value, &name).filter(|_| sole).unwrap_or(Mixed::Null))
+}
+
 /// The values of the array, in its order.
 ///
 /// # Safety

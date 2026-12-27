@@ -669,14 +669,19 @@ pub(crate) fn mask(written: &str) -> u64 {
     })
 }
 
+/// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
+/// PHP deprecates it.
+pub(crate) fn reads_null(mask: u64) -> bool {
+    mask != self::mask("mixed") && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+}
+
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
     if mask == self::mask("mixed") {
         return Ok(value);
     }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+    if matches!(value, Mixed::Null) && reads_null(mask) {
         if mask & STRING != 0 {
             return Ok(Mixed::String(Text::new(Vec::new())));
         }
@@ -791,6 +796,14 @@ pub struct Words {
     tag: u64,
 }
 
+impl Words {
+    pub(crate) fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+
+        Self { word, tag }
+    }
+}
+
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
     static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
@@ -887,6 +900,22 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
     let held = HELD_EMITS.with_borrow_mut(|holds| holds.get_mut(usize::try_from(number).ok()?)?.take());
 
     held.is_some()
+}
+
+/// The scopes and holds of one call chain.
+#[derive(Default)]
+pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+
+/// Takes the running chain's scopes and holds off the thread.
+#[must_use]
+pub fn take_scopes() -> Scopes {
+    Scopes(SCOPES.take(), HELD_EMITS.take())
+}
+
+/// Gives the thread the scopes and holds of the chain that runs again.
+pub fn put_scopes(scopes: Scopes) {
+    SCOPES.set(scopes.0);
+    HELD_EMITS.set(scopes.1);
 }
 
 /// Ends every scope and hold, for a request that ended with no `finally` run.

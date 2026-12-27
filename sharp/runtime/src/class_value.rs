@@ -77,15 +77,19 @@ pub unsafe extern "C" fn sharp_class_base(records: *const Records, value: Manual
     found.and_then(|facts| facts.base.as_deref().cloned())
 }
 
-/// The class value of the type an enum's cases are backed by.
+/// The class value of the type the class is backed by, when it has the flag.
 ///
 /// # Safety
 ///
 /// `records` is the table compiled code writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_class_backing(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+pub unsafe extern "C" fn sharp_class_backing(
+    records: *const Records,
+    value: ManuallyDrop<Text>,
+    flag: i64,
+) -> Option<Text> {
     // SAFETY: the caller's.
-    let found = unsafe { find(records, &value) };
+    let found = unsafe { find(records, &value) }.filter(|facts| facts.flags & flag.cast_unsigned() != 0);
 
     found.and_then(|facts| facts.backing.as_deref().cloned())
 }
@@ -127,6 +131,30 @@ pub unsafe extern "C" fn sharp_class_with_tag(
     });
 
     variant.map(|facts| Text::clone(&facts.value))
+}
+
+/// The class value of each variant of the family, in the order of the names they go by.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_variants(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
+    // SAFETY: the caller's.
+    let table = unsafe { &*records };
+    // SAFETY: the table holds `count` records, which live as long as the program.
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let mut found: Vec<&Facts> = all
+        .iter()
+        .filter(|facts| {
+            let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
+
+            family && !facts.value.contains(&b'<')
+        })
+        .collect();
+    found.sort_by_key(|facts| facts.tag.as_deref().map(|tag| &**tag));
+
+    List::new(found.into_iter().map(|facts| Text::clone(&facts.value)).collect())
 }
 
 /// The class values of the interfaces the class implements.
@@ -235,6 +263,176 @@ fn arguments(value: &[u8]) -> Vec<&[u8]> {
     found.push(&inner[from..]);
 
     found
+}
+
+/// The parts of `value` between each `separator` that stands in no bracket, with the space beside it left out.
+fn split(value: &[u8], separator: u8) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    let (mut open, mut from) = (0usize, 0);
+    for (index, byte) in value.iter().enumerate() {
+        match byte {
+            b'<' | b'(' | b'[' => open += 1,
+            b'>' | b')' | b']' => open = open.saturating_sub(1),
+            byte if *byte == separator && open == 0 => {
+                found.push(value[from..index].trim_ascii());
+                from = index + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(value[from..].trim_ascii());
+
+    found
+}
+
+/// The kind of the type, as `TypeKind` names it.
+fn kind(value: &[u8]) -> &'static str {
+    if parameter(value).is_some() {
+        return "TypeParameter";
+    }
+    let value = without_null(value);
+    if parameter(value).is_some() {
+        return "TypeParameter";
+    }
+    if split(value, b'|').len() > 1 {
+        "Union"
+    } else if split(value, b'&').len() > 1 {
+        "Intersection"
+    } else if value.starts_with(b"[") {
+        "Tuple"
+    } else if value.starts_with(b"Function<") || value == b"callable" {
+        "Function"
+    } else {
+        "Named"
+    }
+}
+
+/// Each element of a tuple type: its type, and its name where it has one.
+fn tuple(value: &[u8]) -> Vec<(&[u8], Option<&[u8]>)> {
+    let inner = value.strip_prefix(b"[").and_then(|inner| inner.strip_suffix(b"]"));
+    let elements = inner.map(|inner| split(inner, b',')).unwrap_or_default();
+
+    elements
+        .into_iter()
+        .map(|element| {
+            let words = split(element, b' ');
+            match words.as_slice() {
+                // A type parameter's colon stands before its bound, which is no name.
+                [.., before, name] if *before != b":" => {
+                    (element[..element.len() - name.len()].trim_ascii(), Some(*name))
+                }
+                _ => (element, None),
+            }
+        })
+        .collect()
+}
+
+/// The class values a union, an intersection, a tuple or a function type is made of, a function's result before its
+/// parameters.
+fn parts(value: &[u8]) -> Vec<&[u8]> {
+    if kind(value) == "TypeParameter" {
+        // Only a parameter in parentheses has a `?` of its own, the other one is its bound's.
+        let value = if value.starts_with(b"(") { without_null(value) } else { value };
+        // Its bound follows the colon.
+        let end = value.windows(3).position(|bytes| bytes == b" : ");
+
+        return end.and_then(|end| value.get(end + 3..)).into_iter().collect();
+    }
+    let bare = without_null(value);
+    match kind(value) {
+        "Union" => split(bare, b'|'),
+        "Intersection" => split(bare, b'&'),
+        "Tuple" => tuple(bare).into_iter().map(|(element, _)| element).collect(),
+        "Function" => {
+            let inner = bare.strip_prefix(b"Function<").and_then(|inner| inner.strip_suffix(b")>"));
+            // The parameters open at the last `(` that closes at the end.
+            let opened = inner.and_then(|inner| {
+                let mut open = 0usize;
+                let at = inner.iter().rposition(|byte| match byte {
+                    b')' => {
+                        open += 1;
+                        false
+                    }
+                    b'(' if open == 0 => true,
+                    b'(' => {
+                        open -= 1;
+                        false
+                    }
+                    _ => false,
+                })?;
+
+                Some((&inner[..at], &inner[at + 1..]))
+            });
+            let Some((returns, parameters)) = opened else {
+                return vec![b"Any?"];
+            };
+            let parameters = split(parameters, b',').into_iter().filter(|parameter| !parameter.is_empty());
+
+            std::iter::once(returns).chain(parameters).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The kind of the type, as `TypeKind` names it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_kind(value: ManuallyDrop<Text>) -> Text {
+    Text::new(kind(&value).as_bytes().to_vec())
+}
+
+/// The class values the type is made of.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_parts(value: ManuallyDrop<Text>) -> List<Text> {
+    List::new(parts(&value).into_iter().map(|part| Text::new(part.to_vec())).collect())
+}
+
+/// The parts of the type from the one at `from`, where it is of the kind, and none otherwise.
+fn parts_of(value: &[u8], wanted: &str, from: usize) -> List<Text> {
+    let found = if kind(value) == wanted { parts(value) } else { Vec::new() };
+
+    List::new(found.into_iter().skip(from).map(|part| Text::new(part.to_vec())).collect())
+}
+
+/// The class values of a function type's parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_parameter_types(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Function", 1)
+}
+
+/// The class values of a union's members.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_union_members(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Union", 0)
+}
+
+/// The class values of an intersection's members.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_intersection_members(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Intersection", 0)
+}
+
+/// The class value of the type's declaration: without null and without type arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_declaration(value: ManuallyDrop<Text>) -> Text {
+    let bare = if parameter(&value).is_some() { &value[..] } else { without_null(&value) };
+    let end = arguments_start(bare).unwrap_or(bare.len());
+
+    Text::new(bare[..end].to_vec())
+}
+
+/// The type as PHP# writes it, with `.` between the parts of each class's name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_written(value: ManuallyDrop<Text>) -> Text {
+    Text::new(value.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect())
+}
+
+/// The name of the tuple's element at `index`, or none for one written without a name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_tuple_name(value: ManuallyDrop<Text>, index: usize) -> Option<Text> {
+    let elements = tuple(without_null(&value));
+    let name = elements.get(index).and_then(|(_, name)| *name);
+
+    name.map(|name| Text::new(name.to_vec()))
 }
 
 /// Whether the type takes null.

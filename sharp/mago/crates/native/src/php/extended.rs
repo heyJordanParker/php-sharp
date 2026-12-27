@@ -138,19 +138,9 @@ impl Front<'_> {
     }
 
     /// Whether a `foreach` runs over an object whose class is PHP's `Iterator` or `IteratorAggregate`.
-    pub(super) fn iterated(&self, body: &Body, expression: &Expression<'_>) -> bool {
-        let Expression::Variable(Variable::Direct(variable)) = expression else {
-            return false;
-        };
-        let class = if variable.name == b"$this" {
-            Some(self.class)
-        } else {
-            body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten())
-        };
-
-        !self.script
-            && self.asks_entries()
-            && class.is_some_and(|class| {
+    pub(super) fn iterated(&mut self, body: &Body, object: &mir::Expression) -> bool {
+        self.asks_entries()
+            && self.class_of(body, object).is_some_and(|class| {
                 let above = self.above(class);
 
                 above.iter().any(|name| {

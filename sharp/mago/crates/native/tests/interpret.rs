@@ -392,6 +392,7 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     use std::path::PathBuf;
     use std::process::Command;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
@@ -402,9 +403,9 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     mago_native::llvm::write_object(program, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
-    // ICU stands beside the archive where sharp/bin/intl-libraries put it, which only a musl program links.
-    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
-    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
+    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
+    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -477,6 +478,62 @@ class Forms
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
     assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
+
+    Ok(())
+}
+
+/// A compiled program that links libcurl fetches from a server, with a callback the transfer calls.
+#[cfg(all(feature = "llvm", target_os = "linux"))]
+#[test]
+fn a_program_that_links_curl_fetches_from_a_server() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::io::Write;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut request = Vec::new();
+        let mut chunk = [0; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let read = stream.read(&mut chunk)?;
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+    });
+    let source = format!(
+        "<?php
+
+class Fetch
+{{
+    public static function run(int $n): int
+    {{
+        $lines = 0;
+        $handle = curl_init('http://127.0.0.1:{port}/');
+        curl_setopt($handle, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($handle, CURLOPT_HEADERFUNCTION, function ($ch, $line) use (&$lines) {{
+            $lines++;
+
+            return strlen($line);
+        }});
+        $body = curl_exec($handle);
+        echo $body, ' ', curl_getinfo($handle, CURLINFO_HTTP_CODE), ' ', $lines, PHP_EOL;
+
+        return 0;
+    }}
+}}
+"
+    );
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Fetch.php", source.as_bytes())], b"Fetch", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "hello 200 4\n0\n");
+    server.join().map_err(|_| "the server stopped")??;
 
     Ok(())
 }
@@ -2159,7 +2216,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -2336,9 +2393,10 @@ try {
             "strlen(): Argument #1 ($string) must be of type string, array given;",
             "str_repeat(): Argument #2 ($times) must be of type int, string given;",
             "array_values(): Argument #1 ($array) must be of type array, int given;",
+            "\nDeprecated: strlen(): Passing null to parameter #1 ($string) of type string is deprecated in {0} on line 32\n",
             "0aaArray\n(\n    [0] => 1\n)\n3\n",
             "1,3;none;1,3;a--;/a/b;255;@host;no\n",
-            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
+            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {0} on line 39\n",
             "00\nhello::4,5\nbroken\n0\n",
         ),
         view.canonicalize()?.display()
@@ -7882,7 +7940,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -7965,6 +8023,7 @@ fn a_compiled_web_program_puts_what_a_package_echoes_in_the_page() -> Result<(),
     use std::process::Command;
     use std::process::Stdio;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source: &[u8] = br#"<?php
@@ -8024,9 +8083,9 @@ class Made
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
-    // ICU stands beside the archive where sharp/bin/intl-libraries put it, as it does beside the interpreter's.
-    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
-    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
+    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
+    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -8103,6 +8162,16 @@ echo $out;
         String::from_utf8(output)?,
         "0:01-30,1:01-31,2:02-01,|DateTimeImmutable 01-31,DateTimeImmutable 02-01,|30,31,01,02,|3 4 none none 02-02 1 01-30 y 07-01 07-08 07-15|3"
     );
+
+    Ok(())
+}
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    mago_native::eval::run(include_bytes!("text/dates.php"), &mut output)?;
+    assert_eq!(String::from_utf8(output)?, include_str!("text/dates.out"));
 
     Ok(())
 }

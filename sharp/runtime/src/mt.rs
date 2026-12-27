@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::random::random_bytes;
@@ -105,7 +106,7 @@ fn twisted<Drawn>(draw: impl FnOnce(&mut Twister) -> Drawn) -> Drawn {
 pub fn mt_srand(seed: Option<i64>, mode: i64, warn: &mut Warn<'_>) {
     let legacy = mode == 1;
     if legacy {
-        warn("The MT_RAND_PHP variant of Mt19937 is deprecated");
+        warn(&format!("{DEPRECATION}The MT_RAND_PHP variant of Mt19937 is deprecated"));
     }
     let seed = seed.map_or_else(random_seed, |seed| seed as u32);
     TWISTER.set(Some(Twister::seeded(seed, legacy)));

@@ -292,6 +292,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-padding"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -377,6 +386,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
+ "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
 ]
@@ -390,6 +400,17 @@ dependencies = [
  "iana-time-zone",
  "num-traits",
  "windows-link",
+]
+
+[[package]]
+name = "cipher"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
+dependencies = [
+ "block-buffer 0.12.1",
+ "crypto-common 0.2.2",
+ "inout",
 ]
 
 [[package]]
@@ -514,6 +535,19 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "corosensei"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6886a0c0f263965933c438626e7179139a62b978a33aa18281cbf0cd5a975f34"
+dependencies = [
+ "autocfg",
+ "cfg-if",
+ "libc",
+ "scopeguard",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -1156,6 +1190,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+dependencies = [
+ "block-padding",
+ "hybrid-array",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1493,6 +1537,7 @@ name = "mago-native"
 version = "0.0.0"
 dependencies = [
  "mago-allocator",
+ "mago-analyzer",
  "mago-codex",
  "mago-database",
  "mago-hash",
@@ -2644,9 +2689,12 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "base64-simd",
+ "bytes",
  "cc",
+ "chacha20",
  "crc-fast",
  "foldhash",
+ "futures-core",
  "hashbrown",
  "itoa",
  "libc",
@@ -2654,7 +2702,10 @@ dependencies = [
  "memchr",
  "mimalloc",
  "rand 0.9.5",
+ "ring",
  "sha2 0.11.0",
+ "tokio",
+ "tokio-postgres",
  "unicode-normalization",
  "workspace-hack",
  "zmij",
@@ -2665,6 +2716,7 @@ name = "sharp-server"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "corosensei",
  "h2",
  "http",
  "httparse",
@@ -3474,6 +3526,15 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
+dependencies = [
+ "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -3578,7 +3639,9 @@ dependencies = [
  "anyhow",
  "bitflags",
  "cc",
+ "chacha20",
  "chrono",
+ "cipher",
  "clap",
  "clap_builder",
  "console",
@@ -3604,6 +3667,7 @@ dependencies = [
  "http",
  "httparse",
  "indexmap",
+ "inout",
  "lazy_static",
  "libc",
  "linux-raw-sys",
@@ -3625,6 +3689,7 @@ dependencies = [
  "rand_core 0.6.4",
  "regex-automata",
  "regex-syntax",
+ "ring",
  "rustix",
  "rustls",
  "semver",
@@ -3638,6 +3703,7 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.10",
  "tokio",
+ "tokio-util",
  "toml_datetime 0.7.5+spec-1.1.0",
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",

@@ -837,6 +837,8 @@ enum By {
     Silence,
     /// PHP's `exit`.
     Exit,
+    /// Has a new object run its `__destruct` as it ends.
+    Arm,
     /// Ends the `@` that gave the first value.
     Unsilence,
     /// What the first value, taken as something to call, gives for the others.
@@ -1702,6 +1704,12 @@ fn turns(
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
                         (By::Silence, _) => Mixed::Int(ini::silence()),
+                        (By::Arm, _) => {
+                            if let Some(Mixed::Object(object)) = given.first() {
+                                sharp_runtime::destructors::arm(object);
+                            }
+                            Mixed::Null
+                        }
                         (By::Exit, _) => {
                             sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null));
                             return Err(Fault::Ended);
@@ -2103,7 +2111,7 @@ fn turns(
                 }
                 Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
                     let subject = value!(array).clone();
-                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
@@ -2161,7 +2169,7 @@ fn turns(
                         };
                         let line = str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
                         let subject = value!(array).clone();
-                        std_class::walk(&subject, from, key != NONE, file, line).map(|(next, found, held)| {
+                        std_class::walk(&subject, from, key != NONE, b"", (file, line)).map(|(next, found, held)| {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
                             }
