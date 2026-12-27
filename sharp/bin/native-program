@@ -3278,9 +3278,11 @@ cd "$project"
 "$sharp" new console calls-app
 cd calls-app
 printf 'namespace App;\n\ninternal class Key {}\n' > app/Key.sharp
+printf 'namespace App;\n\ninternal struct Filter\n{\n    public int page { get; }\n    public bool on { get; }\n\n    public Filter(int page, bool on)\n    {\n        this.page = page;\n        this.on = on;\n    }\n}\n' > app/Filter.sharp
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Encoding.Query;
 import Sharp.IO.Console;
 import Sharp.Net.Url;
 import Sharp.Text.Html;
@@ -3313,6 +3315,14 @@ public class Commands
         this.console.writeLine(Url.decode("a%20b+c"));
         this.console.writeLine(Url.buildQuery(["a b": 1, "c": ["d", "e"]]));
         this.console.writeLine(`${this.written(1.5)} ${this.written(2.0)} ${this.written(3)}`);
+        if (Url.parse("https://example.com:8080/a?b=1") is Result.Ok(Url url)) {
+            this.console.writeLine(`${url.host} ${url.port ?? 0} ${url.path}`);
+        }
+        const values = Query.values("x=1&y[]=2");
+        this.console.writeLine(`${values.count()}`);
+        if (Query.parse<Filter>("page=2&on=true") is Result.Ok(Filter filter)) {
+            this.console.writeLine(`${filter.page} ${filter.on}`);
+        }
     }
 }
 SHARP
@@ -3326,6 +3336,9 @@ true false 0
 a b c
 a+b=1&c%5B0%5D=d&c%5B1%5D=e
 1.5 2 3
+example.com 8080 /a
+2
+2 true
 OUTPUT
 echo "The native program called PHP's functions and held a WeakMap's entries."
 }

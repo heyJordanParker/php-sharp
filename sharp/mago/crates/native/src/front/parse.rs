@@ -216,13 +216,16 @@ impl Front<'_, '_> {
         else {
             return self.refuse(expression, "A `parse` with named arguments");
         };
-        if !matches!(self.expression(body, read.value)?, mir::Expression::Bool(false)) {
-            return self.refuse(expression, "A `parse` of text, as `Query.parse` is");
-        }
+        let mir::Expression::Bool(text) = self.expression(body, read.value)? else {
+            return self.refuse(expression, "A `parse` of text that is not said by `true` or `false`");
+        };
         let class = self.expression(body, class.value)?;
         let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
+        self.reading_text.set(text);
+        let parsed = self.parse_of(body, expression, Some(class), value);
+        self.reading_text.set(false);
 
-        self.parse_of(body, expression, Some(class), value)
+        parsed
     }
 
     /// The `Result` the call gives for `value`: its type's, or the type's of the class value `class` when the class
@@ -251,7 +254,7 @@ impl Front<'_, '_> {
             return self.refuse(expression, "A `parse` without the library's `Result`");
         };
         let below = class.is_some().then(|| self.classes_below(tables, &read)).flatten();
-        let name = format!("parse {read:?} {}", below.is_some());
+        let name = format!("parse {read:?} {} {}", below.is_some(), self.reading_text.get());
         let call = |function, class: Option<mir::Expression>, value| {
             let arguments = match class {
                 Some(class) if below.is_some() => vec![class, value],
@@ -363,7 +366,7 @@ impl Front<'_, '_> {
         if let Concrete::Nullable(held) = read {
             return self.reader(tables, held, true, sealed);
         }
-        let mut name = format!("read {read:?} {nullable} ");
+        let mut name = format!("read {read:?} {nullable} {} ", self.reading_text.get());
         name.extend(sealed.iter().map(|&byte| char::from(byte)));
         if let Some(function) = tables.reflection(&name) {
             return Ok(function);
@@ -412,6 +415,7 @@ impl Front<'_, '_> {
         match read {
             Concrete::Value(Type::Mixed) => written.body.push(give(local(INPUT))),
             Concrete::Value(scalar @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => {
+                self.read_text(*scalar, written);
                 written.body.push(when(is(*scalar), vec![give(some(unboxed(*scalar)))]));
                 if *scalar == Type::Float {
                     let widened = mir::Expression::IntToFloat(Box::new(unboxed(Type::Int)));
@@ -440,6 +444,20 @@ impl Front<'_, '_> {
         }
 
         Ok(())
+    }
+
+    /// Has the reader read the value of the `kind` from text, where the `parse` reads text.
+    fn read_text(&self, kind: Type, written: &mut Written) {
+        let code = match kind {
+            Type::Int => 0,
+            Type::Float => 1,
+            Type::Bool => 2,
+            _ => return,
+        };
+        if self.reading_text.get() {
+            let read = mir::Expression::Runtime("sharp_parse_text", Type::Mixed, vec![local(INPUT), number(code)]);
+            written.body.push(mir::Statement::Set(INPUT, read));
+        }
     }
 
     /// Reads each element of a `List`, or each value of the `Map` of the type `table`.
@@ -577,6 +595,10 @@ impl Front<'_, '_> {
         written.body.push(when(already, vec![give(same)]));
         if template.kind == Kind::Enum {
             let mut values = Vec::new();
+            let numbered = template.cases.iter().all(|(_, value)| matches!(value, Some(mir::CaseValue::Int(_))));
+            if template.backed && numbered {
+                self.read_text(Type::Int, written);
+            }
             let cases = template.cases.iter().filter(|_| template.backed);
             for (name, value) in cases {
                 let case = *info.cases.get(name).ok_or(UNREAD)?;
@@ -608,6 +630,9 @@ impl Front<'_, '_> {
             let already = mir::Expression::IsOf(ids, Box::new(local(INPUT)));
             let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
             written.body.push(when(already, vec![give(same)]));
+            if states.iter().all(|(_, value)| matches!(value, mir::CaseValue::Int(_))) {
+                self.read_text(Type::Int, written);
+            }
             let mut values = Vec::new();
             for (id, value) in states {
                 let (matches, shown) = holds_case(value);
@@ -812,7 +837,7 @@ impl Front<'_, '_> {
     ) -> Result<mir::FunctionId, &'static str> {
         const UNREAD: &str = "A `parse` of a union inside another type";
 
-        let name = format!("union {:?} {}", union.members, union.nullable);
+        let name = format!("union {:?} {} {}", union.members, union.nullable, self.reading_text.get());
         if let Some(function) = tables.reflection(&name) {
             return Ok(function);
         }

@@ -4,6 +4,7 @@
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Mixed;
+use crate::number;
 use crate::number::float_text;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -399,6 +400,35 @@ pub unsafe extern "C" fn sharp_parse_has(value: *const Slot, name: ManuallyDrop<
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_parse_get(value: *const Slot, name: ManuallyDrop<Text>) -> Given {
     Given::of(field(value, &name).unwrap_or(Mixed::Null))
+}
+
+/// The `int`, `float` or `bool` a text holds, as the `kind` 0, 1 or 2 reads it.
+///
+/// An `int` and a `float` are read as `is_numeric_string` reads them, and a `bool` from `true` or `false`. Any other
+/// value stays as it is.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_text(value: *const Slot, kind: i64) -> Given {
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
+    let Mixed::String(text) = &value else {
+        return Given::of(value);
+    };
+    let whole = || number::is_numeric(text).then(|| number::numeric_prefix(text)).flatten();
+    let read = match kind {
+        0 => whole().filter(|(_, float)| !float).and_then(|(digits, _)| digits.parse().ok()).map(Mixed::Int),
+        1 => whole().and_then(|(digits, _)| digits.parse().ok()).map(Mixed::Float),
+        _ => match &**text {
+            b"true" => Some(Mixed::Bool(true)),
+            b"false" => Some(Mixed::Bool(false)),
+            _ => None,
+        },
+    };
+
+    Given::of(read.unwrap_or(value))
 }
 
 /// The value of the key in an array or a `Map` that holds that one key alone, or null.

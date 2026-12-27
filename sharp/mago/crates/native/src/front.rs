@@ -1,6 +1,7 @@
 //! Writes a checked program in the middle form. It refuses each construct it does not compile yet, so no program runs
 //! with part of its source left out.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -1027,8 +1028,15 @@ pub fn bindings(
     codebase: &CodebaseMetadata,
     tests: bool,
 ) -> Result<Vec<Bound>, Unsupported> {
-    let front =
-        Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        reading_text: Cell::default(),
+        tests,
+        changing: HashSet::default(),
+        effects: None,
+    };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
@@ -3484,7 +3492,15 @@ pub fn declare(
     effects: &Effects,
 ) -> Result<Vec<Declared>, Unsupported> {
     let effects = Some(effects);
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        reading_text: Cell::default(),
+        tests,
+        changing: HashSet::default(),
+        effects,
+    };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -3520,7 +3536,15 @@ pub fn lower(
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
-    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, effects: None };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        reading_text: Cell::default(),
+        tests: tables.tests,
+        changing,
+        effects: None,
+    };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -3623,6 +3647,8 @@ struct Front<'program, 'check> {
     checked: &'check CheckedProgram<'program>,
     codebase: &'check CodebaseMetadata,
     used: RefCell<BTreeSet<Specialization>>,
+    /// Whether the `parse` being written reads a number or a `bool` from text too, as of query text.
+    reading_text: Cell<bool>,
     /// Whether the program runs the project's tests. A test passes a `FakeConsole`, so a `Console` there is an object,
     /// and elsewhere it is the process's own streams, which a `writeLine` writes to with no object.
     tests: bool,
@@ -9947,6 +9973,20 @@ impl<'program, 'check> Front<'program, 'check> {
             && self.names_async(object)
         {
             return self.run_at_once(body, expression, name.value, arguments);
+        }
+        if let Some(object) = object
+            && names_global(object)
+            && name.value == b"parse_str"
+            && let [Argument::Positional(text), Argument::Positional(into)] = arguments.arguments.as_slice()
+        {
+            let text = self.expression_as(body, text.value, Some(Type::Text))?;
+            let mir::Expression::Local(local) = self.expression(body, into.value)? else {
+                return self.refuse(expression, "A `parse_str` into other than a local variable");
+            };
+            let keys = Type::Table { text: false, values: mir::Element::Mixed };
+            let read = mir::Expression::Runtime("sharp_parse_str", keys, vec![text]);
+
+            return Ok(mir::Expression::Assign(local, Box::new(read)));
         }
         if let Some(object) = object
             && self.is_weak_map(object)

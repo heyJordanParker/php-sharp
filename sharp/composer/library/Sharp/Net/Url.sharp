@@ -33,7 +33,9 @@ public struct Url : string
 
     private static Url? read(string text)
     {
-        if (!Url.isValid(text) || global.parse_url(text) is not Map<string, int|string> parts) {
+        // As an `Any?`, since a native build holds no array of the shape `parse_url` declares.
+        const Any? read = global.parse_url(text);
+        if (!Url.isValid(text) || read is not Map<string, int|string> parts) {
             return null;
         }
 

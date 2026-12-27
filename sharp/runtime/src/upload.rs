@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 
 use memchr::memchr;
@@ -89,14 +90,22 @@ pub fn end() {
 /// The fields of the form, as compiled code holds a `Map<int|string, Any?>`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_form() -> Keyed {
-    POSTED.with_borrow(|posted| {
-        let mut map = Keyed::of_mixed();
-        for (key, value) in &posted.fields {
-            map.put(key, value.into_slot());
-        }
+    POSTED.with_borrow(|posted| held(&posted.fields))
+}
 
-        map
-    })
+/// The variables `parse_str` reads of the text, as compiled code holds a `Map<int|string, Any?>`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_str(text: ManuallyDrop<Text>) -> Keyed {
+    held(&url::parse_str(&text, &mut names::warn))
+}
+
+fn held(variables: &Array) -> Keyed {
+    let mut map = Keyed::of_mixed();
+    for (key, value) in variables {
+        map.put(key, value.into_slot());
+    }
+
+    map
 }
 
 #[unsafe(no_mangle)]
