@@ -10831,7 +10831,6 @@ SHARP
 cat > app/Listing.sharp <<'SHARP'
 namespace App;
 
-import Sharp.Decimal;
 import Sharp.System.Argument;
 import Sharp.System.Option;
 
@@ -10846,7 +10845,6 @@ internal struct Listing
         public Color? color { get; } = null,
         public List<int> port { get; } = [],
         public float? ratio { get; } = null,
-        public Decimal? price { get; } = null,
         [Argument]
         public List<string> paths { get; } = [],
         public Output output { get; } = new Output(),
@@ -10948,7 +10946,6 @@ SHARP
     ran add x --loud=maybe
     ran list --port 80 --port http
     ran list --ratio=half
-    ran list --price free
     ran remote --help
     ran help remote add
     ran
