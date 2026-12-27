@@ -211,7 +211,7 @@ fn exception(message: &str, code: Mixed, info: Mixed) {
     }
     std_class::set_property(&made, &Text::new(b"errorInfo".to_vec()), info);
     std_class::set_property(&made, &Text::new(b"code".to_vec()), code);
-    names::throw(made);
+    names::rethrow(made);
 }
 
 /// Keeps what failed, and says it as the connection's error mode does. Gives `false`, which the call then answers.
@@ -768,7 +768,7 @@ fn instance(query: &Query, class: &[u8], arguments: &[Mixed], late: bool, first:
     assign(&object, query, first);
     if bare && names::has_method(class, b"__construct") {
         let passed = std::iter::once(object.clone()).chain(arguments.iter().cloned()).collect();
-        names::invoke_method(b"__construct", passed, class);
+        let _ = names::invoke_method(b"__construct", passed, class);
     }
 
     (!throw::throwing()).then_some(object)
