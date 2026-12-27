@@ -109,7 +109,12 @@ impl<T> Connections<T> {
 
     /// Each open connection no call runs on.
     pub fn all(&self) -> Vec<Arc<T>> {
-        self.0.with(|open| open.values().filter(|one| Arc::strong_count(one) == 1).cloned().collect())
+        self.0.with(|open| {
+            open.values()
+                .filter(|one| Arc::strong_count(one) == 1)
+                .cloned()
+                .collect()
+        })
     }
 
     /// Takes the connection out: it closes once the last call on it ends.

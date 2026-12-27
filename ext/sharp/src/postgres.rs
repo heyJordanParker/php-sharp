@@ -64,7 +64,10 @@ const MAY: &str = "SELECT has_function_privilege('pg_read_file(text,bigint,bigin
 fn schedstat(text: &str) -> Option<Spent> {
     let mut numbers = text.split_whitespace().map(str::parse);
 
-    Some(Spent { work: numbers.next()?.ok()?, in_line: numbers.next()?.ok()? })
+    Some(Spent {
+        work: numbers.next()?.ok()?,
+        in_line: numbers.next()?.ok()?,
+    })
 }
 
 /// What this computer counted for the process `pid`, where it is a PostgreSQL server's.
@@ -82,13 +85,20 @@ fn here(pid: i32) -> Option<Spent> {
 fn here(pid: i32) -> Option<Spent> {
     let mut name = [0_u8; 64];
     let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-    if !name.get(..usize::try_from(length).ok()?)?.starts_with(b"postgres") {
+    if !name
+        .get(..usize::try_from(length).ok()?)?
+        .starts_with(b"postgres")
+    {
         return None;
     }
     let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
     let read = unsafe {
-        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, std::ptr::from_mut(&mut usage).cast()) == 0
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V4,
+            std::ptr::from_mut(&mut usage).cast(),
+        ) == 0
             && libc::mach_timebase_info(&mut base) == 0
     };
     if !read || base.denom == 0 {
@@ -97,15 +107,23 @@ fn here(pid: i32) -> Option<Spent> {
     let ran = usage.ri_user_time + usage.ri_system_time;
     let nanoseconds = |ticks: u64| ticks * u64::from(base.numer) / u64::from(base.denom);
 
-    Some(Spent { work: nanoseconds(ran), in_line: nanoseconds(usage.ri_runnable_time.saturating_sub(ran)) })
+    Some(Spent {
+        work: nanoseconds(ran),
+        in_line: nanoseconds(usage.ri_runnable_time.saturating_sub(ran)),
+    })
 }
 
 impl Connection {
     async fn value(&self, sql: &str) -> Option<String> {
-        self.client.simple_query(sql).await.ok()?.iter().find_map(|answer| match answer {
-            SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
-            _ => None,
-        })
+        self.client
+            .simple_query(sql)
+            .await
+            .ok()?
+            .iter()
+            .find_map(|answer| match answer {
+                SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                _ => None,
+            })
     }
 
     async fn source(&self) -> &Source {
@@ -155,7 +173,10 @@ impl Pooled for Connection {
 
     async fn count(&self) {
         let spent = match self.source().await {
-            Source::Itself => self.value(SCHEDSTAT).await.and_then(|text| schedstat(&text)),
+            Source::Itself => self
+                .value(SCHEDSTAT)
+                .await
+                .and_then(|text| schedstat(&text)),
             Source::Here(pid) => here(*pid),
             Source::Nowhere => None,
         };
@@ -281,7 +302,9 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let local = settings(&dsn)
         .iter()
         .find(|(key, _)| key == "host")
-        .is_none_or(|(_, host)| host.starts_with('/') || ["", "localhost", "127.0.0.1", "::1"].contains(&host.as_str()));
+        .is_none_or(|(_, host)| {
+            host.starts_with('/') || ["", "localhost", "127.0.0.1", "::1"].contains(&host.as_str())
+        });
 
     Ok(Connection {
         client,

@@ -89,7 +89,9 @@ impl Connection {
                 Ok(Some(0)) => true,
                 Ok(_) => {
                     let statements = SWITCH.join("; ");
-                    crate::servers::unseen(format!("MySQL doesn't keep its times. Switch them on with: {statements}"));
+                    crate::servers::unseen(format!(
+                        "MySQL doesn't keep its times. Switch them on with: {statements}"
+                    ));
                     false
                 }
                 Err(_) => {
@@ -107,7 +109,6 @@ impl Connection {
     }
 }
 
-
 impl Pooled for Connection {
     fn forget(&self) {
         self.meter.forget();
@@ -118,10 +119,15 @@ impl Pooled for Connection {
         if !self.tells(&mut connection).await {
             return;
         }
-        if let Ok(Some((statements, work, waits))) = connection.query_first::<(u64, u64, u64), _>(SPENT).await {
+        if let Ok(Some((statements, work, waits))) =
+            connection.query_first::<(u64, u64, u64), _>(SPENT).await
+        {
             // What the server names neither as work nor as a wait, it spent in line for a processor.
             let in_line = statements.saturating_sub(work).saturating_sub(waits);
-            self.meter.read(Spent { work: work / 1000, in_line: in_line / 1000 });
+            self.meter.read(Spent {
+                work: work / 1000,
+                in_line: in_line / 1000,
+            });
         }
     }
 
@@ -220,7 +226,11 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
             _ => options,
         };
     }
-    Ok(Connection { held: AsyncMutex::new(Conn::new(options).await?), meter: Meter::default(), tells: OnceCell::new() })
+    Ok(Connection {
+        held: AsyncMutex::new(Conn::new(options).await?),
+        meter: Meter::default(),
+        tells: OnceCell::new(),
+    })
 }
 
 /// `batch`: statements with no parameters, as `START TRANSACTION`.
