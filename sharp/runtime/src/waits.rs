@@ -114,6 +114,7 @@ pub extern "C" fn sharp_wait_over(time: i64) -> bool {
 pub extern "C" fn sharp_wait() {
     let longest =
         SOONEST.take().map(|soonest| Duration::from_nanos(soonest.saturating_sub(hrtime()).max(0).unsigned_abs()));
+    eprintln!("DBG wait {longest:?} {}", WANTED.with_borrow(|wanted| wanted.len()));
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
