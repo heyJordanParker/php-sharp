@@ -586,7 +586,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
             holds,
             program: metadata.declaring_method_ids.contains_key(&word(PROGRAM_ENTRY)),
             interface: metadata.kind.is_interface(),
-            real_effect: real_effect(codebase, metadata).is_some(),
+            real_effect: real_effect(codebase, metadata, &codebase.calls_out).is_some(),
         })
     }
 }

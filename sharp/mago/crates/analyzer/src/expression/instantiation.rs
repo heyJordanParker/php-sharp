@@ -73,7 +73,6 @@ use crate::resolver::class_name::type_parameter_of_no_class;
 use crate::statement::class_like::requiring_class;
 use crate::statement::function_like::get_this_type;
 use crate::statement::function_like::known_type_or_error;
-use crate::statement::module::enclosing_binding;
 use crate::utils::names::article;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_code_member;
@@ -273,43 +272,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Instantiation<'arena> {
     }
 }
 
-/// Spec section 29: an effect object is created in a module binding, and nowhere else, so a `.sharp` file's `new` of
-/// an effect class, or of a class that extends one, is refused outside a binding's expression, a lambda in it included.
-/// A fake extends only an abstract effect class, and any code creates it.
-fn check_effect_object_outside_module(
-    context: &mut Context<'_, '_>,
-    metadata: &ClassLikeMetadata,
-    class: &Word,
-    span: Span,
-    class_span: Span,
-) {
-    if !context.dialect.is_sharp() {
-        return;
-    }
-    let Some(effect) = std::iter::once(metadata)
-        .chain(metadata.all_parent_classes.iter().filter_map(|parent| context.codebase.get_class_like(*parent)))
-        .find(|class| class.flags.is_effect_class() && !class.flags.is_abstract())
-    else {
-        return;
-    };
-    if enclosing_binding(context.codebase, span).is_some() {
-        return;
-    }
-
-    let what = if std::ptr::eq(effect, metadata) {
-        "is an effect class".to_owned()
-    } else {
-        format!("extends the effect class `{}`", display_class_like_name(context, effect.original_name))
-    };
-    context.collector.report_with_code(
-        IssueCode::EffectObjectOutsideModule,
-        Issue::error(format!("`{class}` {what}, so only a module binding creates it."))
-            .with_annotation(Annotation::primary(class_span))
-            .with_note("A module binding decides how often an effect object is created.")
-            .with_help("Take it as a constructor or method parameter, and create it in a module binding."),
-    );
-}
-
 /// Reports a PHP# `new` that leaves a required property unset, spec sections 6.1 and 10. The object initializer names
 /// every required property the constructor that runs does not assign: the main constructor, or a named constructor
 /// together with the main constructor it runs first.
@@ -488,8 +450,6 @@ fn analyze_class_instantiation<'ctx, 'arena>(
     let classname_str = display_class_like_name(context, metadata.original_name);
 
     crate::utils::availability::check_class_like_availability(context, metadata, &classname_str, class_expression_span);
-    check_effect_object_outside_module(context, metadata, &classname_str, instantiation_span, class_expression_span);
-    crate::statement::module::check_real_effect_in_test(context, metadata, classname_str, class_expression_span);
 
     if metadata.kind.is_interface() && !classname.is_from_class_string() {
         context.collector.report_with_code(

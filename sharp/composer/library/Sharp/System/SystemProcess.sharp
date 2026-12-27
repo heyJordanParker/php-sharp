@@ -3,7 +3,7 @@ namespace Sharp.System;
 import Sharp.Internal;
 import Sharp.Time.Duration;
 
-public effect class SystemProcess : Process
+public class SystemProcess : Process
 {
     public override never exit(ExitCode code)
     {

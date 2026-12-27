@@ -2,7 +2,7 @@ namespace Sharp;
 
 import Random.Randomizer;
 
-public effect class SystemRandom : Random
+public class SystemRandom : Random
 {
     private Randomizer randomizer;
 

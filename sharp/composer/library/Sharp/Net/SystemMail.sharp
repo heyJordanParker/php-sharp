@@ -2,7 +2,7 @@ namespace Sharp.Net;
 
 import Sharp.Internal;
 
-public effect class SystemMail : Mail
+public class SystemMail : Mail
 {
     public override async void send(MailMessage message)
     {

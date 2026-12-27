@@ -20,7 +20,7 @@ function migrations_locked(Sharp\Data\Database $database, Closure $body): mixed
     }
 }
 
-// What an app's migration does: `Jobs.install` and `SystemLocks.install` record their tables in the `MigrationBuilder` of its
+// What an app's migration does: `Jobs.install` and `DatabaseLocks.install` record their tables in the `MigrationBuilder` of its
 // `up`, and `Migrations` writes them for the database, in a transaction with the row that records the migration.
 function install_tables(Sharp\Data\Database $database, bool $jobs, bool $locks): void
 {
@@ -38,7 +38,7 @@ function install_tables(Sharp\Data\Database $database, bool $jobs, bool $locks):
                 Sharp\Jobs\Jobs::install($schema);
             }
             if ($this->locks) {
-                Sharp\Data\SystemLocks::install($schema);
+                Sharp\Data\DatabaseLocks::install($schema);
             }
         }
 

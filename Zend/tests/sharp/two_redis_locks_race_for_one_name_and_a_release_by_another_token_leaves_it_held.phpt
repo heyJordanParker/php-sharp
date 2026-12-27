@@ -6,14 +6,14 @@ Two RedisLocks on two connections race for one name: one takes it and the other 
 <?php
 require __DIR__ . '/vendor/autoload.php';
 
-use Sharp\Data\RedisConnection;
+use Sharp\Data\SystemRedisConnection;
 use Sharp\Data\RedisLocks;
 use Sharp\Time\Duration;
 
 $url = getenv('SHARP_TEST_REDIS');
 $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
-$first = new RedisLocks(new RedisConnection($url), $clock, new Sharp\Testing\FakeRandom(1));
-$second = new RedisLocks(new RedisConnection($url), $clock, new Sharp\Testing\FakeRandom(2));
+$first = new RedisLocks(new SystemRedisConnection($url), $clock, new Sharp\Testing\FakeRandom(1));
+$second = new RedisLocks(new SystemRedisConnection($url), $clock, new Sharp\Testing\FakeRandom(2));
 $hold = Duration::ofSeconds(30);
 $release = fn (RedisLocks $locks, string $name, string $owner) => (fn () => $this->release($name, $owner))->call($locks);
 

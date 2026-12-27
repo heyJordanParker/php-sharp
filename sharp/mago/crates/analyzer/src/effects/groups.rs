@@ -123,6 +123,7 @@ pub(super) struct Solve<'solve> {
     pub shared_results: &'solve [HashSet<Changed>],
     pub built_in_sharp: &'solve [bool],
     pub accessors: &'solve [bool],
+    pub effect_objects: &'solve [bool],
 }
 
 fn encoded(value: &impl Serialize, into: &mut blake3::Hasher) {
@@ -150,6 +151,11 @@ fn answer_hash(solved: &[(Item, Origin)]) -> [u8; 32] {
 }
 
 impl Solve<'_> {
+    /// What the fixpoint reads of the body at `body` beside its items.
+    fn facts(&self, body: usize) -> [u8; 3] {
+        [self.built_in_sharp[body], self.accessors[body], self.effect_objects[body]].map(u8::from)
+    }
+
     /// The key of the group `part`, whose callees outside it came out as `solved` hashes them.
     pub(super) fn key(&self, part: &[usize], solved: &Solved) -> [u8; 32] {
         let within: HashMap<usize, u32> =
@@ -160,7 +166,7 @@ impl Solve<'_> {
             let (summaries, at) = self.names[body];
             hasher.update(&summaries);
             encoded(&at, &mut hasher);
-            hasher.update(&[u8::from(self.built_in_sharp[body]), u8::from(self.accessors[body])]);
+            hasher.update(&self.facts(body));
             let mut shared: Vec<Vec<u8>> = self.shared_results[body]
                 .iter()
                 .filter_map(|root| bincode::serde::encode_to_vec(root, bincode::config::standard()).ok())
@@ -174,7 +180,8 @@ impl Solve<'_> {
                         hasher.update(&[1]);
                         encoded(&at, &mut hasher);
                     } else {
-                        hasher.update(&[0, u8::from(self.built_in_sharp[*target]), u8::from(self.accessors[*target])]);
+                        hasher.update(&[0]);
+                        hasher.update(&self.facts(*target));
                         hasher.update(&solved.full_hashes[*target]);
                         hasher.update(&solved.quiet_hashes[*target]);
                     }

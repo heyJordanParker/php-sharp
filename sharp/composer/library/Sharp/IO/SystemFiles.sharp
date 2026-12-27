@@ -5,7 +5,7 @@ import Sharp.Time.Instant;
 
 extern Internal.directoryEntries uses Files;
 
-public effect class SystemFiles : Files
+public class SystemFiles : Files
 {
     public override async string? read(string path) => (await SystemFiles.contents(path, "Files.read"))?.toText();
 

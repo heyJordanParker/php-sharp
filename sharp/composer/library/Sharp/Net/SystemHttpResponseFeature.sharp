@@ -4,7 +4,7 @@ import Sharp.Internal;
 
 extern Internal.writeResponse uses Console;
 
-public effect class SystemHttpResponseFeature : HttpResponseFeature
+public class SystemHttpResponseFeature : HttpResponseFeature
 {
     public override void status(int code) => global.http_response_code(code);
 

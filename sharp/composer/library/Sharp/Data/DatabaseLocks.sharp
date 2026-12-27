@@ -5,9 +5,9 @@ import Sharp.Random;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-public effect class SystemLocks : Locks
+public class DatabaseLocks : Locks
 {
-    public SystemLocks(
+    public DatabaseLocks(
         private Database database,
         Clock clock,
         Random random,
@@ -22,7 +22,7 @@ public effect class SystemLocks : Locks
         try {
             await this.database.execute("DELETE FROM sharp_locks WHERE name = ? AND expires_at <= ?", [name, now]);
         } catch (PDOException failure) {
-            throw SystemLocks.explained(failure);
+            throw DatabaseLocks.explained(failure);
         }
         const insert =
             this.database is PostgresDatabase
@@ -59,7 +59,7 @@ public effect class SystemLocks : Locks
         }
 
         return new IOException(
-            "Locks: the table sharp_locks does not exist. Call SystemLocks.install(schema) from a migration in app/Migrations/.",
+            "Locks: the table sharp_locks does not exist. Call DatabaseLocks.install(schema) from a migration in app/Migrations/.",
             failure,
         );
     }

@@ -5,7 +5,7 @@ import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
 // A database that records each statement and transaction step, and takes 10 seconds over a slow statement.
-public effect class Ledger : Database
+public class Ledger : Database
 {
     public List<string> ran { get; set; } = [];
 

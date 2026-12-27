@@ -7,12 +7,12 @@ Two RedisCache instances on two connections to one Redis see each other's set, i
 require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Data\RedisCache;
-use Sharp\Data\RedisConnection;
+use Sharp\Data\SystemRedisConnection;
 use Sharp\Time\Duration;
 
 $url = getenv('SHARP_TEST_REDIS');
-$first = new RedisCache(new RedisConnection($url));
-$second = new RedisCache(new RedisConnection($url));
+$first = new RedisCache(new SystemRedisConnection($url));
+$second = new RedisCache(new SystemRedisConnection($url));
 
 $first->remove('greeting');
 $first->remove('visits');
