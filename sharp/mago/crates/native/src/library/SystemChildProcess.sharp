@@ -25,14 +25,14 @@ public class SystemChildProcess : ChildProcess
 
     public override async void writeInput(string text)
     {
-        if (this.write(text) is string why) {
+        if (await this.write(text) is string why) {
             throw new IOException(`ChildProcess.writeInput: ${why}`);
         }
     }
 
     public override async void writeInputBytes(Bytes bytes)
     {
-        if (this.write(bytes.data) is string why) {
+        if (await this.write(bytes.data) is string why) {
             throw new IOException(`ChildProcess.writeInputBytes: ${why}`);
         }
     }
@@ -104,7 +104,7 @@ public class SystemChildProcess : ChildProcess
     }
 
     // Waits for the program to take the text, and answers why it can't.
-    private string? write(string text)
+    private async string? write(string text)
     {
         const written = Internal.childQueue(this.child, text);
         Internal.childReady(this.child, 4, written);

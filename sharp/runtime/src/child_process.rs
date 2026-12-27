@@ -699,7 +699,6 @@ impl Started {
     /// meanwhile, so one that answers as it reads never stops.
     fn took(&mut self, count: i64) -> bool {
         self.push();
-        eprintln!("DBG took {count} {} {}", self.taken, self.queued.len());
         if count < 0 || self.taken >= count || self.broken.is_some() {
             return true;
         }
