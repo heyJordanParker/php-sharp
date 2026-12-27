@@ -58,8 +58,8 @@ public class OtlpExport
         return new OtlpExport(
             endpoint,
             OtlpExport.headersOf(
-                environment.variable<string>("OTEL_EXPORTER_OTLP_LOGS_HEADERS")
-                ?? environment.variable<string>("OTEL_EXPORTER_OTLP_HEADERS")
+                environment.variable("OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+                ?? environment.variable("OTEL_EXPORTER_OTLP_HEADERS")
                 ?? "",
             ),
             environment.variable("OTEL_SERVICE_NAME") ?? "unknown_service",
