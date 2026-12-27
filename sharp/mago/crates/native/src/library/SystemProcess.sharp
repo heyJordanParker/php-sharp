@@ -27,7 +27,7 @@ public effect class SystemProcess : Process
 
     public override async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null)
     {
-        const limit = timeout is Duration after ? global.intdiv(after.nanoseconds + 999_999, 1_000_000) : -1;
+        const limit = timeout is Duration after ? (after.nanoseconds + 999_999) / 1_000_000 : -1;
         const run = Internal.processRun(program, arguments, limit);
         Internal.processRunAwait(run);
         const status = Internal.processRunStatus(run);
@@ -62,10 +62,11 @@ public effect class SystemProcess : Process
         Internal.processSignalAwait(number);
     }
 
+    // Each system numbers these four the same.
     private static int number(PosixSignal signal) => match (signal) {
-            PosixSignal.SIGINT => global.SIGINT,
-            PosixSignal.SIGTERM => global.SIGTERM,
-            PosixSignal.SIGHUP => global.SIGHUP,
-            PosixSignal.SIGQUIT => global.SIGQUIT,
+            PosixSignal.SIGINT => 2,
+            PosixSignal.SIGTERM => 15,
+            PosixSignal.SIGHUP => 1,
+            PosixSignal.SIGQUIT => 3,
         };
 }

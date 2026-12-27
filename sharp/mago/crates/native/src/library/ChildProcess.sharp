@@ -41,7 +41,7 @@ public synchronized class ChildProcess
 
     public async int wait(Duration? timeout = null)
     {
-        const limit = timeout is Duration after ? global.intdiv(after.nanoseconds + 999_999, 1_000_000) : -1;
+        const limit = timeout is Duration after ? (after.nanoseconds + 999_999) / 1_000_000 : -1;
         const code = Internal.childWait(this.child, limit);
         if (code == global.PHP_INT_MIN) {
             throw new IOException("ChildProcess.wait: the program ran past its timeout");
