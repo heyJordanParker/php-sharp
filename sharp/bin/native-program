@@ -9533,6 +9533,8 @@ namespace App;
 
 import Sharp.IO.Console;
 import Sharp.IOException;
+import Sharp.System.ExitCode;
+import Sharp.System.PosixSignal;
 import Sharp.System.Process;
 import Sharp.Time.Duration;
 
@@ -9571,11 +9573,20 @@ public class Commands
             this.console.writeLine(error.getMessage());
         }
         this.console.writeLine(`${await stuck.wait()} ${this.process.id() > 0}`);
+        this.process.start("sh", ["-c", `sleep 0.2; kill -TERM ${this.process.id()}`]);
+        await this.process.waitForSignal(PosixSignal.SIGTERM);
+        this.console.writeLine("told to stop");
+        this.process.exit(ExitCode.failure);
     }
 }
 SHARP
 "$sharp" debug native "$project/processes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/processes" > processes.out
+status=0
+"$project/processes" > processes.out || status=$?
+if ((status != 1)); then
+  echo "The native program of processes exited with $status." >&2
+  exit 1
+fi
 diff - processes.out <<'OUTPUT'
 3 out
 err
@@ -9587,6 +9598,7 @@ then two
 5
 ChildProcess.wait: the program ran past its timeout
 -1 true
+told to stop
 OUTPUT
 echo "The native program of processes ran as expected."
 }
