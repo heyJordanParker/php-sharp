@@ -419,7 +419,6 @@ namespace App.Trials;
 public enum Plan : string {
     case Free = "free";
     case Pro = "pro";
-    public static int current() => Billing.rate;
 }
 
 public class Billing {
@@ -5913,7 +5912,7 @@ Any? payment = new Paid();
 -->
 ```csharp
 if (response is { status: 200 }) { … }                          // ignores headers, body and the rest
-if (response is { status: 200, body: { type: not "" } }) { … }   // nests into a property that is itself an object
+if (response is { status: 200, body: { type: string } }) { … }   // nests into a property that is itself an object
 if (payment is Paid { amount: > 1000 } big) { … }               // tests the type and one property, and binds big
 ```
 
