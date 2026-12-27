@@ -1502,7 +1502,7 @@ fn broken_php(comment: &str) -> String {
     )
 }
 
-/// A PHP# class whose condition is always true, a warning, with `comment` on the line before.
+/// A PHP# class whose condition is always true, an error, with `comment` on the line before.
 fn sure_sharp(comment: &str) -> String {
     format!(
         "namespace Demo;\n\npublic class Sure\n{{\n    public int one()\n    {{\n        {comment}\n        if (true) {{\n            return 1;\n        }}\n        return 2;\n    }}\n}}\n"
@@ -1523,21 +1523,21 @@ fn suppressed_workspace(name: &str, contents: &str) -> tempfile::TempDir {
 }
 
 /// Spec section 27: a comment is text in every file Mago reads, so an `@mago-ignore` or `@mago-expect` comment hides
-/// no issue: the error of a `.php` file, the error of a `.sharp` file and the warning of a `.sharp` file it names all
+/// no issue: the error of a `.php` file, and each error of a `.sharp` file it names, a redundant condition among them, all
 /// stay reported, and nothing else is reported about the comment.
 #[test]
 fn a_mago_ignore_or_mago_expect_comment_hides_nothing_in_a_php_or_a_sharp_file() {
     for pragma in ["@mago-ignore", "@mago-expect"] {
         let error = format!("// {pragma} analysis:invalid-return-statement");
-        let warning = format!("// {pragma} analysis:redundant-condition");
+        let redundant = format!("// {pragma} analysis:redundant-condition");
         let php = suppressed_workspace("Broken.php", &broken_php(&error));
         let sharp = suppressed_workspace("Broken.sharp", &broken_sharp(&error));
-        let sure = suppressed_workspace("Sure.sharp", &sure_sharp(&warning));
+        let sure = suppressed_workspace("Sure.sharp", &sure_sharp(&redundant));
 
         for (directory, reported) in [
             (&php, "src/Demo/Broken.php:10:16:error - invalid-return-statement:"),
             (&sharp, "src/Demo/Broken.sharp:8:16:error - invalid-return-statement:"),
-            (&sure, "src/Demo/Sure.sharp:8:13:warning - redundant-condition:"),
+            (&sure, "src/Demo/Sure.sharp:8:13:error - redundant-condition:"),
         ] {
             let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
             let stdout = String::from_utf8_lossy(&output.stdout);

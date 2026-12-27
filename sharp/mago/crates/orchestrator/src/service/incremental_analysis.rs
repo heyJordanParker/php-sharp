@@ -49,6 +49,7 @@ use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_analyzer::telemetry as analyzer_telemetry;
 use mago_analyzer::too_wide_members;
@@ -108,6 +109,7 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
+use mago_semantics::refuse_sharp_issues;
 use mago_sharp_bridge::unit;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_sharp_lean::Reach;
@@ -2819,7 +2821,13 @@ impl IncrementalAnalysisService {
             issues.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
         }
 
-        issues
+        self.refused_in_sharp(issues)
+    }
+
+    fn refused_in_sharp(&self, issues: IssueCollection) -> IssueCollection {
+        let is_sharp = |id| self.database.get(&id).is_ok_and(|file| Dialect::of(&file).is_sharp());
+
+        refuse_sharp_issues(issues, is_sharp, is_gone_from_sharp)
     }
 
     /// Caches each analyzed file's effect summaries, writing each only where their blob's ID changed, after a pass
@@ -5269,7 +5277,7 @@ impl IncrementalAnalysisService {
                     .reconcile(analyzer_issues),
             );
         }
-        issues
+        self.refused_in_sharp(issues)
     }
 
     /// The analyzer of one file against the current codebase, with the references the before-analysis hooks
