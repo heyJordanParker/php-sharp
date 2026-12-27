@@ -1049,8 +1049,12 @@ public class DbContext
         if (tag != null) {
             names.add(tag);
         }
-        const sql =
-            `INSERT INTO ${entry.model.table} (${names.join(", ")}) VALUES (${names.map(name => "?").join(", ")})`;
+        // With no column to set, MySQL takes the empty lists and the others take `DEFAULT VALUES`.
+        const row =
+            names.isEmpty() && dialect != Dialect.MySql
+                ? "DEFAULT VALUES"
+                : `(${names.join(", ")}) VALUES (${names.map(name => "?").join(", ")})`;
+        const sql = `INSERT INTO ${entry.model.table} ${row}`;
         const step =
             this.step(
                 entry,
@@ -1351,7 +1355,7 @@ public class DbContext
         if (column.isJson) {
             const text = row.get(column.name);
 
-            return text == null ? null : bare.parse(global.json_decode(global.strval(text), true)).unwrap();
+            return text == null ? null : bare.parse(Internal.jsonDecode(global.strval(text))).unwrap();
         }
         if (!column.cases.isEmpty()) {
             const key = row.get(column.name);
