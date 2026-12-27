@@ -1,0 +1,12 @@
+namespace Sharp.IO;
+
+import Sharp.Bytes;
+
+// A key the person typed: the bytes the terminal sent, and its name, as "a", "up" or "ctrl+c".
+public struct KeyEvent
+{
+    public KeyEvent(
+        public Bytes bytes { get; },
+        public string? name { get; },
+    ) {}
+}

@@ -81,7 +81,7 @@ impl Front<'_, '_> {
 }
 
 /// Runs `first`, then pauses the call until `over` says its wait is over, and gives `true`.
-fn paused_until(over: mir::Expression, mut first: Vec<mir::Statement>) -> mir::Expression {
+pub(super) fn paused_until(over: mir::Expression, mut first: Vec<mir::Statement>) -> mir::Expression {
     first.push(mir::Statement::Loop {
         condition: mir::Expression::Unary(mir::Unary::Not, Box::new(over)),
         body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],

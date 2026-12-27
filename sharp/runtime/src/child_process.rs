@@ -39,11 +39,13 @@ use std::time::Instant;
 use crate::child::Setting;
 use crate::clock::hrtime;
 use crate::console;
+
 use crate::mixed::Mixed;
 use crate::names::Words;
 use crate::resource::Resource;
 use crate::terminal::TerminalProcess;
 use crate::terminal::pty;
+use crate::tty;
 use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
@@ -274,6 +276,7 @@ pub extern "C" fn sharp_process_run(
         command.stdin(input.stdio()).stdout(stream.stdio()).stderr(stream.stdio());
         let interrupts = (stream == Stream::Inherit).then(|| {
             console::flush();
+            tty::give_back();
             let before = ignore_interrupts();
             // The program answers them itself, unlike this one.
             // SAFETY: `signal` may run between `fork` and `exec`.
@@ -291,7 +294,12 @@ pub extern "C" fn sharp_process_run(
         if group {
             command.process_group(0);
         }
-        let restore = move || interrupts.into_iter().for_each(restore_interrupts);
+        let restore = move || {
+            interrupts.into_iter().for_each(|before| {
+                restore_interrupts(before);
+                tty::take_back();
+            });
+        };
         match command.spawn() {
             Ok(child) => Run::Running(std::thread::spawn(move || {
                 let ended = run_to_end(child, group, timeout);
@@ -321,7 +329,9 @@ pub extern "C" fn sharp_process_exec(
 ) -> bool {
     console::flush();
     if !lacks_folder(&directory) {
+        tty::give_back();
         drop(command(&program, &arguments, &directory, &changes).exec());
+        tty::take_back();
     }
 
     false
@@ -444,8 +454,14 @@ fn start(mut command: Command, streams: [Stream; 3]) -> std::io::Result<Started>
         command.process_group(0);
     } else {
         console::flush();
+        // A program that shares a stream has the terminal as it was found, until it ended.
+        tty::give_back();
     }
-    let mut child = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn()?;
+    let spawned = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn();
+    if spawned.is_err() && !group {
+        tty::take_back();
+    }
+    let mut child = spawned?;
     let ending = i32::try_from(child.id()).map_err(std::io::Error::other).and_then(pty::ending)?;
     if let Some(input) = &child.stdin {
         pty::nonblocking(input.as_raw_fd())?;
@@ -557,6 +573,7 @@ impl Started {
     /// Its exit code, or none while it runs.
     fn status(&mut self) -> Result<Option<i64>, String> {
         if self.code.is_none() {
+            let lent = matches!(&self.of, Of::Piped(piped) if !piped.group);
             self.code = match &mut self.of {
                 Of::Piped(piped) => match piped.child.try_wait() {
                     Ok(status) => status.map(code_of),
@@ -567,6 +584,9 @@ impl Started {
                     .map_err(|error| error.to_string())?
                     .map(|status| code_of(ExitStatus::from_raw(status))),
             };
+            if lent && self.code.is_some() {
+                tty::take_back();
+            }
         }
 
         Ok(self.code)

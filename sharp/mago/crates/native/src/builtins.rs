@@ -100,23 +100,6 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     Some(Builtin { symbol, parameters, returns, missing: false })
 }
 
-/// The members of `Console`, apart from `writeLine`.
-pub(crate) fn console(name: &[u8]) -> Option<Builtin> {
-    const TEXT: &[Type] = &[Type::Text];
-    let (symbol, parameters, returns): (_, &[Type], _) = match name {
-        // A function gives a value, so a write gives one that no code reads.
-        b"write" => ("sharp_console_write_text", TEXT, Type::Bool),
-        b"writeError" => ("sharp_console_write_error", TEXT, Type::Bool),
-        b"readLine" => ("sharp_console_read_line", &[], Type::Text),
-        b"isInputRedirected" => ("sharp_console_input_is_redirected", &[], Type::Bool),
-        b"isOutputRedirected" => ("sharp_console_output_is_redirected", &[], Type::Bool),
-        b"isErrorRedirected" => ("sharp_console_error_is_redirected", &[], Type::Bool),
-        _ => return None,
-    };
-
-    Some(Builtin { symbol, parameters, returns, missing: false })
-}
-
 /// `preg_match`'s `$matches`, a `Map<int|string, string>`, and `preg_match_all`'s, a `List` of them.
 pub(crate) const GROUPS: Type = Type::Table { text: false, values: Element::Counted };
 pub(crate) const SETS: Type = Type::List(Element::Counted);

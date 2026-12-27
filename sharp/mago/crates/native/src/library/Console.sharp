@@ -1,0 +1,51 @@
+namespace Sharp.IO;
+
+import Sharp.Bytes;
+import Sharp.System.TerminalSize;
+
+// The person at the program's streams.
+public effect abstract class Console
+{
+    public abstract void write(string text);
+
+    public abstract void writeLine(string text);
+
+    public abstract void writeError(string text);
+
+    // Writes the bytes as they are, styles and all.
+    public abstract void writeBytes(Bytes bytes);
+
+    public abstract async string? readLine();
+
+    // The next bytes of the input, as they were sent, or `null` once it ended.
+    public abstract async Bytes? readChunk();
+
+    public abstract bool isInputRedirected();
+
+    public abstract bool isOutputRedirected();
+
+    public abstract bool isErrorRedirected();
+
+    // The size of the window, or `null` where there is none.
+    public abstract TerminalSize? size();
+
+    public abstract async bool confirm(string question, bool defaultValue = false);
+
+    public abstract async string input(string question, string? defaultValue = null);
+
+    public abstract async string password(string question);
+
+    public async T select<T>(string question, List<T> choices, Function<string(T)> label)
+    {
+        const labels = choices.map(label);
+
+        return choices[await this.choose(question, labels)];
+    }
+
+    // The place of the label the person chose.
+    protected abstract async int choose(string question, List<string> labels);
+
+    public abstract Progress progress(string label, int? total = null);
+
+    public abstract Screen openScreen();
+}

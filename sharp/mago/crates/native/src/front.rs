@@ -128,19 +128,30 @@ pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFe
 pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
 
 /// The classes only a native program's library has, each with its file under the library's folder.
-pub const ADDED: [(&str, &[u8]); 6] = [
+pub const ADDED: [(&str, &[u8]); 14] = [
     ("System/TerminalSize.sharp", include_bytes!("library/TerminalSize.sharp")),
     ("System/TerminalProcess.sharp", include_bytes!("library/TerminalProcess.sharp")),
     ("System/SystemChildProcess.sharp", include_bytes!("library/SystemChildProcess.sharp")),
     ("System/SystemTerminalProcess.sharp", include_bytes!("library/SystemTerminalProcess.sharp")),
     ("Testing/FakeChildProcess.sharp", include_bytes!("library/FakeChildProcess.sharp")),
     ("Testing/FakeTerminalProcess.sharp", include_bytes!("library/FakeTerminalProcess.sharp")),
+    ("IO/Screen.sharp", include_bytes!("library/Screen.sharp")),
+    ("IO/Progress.sharp", include_bytes!("library/Progress.sharp")),
+    ("IO/KeyEvent.sharp", include_bytes!("library/KeyEvent.sharp")),
+    ("IO/Style.sharp", include_bytes!("library/Style.sharp")),
+    ("IO/SystemScreen.sharp", include_bytes!("library/SystemScreen.sharp")),
+    ("IO/SystemProgress.sharp", include_bytes!("library/SystemProgress.sharp")),
+    ("Testing/FakeScreen.sharp", include_bytes!("library/FakeScreen.sharp")),
+    ("Testing/FakeProgress.sharp", include_bytes!("library/FakeProgress.sharp")),
 ];
 
 /// The library's fake of processes, as a native program compiles it.
 pub const FAKE_PROCESS: &[u8] = include_bytes!("library/FakeProcess.sharp");
 pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
 pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");
+pub const CONSOLE_CLASS: &[u8] = include_bytes!("library/Console.sharp");
+pub const SYSTEM_CONSOLE_CLASS: &[u8] = include_bytes!("library/SystemConsole.sharp");
+pub const FAKE_CONSOLE: &[u8] = include_bytes!("library/FakeConsole.sharp");
 
 mod any;
 mod assignable;
@@ -148,6 +159,7 @@ mod attributes;
 mod awaits;
 mod commands;
 mod conditions;
+mod console;
 mod constants;
 mod create;
 mod cycles;
@@ -796,7 +808,6 @@ struct DeclaredMethod {
     /// The value of each of its last parameters that have one, which a call that leaves them out gives.
     optional: Vec<Fallback>,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
-    takes_console: bool,
     /// Whether it is compiled only for a program that calls it: a member of an `extension` block, or a method of a
     /// library class that declares more than any one program uses.
     when_used: bool,
@@ -909,7 +920,6 @@ struct Signature {
     variadic: Option<Type>,
     optional: Vec<Fallback>,
     is_static: bool,
-    takes_console: bool,
     /// The type of each type parameter of the class, then of the method.
     arguments: Vec<(Vec<u8>, Concrete)>,
 }
@@ -1004,7 +1014,6 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         variadic,
         optional: method.optional.clone(),
         is_static: method.is_static,
-        takes_console: method.takes_console,
         arguments,
     })
 }
@@ -4150,7 +4159,6 @@ impl<'program, 'check> Front<'program, 'check> {
                         yields: false,
                         variadic: false,
                         optional: Vec::new(),
-                        takes_console: false,
                         when_used: false,
                         receives: false,
                         test: None,
@@ -4287,7 +4295,6 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
             when_used: false,
             receives: false,
             test: None,
@@ -4330,7 +4337,6 @@ impl<'program, 'check> Front<'program, 'check> {
             },
             variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional(method)?,
-            takes_console: false,
             when_used: false,
             receives: false,
             test: self.test_runs(method)?,
@@ -4434,7 +4440,6 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
         };
         let mut methods = Vec::new();
         if indexer.get().is_some() {
@@ -4513,7 +4518,6 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
             when_used: false,
             receives: false,
             test: None,
@@ -5061,7 +5065,6 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
             when_used: !union && self.key(class).starts_with(b"sharp\\"),
             receives: false,
             test: None,
@@ -5180,10 +5183,6 @@ impl<'program, 'check> Front<'program, 'check> {
                         matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty());
                     constructor.optional = self.optional(method)?;
                     for parameter in &method.parameter_list.parameters {
-                        if self.is_console(parameter) {
-                            constructor.takes_console = true;
-                            continue;
-                        }
                         let written = self.parameter(parameter, &type_parameters)?;
                         if !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
                             fields.push((variable_name(parameter.variable.name), written.clone()));
@@ -5563,7 +5562,6 @@ impl<'program, 'check> Front<'program, 'check> {
                         yields: false,
                         variadic: false,
                         optional: Vec::new(),
-                        takes_console: false,
                         when_used: false,
                         receives: false,
                         test: None,
@@ -5860,12 +5858,6 @@ impl<'program, 'check> Front<'program, 'check> {
         })
     }
 
-    fn is_console(&self, parameter: &FunctionLikeParameter<'_>) -> bool {
-        !self.tests
-            && matches!(&parameter.hint, Some(Hint::Identifier(name))
-                if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()))
-    }
-
     /// The type `hint` writes, where `scope` names the type parameters in reach.
     fn written(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
         Ok(match hint {
@@ -6020,9 +6012,6 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut promoted = Vec::new();
         let mut declared_locals = Vec::new();
         for parameter in parameters.into_iter().flatten() {
-            if self.is_console(parameter) {
-                continue;
-            }
             let Some(kind) = kinds.next() else {
                 return self.refuse(parameter, "This parameter");
             };
@@ -8066,52 +8055,6 @@ impl<'program, 'check> Front<'program, 'check> {
             })
     }
 
-    /// The arguments of a `new` of a class that takes a `Console`, without the `Console`, which a compiled program has
-    /// no object of. Each is written by its place.
-    fn arguments_but_console(
-        &self,
-        body: &mut Body<'_>,
-        expression: &Expression<'_>,
-        arguments: &ArgumentList<'_>,
-        parameters: &[Type],
-    ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let mut kinds = parameters.iter();
-        let mut values = Vec::with_capacity(parameters.len());
-        for argument in &arguments.arguments {
-            let Argument::Positional(argument) = argument else {
-                return self.refuse(expression, "A named argument to a class that takes a `Console`");
-            };
-            let is_console = self
-                .class_of(body, argument.value)
-                .is_some_and(|instance| instance.class.eq_ignore_ascii_case(CONSOLE.as_bytes()));
-            if is_console {
-                if !matches!(argument.value, Expression::Access(Access::Property(_))) {
-                    return self.refuse(expression, "A `Console` that is no property");
-                }
-                self.system_console(expression.span().start.offset)?;
-                continue;
-            }
-            let Some(kind) = kinds.next() else {
-                return self.refuse(expression, "A `new` with another number of arguments");
-            };
-            values.push(self.expression_as(body, argument.value, Some(*kind))?);
-        }
-        if kinds.next().is_some() {
-            return self.refuse(expression, "A call that leaves arguments out");
-        }
-
-        Ok(values)
-    }
-
-    /// The function of sharp/runtime that a call of a member of `Console` runs, which a compiled program has no object
-    /// of. `writeLine` is a statement of its own, which builds no `string`.
-    fn console_call(&self, expression: &Expression<'_>) -> Option<builtins::Builtin> {
-        let target = self.checked.types().call_target(expression).filter(|_| !self.tests)?;
-
-        builtins::console(target.name.as_bytes())
-            .filter(|_| target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes()))
-    }
-
     /// The parts of a `string` that is written out, which builds no `string` for a literal or an interpolation.
     fn text(
         &self,
@@ -8562,12 +8505,6 @@ impl<'program, 'check> Front<'program, 'check> {
                     return self.refuse(expression, "A `new` of other than a class of the program");
                 };
                 let values = match &instantiation.argument_list {
-                    Some(arguments) if constructor.takes_console => {
-                        self.arguments_but_console(body, expression, arguments, &constructor.parameters)?
-                    }
-                    None if constructor.takes_console => {
-                        return self.refuse(expression, "A `new` that leaves a `Console` out");
-                    }
                     Some(arguments) => self.arguments(
                         body,
                         expression,
@@ -10019,15 +9956,6 @@ impl<'program, 'check> Front<'program, 'check> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
-        if let Some(builtin) = self.console_call(expression) {
-            if !matches!(object, Some(Expression::Access(Access::Property(_)))) {
-                return self.refuse(expression, "A `Console` that is no property");
-            }
-            self.system_console(expression.span().start.offset)?;
-            let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
-
-            return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
-        }
         if let Some(Expression::GenericClass(generic)) = object
             && name.value == b"parse"
             && self.names_collection(generic.class)
@@ -11744,7 +11672,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let (Some(signature), Some((called, ..))) = (found, self.accessor(body.tables, &instance, name.value)) else {
             return Ok(None);
         };
-        if signature.is_static || signature.takes_console {
+        if signature.is_static {
             return self.refuse(expression, "A static method, or one that takes a `Console`, as a value");
         }
         let kind = match expected {
@@ -12644,7 +12572,6 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
         yields: false,
         variadic: false,
         optional: Vec::new(),
-        takes_console: false,
         when_used: false,
         receives: false,
         test: None,

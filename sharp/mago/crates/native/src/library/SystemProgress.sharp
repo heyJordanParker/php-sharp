@@ -1,0 +1,51 @@
+namespace Sharp.IO;
+
+// One line on standard error, drawn again at each step. Nothing is drawn where that is no terminal.
+internal class SystemProgress : Progress
+{
+    private int done = 0;
+
+    private bool open = true;
+
+    internal SystemProgress(private Console console, private string label, private int? total)
+    {
+        this.draw();
+    }
+
+    public override void advance(int by = 1)
+    {
+        this.done += by;
+        this.draw();
+    }
+
+    public override void dispose()
+    {
+        if (this.open && !this.console.isErrorRedirected()) {
+            this.console.writeError("\n");
+        }
+        this.open = false;
+    }
+
+    private void draw()
+    {
+        if (this.console.isErrorRedirected()) {
+            return;
+        }
+        this.console.writeError(`\r\u{1b}[2K${this.label} ${this.shown()}`);
+    }
+
+    private string shown()
+    {
+        if (this.total is int all) {
+            const filled = all > 0 ? (this.done < all ? this.done : all) * 20 / all : 20;
+            string bar = "";
+            for (int place = 0; place < 20; place += 1) {
+                bar += place < filled ? "#" : "-";
+            }
+
+            return `[${bar}] ${this.done}/${all}`;
+        }
+
+        return `${this.done}`;
+    }
+}

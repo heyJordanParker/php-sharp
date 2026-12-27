@@ -1,0 +1,14 @@
+namespace Sharp.IO;
+
+import Sharp.System.TerminalSize;
+
+// The whole window, until it is disposed.
+public abstract class Screen : Disposable
+{
+    // The next key or new size of the window, or `null` once the terminal is gone.
+    public abstract async (KeyEvent|TerminalSize)? read() uses Console;
+
+    public abstract void draw(string frame) uses Console;
+
+    public abstract void dispose();
+}

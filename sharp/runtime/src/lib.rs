@@ -87,6 +87,7 @@ pub mod terminal;
 pub mod tests;
 pub mod throw;
 pub mod trace;
+pub mod tty;
 pub mod url;
 pub mod value;
 pub mod var;

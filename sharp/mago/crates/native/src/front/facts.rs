@@ -266,7 +266,7 @@ impl<'program> Front<'_, 'program> {
         let constructor = |instance: &Instance| {
             let class = self.info(tables, instance)?;
             let constructor = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
-            let plain = !constructor.takes_console && constructor.variadic.is_none() && constructor.optional.is_empty();
+            let plain = constructor.variadic.is_none() && constructor.optional.is_empty();
 
             plain.then_some((class.id, constructor))
         };

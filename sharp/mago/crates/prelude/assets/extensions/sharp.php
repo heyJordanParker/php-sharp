@@ -1279,6 +1279,42 @@ function childWait(mixed $child): int|string|null {}
 
 function childKill(mixed $child): void {}
 
+function consoleWrite(string $text): bool {}
+
+function consoleWriteError(string $text): bool {}
+
+function consoleWriteBytes(string $bytes): bool {}
+
+function consoleReady(int $awaited): bool {}
+
+function consoleReadLine(): ?string {}
+
+function consoleReadChunk(): ?string {}
+
+function consoleInputIsRedirected(): bool {}
+
+function consoleOutputIsRedirected(): bool {}
+
+function consoleErrorIsRedirected(): bool {}
+
+function consoleColumns(): int {}
+
+function consoleRows(): int {}
+
+function consoleRaw(bool $on): bool {}
+
+function consoleScreen(bool $open): bool {}
+
+function consoleResized(): bool {}
+
+function consoleTakeKey(): ?string {}
+
+function consoleKeyName(string $bytes): ?string {}
+
+function consoleDraw(string $frame): bool {}
+
+function consoleInterrupt(): bool {}
+
 /**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
  * into the static `$field`, as a direct write from the caller's code would reach it, with no accessor, no initializer of

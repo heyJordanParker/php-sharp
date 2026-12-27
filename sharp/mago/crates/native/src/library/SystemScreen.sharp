@@ -1,0 +1,45 @@
+namespace Sharp.IO;
+
+import Sharp.Internal;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+
+extern Internal.consoleScreen uses Console;
+extern Internal.consoleDraw uses Console;
+extern Internal.consoleReady uses Console;
+extern Internal.consoleResized uses Console;
+
+internal class SystemScreen : Screen
+{
+    private bool open = true;
+
+    internal SystemScreen(private SystemConsole console)
+    {
+        if (!Internal.consoleScreen(true)) {
+            throw new InvalidOperationException("Console.openScreen: a Screen needs a terminal");
+        }
+    }
+
+    public override async (KeyEvent|TerminalSize)? read()
+    {
+        Internal.consoleReady(2);
+        if (Internal.consoleResized() && this.console.size() is TerminalSize size) {
+            return size;
+        }
+
+        return this.console.typed();
+    }
+
+    public override void draw(string frame)
+    {
+        Internal.consoleDraw(frame);
+    }
+
+    public override void dispose()
+    {
+        if (this.open) {
+            this.open = false;
+            Internal.consoleScreen(false);
+        }
+    }
+}

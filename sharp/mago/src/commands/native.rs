@@ -417,8 +417,7 @@ impl Named {
         });
         let mut binds = false;
         for binding in bindings {
-            // The compiler writes `Console` itself, so no service of it is built.
-            let service = named(&names, &binding.service).filter(|service| service != b"sharp\\io\\console");
+            let service = named(&names, &binding.service);
             if !service.is_some_and(|service| self.taken.contains(&service) && !self.bound.contains(&service)) {
                 continue;
             }
@@ -524,7 +523,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 7] = [
+    let replaced: [(&[u8], &[u8]); 10] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
         (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
@@ -532,6 +531,9 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         (b"/sharp/system/systemprocess.sharp", front::SYSTEM_PROCESS),
         (b"/sharp/system/childprocess.sharp", front::CHILD_PROCESS),
         (b"/sharp/testing/fakeprocess.sharp", front::FAKE_PROCESS),
+        (b"/sharp/io/console.sharp", front::CONSOLE_CLASS),
+        (b"/sharp/io/systemconsole.sharp", front::SYSTEM_CONSOLE_CLASS),
+        (b"/sharp/testing/fakeconsole.sharp", front::FAKE_CONSOLE),
     ];
     let own: Vec<_> = database
         .files()

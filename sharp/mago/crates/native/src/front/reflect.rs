@@ -98,9 +98,6 @@ impl<'program> Front<'program, '_> {
         let mut defaults = self.optional(method)?.into_iter();
         let mut parameters = Vec::new();
         for parameter in &method.parameter_list.parameters {
-            if self.is_console(parameter) {
-                return Ok(None);
-            }
             let Some(hint) = &parameter.hint else {
                 return Ok(None);
             };
