@@ -5,6 +5,8 @@ use std::ffi::c_int;
 use std::ffi::c_long;
 use std::ffi::c_void;
 
+use crate::library::curl::post;
+
 /// The table curl/curl.c fills.
 #[repr(C)]
 pub(crate) struct Curl {
@@ -27,6 +29,10 @@ pub(crate) struct Curl {
     pub mime_name: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub mime_data: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int,
     pub mime_free: unsafe extern "C" fn(*mut c_void),
+    pub mime_data_from:
+        unsafe extern "C" fn(*mut c_void, i64, post::Read, Option<post::Seek>, post::Release, *mut c_void) -> c_int,
+    pub mime_filename: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    pub mime_type: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub multi_init: unsafe extern "C" fn() -> *mut c_void,
     pub multi_cleanup: unsafe extern "C" fn(*mut c_void) -> c_int,
     pub multi_add: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,

@@ -366,7 +366,9 @@ fn shape(object: &Reference) -> Option<Shape> {
 /// Whether PHP writes objects of the class in a form of its own. A text's closure has a class of its own, named
 /// `Closure@` and its number.
 fn has_form_of_its_own(class: &[u8]) -> bool {
-    class.starts_with(b"Closure") || class == b"Generator"
+    let file = class.eq_ignore_ascii_case(b"CURLFile") || class.eq_ignore_ascii_case(b"CURLStringFile");
+
+    file || class.starts_with(b"Closure") || class == b"Generator"
 }
 
 /// PHP's `var_dump` of one value, written to the output.
