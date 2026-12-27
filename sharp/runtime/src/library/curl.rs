@@ -131,6 +131,8 @@ struct Held {
     mime: Cell<*mut c_void>,
     returned: RefCell<Vec<u8>>,
     sent: RefCell<Option<Vec<u8>>>,
+    /// The files the parts read.
+    sources: RefCell<Vec<post::Source>>,
     /// The fields the parts were built of, which a copy of the handle builds its own from.
     posted: RefCell<Option<Mixed>>,
     /// What a callback threw, which ends the transfer.
@@ -243,6 +245,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         mime: Cell::new(std::ptr::null_mut()),
         returned: RefCell::new(Vec::new()),
         sent: RefCell::new(None),
+        sources: RefCell::new(Vec::new()),
         posted: RefCell::new(None),
         threw: Cell::new(false),
         running: Cell::new(std::ptr::null()),

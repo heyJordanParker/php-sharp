@@ -1,6 +1,7 @@
 //! `CURLOPT_POSTFIELDS`, with a `CURLFile`, a `CURLStringFile` or a list among its fields, as ext/curl/interface.c
 //! builds its parts.
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -37,12 +38,13 @@ pub(super) fn post(held: &Held, value: &Mixed, function: &str) -> Result<bool, R
     // SAFETY: the handle is open.
     let mime = unsafe { (held.curl.mime_new)(held.easy) };
     let mut code = 0;
+    let mut sources = Vec::new();
     for (key, value) in fields.iter() {
         let name = match key {
             Key::Word(word) => word.to_string().into_bytes(),
             Key::Text(text) => text.to_vec(),
         };
-        let added = add(held, mime, &ended(name), &value, function);
+        let added = add(held, mime, &ended(name), &value, function, &mut sources);
         match added {
             Ok(Some(failed)) if failed != 0 => code = failed,
             Ok(Some(_)) => {}
@@ -67,6 +69,8 @@ pub(super) fn post(held: &Held, value: &Mixed, function: &str) -> Result<bool, R
         // SAFETY: the handle reads the new parts.
         unsafe { (held.curl.mime_free)(old) };
     }
+    // The parts before these are gone, so nothing reads their files.
+    *held.sources.borrow_mut() = sources;
     *held.posted.borrow_mut() = Some(value.clone());
     held.code.set(code);
 
@@ -120,9 +124,10 @@ fn add(
     name: &CString,
     value: &Mixed,
     function: &str,
+    sources: &mut Vec<Source>,
 ) -> Result<Option<c_int>, Refused> {
     if names::is_a(value, b"CURLFile") {
-        return Ok(file(held, mime, name, value, function));
+        return Ok(file(held, mime, name, value, function, sources));
     }
     if names::is_a(value, b"CURLStringFile") {
         let sent = property(value, b"data");
@@ -157,7 +162,14 @@ fn add(
 }
 
 /// Adds the part of a `CURLFile`, which libcurl reads from its stream as it sends it.
-fn file(held: &Held, mime: *mut c_void, name: &CString, value: &Mixed, function: &str) -> Option<c_int> {
+fn file(
+    held: &Held,
+    mime: *mut c_void,
+    name: &CString,
+    value: &Mixed,
+    function: &str,
+    sources: &mut Vec<Source>,
+) -> Option<c_int> {
     let path = property(value, b"name");
     if !basedir::allows(function, &path) {
         return None;
@@ -171,9 +183,12 @@ fn file(held: &Held, mime: *mut c_void, name: &CString, value: &Mixed, function:
     let seeks: Option<Seek> = opened.as_ref().map(|_| seek as Seek);
     let (part, mut code) = part(held, mime, name);
     if code == 0 {
-        let source = Box::into_raw(Box::new(opened));
-        // SAFETY: the part is open, and `release` frees the source, which the callbacks alone read until then.
-        code = unsafe { (held.curl.mime_data_from)(part, size, read, seeks, release, source.cast()) };
+        let source = Box::new(RefCell::new(opened));
+        let context = std::ptr::from_ref(&*source).cast_mut().cast();
+        sources.push(source);
+        // SAFETY: the part is open, and the handle keeps the source for as long as it keeps its parts. libcurl frees
+        // nothing: a copy of the handle has a part of this source too, until it builds its own.
+        code = unsafe { (held.curl.mime_data_from)(part, size, read, seeks, None, context) };
     }
     if code == 0 {
         let kind = property(value, b"mime");
@@ -186,18 +201,20 @@ fn file(held: &Held, mime: *mut c_void, name: &CString, value: &Mixed, function:
     Some(code)
 }
 
+/// The stream a file's part reads, which is none where it did not open.
+pub(super) type Source = Box<RefCell<Option<Stream>>>;
+
 pub(crate) type Read = unsafe extern "C" fn(*mut c_char, usize, usize, *mut c_void) -> usize;
 pub(crate) type Seek = unsafe extern "C" fn(*mut c_void, i64, c_int) -> c_int;
 pub(crate) type Release = unsafe extern "C" fn(*mut c_void);
 
 unsafe extern "C" fn read(into: *mut c_char, size: usize, count: usize, source: *mut c_void) -> usize {
-    // SAFETY: `file` gave the source, and libcurl calls one of its callbacks at a time.
-    let source = unsafe { &mut *source.cast::<Option<Stream>>() };
-    let Some(stream) = source else {
+    // SAFETY: `file` gave the source, which its handle keeps.
+    let source = unsafe { &*source.cast::<RefCell<Option<Stream>>>() };
+    let Some(read) = source.borrow_mut().as_mut().map(|stream| stream.fread(size * count)) else {
         // `CURL_READFUNC_ABORT`, as PHP's answers for a file it could not open.
         return 0x1000_0000;
     };
-    let read = stream.fread(size * count);
     // SAFETY: libcurl gives room for `size * count` bytes, and `fread` gives no more.
     unsafe { std::ptr::copy_nonoverlapping(read.as_ptr(), into.cast(), read.len()) };
 
@@ -206,14 +223,9 @@ unsafe extern "C" fn read(into: *mut c_char, size: usize, count: usize, source: 
 
 unsafe extern "C" fn seek(source: *mut c_void, offset: i64, whence: c_int) -> c_int {
     // SAFETY: as in `read`.
-    let source = unsafe { &mut *source.cast::<Option<Stream>>() };
-    let sought = source.as_mut().is_some_and(|stream| stream.fseek(offset, whence.into()));
+    let source = unsafe { &*source.cast::<RefCell<Option<Stream>>>() };
+    let sought = source.borrow_mut().as_mut().is_some_and(|stream| stream.fseek(offset, whence.into()));
 
     // `CURL_SEEKFUNC_OK` or `CURL_SEEKFUNC_CANTSEEK`.
     if sought { 0 } else { 2 }
-}
-
-unsafe extern "C" fn release(source: *mut c_void) {
-    // SAFETY: `file` gave the source, which libcurl frees once.
-    drop(unsafe { Box::from_raw(source.cast::<Option<Stream>>()) });
 }
