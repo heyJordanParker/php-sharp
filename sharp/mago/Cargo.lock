@@ -3535,6 +3535,7 @@ dependencies = [
  "chrono",
  "keyring",
  "mago-allocator",
+ "mago-conda",
  "mago-database",
  "mago-hash",
  "mago-syntax",

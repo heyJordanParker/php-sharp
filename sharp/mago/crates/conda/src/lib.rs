@@ -11,6 +11,7 @@ use rattler_conda_types::Channel;
 use rattler_conda_types::ChannelConfig;
 use rattler_conda_types::GenericVirtualPackage;
 use rattler_conda_types::MatchSpec;
+use rattler_conda_types::Matches;
 use rattler_conda_types::PackageName;
 use rattler_conda_types::ParseStrictness;
 use rattler_conda_types::RepoDataRecord;
@@ -37,6 +38,12 @@ impl Program {
     #[must_use]
     pub fn version(&self) -> String {
         self.0.package_record.version.to_string()
+    }
+
+    /// Whether this package is one `spec` names, as `postgresql 18.*`.
+    #[must_use]
+    pub fn fits(&self, spec: &str) -> bool {
+        MatchSpec::from_str(spec, ParseStrictness::Lenient).is_ok_and(|spec| spec.matches(&self.0.package_record))
     }
 }
 

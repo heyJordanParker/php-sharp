@@ -7,6 +7,7 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mago_conda::Program;
 use mago_database::project::PLATFORMS;
 use mago_database::project::closeness;
 use serde::Deserialize;
@@ -158,12 +159,53 @@ pub struct Environment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
-    version: u32,
+    pub(crate) version: u32,
     pub environments: BTreeMap<String, Environment>,
     pub packages: Vec<Package>,
+    /// Each server the project runs on, by its program's name: the conda packages it takes on each of [`PLATFORMS`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, BTreeMap<String, Vec<Program>>>,
 }
 
 impl Lock {
+    /// The packages the server `name` takes on `platform`, or `None` when the lock pins no such server there.
+    #[must_use]
+    pub fn server(&self, name: &str, platform: &str) -> Option<&[Program]> {
+        self.servers.get(name)?.get(platform).map(Vec::as_slice)
+    }
+
+    /// Pins the server `name` for each of [`PLATFORMS`], so one lock holds the same versions on every computer. What
+    /// the lock holds stays while it fits `constraint`, whatever `channel` has since. True when the lock changed.
+    ///
+    /// # Errors
+    ///
+    /// When `channel` doesn't answer, or has no version of the server that fits.
+    pub fn pin_server(
+        &mut self,
+        name: &str,
+        constraint: Option<&str>,
+        channel: &str,
+        cache: &Path,
+    ) -> Result<bool, String> {
+        let spec = constraint.map_or_else(|| name.to_owned(), |constraint| format!("{name} {constraint}"));
+        let fits = |platform: &&str| {
+            self.server(name, platform)
+                .is_some_and(|programs| programs.iter().any(|program| program.name() == name && program.fits(&spec)))
+        };
+        if PLATFORMS.iter().all(fits) {
+            return Ok(false);
+        }
+
+        let mut held = BTreeMap::new();
+        for platform in PLATFORMS {
+            let programs = mago_conda::pick(channel, platform, &[&spec], cache).map_err(|error| error.to_string())?;
+            held.insert(platform.to_owned(), programs);
+        }
+        self.servers.insert(name.to_owned(), held);
+
+        Ok(true)
+    }
+
     /// A lock whose default environment holds every one of `packages`.
     #[must_use]
     pub fn new(mut packages: Vec<Package>) -> Self {
@@ -173,7 +215,7 @@ impl Lock {
         let environments = BTreeMap::from([(DEFAULT.to_owned(), environment)]);
         let version = if packages.iter().all(|package| package.target.is_empty()) { FORM } else { PLATFORM_FORM };
 
-        Self { version, environments, packages }
+        Self { version, environments, packages, servers: BTreeMap::new() }
     }
 
     /// The lock of one project, from the lock of each of [`PLATFORMS`] in their order.
@@ -248,7 +290,7 @@ impl Lock {
             && packages.iter().all(|package| package.target.is_empty());
         let version = if every_platform_takes_all { FORM } else { PLATFORM_FORM };
 
-        Self { version, environments, packages }
+        Self { version, environments, packages, servers: BTreeMap::new() }
     }
 
     /// The lock of the environment `name` alone, as its project's own lock would be, or `None` when this lock has no
