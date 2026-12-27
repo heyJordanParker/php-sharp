@@ -649,11 +649,7 @@ impl Started {
             let written = match &mut self.of {
                 Of::Piped(piped) => match piped.input.as_mut().map(|input| input.write(&self.queued)) {
                     Some(Ok(written)) => Ok(written),
-                    Some(Err(error))
-                        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-                    {
-                        Ok(0)
-                    }
+                    Some(Err(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(0),
                     _ => Err("the program closed its input".to_owned()),
                 },
                 Of::Terminal(terminal) => terminal.try_write(&self.queued).map_err(|error| error.to_string()),
