@@ -306,6 +306,13 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         match &self.law.proof {
             LawProof::Checker(_) => lines.push(self.close(&scope, "sharp_prove")),
             LawProof::Body(body) => {
+                // Each question of the body knows the law's `when`, as the statement defines it.
+                if self.law.condition.is_some() {
+                    let when = std::iter::once(names::member(&self.statement, b"$when"))
+                        .chain(parameters.iter().cloned())
+                        .collect::<Vec<_>>();
+                    scope.known.push(Known::Holds(smt::apply(&when)));
+                }
                 let statements: Vec<&Statement> = body.statements.iter().collect();
                 self.statements(&statements, scope, &mut lines);
             }
