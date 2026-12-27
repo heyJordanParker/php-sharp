@@ -5110,6 +5110,14 @@ impl<'program, 'check> Front<'program, 'check> {
         Some((family.name.as_bytes().to_ascii_lowercase(), tag.to_vec()))
     }
 
+    /// Whether each type the hint names is a built-in one or a class.
+    fn writes_any(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> bool {
+        match hint {
+            Hint::Union(union) => self.writes_any(union.left, scope) && self.writes_any(union.right, scope),
+            hint => writes_built_in(hint) || self.writes_classes(hint, scope),
+        }
+    }
+
     /// Whether the hint names a class, or a union of classes.
     fn writes_classes(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> bool {
         match hint {
@@ -5612,8 +5620,8 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Union(union) if self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope) => {
                 Written::Value(Type::Object)
             }
-            // A union of built-in types holds a value of any type, which its tests tell apart.
-            Hint::Union(union) if writes_built_in(union.left) && writes_built_in(union.right) => {
+            // A union with a built-in type holds a value of any type, which its tests tell apart.
+            Hint::Union(union) if self.writes_any(union.left, scope) && self.writes_any(union.right, scope) => {
                 Written::Value(Type::Mixed)
             }
             Hint::Tuple(tuple) => {

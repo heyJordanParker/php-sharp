@@ -5723,6 +5723,9 @@ public class Commands
         return "text";
     }
 
+    // A union of a class and a built-in type, as `Markup.text` takes.
+    private string name(Badge|string value) => value is Badge badge ? badge.kind : "text";
+
     public void main()
     {
         Tagged tagged = new Badge { kind: "sale" };
@@ -5733,6 +5736,7 @@ public class Commands
         this.console.writeLine(this.show(id));
         List<int|string> ids = [1, "b"];
         this.console.writeLine(`${ids.count()} ${this.show(ids[1])}`);
+        this.console.writeLine(`${this.name(new Badge { kind: "new" })} ${this.name("a")}`);
     }
 }
 SHARP
@@ -5743,8 +5747,9 @@ sale
 int 1
 text
 2 text
+new text
 OUTPUT
-echo "The native program's unions of built-in types ran as expected."
+echo "The native program's unions ran as expected."
 }
 
 # `==` compares two `List`s element by element, and two structs that may be null by their fields.
