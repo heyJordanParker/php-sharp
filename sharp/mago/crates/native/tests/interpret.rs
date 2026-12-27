@@ -9795,3 +9795,63 @@ class Spanned
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_date_period_is_serialized_and_read_back() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Weekly extends DatePeriod
+{
+    private $label = 'none';
+    protected $tag = 't';
+
+    public function labelled(string $label): string
+    {
+        $this->label = $label;
+        $copy = unserialize(serialize($this));
+
+        return $copy->label . ',' . $copy->tag . ',' . $copy->getStartDate()->format('Y-m-d');
+    }
+}
+
+class Stored
+{
+    public static function run(): string
+    {
+        $period = new Weekly(new DateTime('2026-01-01'), new DateInterval('P7D'), 2);
+        $seen = $period->labelled('mine') . ';' . implode(',', array_keys($period->__serialize())) . ';';
+        $period->__unserialize(['recurrences' => 5] + $period->__serialize());
+        $seen .= count(iterator_to_array($period));
+        try {
+            $period->__unserialize(['start' => 1]);
+        } catch (Error $thrown) {
+            $seen .= ';' . $thrown->getMessage();
+        }
+
+        return str_replace(\"\\0\", '.', $seen);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Stored.php", source)], b"Stored", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "mine,t,2026-01-01;start,current,end,interval,recurrences,include_start_date,include_end_date,.Weekly.label,.*.tag;5;Invalid serialization data for DatePeriod object\n"
+    );
+
+    Ok(())
+}

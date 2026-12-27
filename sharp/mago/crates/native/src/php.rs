@@ -4528,6 +4528,9 @@ impl<'program> Front<'program> {
         if !self.script && !self.scoped && name == b"compact" {
             return self.compact_variables(body, expression, &arguments);
         }
+        if let ([object, held, value, class], b"sharp_write_property") = (arguments.as_slice(), name.as_slice()) {
+            return self.private_written(body, &[object, held, value, class]);
+        }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
             return Ok((self.defined_variables(body), Type::Mixed));
         }
