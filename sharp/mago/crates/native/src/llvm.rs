@@ -3789,9 +3789,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         thrown: Exception,
         message: &str,
     ) -> Result<(), Failure> {
-        let (throws, goes_on) = (self.block("unset"), self.block("written"));
-        self.builder.build_conditional_branch(written, goes_on, throws)?;
-        self.builder.position_at_end(throws);
+        let (raises, goes_on) = (self.block("unset"), self.block("written"));
+        self.builder.build_conditional_branch(written, goes_on, raises)?;
+        self.builder.position_at_end(raises);
         self.release(object)?;
         let exception = self.thrown(thrown, self.literal(message.as_bytes()))?;
         self.raise(exception)?;

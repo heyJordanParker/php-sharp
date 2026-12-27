@@ -111,7 +111,7 @@ impl<F> Json<F> {
 }
 
 /// A field that holds no value until its first write: a `late` field, or a static whose first value may throw.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Late {
     pub field: usize,
     /// The `bool` field that says whether the field was written, and what a write into the value throws before that.
