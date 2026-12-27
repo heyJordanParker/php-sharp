@@ -55,7 +55,7 @@ public struct JsonValue : JsonSerializable
         if (!global.is_finite(value)) {
             return "null";
         }
-        const parts = global.explode("e", JsonValue.encoded(global.abs(value)));
+        const parts = global.explode("e", JsonValue.encoded(global.abs(value)), 2);
         const mantissa = parts[0];
         const exponent = parts.count() > 1 ? global.intval(parts[1]) : 0;
         const all = global.str_replace(".", "", mantissa);
