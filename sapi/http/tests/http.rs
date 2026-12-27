@@ -1746,25 +1746,21 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     // Every other worker is held, so the worker the client leaves serves the next requests.
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let holds: Vec<Fifo> = (1..workers).map(|hold| Fifo::new(&format!("leaves-in-a-call-{hold}"))).collect();
-    let held: Vec<_> = holds
-        .iter()
-        .map(|fifo| {
-            let head = format!("GET /?hold={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
-            let reader = send(&server, head.as_bytes());
-            // The open returns once the request reads the FIFO, so its worker is held from here on.
-            let (opened, writer) = mpsc::channel();
-            let path = fifo.path.clone();
-            std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
-            let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads the FIFO within 30 s");
-            (reader, writer.expect("the FIFO opens"))
-        })
-        .collect();
+    // The open returns once the request reads the FIFO, so it runs on its worker until the writer is dropped.
+    let start = |parameter: &str, fifo: &Fifo| {
+        let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+        let client = send(&server, head.as_bytes());
+        let (opened, writer) = mpsc::channel();
+        let path = fifo.path.clone();
+        std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
+        let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads the FIFO within 30 s");
+        (client, writer.expect("the FIFO opens"))
+    };
+    let held: Vec<_> = holds.iter().map(|fifo| start("hold", fifo)).collect();
     let leave = Fifo::new("leaves-in-a-call");
-    let head = format!("GET /?leave={} HTTP/1.1\r\nHost: localhost\r\n\r\n", leave.path.display());
-    let mut client = server.connection();
-    client.write_all(head.as_bytes()).expect("the request is sent");
+    let (client, writer) = start("leave", &leave);
     drop(client);
-    leave.release();
+    drop(writer);
 
     let answered: Vec<u16> = server.get_each(&["/"; 8]).iter().map(|reply| reply.status).collect();
 
