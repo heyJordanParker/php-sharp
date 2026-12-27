@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use sharp_runtime::console;
+use sharp_runtime::upload;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -51,25 +52,37 @@ fn names(line: &[u8], name: &[u8]) -> bool {
 pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
     head: Head,
+    posted: upload::Posted,
 }
 
 pub(crate) fn take() -> Held {
-    Held { request: REQUEST.take(), head: take_head() }
+    Held { request: REQUEST.take(), head: take_head(), posted: upload::take() }
 }
 
 pub(crate) fn put(held: Held) {
     REQUEST.set(held.request);
     HEAD.set(held.head);
+    upload::put(held.posted);
 }
 
-/// Starts the response to `request`, which stays where it is until [`end`].
-pub(crate) fn begin(request: &Request<'_>) {
+/// Starts the response to `request`, which stays where it is until [`end`], and reads the form a `POST` sends.
+///
+/// # Errors
+///
+/// Gives the status of a request whose upload failed, which `main` doesn't run for.
+pub(crate) fn begin(request: &Request<'_>) -> Result<(), i32> {
     REQUEST.set(Some(NonNull::from(request).cast()));
     drop(take_head());
+    let content_type = request.fields.iter().find(|field| field.name.bytes().eq_ignore_ascii_case(b"content-type"));
+    match content_type {
+        Some(field) if request.method.to_bytes() == b"POST" => upload::read(field.value.bytes(), request.body),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn end() {
     REQUEST.set(None);
+    upload::end();
 }
 
 pub(crate) fn take_head() -> Head {

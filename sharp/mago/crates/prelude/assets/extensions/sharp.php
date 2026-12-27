@@ -1152,6 +1152,19 @@ function requestRemoteAddress(): string {}
 
 function requestHost(): string {}
 
+/**
+ * The fields of the form a native program's request posted.
+ *
+ * @return \Sharp\Map<int|string, mixed>
+ */
+function requestForm(): \Sharp\Map {}
+
+function requestFileCount(): int {}
+
+function requestFile(int $at, int $part): string {}
+
+function requestFileSize(int $at): int {}
+
 function responseStatus(int $code): void {}
 
 function responseHeader(string $name, string $value): void {}

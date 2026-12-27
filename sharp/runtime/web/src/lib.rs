@@ -242,7 +242,16 @@ impl App for Program {
         let seconds = u64::try_from(SECONDS.get()).ok().filter(|seconds| *seconds > 0);
         DEADLINE.set(seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds)));
         statics::forget();
-        request::begin(request);
+        if let Err(status) = request::begin(request) {
+            request::end();
+            drop(console::take_page());
+            if status == 500 {
+                eprintln!("error: the request's uploaded files could not be kept: the temporary folder is unusable");
+                return end(500, PROBLEM, INTERNAL_ERROR);
+            }
+
+            return end(status, &request::take_head().lines(), &[]);
+        }
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };
