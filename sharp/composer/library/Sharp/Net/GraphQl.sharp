@@ -53,7 +53,7 @@ internal static class GraphQl
         // Every field is checked before the first runs, so a request with a mistake changes nothing.
         for (const selection of document.fields) {
             selection.owner = type;
-            if (!selection.conditions.every((string condition) => condition == type)) {
+            if (!selection.conditions.all((string condition) => condition == type)) {
                 return GraphQl.refused(`A fragment on another type can't be spread on "${type}".`);
             }
             if (selection.name == "__typename") {
@@ -200,7 +200,7 @@ internal static class GraphQl
         const owner = schema.get("title") as string ?? "";
         for (const field of selection.fields) {
             field.owner = owner;
-            if (!field.conditions.every((string condition) => condition == owner)) {
+            if (!field.conditions.all((string condition) => condition == owner)) {
                 return `A fragment on another type can't be spread on "${owner}".`;
             }
             if (field.name == "__typename" && field.fields.isEmpty()) {
