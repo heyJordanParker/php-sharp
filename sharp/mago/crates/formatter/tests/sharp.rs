@@ -231,3 +231,19 @@ fn a_view_formats_to_its_own_bytes() {
         assert_eq!(format_with("HomePage.sharphtml", view.as_bytes(), FormatSettings::default()).unwrap(), view);
     }
 }
+
+/// An attribute stands on its own line, so the method under it is laid out as it is without one.
+#[test]
+fn a_method_with_an_attribute_is_formatted_as_one_without() {
+    let generic = "    public T? variable<T>(string name) => name is string value ? this.readTheWholeSetting<T>(\"Environment.variable\", name, value) : null;\n";
+    let plain = "    public string plain(string name) => name is string value ? this.readTheWholeSettingOf(\"Environment.variable\", name, value, value) : \"\";\n";
+    let attribute = "    [Deprecated(\"old\")]\n";
+
+    for method in [generic, plain] {
+        let without = format_sharp(&format!("public class Shop\n{{\n{method}}}\n"));
+        let with = format_sharp(&format!("public class Shop\n{{\n{attribute}{method}}}\n"));
+
+        assert_eq!(with, without.replace("{\n    public", &format!("{{\n{attribute}    public")));
+        assert_eq!(format_sharp(&with), with);
+    }
+}
