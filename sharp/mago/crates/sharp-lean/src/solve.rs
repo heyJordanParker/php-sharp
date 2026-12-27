@@ -471,26 +471,17 @@ pub(crate) fn check<'translation>(
     let shared = setting("SHARP_Z3_SHARED", 0) == 1;
     let workers = threads.max(1).min(jobs.len());
     std::thread::scope(|scope| {
-        let spawned: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let context = shared.then(build::Context::new);
-                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let outcome = solve(declarations, job, context.as_ref());
-                        let ended = solving.elapsed().as_secs_f64();
-                        if let Ok(mut solved) = solved.lock() {
-                            solved.push((job, ended, outcome));
-                        }
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let context = shared.then(build::Context::new);
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let outcome = solve(declarations, job, context.as_ref());
+                    let ended = solving.elapsed().as_secs_f64();
+                    if let Ok(mut solved) = solved.lock() {
+                        solved.push((job, ended, outcome));
                     }
-                })
-            })
-            .collect();
-        // A thread's join, unlike the scope's end, waits until Z3 has freed what it keeps for that thread, which the
-        // process's exit would else free at the same time.
-        for worker in spawned {
-            if let Err(panic) = worker.join() {
-                std::panic::resume_unwind(panic);
-            }
+                }
+            });
         }
     });
     let solving = solving.elapsed().as_secs_f64();
