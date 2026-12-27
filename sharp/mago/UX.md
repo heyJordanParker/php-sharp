@@ -121,7 +121,7 @@ Sees: `sharp run` prints "Installed redis-server 8.2.1." the first time a comput
 Goes to: the program, until it ends.
 
 ## Run a project that lists a service
-Sees: `sharp run` prints "Installed redis-server 8.2.1." for each program of `[conda-dependencies]` a computer takes for the first time, runs the tasks the service depends on, then the program. The service starts when something first connects to it, and writes to `.data/services/<name>/log`. A service that ends before it listens fails that connection, and `.data/session.log` names its log.
+Sees: `sharp run` prints "Installed redis-server 8.2.1." for each program of `[conda-dependencies]` a computer takes for the first time, and "Installed mercure." for an archive it downloads, runs the tasks the service depends on, then the program. The service starts when something first connects to it, and writes to `.data/services/<name>/log`. A service that ends before it listens fails that connection, and `.data/session.log` names its log.
 Goes to: the program, until it ends.
 
 ## Run a project with a setting missing or wrong

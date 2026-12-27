@@ -71,7 +71,7 @@
 - A PHP# developer can run an app that uses SQLite with no path written, and keeps its rows in the project's folder.
 - A PHP# developer can run an app that uses Redis with no server installed and no address written.
 - A PHP# developer can run an app that uses MySQL with no server installed and no address written.
-- A PHP# developer can list a server that the app's code can't name, with the program it runs.
+- A PHP# developer can list a server that the app's code can't name, with the program it runs, from conda-forge or from its maker's archive.
 - A PHP# developer can run an app and find its database migrated, with its users and extensions.
 - A PHP# developer can see which settings a project still needs.
 - A PHP# developer can have each setting's value checked against its type before the app starts.
