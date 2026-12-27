@@ -242,8 +242,11 @@ impl Kept {
                     _ => {}
                 }
             }
-            if self.inbox.fill(self.keeper.as_raw_fd())? == 0 {
-                return Ok(None);
+            match self.inbox.fill(self.keeper.as_raw_fd()) {
+                Ok(0) => return Ok(None),
+                // A keeper that ends with our greeting unread resets the connection, on Linux.
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(None),
+                read => drop(read?),
             }
         }
     }
