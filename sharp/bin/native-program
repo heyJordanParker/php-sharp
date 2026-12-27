@@ -9590,7 +9590,7 @@ internal class Relay
     private async string send(string first, string second, string third)
     {
         await this.child.writeInput(first);
-        await Async.parallel(this.child.writeInput(second), this.child.writeInput(third));
+        await Async.parallel(this.typed(second), this.typed(third));
         await this.child.closeInput();
 
         return "";
