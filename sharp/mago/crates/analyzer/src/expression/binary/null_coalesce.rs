@@ -5,13 +5,20 @@ use mago_algebra::find_satisfying_assignments;
 use mago_codex::assertion::Assertion;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::combine_union_types;
+use mago_codex::ttype::get_bool;
+use mago_codex::ttype::get_float;
+use mago_codex::ttype::get_int;
 use mago_codex::ttype::get_mixed;
+use mago_codex::ttype::get_string;
 use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
+use mago_syntax::cst::UnaryPrefix;
+use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::Variable;
 use mago_text_edit::Safety;
 use mago_text_edit::TextEdit;
@@ -65,7 +72,14 @@ pub fn analyze_null_coalesce_operation<'ctx, 'arena>(
         is_variable(binary.lhs, context.resolved_names)
             || matches!(binary.lhs, Expression::Access(_) | Expression::ArrayAccess(_)),
     );
-    expect_type(context, artifacts, binary.lhs, expected.clone().map(TUnion::as_nullable).as_ref());
+    // Spec section 29: where no declared type takes the value, a PHP# literal after `??` is what the left call's
+    // result goes into, as `environment.variable("REGION") ?? "eu"` reads a `string`.
+    let taken = expected.clone().or_else(|| {
+        (context.dialect.is_sharp() && matches!(binary.lhs, Expression::Call(_)))
+            .then(|| literal_type(binary.rhs))
+            .flatten()
+    });
+    expect_type(context, artifacts, binary.lhs, taken.map(TUnion::as_nullable).as_ref());
     binary.lhs.analyze(context, block_context, artifacts)?;
     block_context.flags.set_inside_isset(was_inside_isset);
     expect_type(context, artifacts, binary.rhs, expected.as_ref());
@@ -253,5 +267,19 @@ fn is_rooted_in_static_local(expr: &Expression<'_>, static_locals: &WordSet) -> 
         Expression::Variable(Variable::Direct(var)) => static_locals.contains(&word(var.name)),
         Expression::ArrayAccess(access) => is_rooted_in_static_local(access.array, static_locals),
         _ => false,
+    }
+}
+
+/// The type of the values the literal `expression` writes one of, `None` for any other expression.
+fn literal_type(expression: &Expression<'_>) -> Option<TUnion> {
+    match expression {
+        Expression::Literal(Literal::String(_)) | Expression::CompositeString(_) => Some(get_string()),
+        Expression::Literal(Literal::Integer(_)) => Some(get_int()),
+        Expression::Literal(Literal::Float(_)) => Some(get_float()),
+        Expression::Literal(Literal::True(_) | Literal::False(_)) => Some(get_bool()),
+        Expression::UnaryPrefix(UnaryPrefix { operator: UnaryPrefixOperator::Negation(_), operand }) => {
+            literal_type(operand)
+        }
+        _ => None,
     }
 }
