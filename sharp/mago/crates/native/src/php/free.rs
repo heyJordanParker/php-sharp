@@ -128,10 +128,7 @@ impl Front<'_> {
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
         let counts = self.counts(full);
-        if counts && variadic.is_some() {
-            return self.refuse(expression, "A call of a function that reads its arguments, with a variadic parameter");
-        }
-        let past = if counts { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        let past = if counts && variadic.is_none() { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
         let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
         let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
@@ -173,7 +170,7 @@ impl Front<'_> {
 
         let told = if counts {
             let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
-            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past)?)
+            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past, variadic.is_some())?)
         } else {
             None
         };
