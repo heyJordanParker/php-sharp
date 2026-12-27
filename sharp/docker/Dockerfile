@@ -90,6 +90,26 @@ RUN set -eux; \
 	cp /usr/lib/libz.a /curl/lib/; \
 	rm -rf /curl/bin /curl/share
 
+# What a native program that opens a SQLite database links: SQLite built for musl from the release and with the options
+# sharp/bin/build-mago builds the engine's from, so both answer alike.
+FROM public.ecr.aws/docker/library/alpine:3.23 AS sqlite
+RUN apk add --no-cache build-base zlib-dev
+RUN set -eux; \
+	wget -q -O sqlite.tar.gz https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz; \
+	echo "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e  sqlite.tar.gz" | sha3sum -a 256 -c; \
+	mkdir source; \
+	tar -xzf sqlite.tar.gz -C source --strip-components 1; \
+	cd source; \
+	CPPFLAGS='-DSQLITE_ENABLE_API_ARMOR=1 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 \
+		-DSQLITE_ENABLE_FTS3=1 -DSQLITE_ENABLE_FTS3_PARENTHESIS=1 -DSQLITE_ENABLE_FTS5=1 -DSQLITE_ENABLE_GEOPOLY=1 \
+		-DSQLITE_ENABLE_JSON1=1 -DSQLITE_ENABLE_MEMORY_MANAGEMENT=1 -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_STAT4=1 \
+		-DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
+		./configure --prefix=/sqlite --disable-shared --enable-static --with-pic --enable-session --disable-readline \
+		--disable-editline; \
+	make -j"$(nproc)"; \
+	make install; \
+	rm -rf /sqlite/bin /sqlite/share
+
 # The image the build jobs run in.
 FROM base AS build
 
@@ -147,6 +167,7 @@ ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 COPY --from=intl /intl/ /opt/sharp-intl/
 COPY --from=curl /curl/ /opt/sharp-curl/
+COPY --from=sqlite /sqlite/ /opt/sharp-sqlite/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-unknown-linux-musl \
