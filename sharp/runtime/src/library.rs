@@ -929,15 +929,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
             return Err((b"Error", why.to_owned()));
         }
 
-        if let Mixed::String(name) = at(a, 0) {
-            for word in ["self", "parent", "static"] {
-                let scoped = name.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word.as_bytes()));
-                if scoped && name[word.len()..].starts_with(b"::") {
-                    let why = format!("Use of \"{word}\" in callables is deprecated");
-                    names::raise_error(handlers::E_DEPRECATED, &why);
-                }
-            }
-        }
+        names::deprecate_callable(at(a, 0));
 
         Ok(Mixed::Bool(names::is_callable(at(a, 0))))
     }),
