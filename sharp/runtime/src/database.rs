@@ -520,20 +520,29 @@ fn word_at(held: &[u8], place: usize) -> u32 {
     held.get(place..place + 4).and_then(|word| word.try_into().ok()).map_or(0, u32::from_be_bytes)
 }
 
-/// The value of the column `at` of the row `row` of an answer, or null outside it.
-fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
+/// The type's OID and the bytes of the column `at` of the row `row` of an answer, or none for a null or a place
+/// outside it.
+fn raw_of(held: &[u8], row: usize, at: usize) -> Option<(u32, &[u8])> {
     let columns = word_at(held, 4) as usize;
     if row >= word_at(held, 0) as usize || at >= columns {
-        return Mixed::Null;
+        return None;
     }
     let place = 8 + 4 * columns + 8 * (columns * row + at);
     let offset = word_at(held, place) as usize;
     let length = word_at(held, place + 4);
-    let Some(raw) = held.get(offset..offset + length as usize).filter(|_| length != NULL_LENGTH) else {
-        return Mixed::Null;
-    };
+    let raw = held.get(offset..offset + length as usize).filter(|_| length != NULL_LENGTH)?;
 
-    decoded(Type::from_oid(word_at(held, 8 + 4 * at)).as_ref(), raw)
+    Some((word_at(held, 8 + 4 * at), raw))
+}
+
+/// The value of the column `at` of the row `row` of an answer, or null outside it.
+fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
+    raw_of(held, row, at).map_or(Mixed::Null, |(oid, raw)| decoded(Type::from_oid(oid).as_ref(), raw))
+}
+
+/// A row or column as a place in an answer, which holds none for a number below zero.
+fn place(value: i64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// How many rows an answer holds.
@@ -545,9 +554,35 @@ pub extern "C" fn sharp_database_count(answer: ManuallyDrop<Text>) -> i64 {
 /// The value of one column of one row of an answer, by their places.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_column(answer: ManuallyDrop<Text>, row: i64, at: i64) -> Words {
-    let place = |value: i64| usize::try_from(value).unwrap_or(usize::MAX);
-
     Words::of(column_of(&answer, place(row), place(at)))
+}
+
+/// Whether the column holds an `int2`, `int4` or `int8`, which `sharp_database_int` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_int(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    let kinds = [Type::INT2.oid(), Type::INT4.oid(), Type::INT8.oid()];
+
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+}
+
+/// The `int` of a column `sharp_database_is_int` holds for, with no value of any type made for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_int(answer: ManuallyDrop<Text>, row: i64, at: i64) -> i64 {
+    raw_of(&answer, place(row), place(at)).map_or(0, |(_, raw)| integer(raw))
+}
+
+/// Whether the column holds a `text`, `varchar` or `char`, which `sharp_database_text` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    let kinds = [Type::TEXT.oid(), Type::VARCHAR.oid(), Type::BPCHAR.oid()];
+
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+}
+
+/// The text of a column `sharp_database_is_text` holds for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> Text {
+    Text::new(raw_of(&answer, place(row), place(at)).map_or_else(Vec::new, |(_, raw)| raw.to_vec()))
 }
 
 /// The first row of an ended call, or null.
@@ -588,13 +623,15 @@ fn cell(row: &Row, at: usize) -> Mixed {
     decoded(Some(row.columns()[at].type_()), raw)
 }
 
+/// A signed integer from its bytes, the most significant first.
+fn integer(bytes: &[u8]) -> i64 {
+    let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
+
+    bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
+}
+
 /// A value from its bytes and its column's type, or as its text for a type that is not built in.
 fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
-    let integer = |bytes: &[u8]| -> i64 {
-        let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
-
-        bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
-    };
     let Some(kind) = kind else {
         return Mixed::text(raw);
     };
