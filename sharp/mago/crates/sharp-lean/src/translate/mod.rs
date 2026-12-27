@@ -1580,7 +1580,7 @@ impl Translator<'_, '_> {
                     .iter()
                     .zip(classes)
                     .map(|(parameter, class)| {
-                        format!("({} : {})", parameter_name(parameter), body.class_type(parameter.span(), class))
+                        format!("({} {})", parameter_name(parameter), body.class_type(parameter.span(), class))
                     })
                     .collect()
             }
