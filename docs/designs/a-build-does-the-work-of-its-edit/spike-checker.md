@@ -43,7 +43,12 @@ The flat checker read and checked 11 copies of the library, 5,929 files with 318
 | Part | Processor seconds | |
 |---|---:|---|
 | Listing, reading, rows and rules | 0.36 | run three times, 0.35 to 0.38, with 2.4 billion instructions and 54 MB held |
-| 817 laws, each question read from text in a solver of its own | 1.94 | run, `spike-laws.md` |
-| **Together** | **2.3** | |
+| 813 laws, each proven in a Z3 context of its own | 1.28 | run three times in three orders, `spike-laws.md` |
+| Writing 54 MB of rows | 0.02 | run five times, 13 to 17 ms |
+| **Together** | **1.7** | |
 
-Not run: the 389 other codes, the third of the bodies the flat checker leaves out, the project's own checks and the writing of the rows. They have 0.7 s until the limit. The rules that ran took 0.02 s of the 0.36, about 190 million instructions for 16,500 bodies, so the other codes may cost 30 times as much. Laws whose questions come straight from the rows leave another 0.5 s.
+Not run: the 389 other codes, the third of the bodies the flat checker leaves out, and the project's own checks. They have 1.3 s until the limit.
+
+- **The rules that ran** took 0.02 s, about 190 million instructions for 16,500 bodies. At 30 times that for the other codes, a first build takes 2.3 s. The limit is reached at 65 times.
+- **The rules as they are written today** are the worst case. With hashing, allocating, copying, names and types free, today's checker still spends a quarter of its instructions on rules and syntax. On all bodies of this size that is about 1.9 s, and a first build would take 3.6. So a rule copied as it stands, asking the same thing of the tables again and again, misses the limit, and one that asks once meets it.
+- **What the build watches:** the instructions a body, printed after each kind of code. The limit is 340,000 a body on average, where the rules that ran take 11,300.

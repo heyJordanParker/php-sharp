@@ -101,8 +101,8 @@ Problem: an agent waits a second after an edit, and five minutes of processor ti
 Notes:
 
 - **A at R0, R1 and R3:** its prototype takes 0.14 s for a save, 8 times less than now, and it leaves a first build's check as it is. 57 processor seconds remain beside the laws.
-- **B and C at R1:** a save is about 15 ms of processor time on a Mac and 21 on Linux, so it gets about 70 and 90 times faster: 3 for the start, 1 for asking a Mac's own record which files changed, 1.4 for the edit, 5 for the rules still to come and 5 for the project's checks. Linux lists the files in 6.8. A build that runs gets about 140 times faster, because the toy compiled 4,000 methods in 0.06 s where today's takes 21.
-- **B and C at R3:** about 2.4 processor seconds, against 336 for the released build and 192 for the newest parts of it. On as many files as the large project has, reading and checking took 0.36 and the laws 1.94, together 2.3. `spike-checker.md` names what has not run and the 0.7 left for it.
+- **B and C at R1:** a save is about 8 ms of processor time on a Mac, 130 times less than today's 1.08 s, as `spike-save.md` shows. On Linux it is about 14, because Linux lists the files in 6.8, so about 75 times less. A build that runs gets about 140 times faster, because the toy compiled 4,000 methods in 0.06 s where today's takes 21.
+- **B and C at R3:** 1.7 processor seconds ran, against 336 for the released build: reading and checking as many files as the large project has 0.36, its laws 1.28, and writing the rows 0.02. `spike-checker.md` names what has not run and the 1.3 left for it.
 - **C at R1 and R3:** `spike-language.md`. The same walk over the same rows takes 0.04 s in PHP# and 0.02 in C++, once the compiler lends a list it only reads. That is at most 0.1 s of a first build.
 - **R9** stands on a thread of its own, and is no reason alone. It decides between B and C, because both write the same 94,000 lines again, and B would write them in a language they leave later.
 

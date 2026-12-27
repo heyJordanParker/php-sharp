@@ -14,7 +14,7 @@ Each row names its place by its declaration and the distance from that declarati
 
 On a Mac the build asks the system's own record of file changes, FSEvents, for everything since the last build. It writes a marker file first, and reads the record until the marker shows, as git's `fsmonitor` and Watchman do. The system keeps the record anyway, so nothing of ours stays alive. That takes 0.8 ms of processor time, where asking for the times of 5,853 files takes 21. In 4,200 edits on a Mac with a load of 40 to 60, none was missed. The system spends about 4 ms more on each round, for the edit and the marker together.
 
-The build lists every file when there is no last build, when the record says it dropped something, or when the disk's record has a new id. Linux lists them always, for 6.8 ms.
+The build lists every file when there is no last build, when the record says it dropped something, when the disk's record has a new id, or when the marker has not shown after half a second. In 2,400 rounds on the test Mac that happened three times. Linux lists them always, for 6.8 ms.
 
 ## The walk
 

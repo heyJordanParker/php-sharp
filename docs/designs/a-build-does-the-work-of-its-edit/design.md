@@ -9,7 +9,7 @@ The language owner, 12-27, on four ideas an agent took from a small, fast compil
 >
 > Heck, we don’t even need to use rust. Focus on the results
 
-- **"100x faster than we are now":** in processor time, a save gets about 70 times faster on a Mac and 90 on Linux, a first build over 100, and a build that runs about 140.
+- **"100x faster than we are now":** in processor time, a save inside a method on a Mac, a first build and a build that runs get over 100 times faster. A save that changes a declaration gets about 70, and one on Linux 75.
 - **"we don't even need to use rust":** the rules move to PHP#. What maps files, writes machine code or calls Z3 and LLVM works on raw memory, which PHP# can't touch, so it stays in Rust.
 
 A finished program's speed has a design of its own.
@@ -26,7 +26,7 @@ A finished program's speed has a design of its own.
 
 ## Problem
 
-An agent changes one method in a project of 5,853 files, and waits 1.08 s of processor time to know whether it is right. Every agent does so after every edit. A fresh checkout and every CI run wait for a first build.
+An agent changes one method in a project of 5,853 files, and waits 1.08 s of processor time to know whether it is right. A fresh checkout and every CI run wait for a first build.
 
 ## Why
 
@@ -60,7 +60,7 @@ The compiler holds a project as rows of numbers in one file, and reads that file
 
 | What he wants | CURRENT | A | B | C |
 |---|:---:|:---:|:---:|:---:|
-| "INSTANT compilation" and "100x faster than we are now", with nothing left but the edit's own work | no | no | yes | yes |
+| "INSTANT compilation" and "100x faster than we are now", for a save on a Mac | no | no | yes | yes |
 | "3s max" for a first build, laws included | no | no | yes | yes |
 | "under 100MB for sure" and "incremental" for a save | no | yes | yes | yes |
 | "Not by cahcing shit", and as today "FULL coverage", every law and check, and the speed of a published program | yes | yes | yes | yes |
@@ -68,19 +68,19 @@ The compiler holds a project as rows of numbers in one file, and reads that file
 
 - **A:** a save takes 0.14 s, and a first build 57 processor seconds beside its laws.
 - **B against C:** a walk in PHP# takes twice the instructions of C++, at most 0.1 s of a first build, as [spike-language.md](spike-language.md) shows. B would write 94,000 lines that move to PHP# later.
-- **First build:** on one Mac, reading and checking 5,929 files and proving the laws took 2.3 of the 3 processor seconds. [spike-checker.md](spike-checker.md) names what has not run, and the room for it.
+- **Save:** 5.7 of its 8 ms ran, on the Mac of the 1.08 s ([spike-save.md](spike-save.md)).
+- **First build:** 1.7 of its 3 processor seconds ran. The rules not yet written have the rest ([spike-checker.md](spike-checker.md)).
 
 ## User's perspective
 
-- After a save, an agent has every error of the project for about 15 ms of processor time on a Mac, and 21 on Linux. A fresh checkout builds in under 3 processor seconds.
-- Whoever builds PHP# writes a rule in PHP#, as a user writes a check.
+- After a save, an agent has every error of the project for about 8 ms of processor time on a Mac, and 14 on Linux. A fresh checkout builds in under 3 processor seconds.
 - Tests and `sharp run` get faster: 30 million calls take 47 ms from the generator and 240 in the engine that runs them today. LLVM's code takes 35, and `sharp publish` keeps LLVM.
 
 ## UX
 
-An agent changes a method of the most used class, and runs `sharp build`. It gets every error of the project, with today's text and exit code, for a 70th of the work.
+An agent changes a method of the most used class, and runs `sharp build`. It gets every error of the project, with today's text and exit code, for a hundredth of the work.
 
-Every command and output stays. `UX.md`: none.
+Every output stays. `UX.md`: none.
 
 ## Architecture
 
@@ -305,12 +305,13 @@ Other projects: none.
 
 On the `sharp` that CI built, with `php benchmark/speed.php <sharp> --project <the frozen project>`, the median of 5, in processor time:
 
-1. A save inside a method of the most used class, with the project's own checks, takes at most 0.015 s on a Mac and 0.021 on Linux, and holds under 100 MB.
+1. A save inside a method of the most used class, with the project's own checks, takes at most 0.0108 s on a Mac and 0.018 on Linux, and holds under 100 MB.
 2. A first build with every law takes at most 3 s.
 3. A build of 4,000 small methods into a program takes at most 0.2. Today: 21.
 4. `sharp publish` gives a program that runs as fast as the release before, and `sharp/mago/crates/analyzer` is gone.
 
 ## Revisions
 
-2. A Mac's save asks the system which files changed. Refused: a save at a fifth of the goal, and estimates with no run.
+3. A Mac's save meets the 100 times. Refused: 70 times, and a first build with 0.7 s for what never ran.
+2. A Mac's save asks the system which files changed. Refused: a save at a fifth of the goal.
 1. The first.

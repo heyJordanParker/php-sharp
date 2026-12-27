@@ -49,6 +49,6 @@ N5 reads the uses in S1, N9 the errors. S2 is read by N3 to N8.
 | 1 | Types, names and declarations are rows in one file | N1, N2, N3, N5, N10, S1, S2 | A save in the large project under 100 MB and at the save's limits |
 | 2 | Calls, assignments, null and conditions are PHP# rules, and the old ones are gone | N4, U5 | A first build whose check of plain methods takes a tenth |
 | 3 | Classes, generics, `match`, `try`, `async`, effects, unused code | N4 | A first build under 10 processor seconds beside its laws |
-| 4 | A project's own checks are compiled PHP# | N7, U4 | A save with checks of its own costs 5 ms more, and no PHP engine starts |
+| 4 | A project's own checks are compiled PHP# | N7, U4 | A save with checks of its own costs about 2 ms more, and no PHP engine starts |
 | 5 | The prover builds its questions from rows | N8 | A first build with every law under 3 processor seconds |
-| 6 | One walk checks and writes the code | N6, N9 | A save at 15 ms of processor time, and a first build that also leaves a program to run |
+| 6 | One walk checks and writes the code | N6, N9 | A save at 8 ms of processor time on a Mac, and a first build that also leaves a program to run |
