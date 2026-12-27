@@ -44,7 +44,7 @@ Commit `ef79b9a07b8` gave each request its own statics, "as on PHP's engine", be
 
 ## Solution
 
-A worker is one app, one set of compiled statics, and one request holds it from its start to its end, as in FrankenPHP's worker mode. The server keeps a fixed number of workers, `workers` in `[server]`, 2 per CPU unless the project sets it: FrankenPHP's `num` and its default. They are split evenly over the server's threads, because an app's values never cross threads. A request takes an idle worker of its thread as it starts, carries it through every pause, and gives it back as it ends. When every worker of its thread is busy, it waits in line for the first one given back. A worker builds its statics on first use and keeps them until a new compile.
+A worker is one app, one set of compiled statics, and one request holds it from its start to its end, as in FrankenPHP's worker mode. The server keeps a fixed number of workers, `workers` in `[server]`, 2 per CPU unless the project sets it: FrankenPHP's `num` and its default. Each worker lives on one thread, because an app's values never cross threads, and the threads hold exactly `workers` between them. Every request that has not started waits in one line for the whole server, as FrankenPHP's requests wait on one channel, and the first idle worker on any thread takes it. The request runs on its worker's thread, carries the worker through every pause, and gives it back as it ends; its connection's thread gets the response through a channel, as FrankenPHP's HTTP side gets it from a PHP thread. A worker builds its statics on first use and keeps them until a new compile.
 
 So requests that follow each other in a worker see what the last one left, two requests in flight never share a worker, and a server's statics take `workers` times one app's, never more.
 
@@ -58,8 +58,9 @@ A waiting request holds its worker but not its CPU. A page that waits long on it
 | No two requests in flight share statics | yes | no | no | yes |
 | No code reaches a static from two threads | yes | yes | no | yes |
 | The number of apps is fixed | no | yes | yes | yes |
+| No request waits while a worker is idle | yes | no | no | yes |
 
-A fails the second row: request A writes a static, waits on its query, and request B on the same thread overwrites it before A reads it back. B fails it on every thread, and the third row, because refcounts are plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`). CURRENT makes a copy for each request in flight, and revision 1 of C kept as many apps as a thread ever had requests waiting at once. `shaping.md` holds the full fit check.
+A fails the second row: request A writes a static, waits on its query, and request B on the same thread overwrites it before A reads it back. B fails it on every thread, and the third row, because refcounts are plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`). CURRENT makes a copy for each request in flight. Revision 1 of C kept as many apps as a thread ever had requests waiting at once, and revision 2 gave each thread its own line, so a request waited behind its thread's busy workers while others sat idle. `shaping.md` holds the full fit check.
 
 ## User's perspective
 
@@ -88,11 +89,11 @@ workers = 64
 
 ## Architecture
 
-- A1. `statics.rs` gets `AppStatics`, one app's compiled statics, which is `COPIED`'s list today, and a thread-local pool `WORKERS` of its thread's share of `workers`: the idle `AppStatics`, the count not yet built, and the requests waiting in line. `sharp_statics` reads the running request's `AppStatics` as it reads `COPIED` today.
-- A2. `statics::begin().await` takes an idle `AppStatics`, or an empty one while the thread has workers not yet built, or else waits in line. `App::handle` awaits it where it calls `statics::forget()` before a request runs, so a request waiting for a worker holds no CPU permit.
-- A3. `statics::end(keep: bool)` hands the request's `AppStatics` to the first request in line, or back to `WORKERS`, when `keep` holds, and otherwise drops it, so the thread may build one more. `App::handle` calls it in place of the `statics::forget()` after `sharp_shutdown`, with `keep` false after `request-timeout` or `heap-hard-limit`, so a half-run initial value never reaches the next request. A request that ends by `exit` or an exception keeps its worker, as a php-http worker does.
+- A1. `statics.rs` gets `AppStatics`, one app's compiled statics, which is `COPIED`'s list today, and a thread-local `WORKERS`: its thread's idle `AppStatics` and the count not yet built. `sharp_statics` reads the running request's `AppStatics` as it reads `COPIED` today.
+- A2. The server gets one line, a channel every thread's connections send a request that has not started into. A thread takes from it only while `WORKERS` holds an idle or unbuilt worker, so the first free worker on any thread takes the oldest request, and a request in line holds no CPU permit. The request runs on that thread, and its response goes back to its connection's thread through a channel.
+- A3. `statics::end(keep: bool)` gives the request's `AppStatics` back to `WORKERS` when `keep` holds, and otherwise drops it, so the thread builds one again. `App::handle` calls it in place of the `statics::forget()` after `sharp_shutdown`, with `keep` false after `request-timeout` or `heap-hard-limit`, so a half-run initial value never reaches the next request. A request that ends by `exit` or an exception keeps its worker, as a php-http worker does.
 - A4. `Kept` carries the request's `AppStatics` through each pause, as it carries `COPIED` now. `statics::forget()` and `COPIED` go.
-- A5. `Settings` in `sharp/runtime/server/src/lib.rs` gains `workers`, beside `request-timeout`, defaulting to 2 per CPU. `Generation::start` gives each thread `workers` divided by its threads, rounded up. A new compile starts a new generation, whose workers start unbuilt.
+- A5. `Settings` in `sharp/runtime/server/src/lib.rs` gains `workers`, beside `request-timeout`, defaulting to 2 per CPU. `Generation::start` deals `workers` out over its threads one at a time, so they hold exactly `workers`, and `workers = 1` puts the one worker on one thread. A new compile starts a new generation, whose workers start unbuilt.
 - A6. `docs/spec.md` lines 925 and 12602 change as the UX section shows.
 
 No object in an app's statics runs `__destruct` at a request's end: only the PHP-text interpreter arms one (`sharp/mago/crates/native/src/interpret.rs:1915`).
@@ -140,8 +141,8 @@ The data lane counts its DbContext pages beside Rust with `EntityModel.mappingOf
 
 In `sharp/bin/native-program`, beside its section where each of 64 waiting requests counts its own static:
 
-- The hits page answers `hits 1`, `hits 2`, `hits 3` with `workers = 1`.
-- With `workers` equal to the server's threads, twice that many requests that each wait 100 ms take 200 ms, each in its own worker's turn.
+- The hits page answers `hits 1`, `hits 2`, `hits 3` with `workers = 1` on a server of every thread count.
+- With `workers = 4`, 4 requests that each wait 100 ms on one connection leave a fifth on that connection waiting until one ends, and with `workers = 5` the fifth answers at once, on another thread's worker.
 - A request cut by `request-timeout` inside a static's initial value leaves the next request to run the initial value again.
 - A server that takes a new compile answers `hits 1` again.
 
@@ -155,3 +156,4 @@ In `sharp/bin/native-program`, beside its section where each of 64 waiting reque
 
 - 1: first revision.
 - 2: the server keeps a fixed number of workers, FrankenPHP's `num`, and a request past them waits; the spec's line 925 and `[server]`'s keys change.
+- 3: the threads hold exactly `workers`, and every request waits in one line any free worker takes from, as FrankenPHP's channel.

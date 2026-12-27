@@ -73,8 +73,8 @@ Sketched by a fresh agent.
 
 | Part | Mechanism | Flag |
 |------|-----------|:----:|
-| C1 | A worker is one app: one set of compiled statics, `COPIED` today. The server keeps `workers` of them, FrankenPHP's `num`, split evenly over its threads, 2 per CPU unless `[server]` sets it. PHP texts' statics, the globals and the superglobals stay with the request, as today | |
-| C2 | A request takes an idle worker of its thread as it starts, building it on the worker's first use, and holds it through every wait, as `Kept` already carries `COPIED`. When all of its thread's workers are busy, the request waits in line for the first one given back | |
+| C1 | A worker is one app: one set of compiled statics, `COPIED` today. The server keeps `workers` of them, FrankenPHP's `num`, dealt out over its threads so they hold exactly that many, 2 per CPU unless `[server]` sets it. PHP texts' statics, the globals and the superglobals stay with the request, as today | |
+| C2 | Every request that has not started waits in one line for the server, FrankenPHP's channel, and the first idle worker on any thread takes it, building it on first use. The request runs on that worker's thread and holds it through every wait, as `Kept` already carries `COPIED`; its response goes back to its connection's thread through a channel | |
 | C3 | A request that ends gives its worker back to the stack instead of dropping it. One that ends by `request-timeout` or the memory budget drops it, as every request's statics are dropped today, so a half-run initial value never reaches the next request | 🟡 |
 | C4 | A new compile is a new generation with new threads, so its workers start unbuilt | |
 | C5 | `docs/spec.md` line 925 names the native server's workers beside php-http's | |
