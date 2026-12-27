@@ -30,6 +30,7 @@ use crate::commands::compile::AUTOLOAD;
 use crate::commands::compile::CLASSES;
 use crate::commands::compile::CompileCommand;
 use crate::commands::compile::EXPORTS;
+use crate::commands::compile::SETTINGS;
 use crate::commands::compile::compile_code;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::packages;
@@ -116,6 +117,9 @@ impl PublishCommand {
             for name in [AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS] {
                 copy(&compiled_folder.join(name), &published.join(name))?;
             }
+            if compiled_folder.join(SETTINGS).is_file() {
+                copy(&compiled_folder.join(SETTINGS), &published.join(SETTINGS))?;
+            }
             publish_folder(&published)?;
         }
         let options = container::Options {
@@ -194,7 +198,7 @@ fn keep_what_the_runtime_reads(compiled_folder: &Path) -> Result<ObjectId, Datab
 
         return Err(DatabaseError::io(IOAction::ReadFile, &newest, missing));
     };
-    delete_all_but(compiled_folder, &[AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS])?;
+    delete_all_but(compiled_folder, &[AUTOLOAD, CLASSES, EXPORTS, SETTINGS, unit::GENERATIONS, sharp::OBJECTS])?;
     let generations = compiled_folder.join(unit::GENERATIONS);
     delete_all_but(&generations, &[newest.file_name().and_then(|name| name.to_str()).unwrap_or_default()])?;
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));

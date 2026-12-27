@@ -72,6 +72,7 @@ use crate::expression::with::is_set_by_with;
 use crate::external::PropertyAccessKind;
 use crate::invocation::analyzer::report_type_arguments_without_equality;
 use crate::invocation::infer_parameter_templates_from_argument;
+use crate::invocation::infer_unfixed_templates;
 use crate::invocation::rename_trait_objects;
 use crate::resolver::class_name::class_value_classes;
 use crate::resolver::class_name::holds_no_class;
@@ -2536,6 +2537,29 @@ fn fix_type_arguments(
         }
     }
     template_result.lower_bounds.extend(fixed);
+    // Spec section 29: a type parameter only the method's return names, as `Environment.require<T>`'s, takes its type
+    // from the return of the function type.
+    if method.flags.is_sharp()
+        && let Some(expected) = artifacts.get_expected_type(&span)
+        && let TAtomic::Callable(TCallable::Signature(signature)) = value.get_single()
+        && let Some(returned) = signature.get_return_type()
+        && !signature
+            .get_parameters()
+            .iter()
+            .any(|parameter| parameter.get_type_signature().is_some_and(TUnion::has_template_types))
+    {
+        for atomic in expected.types.iter() {
+            if let TAtomic::Callable(TCallable::Signature(into)) = atomic
+                && let Some(into_returned) = into.get_return_type()
+            {
+                violated_templates.extend(
+                    infer_unfixed_templates(context, returned, into_returned, &mut template_result)
+                        .into_iter()
+                        .map(|violation| violation.template_name),
+                );
+            }
+        }
+    }
     if !method.flags.is_sharp() {
         return inferred_type_replacer::replace(&value, &template_result, context.codebase);
     }

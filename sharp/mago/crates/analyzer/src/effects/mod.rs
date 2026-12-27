@@ -441,6 +441,17 @@ pub(crate) struct Parallel {
     pub(crate) uncopied: Option<(Word, Word)>,
 }
 
+/// A call of `Environment.require` or `Environment.variable` whose name is a text the call writes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SettingRead {
+    pub name: Word,
+    /// The id of the type the call reads it as, such as `int` or `App\Port`.
+    pub r#type: Word,
+    pub span: Span,
+    /// True for `require`, which refuses a missing variable.
+    pub required: bool,
+}
+
 /// A call of `Database.transaction`, spec section 29: the database can refuse the transaction and run its body again.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Transaction {
@@ -454,6 +465,8 @@ pub(crate) struct Transaction {
 /// it changes. A lambda is part of the body that calls it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSummary {
+    /// Each setting the body reads by a name it writes, which `sharp run` reads before the app starts.
+    pub settings: Vec<SettingRead>,
     pub(crate) body: Body,
     /// The body's member as messages name it: `price`, `total` for an accessor of `total`, or `operator +`.
     pub(crate) member: Word,

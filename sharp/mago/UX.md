@@ -104,6 +104,10 @@ Goes to: stays.
 Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:3000", or the next free port when 3000 is taken, and "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
 Goes to: the program, until it ends.
 
+## Run a project with a setting missing or wrong
+Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production` a missing setting is an error too.
+Goes to: the program, or the shell after an error.
+
 ## Run a lone file
 Sees: `sharp run Hello.sharp` prints the build's INFO lines, then the program's output, and exits 0.
 Goes to: the program, until it ends.

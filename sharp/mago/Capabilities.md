@@ -67,6 +67,8 @@
 
 ## Run and test
 - A PHP# developer can build a project and run it.
+- A PHP# developer can see which settings a project still needs.
+- A PHP# developer can have each setting's value checked against its type before the app starts.
 - A PHP# developer can choose the URL a web project listens on.
 - A PHP# developer can run the last build without building again.
 - A PHP# developer can run a lone file with no project around it.

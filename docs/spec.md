@@ -11118,12 +11118,13 @@ Expect a method that emits to have the effect `Events`.
 
 **PHP# has no superglobals.** `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST`, `$_SESSION`, `$_ENV` and `$GLOBALS`, with or without `$`, fail as a typo does. Request data arrives as a parameter, such as a framework's `Request`. The process environment and the command-line arguments arrive as `Environment`, a standard effect class like `Clock` and `Random`:
 
-- `string? variable(string name)` reads an environment variable, or gives null when it is not set.
+- `T? variable<T>(string name)` reads an environment variable as a `T`, or gives null when it is not set.
 - `Map<string, string> variables()` reads every environment variable, by name, on every call.
 - `List<string> arguments()` gives the command-line arguments, starting with the script's name.
 - `string currentDirectory()` reads the directory the process runs in on every call.
 - `void changeDirectory(string path)` changes the directory the process runs in.
-- `string require(string name)` reads an environment variable, and throws `ArgumentException` when it is not set, with the message `Environment.require: the environment variable "NAME" is not set`. A module binding calls it on the `Environment` it takes as a parameter (section 32).
+- `T require<T>(string name)` reads an environment variable as a `T`, and throws `ArgumentException` when it is not set, with the message `Environment.require: the environment variable "NAME" is not set`. A module binding calls it on the `Environment` it takes as a parameter (section 32).
+- **A setting has a type.** `T` is any type a form's field or a command's option can have, and the text is read the same way: a number, a `bool`, a `Url`, an enum, or a type with its own `parse`. The type comes from where the value goes, as in `new JobQueue(environment.require<int>("WORKERS"))`, a `string` parameter or a literal after `??`, and a method value, as `this.environment.require` given to a `Function<string(string)>`, from the function's return. Where nothing says it, as in `const key = environment.require("KEY")`, the build refuses the call, and `sharp format` writes `<string>`. A text that isn't a `T` throws `ArgumentException` with `Environment.require: the environment variable "WORKERS" is no int`, which never holds the text.
 - `int processorCount()` gives how many processors the machine has online, at least 1, and `string machineName()` gives its host name.
 
 <!-- example environment -->

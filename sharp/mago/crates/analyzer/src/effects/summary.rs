@@ -85,6 +85,7 @@ use crate::effects::FunctionValue;
 use crate::effects::Parallel;
 use crate::effects::Roots;
 use crate::effects::Runs;
+use crate::effects::SettingRead;
 use crate::effects::Transaction;
 use crate::effects::TypeArgument;
 use crate::effects::built_by_sharp;
@@ -196,6 +197,7 @@ pub(crate) fn record_behaviors(
             })
             .collect();
         artifacts.effect_summaries.push(EffectSummary {
+            settings: Vec::new(),
             body: Body::Accessor(class.name, property, word(accessor)),
             member,
             effects: Vec::new(),
@@ -233,6 +235,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     let span = class.span;
     // A `parse` builds its object and has no effect, as a constructor has none, spec section 29.
     let summary = |body, member: &[u8]| EffectSummary {
+        settings: Vec::new(),
         body,
         member: word(member),
         effects: Vec::new(),
@@ -357,6 +360,8 @@ fn parsed_classes<'codebase>(
 
 /// The standard library's `ClassMembers`, which holds `Class<T>.parse`, spec section 25.
 const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
+const ENVIRONMENT: &[u8] = b"Sharp\\System\\Environment";
+const FAKE_ENVIRONMENT: &[u8] = b"Sharp\\Testing\\FakeEnvironment";
 
 /// Records each lambda and method value `value` holds where a `.sharp` file gives it the place of type `declared` at
 /// `span`, when `declared`'s function types list effects. Only the solve knows the effects of the body such a value
@@ -487,6 +492,7 @@ fn summarize<'ast, 'arena>(
     let imports = Arc::clone(&context.imported_names);
     let scope = Arc::clone(&context.scope);
     let empty_summary = || EffectSummary {
+        settings: Vec::new(),
         body,
         member,
         effects: Vec::new(),
@@ -1477,6 +1483,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     callee: FunctionLikeIdentifier::Method(declaring_class, method_name),
                     class: named_class,
                 } => {
+                    self.setting_read(declaring_class, method_name, span, arguments);
                     // A read of attributes has the effects of the class its type argument names, spec section 1: none
                     // for a PHP# attribute class, and those each call gives for the body's own type parameter.
                     match self.attributes_read(declaring_class, method_name, span) {
@@ -1542,6 +1549,38 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         Some(argument)
     }
 
+    /// Records the call at `span` when it is `Environment.require` or `Environment.variable` of a name it writes, on
+    /// anything but a test's `FakeEnvironment`, whose values no process sets.
+    fn setting_read(&mut self, class: Word, method: Word, span: Span, arguments: &'ast ArgumentList<'arena>) {
+        let required = match method.as_bytes() {
+            b"require" => true,
+            b"variable" => false,
+            _ => return,
+        };
+        if !self.codebase().is_instance_of(class, word(ENVIRONMENT))
+            || self.codebase().is_instance_of(class, word(FAKE_ENVIRONMENT))
+        {
+            return;
+        }
+        let name = arguments
+            .arguments
+            .iter()
+            .next()
+            .and_then(|argument| self.artifacts.get_expression_type(argument.value()))
+            .and_then(TUnion::get_single_literal_string_value)
+            .map(word);
+        let r#type = self
+            .artifacts
+            .inferred_type_arguments
+            .get(&(span.start.offset, span.end.offset))
+            .and_then(|arguments| arguments.first())
+            .filter(|r#type| !r#type.has_template())
+            .map(type_text);
+        if let (Some(name), Some(r#type)) = (name, r#type) {
+            self.summary.settings.push(SettingRead { name, r#type, span, required });
+        }
+    }
+
     /// Records the call at `span` of the standard library's `Class<T>.parse`, or of a method it marks
     /// `ParsesTypeArgument`, as `Json.parse<T>`, spec sections 10, 23, 24, 25 and 29: a parse builds what it reads with
     /// PHP# readers, which have no effect, and only a class whose construction is pure, so it runs nothing with an
@@ -1559,6 +1598,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
             self.class_value_builds(receiver, method, span);
             return true;
+        }
+        // A setting's read is `Environment`'s own member, whose effect the call keeps, spec section 29.
+        if codebase.is_instance_of(class, word(ENVIRONMENT)) {
+            return false;
         }
         if !codebase
             .get_method(class, method)
@@ -2919,4 +2962,16 @@ fn declared_effects(codebase: &CodebaseMetadata, value_type: &TUnion) -> Vec<Wor
     }
 
     effects
+}
+
+/// `type` as the engine reads a type's text, which names an enum as it names a class.
+fn type_text(r#type: &TUnion) -> Word {
+    let mut text = String::from_utf8_lossy(r#type.get_id().as_bytes()).into_owned();
+    while let Some(start) = text.find("enum(") {
+        let end = text[start..].find(')').map_or(text.len(), |end| start + end);
+        text.replace_range(end..(end + 1).min(text.len()), "");
+        text.replace_range(start..start + "enum(".len(), "");
+    }
+
+    word(text.as_bytes())
 }

@@ -5777,15 +5777,13 @@ fn position_current_has_the_types_of_the_sharp_library_class() {
 }
 
 /// `Environment` replaces `$_ENV` and `getenv()`, spec section 29: `variable` gives null for a variable that is not
-/// set, and `require`, which a module binding calls, throws instead.
+/// set, and `require`, which a module binding calls, throws instead. Each reads the
+/// type its value goes into, spec section 29.
 #[test]
 fn an_environment_variable_is_a_nullable_string_and_a_required_one_a_string() {
     let sharp = "namespace Demo;\n\nimport Sharp.System.Environment;\n\nclass Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public string region() => this.environment.variable(\"X\") ?? \"d\";\n\n    public int wrong() => this.environment.variable(\"X\") ?? \"d\";\n\n    public string url() => this.environment.require(\"X\");\n\n    public int port() => this.environment.require(\"X\");\n}\n";
 
-    assert_eq!(
-        issues(("src/Demo/Deploy.sharp", sharp), &[]),
-        ["11:27 invalid-return-statement", "15:26 invalid-return-statement"]
-    );
+    assert_eq!(issues(("src/Demo/Deploy.sharp", sharp), &[]), ["11:27 invalid-return-statement"]);
 }
 
 /// `Environment` is an effect class, and a property's read has no effects, so `arguments()` is a method, as
@@ -24062,6 +24060,29 @@ fn environment_require_is_called_on_an_environment_object() {
     assert_eq!(issues(deploy, &[]), ["11:46 invalid-static-method-access"]);
 }
 
+/// Spec section 29: a setting has a type, which a parameter it goes into or the text after `??` fixes, and a read
+/// that nothing fixes a type of is refused.
+#[test]
+fn a_setting_that_nothing_gives_a_type_is_refused() {
+    let deploy = (
+        "app/Ops/Deploy.sharp",
+        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public int workers() => this.environment.require(\"WORKERS\");\n\n    public string region() => this.environment.variable(\"AWS_REGION\") ?? \"us-east-1\";\n\n    public void key()\n    {\n        const size = this.environment.variable(\"SIZE\") ?? -1; const zone = this.environment.variable(\"ZONE\") ?? \"a\";\n        const key = this.environment.require(\"APP_KEY\");\n    }\n}\n",
+    );
+
+    assert_eq!(errors(deploy, &[]), ["16:21 missing-template-parameter"]);
+}
+
+/// Spec section 29: a setting is read into a type a field `parse` reads, so any other type is refused at the call.
+#[test]
+fn a_setting_read_into_a_type_no_text_gives_is_refused() {
+    let deploy = (
+        "app/Ops/Deploy.sharp",
+        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public Function<void()> hook() => this.environment.require<Function<void()>>(\"HOOK\");\n}\n",
+    );
+
+    assert_eq!(errors(deploy, &[]), ["9:39 invalid-struct"]);
+}
+
 /// Spec section 29: code has an effect by the type it holds, so a method that calls or reads through a field or a
 /// constructor parameter of a project's abstract effect class has that effect, and a law calling the method is refused,
 /// naming the class.
@@ -27188,7 +27209,7 @@ const SCOPE: (&str, &str) = (
 fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
     let worker = (
         "app/Jobs/Worker.sharp",
-        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker : Counts\n{\n    public Worker(private Environment environment) { }\n\n    public async int counted() => await Scope.run(async () => 1);\n\n    public async string home() => await Scope.run(async () => this.environment.require(\"HOME\"));\n}\n",
+        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker : Counts\n{\n    public Worker(private Environment environment) { }\n\n    public async int counted() => await Scope.run(async () => 1);\n\n    public async string home() => await Scope.run(async () => this.environment.require<string>(\"HOME\"));\n}\n",
     );
 
     let counts = (
