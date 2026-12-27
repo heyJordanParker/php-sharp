@@ -97,6 +97,7 @@ pub(crate) fn check_route_handlers(
             b"get" | b"post" | b"put" | b"patch" | b"delete" | b"group" => (Some(0), 1),
             b"map" => (Some(1), 2),
             b"fallback" => (None, 0),
+            b"tool" => (None, 0),
             _ => return,
         }
     } else if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\System\\Commands") && method == b"add" {
@@ -111,7 +112,7 @@ pub(crate) fn check_route_handlers(
     let name = mapped_at
         .and_then(|index| invocation.arguments_source.get_argument(index))
         .and_then(|argument| argument.value())
-        .map_or_else(|| "fallback".to_owned(), |value| written(context, value));
+        .map_or_else(|| String::from_utf8_lossy(&method).into_owned(), |value| written(context, value));
     let subject = match method.as_slice() {
         b"group" => Mapped::Group(name),
         b"add" => Mapped::Command(name),

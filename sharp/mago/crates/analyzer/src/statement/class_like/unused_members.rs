@@ -1133,8 +1133,41 @@ pub fn unused_classes(
         }
         findings.push(Finding::UnusedClass(*class_name));
     }
+    findings.extend(unheld_tools(codebase, &classes, references));
 
     UseFindings(findings)
+}
+
+/// Each method of the project marked `[McpTool]` that no `Routes` call takes, spec section 29, so no agent reaches it.
+fn unheld_tools(
+    codebase: &CodebaseMetadata,
+    classes: &[ClassLike<'_>],
+    references: SymbolReferenceParts<'_>,
+) -> Vec<Finding> {
+    let mut held: HashSet<(Word, Word)> = HashSet::default();
+    references.for_each_reference(|_, target, _| {
+        held.insert(target);
+    });
+    let mut unheld: Vec<(Word, Word)> = classes
+        .iter()
+        .filter(|(_, class)| class.flags.is_user_defined() && class.flags.is_project())
+        .flat_map(|(name, class)| {
+            let held = &held;
+            class.methods.iter().copied().filter_map(move |method| {
+                let declared = codebase.function_likes.get(&(**name, method))?;
+                let inherited =
+                    class.declaring_method_ids.get(&method).is_some_and(|id| id.get_class_name() != **name);
+                let tool = !inherited
+                    && declared.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool");
+
+                (tool && !held.contains(&(codebase.class_key(**name), codebase.held_tool_key(method))))
+                    .then_some((**name, method))
+            })
+        })
+        .collect();
+    unheld.sort_by(|a, b| (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes())));
+
+    unheld.into_iter().map(|(class, method)| Finding::UnheldTool { class, method }).collect()
 }
 
 /// What [`too_wide_members`] or [`unused_classes`] found over a project's uses.
@@ -1158,6 +1191,8 @@ enum Finding {
     PrivateReached { class: Word, method: Word, base: Word },
     /// A class nothing uses.
     UnusedClass(Word),
+    /// A method of `class` marked `[McpTool]` that no `Routes` call takes.
+    UnheldTool { class: Word, method: Word },
 }
 
 impl UseFindings {
@@ -1192,6 +1227,17 @@ impl Finding {
         };
 
         Some(match self {
+            Self::UnheldTool { class: name, method } => {
+                let (_, class_label, _) = class_of(name)?;
+                let declared = codebase.function_likes.get(&(name, method))?;
+                let written = String::from_utf8_lossy(declared.original_name?.as_bytes()).into_owned();
+                Issue::error(format!(
+                    "`{class_label}.{written}` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it."
+                ))
+                .with_code(IssueCode::UnusedMethod)
+                .with_annotation(Annotation::primary(declared.name_span.unwrap_or(declared.span)).with_message("Declared here."))
+                .with_help(format!("Map a route to it beside `.mcp`, or write `.tool(…{written})` there."))
+            }
             Self::WideType(name) => {
                 let (class, class_label, span) = class_of(name)?;
                 Issue::error(format!("`{class_label}` is public, and nothing outside `{}` uses it.", dotted_namespace(class)))
