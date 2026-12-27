@@ -2,10 +2,9 @@
 //! It is read from the object's own debug information, so a call costs nothing until a program asks.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 
 use addr2line::gimli;
+use addr2line::gimli::Endianity;
 use inkwell::AddressSpace;
 use inkwell::attributes::AttributeLoc;
 use inkwell::context::Context;
@@ -23,6 +22,8 @@ use inkwell::values::FunctionValue;
 use inkwell::values::GlobalValue;
 use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use object::Object;
 use object::ObjectSection;
 use object::ObjectSymbol;
@@ -70,7 +71,7 @@ impl<'context> Traces<'context> {
         let pointer = module.get_context().ptr_type(AddressSpace::default());
         module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
 
-        Self { builder, unit, listed: HashMap::new() }
+        Self { builder, unit, listed: HashMap::default() }
     }
 
     /// Gives `declared` the information its code is found by. One whose body says no line is listed in no trace.
@@ -128,7 +129,7 @@ impl<'context> Traces<'context> {
         let integer = context.i64_type();
         let pointer = context.ptr_type(AddressSpace::default());
         let number = |value: u64| integer.const_int(value, false);
-        let mut texts: HashMap<Vec<u8>, PointerValue<'context>> = HashMap::new();
+        let mut texts: HashMap<Vec<u8>, PointerValue<'context>> = HashMap::default();
         let mut text = |bytes: &[u8]| {
             *texts.entry(bytes.to_vec()).or_insert_with(|| {
                 let held = context.const_string(bytes, false);
@@ -136,7 +137,7 @@ impl<'context> Traces<'context> {
             })
         };
         let mut sites: Vec<StructValue<'context>> = Vec::new();
-        let mut kept: HashMap<(String, u32, u64), u64> = HashMap::new();
+        let mut kept: HashMap<(String, u32, u64), u64> = HashMap::default();
         let mut functions: Vec<StructValue<'context>> = Vec::new();
         for (name, start, length) in &code.functions {
             let Some(declared) = module.get_function(name) else {
@@ -222,6 +223,9 @@ fn array<'context>(
     (private(module, held.get_type().into(), &held).as_pointer_value(), values.len() as u64)
 }
 
+/// Where code starts, and the functions and lines it is of.
+type Rows = Vec<(u64, Vec<(String, u32)>)>;
+
 /// The functions of an object's code, and what its debug information says of each address.
 struct Code<'data> {
     /// Each function's name, address and length.
@@ -273,9 +277,9 @@ impl<'data> Code<'data> {
 
     /// Where each line of the function starts, from its own start, with the functions that code is of, the one
     /// inlined deepest first.
-    fn rows(&self, start: u64, length: u64) -> Result<Vec<(u64, Vec<(String, u32)>)>, String> {
+    fn rows(&self, start: u64, length: u64) -> Result<Rows, String> {
         let failed = |error: gimli::Error| error.to_string();
-        let mut addresses = HashSet::new();
+        let mut addresses = HashSet::default();
         for (address, _, _) in self.context.find_location_range(start, start + length).map_err(failed)? {
             addresses.insert(address.max(start));
         }
@@ -321,9 +325,10 @@ fn relocated(parsed: &object::File<'_>, section: &object::Section<'_, '_>) -> Re
         };
         let mut word = [0; 8];
         word[..width].copy_from_slice(held);
-        let addend = if relocation.has_implicit_addend() { u64::from_le_bytes(word) } else { 0 };
+        let addend = if relocation.has_implicit_addend() { gimli::LittleEndian.read_u64(&word) } else { 0 };
         let value = target.wrapping_add(addend).wrapping_add(relocation.addend().cast_unsigned());
-        held.copy_from_slice(&value.to_le_bytes()[..width]);
+        gimli::LittleEndian.write_u64(&mut word, value);
+        held.copy_from_slice(&word[..width]);
     }
 
     Ok(bytes)
