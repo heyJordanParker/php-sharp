@@ -3705,7 +3705,7 @@ impl<'program> Front<'program> {
         {
             return Ok((self.computed_static_call(body, expression, call)?, Some((Type::Mixed, None))));
         }
-        if let Some(made) = self.from_callable(body, expression)? {
+        if let Some(made) = self.closure_of(body, expression)? {
             return Ok((made, Some((Type::Mixed, None))));
         }
         if let Some(called) = self.foreign_static(body, expression)? {

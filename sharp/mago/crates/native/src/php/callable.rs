@@ -92,7 +92,7 @@ impl Front<'_> {
     }
 
     /// `Closure::fromCallable(...)`, which asks the class whose code calls it what it can call.
-    pub(super) fn from_callable(
+    pub(super) fn closure_of(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
