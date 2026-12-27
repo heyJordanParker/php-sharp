@@ -7,6 +7,7 @@
 #include <unicode/udat.h>
 #include <unicode/uenum.h>
 #include <unicode/uidna.h>
+#include <unicode/uloc.h>
 #include <unicode/unorm2.h>
 #include <unicode/usearch.h>
 #include <unicode/ustring.h>
@@ -80,6 +81,7 @@ static const struct {
 	void (*parse_calendar)(void);
 	void (*format_calendar)(void);
 	void (*set_format_calendar)(void);
+	void (*canonicalize)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(u_strFromUTF8),
@@ -137,6 +139,7 @@ static const struct {
 	FUNCTION(udat_parseCalendar),
 	FUNCTION(udat_getCalendar),
 	FUNCTION(udat_setCalendar),
+	FUNCTION(uloc_canonicalize),
 };
 
 const void *sharp_icu(void)

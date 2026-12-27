@@ -1576,20 +1576,25 @@ fn rows() -> impl Iterator<Item = &'static Row> {
 /// and `alone` where it has a function of its own. The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
-    let line = |row: &'static Row| {
-        let (written, read) = writes(row.name.as_bytes());
+    let line = |name: &str| {
+        let (written, read) = writes(name.as_bytes());
 
-        let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
-        let alone = if ALONE.contains(&row.name) { " alone" } else { "" };
+        let caller = if reads_caller(name.as_bytes()) { " caller" } else { "" };
+        let alone = if ALONE.contains(&name) { " alone" } else { "" };
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, alone, "\n"].concat()
+        [name, " ", &written.to_string(), " ", &read.to_string(), caller, alone, "\n"].concat()
     };
 
-    // ICU's rows come last, and only a program that links it has them.
-    let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
-    let linked_always = |row: &&'static Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+    // ICU's rows come last, and only a program that links it has them. Each is listed wherever the table is read, so
+    // compiled code names it by the number it has in such a program.
+    let icu = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of));
+    let icu: Vec<&str> = icu.map(|of| of.split('(').next().unwrap_or(of)).collect();
+    let mut table: String = rows().map(|row| row.name).filter(|name| !icu.contains(name)).map(line).collect();
+    for name in icu {
+        table.push_str(&line(name));
+    }
 
-    rows().filter(linked_always).map(line).collect()
+    table
 }
 
 /// The name and the parameters of PHP's function of the name.
@@ -1641,10 +1646,17 @@ pub fn row(name: &[u8]) -> Option<u32> {
 /// `arguments` points at `count` values, one holder of each, which this takes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
-    let row = row_at((number / 2) as usize);
+    let writes = number % 2 == 1;
+    let place = (number / 2) as usize;
+    if place >= signatures().count() {
+        // Only ICU's rows stand past the table, in a program that links no ICU.
+        let why = "A function of ext/intl needs ICU, which sharp/bin/intl-libraries puts beside the runtime";
+        assert!(names::raise(b"Error", why), "{why}");
 
+        return Words::default();
+    }
     // SAFETY: the caller's contract.
-    unsafe { ran(row, arguments, count, number % 2 == 1) }
+    unsafe { ran(row_at(place), arguments, count, writes) }
 }
 
 /// Whether the options of `unserialize` are `allowed_classes` false and nothing else.

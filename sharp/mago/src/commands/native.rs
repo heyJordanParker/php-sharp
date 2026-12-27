@@ -142,7 +142,12 @@ impl NativeCommand {
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
+            .filter(|library| {
+                // `Localizer` calls ICU's functions from the standard library, whose files are not searched.
+                let calls_icu = *library == Library::Intl && names_one_of(database, "Localizer");
+
+                cfg!(target_os = "linux") && (calls_icu || names_one_of(database, library.functions()))
+            })
             .collect();
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
