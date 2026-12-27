@@ -2658,6 +2658,18 @@ impl<'program> Front<'program> {
             {
                 written.push(unset);
             }
+            // `unset` of a variable held by reference lets go of the shared value and takes one of its own.
+            Statement::Unset(unset)
+                if !self.interpreted() && unset.values.iter().all(|value| reference::shared(body, value).is_some()) =>
+            {
+                for value in unset.values.iter() {
+                    if let Some(holder) = reference::shared(body, value) {
+                        let null = vec![mir::Expression::Null(Type::Mixed)];
+                        let own = mir::Expression::Runtime("sharp_shared_new", Type::Object, null);
+                        written.push(mir::Statement::Set(holder, own));
+                    }
+                }
+            }
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
                     written.push(self.script_unset(body, value)?);
@@ -2985,9 +2997,17 @@ impl<'program> Front<'program> {
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
         let mut first = Vec::new();
+        let referenced = if self.script { None } else { reference::referenced_value(value) };
         // PHP writes the value's target before the key's.
-        let value = self.element(body, value, &mut first)?;
-        let key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        let (value, bound) = match referenced {
+            Some(name) => (body.temporary((Type::Mixed, None)), Some(name)),
+            None => (self.element(body, value, &mut first)?, None),
+        };
+        let mut key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        if let Some(name) = bound {
+            let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
+            first.insert(0, self.bound_entry(body, each, name, read)?);
+        }
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });

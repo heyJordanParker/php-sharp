@@ -8901,3 +8901,78 @@ class Made
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_variadic_parameter_by_reference_writes_the_callers_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Changed
+{
+    private static function fill($with, &...$vars)
+    {
+        foreach ($vars as $i => &$var) {
+            $var = $with . $i . $var;
+        }
+        unset($var);
+
+        return count($vars);
+    }
+
+    private static function forwarded($with, &...$vars)
+    {
+        return self::fill($with, ...$vars);
+    }
+
+    private static function marked(array $of)
+    {
+        foreach ($of as &$value) {
+            $value .= '.';
+        }
+        unset($value);
+
+        return $of[0] . $of['k'];
+    }
+
+    private static function first(&...$vars)
+    {
+        $vars[0] = 'set';
+    }
+
+    public static function run(): string
+    {
+        $a = 'a';
+        $b = 'b';
+        $list = ['k' => 'c'];
+        $seen = self::fill('x', $a, $b, $list['k']) . \";$a;$b;\" . $list['k'] . ';';
+        $seen .= self::forwarded('y', $a, $b) . \";$a;$b;\";
+        $many = ['d', 'e'];
+        $copy = $many;
+        self::fill('z', ...$many);
+        $seen .= $many[0] . $many[1] . ';' . $copy[0] . $copy[1] . ';';
+        self::first($a);
+        $seen .= self::fill('n') . \";$a;\" . self::marked(['p', 'k' => 'q']);
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Changed.php", source)], b"Changed", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "3;x0a;x1b;x2c;2;y0x0a;y1x1b;z0dz1e;de;0;set;p.q.\n");
+
+    Ok(())
+}
