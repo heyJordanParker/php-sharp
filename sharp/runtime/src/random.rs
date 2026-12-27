@@ -49,9 +49,11 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, ValueError> {
     })
 }
 
-/// PHP's `uniqid`: the prefix up to its first zero byte, the seconds and microseconds of the clock in hex, and with
-/// `more_entropy` a number below 10. No call of a thread sees the time of the one before it.
+/// PHP's `uniqid`: the prefix up to its first zero byte, then the clock's time in hex.
+///
+/// `more_entropy` adds a number below 10. No call of a thread sees the time of the one before it.
 #[must_use]
+#[expect(clippy::float_arithmetic, reason = "PHP's number is a fraction")]
 pub fn uniqid(prefix: &[u8], more_entropy: bool) -> Vec<u8> {
     thread_local! {
         static LAST: Cell<u128> = const { Cell::new(0) };
