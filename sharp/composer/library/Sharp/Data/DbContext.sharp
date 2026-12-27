@@ -1253,8 +1253,16 @@ public class DbContext
             `${DbContext.shortName(model.type)}: the table ${model.table} has no column ${name}.`,
         );
 
-    private static string identityKey(EntityModel model, List<Any?> key) =>
-        model.table + "#" + (global.json_encode(key) as string ?? "");
+    /// The key of the identity map. One `int` key, which most tables have, is written as it is, since a read of many rows
+    /// takes a key for each: any other key is written as JSON, which starts with `[`.
+    private static string identityKey(EntityModel model, List<Any?> key)
+    {
+        if (key.count() == 1 && key[0] is int id) {
+            return `${model.table}#${id}`;
+        }
+
+        return model.table + "#" + (global.json_encode(key) as string ?? "");
+    }
 
     private Any? keyOf(Object entity, EntityRelation relation)
     {
