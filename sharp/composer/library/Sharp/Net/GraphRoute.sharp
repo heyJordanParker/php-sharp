@@ -1,0 +1,23 @@
+namespace Sharp.Net;
+
+/// One field of a GraphQL server: a route beside `.graphql` whose handler is a method, `Class::name`.
+internal struct GraphRoute
+{
+    internal GraphRoute(
+        internal string method { get; },
+        internal bool mutation { get; },
+        internal Class<Any?> argument { get; },
+        internal Class<Any?> answer { get; },
+        internal Function<Any?(Any?)> handler { get; },
+        internal Map<string, Any?> defaults { get; },
+    ) {}
+
+    /// The class and the method as one name, as `OrderDesk.search` is `orderDeskSearch`.
+    internal string name()
+    {
+        const parts = this.method.split("::");
+        const names = parts[0].split("\\");
+
+        return global.lcfirst(names[names.count() - 1]) + global.ucfirst(parts[1]);
+    }
+}

@@ -1,0 +1,176 @@
+namespace Sharp.Net;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Text.Regex;
+
+/// The one operation a GraphQL request's document writes. Fragments, directives and block strings aren't read yet.
+internal final class GraphDocument
+{
+    private int at = 0;
+    private Map<string, Any?> variables = [:];
+
+    public bool mutation { get; private set; } = false;
+    public List<GraphSelection> fields { get; private set; } = [];
+
+    private GraphDocument(private List<string> tokens) {}
+
+    public static GraphDocument read(string source, Map<string, Any?> variables)
+    {
+        const tokens = Regex.parse(
+            "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
+            + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
+        ).ok() ?? throw new InvalidOperationException("GraphQL: the tokens' pattern does not compile");
+        List<string> read = [];
+        for (const found of tokens.matchAll(source)) {
+            if (found.get("token") is string token) {
+                read.add(token);
+            }
+        }
+        const document = new GraphDocument(read);
+        document.operation(variables);
+
+        return document;
+    }
+
+    private void operation(Map<string, Any?> given)
+    {
+        if (this.peek() == "query" || this.peek() == "mutation") {
+            this.mutation = this.next() == "mutation";
+            if (this.peek() != "{" && this.peek() != "(") {
+                this.name();
+            }
+            if (this.take("(")) {
+                do {
+                    this.expect("$");
+                    const name = this.name();
+                    this.expect(":");
+                    this.type();
+                    const fallback = this.take("=") ? this.value() : null;
+                    if (given.has(name)) {
+                        this.variables[name] = given[name];
+                    } else if (fallback != null) {
+                        this.variables[name] = fallback;
+                    }
+                } while (!this.take(")"));
+            }
+        }
+        this.fields = this.selections();
+        if (this.peek() != "") {
+            throw new FormatException("A request holds one operation, and no fragment.");
+        }
+    }
+
+    private void type()
+    {
+        if (this.take("[")) {
+            this.type();
+            this.expect("]");
+        } else {
+            this.name();
+        }
+        this.take("!");
+    }
+
+    private List<GraphSelection> selections()
+    {
+        this.expect("{");
+        List<GraphSelection> selections = [];
+        do {
+            const first = this.name();
+            const name = this.take(":") ? this.name() : first;
+            Map<string, Any?> arguments = [:];
+            if (this.take("(")) {
+                do {
+                    const argument = this.name();
+                    this.expect(":");
+                    // A variable with no value leaves its argument out.
+                    if (this.peek() == "$" && !this.variables.has(this.peek(1))) {
+                        this.at += 2;
+                    } else {
+                        arguments[argument] = this.value();
+                    }
+                } while (!this.take(")"));
+            }
+            selections.add(
+                new GraphSelection(first, name, arguments, this.peek() == "{" ? this.selections() : []),
+            );
+        } while (!this.take("}"));
+
+        return selections;
+    }
+
+    private Any? value()
+    {
+        if (this.take("$")) {
+            const variable = this.name();
+
+            return this.variables.get(variable);
+        }
+        if (this.take("[")) {
+            List<Any?> items = [];
+            while (!this.take("]")) {
+                items.add(this.value());
+            }
+
+            return items;
+        }
+        if (this.take("{")) {
+            Map<string, Any?> fields = [:];
+            while (!this.take("}")) {
+                const field = this.name();
+                this.expect(":");
+                fields[field] = this.value();
+            }
+
+            return fields;
+        }
+        const token = this.next();
+        const literal = Json.parse<JsonValue>(token).ok();
+        if (literal != null) {
+            return literal.value;
+        }
+
+        // What is no JSON literal and reads as a name is an enum's case.
+        return GraphDocument.named(token) ? token : throw new FormatException(`Unexpected "${token}".`);
+    }
+
+    private static bool named(string token) => global.preg_match("/\\A[_A-Za-z]\\w*\\z/", token) == 1;
+
+    private string name()
+    {
+        const token = this.next();
+
+        return GraphDocument.named(token) ? token : throw new FormatException(`Expected a name, got "${token}".`);
+    }
+
+    private string peek(int ahead = 0) => this.tokens.count() > this.at + ahead ? this.tokens[this.at + ahead] : "";
+
+    private string next()
+    {
+        const token = this.peek();
+        if (token == "") {
+            throw new FormatException("The document ends too early.");
+        }
+        this.at += 1;
+
+        return token;
+    }
+
+    private bool take(string token)
+    {
+        if (this.peek() != token) {
+            return false;
+        }
+        this.at += 1;
+
+        return true;
+    }
+
+    private void expect(string token)
+    {
+        if (!this.take(token)) {
+            throw new FormatException(`Expected "${token}", got "${this.peek()}".`);
+        }
+    }
+}

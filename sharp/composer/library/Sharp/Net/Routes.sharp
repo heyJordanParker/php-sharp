@@ -11,6 +11,7 @@ extern Internal.openGroup uses none;
 extern Internal.closeGroup uses none;
 extern Internal.callEndpoint uses any;
 extern Internal.tool uses none;
+extern Internal.methodOf uses none;
 
 public final class Routes
 {
@@ -20,6 +21,8 @@ public final class Routes
     private string prefix = "";
     private bool antiforgeryDisabled = false;
     private RouteScope? serving = null;
+    private RouteScope? querying = null;
+    private List<GraphRoute> queries = [];
     private string requestPath;
     private List<string> requestSegments;
     private int refused = 0;
@@ -66,6 +69,21 @@ public final class Routes
             const refused = !this.antiforgeryDisabled && this.forged();
             Internal.endpoint(
                 refused ? null : this.answerMcp,
+                refused ? Routes.problem(400, "The antiforgery token is missing or invalid.", null) : path,
+            );
+        }
+
+        return this;
+    }
+
+    public Routes graphql<TRoute : Object>(RoutePath<TRoute> path)
+    {
+        this.under(path.pattern);
+        if (this.matches(path, HttpMethod.Post)) {
+            this.querying = this.scope;
+            const refused = !this.antiforgeryDisabled && this.forged();
+            Internal.endpoint(
+                refused ? null : this.answerGraphQl,
                 refused ? Routes.problem(400, "The antiforgery token is missing or invalid.", null) : path,
             );
         }
@@ -182,6 +200,18 @@ public final class Routes
         this.under(path.pattern);
         if (this.serving === this.scope) {
             this.serve(Internal.tool(handler), typeof(TAnswer), defaults);
+        }
+        if (this.querying === this.scope && Internal.methodOf(handler) is string method) {
+            this.queries.add(
+                new GraphRoute(
+                    method,
+                    !methods.contains(HttpMethod.Get),
+                    typeof(TRoute),
+                    typeof(TAnswer),
+                    handler,
+                    defaults,
+                ),
+            );
         }
         if (this.describing) {
             this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
@@ -320,6 +350,8 @@ public final class Routes
     }
 
     private async HttpResponse answerMcp(Object route) => await Mcp.answer(this.context, this.serving?.tools ?? []);
+
+    private async HttpResponse answerGraphQl(Object route) => await GraphQl.answer(this.context, this.queries);
 
     private async HttpResponse document(Object path) =>
         HttpResponse.json(OpenApi.document(
