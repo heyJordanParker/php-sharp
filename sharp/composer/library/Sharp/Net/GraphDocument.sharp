@@ -4,11 +4,14 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Text.Regex;
 
-/// The one operation a GraphQL request's document writes. Fragments, directives and block strings aren't read yet.
+/// The one operation a GraphQL request's document writes, with each fragment in the place it is spread. Block strings
+/// aren't read yet.
 internal final class GraphDocument
 {
     private int at = 0;
     private Map<string, Any?> variables = [:];
+    private Map<string, int> fragments = [:];
+    private List<string> spreading = [];
 
     public bool mutation {
         get;
@@ -43,6 +46,12 @@ internal final class GraphDocument
 
     private void operation(Map<string, Any?> given)
     {
+        this.declare();
+        while (this.peek() == "fragment") {
+            this.at += 3;
+            this.expect("{");
+            this.skip();
+        }
         if (this.peek() == "query" || this.peek() == "mutation") {
             this.mutation = this.next() == "mutation";
             if (this.peek() != "{" && this.peek() != "(") {
@@ -63,9 +72,44 @@ internal final class GraphDocument
                 } while (!this.take(")"));
             }
         }
-        this.fields = this.selections();
+        this.fields = this.selections([]);
+        while (this.peek() == "fragment") {
+            this.at += 3;
+            this.expect(this.peek());
+            this.skip();
+        }
         if (this.peek() != "") {
-            throw new FormatException("A request holds one operation, and no fragment.");
+            throw new FormatException("A request holds one operation.");
+        }
+    }
+
+    /// Notes where each fragment stands, so a spread reads it there, wherever the document writes it.
+    private void declare()
+    {
+        let depth = 0;
+        for (let i = 0; i < this.tokens.count(); i++) {
+            const token = this.tokens[i];
+            if (token == "{") {
+                depth++;
+            } else if (token == "}") {
+                depth--;
+            } else if (depth == 0 && token == "fragment" && i + 1 < this.tokens.count()) {
+                this.fragments[this.tokens[i + 1]] = i;
+            }
+        }
+    }
+
+    /// Passes the rest of a block whose "{" is read.
+    private void skip()
+    {
+        let depth = 1;
+        while (depth > 0) {
+            const token = this.next();
+            if (token == "{") {
+                depth++;
+            } else if (token == "}") {
+                depth--;
+            }
         }
     }
 
@@ -80,30 +124,120 @@ internal final class GraphDocument
         this.take("!");
     }
 
-    private List<GraphSelection> selections()
+    /// The fields of one block, after `under`, the type conditions of the fragments they stand in.
+    private List<GraphSelection> selections(List<string> under)
     {
         this.expect("{");
         List<GraphSelection> selections = [];
         do {
+            if (this.take("...")) {
+                for (const spread of this.spread(under)) {
+                    GraphDocument.add(selections, spread);
+                }
+                continue;
+            }
             const first = this.name();
             const name = this.take(":") ? this.name() : first;
-            Map<string, Any?> arguments = [:];
-            if (this.take("(")) {
-                do {
-                    const argument = this.name();
-                    this.expect(":");
-                    // A variable with no value leaves its argument out.
-                    if (this.peek() == "$" && !this.variables.has(this.peek(1))) {
-                        this.at += 2;
-                    } else {
-                        arguments[argument] = this.value();
-                    }
-                } while (!this.take(")"));
+            const arguments = this.arguments();
+            const kept = this.kept();
+            const selection = new GraphSelection(
+                first,
+                name,
+                arguments,
+                under,
+                this.peek() == "{" ? this.selections([]) : [],
+            );
+            if (kept) {
+                GraphDocument.add(selections, selection);
             }
-            selections.add(new GraphSelection(first, name, arguments, this.peek() == "{" ? this.selections() : []));
         } while (!this.take("}"));
 
         return selections;
+    }
+
+    /// The fields a `...` gives here: a fragment the document declares, or an inline one.
+    private List<GraphSelection> spread(List<string> under)
+    {
+        if (this.peek() == "on" || this.peek() == "{" || this.peek() == "@") {
+            List<string> conditions = under;
+            if (this.take("on")) {
+                conditions.add(this.name());
+            }
+            const kept = this.kept();
+            const fields = this.selections(conditions);
+
+            return kept ? fields : [];
+        }
+        const name = this.name();
+        const kept = this.kept();
+        const at = this.fragments.get(name) ?? throw new FormatException(`Unknown fragment "${name}".`);
+        if (this.spreading.contains(name)) {
+            throw new FormatException(`The fragment "${name}" spreads itself.`);
+        }
+        const back = this.at;
+        this.at = at + 2;
+        this.expect("on");
+        List<string> conditions = under;
+        conditions.add(this.name());
+        this.spreading.add(name);
+        const fields = this.selections(conditions);
+        this.spreading.remove(name);
+        this.at = back;
+
+        return kept ? fields : [];
+    }
+
+    private Map<string, Any?> arguments()
+    {
+        Map<string, Any?> arguments = [:];
+        if (this.take("(")) {
+            do {
+                const argument = this.name();
+                this.expect(":");
+                // A variable with no value leaves its argument out.
+                if (this.peek() == "$" && !this.variables.has(this.peek(1))) {
+                    this.at += 2;
+                } else {
+                    arguments[argument] = this.value();
+                }
+            } while (!this.take(")"));
+        }
+
+        return arguments;
+    }
+
+    /// Whether the `@skip` and `@include` written here keep what they stand on.
+    private bool kept()
+    {
+        let kept = true;
+        while (this.take("@")) {
+            const directive = this.name();
+            if (directive != "skip" && directive != "include") {
+                throw new FormatException(`Unknown directive "@${directive}".`);
+            }
+            const condition = this.arguments().get("if") as bool?
+                ?? throw new FormatException(`"@${directive}" takes \`if\`, a Boolean.`);
+            kept = kept && condition == (directive == "include");
+        }
+
+        return kept;
+    }
+
+    /// Puts `selection` among `selections`, joining the fields of one that already answers under its name.
+    private static void add(List<GraphSelection> selections, GraphSelection selection)
+    {
+        const same = selections.firstOrNull((GraphSelection each) => each.alias == selection.alias);
+        if (same == null) {
+            selections.add(selection);
+
+            return;
+        }
+        if (same.name != selection.name) {
+            throw new FormatException(`Two fields answer under "${selection.alias}".`);
+        }
+        for (const field of selection.fields) {
+            GraphDocument.add(same.fields, field);
+        }
     }
 
     private Any? value()

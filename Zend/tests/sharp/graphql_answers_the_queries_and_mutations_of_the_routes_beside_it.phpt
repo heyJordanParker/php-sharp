@@ -149,6 +149,10 @@ public class Client
         this.send(`{ orderDeskSearch(text: "a") }`, [:]);
         this.send(`{ orderDeskSearch(text: 3) { id } }`, [:]);
         this.send(`{ orderDeskSearch(text: "a") { id }`, [:]);
+        this.send(`query ($slim: Boolean!) { __typename orderDeskSearch(text: "b") { ...Who id @skip(if: $slim) before @include(if: $slim) { __typename ... on Order { id } } } } fragment Who on Order { customer }`, ["slim" : true]);
+        this.send(`{ orderDeskFind(id: 7) { id } orderDeskFind(id: 7) { customer } ... { again: orderDeskFind(id: 7) { id } } }`, [:]);
+        this.send(`{ orderDeskFind(id: 7) { ...Who } } fragment Who on Missing { id }`, [:]);
+        this.send(`{ orderDeskFind(id: 7) { ...Again } } fragment Again on Order { ...Again }`, [:]);
 
         return ExitCode.success;
     }
@@ -187,4 +191,8 @@ php app/Console/Client.sharp
   200 {"errors":[{"message":"Field \"orderDeskSearch\" must have a selection of subfields."}]}
   200 {"errors":[{"message":"text: expected string, got int 3","path":["orderDeskSearch"]}],"data":{"orderDeskSearch":null}}
   200 {"errors":[{"message":"The document ends too early."}]}
+  200 {"data":{"__typename":"Query","orderDeskSearch":[{"customer":"b open","before":{"__typename":"Order","id":6}}]}}
+  200 {"data":{"orderDeskFind":{"id":7,"customer":"Ada"},"again":{"id":7}}}
+  200 {"errors":[{"message":"A fragment on another type can't be spread on \"Order\"."}]}
+  200 {"errors":[{"message":"The fragment \"Again\" spreads itself."}]}
 exit 0

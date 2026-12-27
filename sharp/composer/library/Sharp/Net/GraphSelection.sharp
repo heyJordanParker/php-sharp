@@ -8,6 +8,10 @@ internal final class GraphSelection
         public string alias { get; },
         public string name { get; },
         public Map<string, Any?> arguments { get; },
-        public List<GraphSelection> fields { get; },
+        public List<string> conditions { get; },
+        public List<GraphSelection> fields { get; set; },
     ) {}
+
+    /// The type of the object this field is asked of, which `__typename` answers.
+    public string owner { get; set; } = "";
 }

@@ -50,9 +50,15 @@ internal static class GraphQl
         }
         const document = read ?? throw new InvalidOperationException("GraphQL: no document");
         const type = document.mutation ? "Mutation" : "Query";
-        List<GraphRoute> asked = [];
         // Every field is checked before the first runs, so a request with a mistake changes nothing.
         for (const selection of document.fields) {
+            selection.owner = type;
+            if (!selection.conditions.every((string condition) => condition == type)) {
+                return GraphQl.refused(`A fragment on another type can't be spread on "${type}".`);
+            }
+            if (selection.name == "__typename") {
+                continue;
+            }
             const route = routes.get(selection.name);
             if (route == null || route.mutation != document.mutation) {
                 return GraphQl.refused(`Cannot query field "${selection.name}" on type "${type}".`);
@@ -61,14 +67,17 @@ internal static class GraphQl
             if (problem != null) {
                 return GraphQl.refused(problem);
             }
-            asked.add(route);
         }
         Map<string, Any?> data = [:];
         List<Map<string, Any?>> errors = [];
-        for (let i = 0; i < asked.count(); i++) {
-            const selection = document.fields[i];
+        for (const selection of document.fields) {
+            const route = routes.get(selection.name);
+            if (route == null) {
+                data[selection.alias] = type;
+                continue;
+            }
             const held = new GraphValue();
-            const refusal = await GraphQl.run(context, asked[i], selection, held);
+            const refusal = await GraphQl.run(context, route, selection, held);
             if (refusal == null) {
                 data[selection.alias] = GraphQl.picked(held.value, selection.fields);
             } else {
@@ -165,7 +174,7 @@ internal static class GraphQl
         if (answer.name() == "void") {
             return selection.fields.isEmpty() ? null : `Field "${selection.name}" has no subfields.`;
         }
-        const schema = JsonSchema.describe(answer, "#", [:]);
+        const schema = JsonSchema.describe(answer, "#", [:], true);
 
         return GraphQl.misfit(schema, schema, selection);
     }
@@ -188,7 +197,15 @@ internal static class GraphQl
         if (selection.fields.isEmpty()) {
             return `Field "${selection.name}" must have a selection of subfields.`;
         }
+        const owner = schema.get("title") as string ?? "";
         for (const field of selection.fields) {
+            field.owner = owner;
+            if (!field.conditions.every((string condition) => condition == owner)) {
+                return `A fragment on another type can't be spread on "${owner}".`;
+            }
+            if (field.name == "__typename" && field.fields.isEmpty()) {
+                continue;
+            }
             const property = properties.get(field.name) as Map<string, Any?>;
             if (property == null || field.arguments.isNotEmpty()) {
                 return `Cannot query field "${field.name}" of "${selection.name}".`;
@@ -223,7 +240,9 @@ internal static class GraphQl
         if (value is Map<string, Any?> object) {
             Map<string, Any?> picked = [:];
             for (const selection of selections) {
-                picked[selection.alias] = GraphQl.picked(object.get(selection.name), selection.fields);
+                picked[selection.alias] = selection.name == "__typename"
+                    ? selection.owner
+                    : GraphQl.picked(object.get(selection.name), selection.fields);
             }
 
             return picked;
