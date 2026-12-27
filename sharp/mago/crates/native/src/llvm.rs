@@ -3774,7 +3774,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The `bool` in the field `index` of `object`.
-    fn flag(&self, object: BasicValueEnum<'context>, class: ClassId, index: usize) -> Result<IntValue<'context>, Failure> {
+    fn flag(
+        &self,
+        object: BasicValueEnum<'context>,
+        class: ClassId,
+        index: usize,
+    ) -> Result<IntValue<'context>, Failure> {
         let slot = self.slot(object.into_pointer_value(), class, index)?;
         let kind = value_type(self.context, Type::Bool);
 

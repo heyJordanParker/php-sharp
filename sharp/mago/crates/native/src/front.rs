@@ -1678,7 +1678,8 @@ impl Tables {
                     };
                     let class = String::from_utf8_lossy(&template.name).replace('.', "\\");
                     let name = String::from_utf8_lossy(name);
-                    let element_write = format!("Cannot access uninitialized non-nullable property {class}::${name} by reference");
+                    let element_write =
+                        format!("Cannot access uninitialized non-nullable property {class}::${name} by reference");
                     late.push(mir::Late {
                         field,
                         flag: Some((kinds.len(), element_write)),
