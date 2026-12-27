@@ -1964,8 +1964,9 @@ check_supplied_mysql() {
   rm -r "$shop"
 }
 
-# `sharp run` of a project whose sharp.toml lists a service: it installs the program from conda-forge, runs the task
-# the service depends on, has the folder's session start the service, and gives the app what it provides.
+# `sharp run` of a project whose sharp.toml lists a service, a task before the app and a worker: it installs the
+# service's program from conda-forge, has the folder's session start it, runs the task and the worker, and gives the
+# app, the worker and `sharp task` what it provides.
 check_supplied_service() {
   local scratch="$TMPDIR/supplied-service" shop install sharp first second
   rm -rf "$scratch"
@@ -1978,27 +1979,37 @@ check_supplied_service() {
     return
   fi
   rm -r "$shop/tests"
+  sed 's/^\[workspace\]$/&\
+depends-on = ["prepare"]\
+workers = ["jobs:work"]/' "$shop/sharp.toml" > "$scratch/sharp.toml"
+  cp "$scratch/sharp.toml" "$shop/sharp.toml"
   printf '%s\n' '' '[conda-dependencies]' 'redis-server = "8.*"' '' '[tasks.prepare]' 'cmd = "echo prepared > prepared"' \
-    '' '[services.cache]' \
+    '' '[tasks.show]' 'cmd = "echo $CACHE_URL > shown"' '' '[services.cache]' \
     'cmd = "redis-server --port {{ port }} --dir {{ data }} --requirepass {{ secret }} --bind 127.0.0.1"' \
-    'depends-on = ["prepare"]' '' '[services.cache.provides]' \
+    '' '[services.cache.provides]' \
     'CACHE_URL = "redis://:{{ secret }}@127.0.0.1:{{ port }}"' >> "$shop/sharp.toml"
   printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
     'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
     '    singleton RedisConnection(Environment environment) =' \
     '        new RedisConnection(environment.require<string>("CACHE_URL"));' '}' > "$shop/app/Module.sharp"
+  # The app ends once the worker beside it has reached the same cache.
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' '' 'public class Commands' '{' \
+    '    public Commands(private RedisConnection cache) {}' '' '    public void main()' '    {' \
+    '        this.cache.command(["RPUSH", "worked", "yes"]);' '    }' '}' > "$shop/app/Commands.sharp"
   printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.IO.Console;' '' \
-    'public class Commands' '{' '    public Commands(' '        private RedisConnection cache,' \
+    'public class Main' '{' '    public Main(' '        private RedisConnection cache,' \
     '        private Console console,' '    ) {}' '' '    public void main()' '    {' \
+    '        this.cache.command(["BLPOP", "worked", "20"]);' \
     '        const visits = this.cache.command(["INCR", "visits"]);' '        if (visits is int) {' \
-    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Commands.sharp"
-  first="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
-  second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Main.sharp"
+  first="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
+  second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
+  (cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" task show) || true
   if [[ $first != *"Installed redis-server"* || $first != *"visit 1"* || $second != *"visit 2"* ||
-    $second == *"Installed "* || ! -f $shop/prepared ]]; then
+    $second == *"Installed "* || ! -f $shop/prepared ]] || ! grep -q '^redis://:' "$shop/shown"; then
     printf '%s\n' "$first" "$second" >&2
     cat "$shop/.data/session.log" "$shop/.data/services/cache/log" >&2 || true
-    failed+=("sharp run starts a service of sharp.toml")
+    failed+=("sharp run starts a service of sharp.toml, with its tasks and workers")
   fi
   # The session ends its servers once its folder is gone.
   rm -r "$shop"
@@ -2015,7 +2026,7 @@ if $projects; then
   ready_unit "$unit"
   add_unit 1 "sharp run starts a MySQL nobody gave an address for" '' "$root" check_supplied_mysql
   ready_unit "$unit"
-  add_unit 1 "sharp run starts a service of sharp.toml" '' "$root" check_supplied_service
+  add_unit 1 "sharp run starts a service of sharp.toml, with its tasks and workers" '' "$root" check_supplied_service
   ready_unit "$unit"
 fi
 

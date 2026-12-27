@@ -19,6 +19,8 @@ use mago_database::project::DependencyArgument;
 use mago_database::project::Task;
 use mago_database::project::TaskCommandLine;
 
+use crate::commands::run::development_environment;
+use crate::commands::supply;
 use crate::consts;
 
 /// The folder of the `.sharp` folder that records what each task with inputs or outputs last ran on.
@@ -101,7 +103,11 @@ impl TaskCommand {
             });
         };
         let started_in = std::env::current_dir().map_err(|error| error.to_string())?;
-        let project = Project { root, started_in, variables: &[], programs: &[] };
+        // A task gets what the app gets: the variables `.env` sets and those `sharp` supplies.
+        let mut variables = development_environment(root).map_err(without_prefix)?;
+        let supplied = supply::servers(root, &variables).map_err(without_prefix)?;
+        variables.extend(supplied.variables);
+        let project = Project { root, started_in, variables: &variables, programs: &supplied.programs };
         let mut steps = Vec::new();
         order(&project, &tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
         for step in &steps {
@@ -152,6 +158,11 @@ pub(crate) fn path_with(first: &[PathBuf]) -> Result<String, String> {
     let path = std::env::join_paths(folders).map_err(|error| format!("error: PATH can't be set: {error}."))?;
 
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// `message` as [`TaskCommand::run`] gives one, without the `error: ` it prints itself.
+fn without_prefix(message: String) -> String {
+    message.strip_prefix("error: ").map(str::to_owned).unwrap_or(message)
 }
 
 /// Runs `line` as a task's command runs, with `environment` in `folder`, and gives its exit code. The error continues

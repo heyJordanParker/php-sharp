@@ -47,7 +47,8 @@ const CONTAINER_KEYS: [&str; 9] =
     ["base-image", "env", "labels", "platforms", "ports", "registry", "repository", "tags", "user"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
-const WORKSPACE_KEYS: [&str; 7] = ["name", "version", "namespace", "exclude", "library", "root", "requires-sharp"];
+const WORKSPACE_KEYS: [&str; 9] =
+    ["name", "version", "namespace", "exclude", "library", "root", "requires-sharp", "depends-on", "workers"];
 
 #[derive(Debug, Default)]
 pub struct Task {

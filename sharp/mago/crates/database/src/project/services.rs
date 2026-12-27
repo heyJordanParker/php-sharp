@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::project::FILE;
 use crate::project::Task;
 use crate::project::section;
+use crate::project::string_list;
 use crate::project::task;
 use crate::project::tasks;
 use crate::workspace;
@@ -43,6 +44,10 @@ pub struct RunsOn {
     pub services: BTreeMap<String, Service>,
     /// Every program of `[conda-dependencies]` that `platform` takes.
     pub programs: Vec<Program>,
+    /// `[workspace] depends-on`: the tasks that run before the app.
+    pub depends_on: Vec<String>,
+    /// `[workspace] workers`: the app's commands that run beside it.
+    pub workers: Vec<String>,
 }
 
 /// What the `sharp.toml` in `directory` lists for `platform`, nothing when it holds no `sharp.toml`.
@@ -68,9 +73,19 @@ pub(crate) fn runs_on(table: &toml::Table, platform: &str) -> Result<RunsOn, Str
     let mut services = BTreeMap::new();
     add_services(table.get("services"), "services", false, &mut services)?;
     add_services(tests.get("services"), "feature.test.services", true, &mut services)?;
-    check(&services, &tasks(table)?)?;
+    let tasks = tasks(table)?;
+    check(&services, &tasks)?;
+    let workspace = table.get("workspace").and_then(toml::Value::as_table).unwrap_or(&empty);
+    let listed = |key: &str| match workspace.get(key) {
+        None => Ok(Vec::new()),
+        Some(value) => string_list(value).ok_or_else(|| format!("{FILE}'s [workspace] {key} is a list of texts.")),
+    };
+    let depends_on = listed("depends-on")?;
+    if let Some(missing) = depends_on.iter().find(|name| !tasks.contains_key(*name)) {
+        return Err(format!("{FILE}'s [workspace] depends on `{missing}`, which is no task."));
+    }
 
-    Ok(RunsOn { services, programs: programs(table, platform)? })
+    Ok(RunsOn { services, programs: programs(table, platform)?, depends_on, workers: listed("workers")? })
 }
 
 fn add_services(
