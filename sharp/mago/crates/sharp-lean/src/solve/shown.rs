@@ -213,7 +213,8 @@ impl Shown {
             (name, arguments) => {
                 let arguments: Vec<Term> = arguments.iter().map(reduce).collect();
                 let kept =
-                    name.ends_with(".__construct") || name.ends_with(".op_Equality") || name.starts_with("Sharp.Int.");
+                    name.ends_with(".__construct") || name.ends_with(".op_Equality") || name.starts_with("Sharp.Int.")
+                    || matches!(name, "int.div" | "int.mod");
                 if let [value] = arguments.as_slice()
                     && let Some([built, parts @ ..]) = value.items()
                     && let Some(constructor) = built.name()
