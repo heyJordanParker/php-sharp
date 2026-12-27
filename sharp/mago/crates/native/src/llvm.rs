@@ -61,6 +61,7 @@ use crate::mir::Site;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::mir::Unset;
 
 mod any;
 mod borrow;
@@ -1098,7 +1099,7 @@ struct Layout<'context> {
     header: u32,
     fields: Vec<Type>,
     /// [`mir::Class::late`].
-    late: Vec<mir::Unset>,
+    late: Vec<Unset>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -3101,8 +3102,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
-                if let Some(&(_, Some(flag), _)) = self.classes[class.0].late.iter().find(|(field, ..)| field == index)
-                {
+                let late = &self.classes[class.0].late;
+                if let Some(flag) = late.iter().find(|unset| unset.field == *index).and_then(|unset| unset.flag) {
                     let slot = self.slot(object.into_pointer_value(), *class, flag)?;
                     self.builder.build_store(slot, self.context.bool_type().const_int(1, false))?;
                 }
@@ -4248,7 +4249,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());
         };
-        let mir::Unset { flag, exception, ref message, .. } = *found;
+        let Unset { flag, exception, ref message, .. } = *found;
         let unset = match flag {
             Some(flag) => {
                 let slot = self.slot(object.into_pointer_value(), class, flag)?;

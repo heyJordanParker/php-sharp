@@ -840,7 +840,7 @@ fn unset_fields(
     templates: &HashMap<Vec<u8>, Declared>,
     template: &Declared,
     fields: &[mir::Type],
-) -> Result<Vec<(usize, Option<usize>, String)>, String> {
+) -> Result<Vec<mir::Unset>, String> {
     let mut late = Vec::new();
     let mut declared = Some(template);
     while let Some(class) = declared {
@@ -854,7 +854,12 @@ fn unset_fields(
             if !fields.get(index).is_some_and(|kind| kind.is_counted()) {
                 return Err(format!("`late` of the type of `{dotted}.{name}` is not compiled yet."));
             }
-            late.push((index, None, format!("{dotted}.{name} is read before its first write.")));
+            late.push(mir::Unset {
+                field: index,
+                flag: None,
+                exception: mir::Exception::InvalidOperation,
+                message: format!("{dotted}.{name} is read before its first write."),
+            });
         }
         declared = class.base.as_ref().and_then(|base| templates.get(base));
     }
@@ -1696,13 +1701,19 @@ impl Tables {
                 let mut late = Vec::new();
                 if !template.static_constructor {
                     let class = String::from_utf8_lossy(&template.name);
+                    // The engine gives a generic class's statics its own error.
+                    let exception = if template.type_parameters.is_empty() {
+                        mir::Exception::Error
+                    } else {
+                        mir::Exception::InvalidOperation
+                    };
                     for name in &template.code_statics {
                         let (index, _) = fields[name];
                         let name = String::from_utf8_lossy(name);
                         let message = format!(
                             "Typed static property {class}::${name} must not be accessed before initialization"
                         );
-                        late.push((index, Some(kinds.len()), message));
+                        late.push(mir::Unset { field: index, flag: Some(kinds.len()), exception, message });
                         kinds.push(Type::Bool);
                     }
                 }
