@@ -8833,8 +8833,8 @@ public class Commands
         // object it made, and an element of the list that ends up in the result.
         const swapped = widths.parallel().map(width => this.swapped(width));
         this.console.writeLine(`${swapped[0]} and ${swapped[19999]}`);
-        const kept = this.kept();
-        this.console.writeLine(`${kept[0].said()} ${kept[19999].said()}`);
+        const survivors = this.survivors();
+        this.console.writeLine(`${survivors[0].said()} ${survivors[19999].said()}`);
     }
 
     private string swapped(int width)
@@ -8843,7 +8843,7 @@ public class Commands
         return box.take(box.label);
     }
 
-    private List<Label> kept()
+    private List<Label> survivors()
     {
         List<Label> labels = [];
         for (int i = 0; i < 20000; i++) {
