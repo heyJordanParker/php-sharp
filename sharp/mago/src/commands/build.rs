@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -71,7 +72,7 @@ impl Default for BuildCommand {
 impl BuildCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         if self.watch {
-            return watch(&configuration);
+            return watch(&configuration, |_| {}, without_watch());
         }
         let reporting = ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() };
         let stdin_input = self.stdin_input.is_some();
@@ -121,8 +122,13 @@ impl BuildCommand {
     }
 }
 
-fn watch(configuration: &Configuration) -> Result<CommandOutcome, Error> {
-    let mut changes = Changes::of(configuration, &[])?;
+/// Runs `command` again each time what it read changes, under the settings `set_up` leaves, until it is stopped.
+pub(crate) fn watch(
+    configuration: &Configuration,
+    set_up: fn(&mut Configuration),
+    command: Vec<OsString>,
+) -> Result<CommandOutcome, Error> {
+    let mut changes = Changes::of(configuration, set_up, command, &[])?;
     loop {
         changes.build()?;
         changes.follow_the_last_build();
@@ -130,4 +136,9 @@ fn watch(configuration: &Configuration) -> Result<CommandOutcome, Error> {
         let changed = changes.wait()?;
         tracing::info!("{} changed.", changed.display());
     }
+}
+
+/// This command line without its `--watch`, which each save runs.
+pub(crate) fn without_watch() -> Vec<OsString> {
+    std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
 }

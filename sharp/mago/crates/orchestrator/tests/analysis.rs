@@ -23,7 +23,7 @@ fn oneshot_warns_on_a_public_member_nothing_outside_its_namespace_uses() {
     let Prelude { mut database, metadata, symbol_references } = PRELUDE.clone();
     let mut file = File::ephemeral(Cow::Borrowed(b"src/App/Shop/Cart.sharp"), Cow::Borrowed(source.as_bytes()));
     // The warning runs in a project, whose files the loader marks from its composer.json.
-    file.is_project = true;
+    file.is_application = true;
     let file_id = file.id;
     database.add(file);
     let service = AnalysisService::new(

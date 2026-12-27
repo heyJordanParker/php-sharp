@@ -608,7 +608,7 @@ fn project_class_likes(codebase: &CodebaseMetadata) -> Vec<ClassLike<'_>> {
     codebase
         .class_likes
         .iter()
-        .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_project_file(row.file_id)))
+        .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_application_file(row.file_id)))
         .collect()
 }
 
