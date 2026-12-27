@@ -114,3 +114,25 @@ fn a_law_is_never_broken() {
 
     assert_eq!(found(method, false), Vec::<String>::new());
 }
+
+#[test]
+fn a_break_that_moves_a_case_edits_both_arms() {
+    let source = "class Refund
+{
+    public static int run(int n)
+    {
+        return match (n) { 1 or 2 => 10, 3 => 20 };
+    }
+}
+";
+    let file = File::ephemeral(b"app/Refund.sharp".into(), source.as_bytes().to_vec().into());
+    let arena = LocalArena::new();
+    let found = breaks(parse_file(&arena, &file), source.as_bytes(), &|_, _| false);
+    let broken: Vec<String> = found
+        .iter()
+        .filter(|found| found.from == "1 or 2" && found.to == "2")
+        .map(|found| String::from_utf8_lossy(&found.applied(source.as_bytes())).into_owned())
+        .collect();
+
+    assert_eq!(broken, [source.replace("1 or 2 => 10, 3 => 20", "2 => 10, 3 or 1 => 20")]);
+}
