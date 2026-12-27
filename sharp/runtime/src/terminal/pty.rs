@@ -115,8 +115,12 @@ fn lead(closed: &[RawFd]) -> io::Result<()> {
     // SAFETY: the call takes nothing.
     checked(unsafe { libc::setsid() })?;
     // macOS gives a session its terminal only when asked, and Linux accepts the same question.
+    #[cfg(target_vendor = "apple")]
+    let take = libc::c_ulong::from(libc::TIOCSCTTY);
+    #[cfg(not(target_vendor = "apple"))]
+    let take = libc::TIOCSCTTY;
     // SAFETY: the call takes the number of the input, which is the terminal's, and a flag.
-    checked(unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) })?;
+    checked(unsafe { libc::ioctl(0, take, 0) })?;
     for signal in 1..32 {
         // `SIGKILL` and `SIGSTOP` refuse, and keep what they do.
         // SAFETY: the default installs no handler.
