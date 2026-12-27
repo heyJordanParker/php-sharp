@@ -9,6 +9,7 @@ set -euo pipefail
 # it then deletes, since a release's users have no folder their library was built in, restores the project's packages
 # with the install's bundled Composer, builds the project with its extension host, as .github/actions/archive/host
 # checks, which proves app/Web.sharp's law with the law checker sharp carries, on a machine with no Lean,
+# runs a web app on PostgreSQL, as .github/actions/archive/database checks,
 # loads every class of the library with the project's load.php, from the package and from the copy beside
 # sharp, starts the install's php-http on it and requests / with the install's php, which
 # must answer 200 and the text app/Web.sharp writes.
@@ -40,6 +41,7 @@ cat > composer.json << JSON
 JSON
 "$install/bin/sharp" restore
 "$repository/.github/actions/archive/host" "$install/bin/sharp"
+"$repository/.github/actions/archive/database" "$install"
 
 status=0
 for copy in "$project/vendor/heyjordanparker/php-sharp-composer" "$install/libexec/sharp/library"; do

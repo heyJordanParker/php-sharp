@@ -2505,6 +2505,7 @@ dependencies = [
  "regex-syntax",
  "rustix",
  "rustls",
+ "rustls-pki-types",
  "rustls-webpki",
  "security-framework-sys",
  "semver",

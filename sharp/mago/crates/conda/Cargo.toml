@@ -18,6 +18,8 @@ rattler = "=0.55.9"
 rattler_conda_types = "=0.58.4"
 rattler_repodata_gateway = { version = "=0.38.5", features = ["gateway"] }
 rattler_solve = "=13.0.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+webpki-root-certs = "1"
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
