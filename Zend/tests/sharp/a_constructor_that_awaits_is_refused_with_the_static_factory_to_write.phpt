@@ -17,6 +17,8 @@ class Page
     }
 
     private async string load() => "7";
+
+    public string title() => this.label;
 }
 SHARP;
 

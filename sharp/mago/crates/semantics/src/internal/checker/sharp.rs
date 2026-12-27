@@ -1473,7 +1473,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
         (Node::Hint(Hint::Readonly(readonly)), Place::Pattern) => {
             let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
             context.report(
-                Issue::warning(format!("`is` keeps a value readonly: write `is {written}`."))
+                Issue::error(format!("`is` keeps a value readonly: write `is {written}`."))
                     .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here.")),
             );
 
@@ -1539,7 +1539,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 && let Some(message) = needless_readonly_marker(method, place) =>
         {
             context.report(
-                Issue::warning(message)
+                Issue::error(message)
                     .with_annotation(Annotation::primary(readonly.span).with_message("Written here.")),
             );
 
@@ -1994,7 +1994,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             Hint::Readonly(readonly) => {
                 let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
                 context.report(
-                    Issue::warning(format!("`as` keeps a value readonly: write `as {written}`."))
+                    Issue::error(format!("`as` keeps a value readonly: write `as {written}`."))
                         .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here.")),
                 );
 
@@ -5339,17 +5339,8 @@ fn type_written_another_way(hint: &Hint, context: &Context<'_, '_, '_>) -> Optio
     Some(Issue::error(message).with_annotation(Annotation::primary(hint.span()).with_message("Written here.")))
 }
 
-/// Decides a tuple type, spec section 30: its elements are values, so none is `void`, and past four elements the
-/// checker suggests a struct, whose fields have names where the code reads them.
+/// Decides a tuple type, spec section 30: its elements are values, so none is `void`.
 fn check_tuple(tuple: &TupleHint, context: &mut Context<'_, '_, '_>) -> Option<Place> {
-    let count = tuple.elements.len();
-    if count > 4 {
-        context.report(
-            Issue::warning(format!("A tuple of {count} elements is hard to read: declare a struct, whose fields have names."))
-                .with_annotation(Annotation::primary(tuple.span()).with_message("Written here."))
-                .with_help("A struct reads each value by its field's name, as in `public struct Totals { public Money total { get; init; } }`."),
-        );
-    }
     if let Some(void) = tuple.elements.iter().find(|element| matches!(element.hint, Hint::Void(_))) {
         context.report(
             Issue::error("A tuple's element cannot be `void`: `void` is only a return type.")
@@ -5463,7 +5454,7 @@ fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut C
             check_capitalized(name, parameter.name.span, context);
         } else if !matches!(name, [b'T'] | [b'T', b'A'..=b'Z', ..]) {
             context.report(
-                Issue::warning(format!(
+                Issue::error(format!(
                     "Type parameter name `{}` should be `T`, or `T` and a capital letter, as in `TItem`.",
                     BytesDisplay(name)
                 ))
@@ -6400,7 +6391,7 @@ fn check_declared_name(name: &[u8], span: Span, kind: &str, case: NameCase, cont
     }
 
     context.report(
-        Issue::warning(format!("{kind} name `{}` should be in {written}.", BytesDisplay(name)))
+        Issue::error(format!("{kind} name `{}` should be in {written}.", BytesDisplay(name)))
             .with_annotation(Annotation::primary(span).with_message("Named here."))
             .with_help(format!("Rename it `{}`.", BytesDisplay(&fixed))),
     );
@@ -6982,7 +6973,7 @@ pub fn check_interface_name(name: &LocalIdentifier, context: &mut Context<'_, '_
     };
 
     context.report(
-        Issue::warning(format!(
+        Issue::error(format!(
             "Interface name `{}` should have no `I` prefix and no `Interface` suffix.",
             BytesDisplay(name.value)
         ))
@@ -7526,7 +7517,8 @@ fn check_local_name(name: &[u8], span: Span, kind: &str, context: &mut Context<'
             Issue::error(format!("`{name}` is a keyword; write `@{name}`."))
                 .with_annotation(Annotation::primary(span).with_message("Declared here.")),
         );
-    } else {
+    } else if name != b"_" {
+        // `_` takes a value the code has no use for, as `const [name, _] = pair;` does.
         let mut kind = kind.to_owned();
         kind[..1].make_ascii_uppercase();
 
@@ -8123,7 +8115,7 @@ fn check_readonly_type(readonly: &ReadonlyHint<'_>, context: &mut Context<'_, '_
             let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
             let article = if matches!(value, Hint::Integer(_)) { "An" } else { "A" };
 
-            Issue::warning(format!(
+            Issue::error(format!(
                 "{article} `{written}` never changes, so `readonly` changes nothing: write `{written}`."
             ))
             .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here."))

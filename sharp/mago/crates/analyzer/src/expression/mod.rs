@@ -645,6 +645,21 @@ pub(crate) fn analyze_php_shape<'ctx, 'arena>(
         };
         block_context.pattern_types.insert(php_variable_name(variable), named);
     }
+    // A `match` on a value whose cases it can't list requires `default`, so the arm before it may take every value left,
+    // as `false` does after `true`.
+    let before_required_default: Option<Span> = match node {
+        Node::Expression(Expression::PatternMatch(pattern_match))
+        | Node::Statement(Statement::PatternMatch(pattern_match))
+            if pattern_match.arms.iter().any(PatternMatchArm::is_default)
+                && !is_closed(&matched_type(pattern_match, context, block_context, artifacts), context) =>
+        {
+            pattern_match.arms.iter().rev().find_map(|arm| match arm {
+                PatternMatchArm::Pattern(arm) => Some(arm.pattern.span()),
+                PatternMatchArm::Default(_) => None,
+            })
+        }
+        _ => None,
+    };
     let (result, issues) = context.record(|context| match php {
         Node::Expression(expression) => expression.analyze(context, block_context, artifacts),
         Node::Statement(statement) => statement.analyze(context, block_context, artifacts),
@@ -790,6 +805,11 @@ pub(crate) fn analyze_php_shape<'ctx, 'arena>(
             if let Some(r#as) = always_null {
                 let value = r#as.value.span();
                 return span.is_some_and(|span| value.contains(&span.start) && value.contains(&span.end));
+            }
+            if is_code(issue, IssueCode::MatchArmAlwaysTrue)
+                && before_required_default.zip(span).is_some_and(|(arm, span)| arm.start == span.start)
+            {
+                return false;
             }
             let called = span.and_then(pattern_call);
             let reads_tested_value = is_code(issue, IssueCode::NonDocumentedProperty)
@@ -978,14 +998,7 @@ fn report_unhandled<'ctx, 'arena>(
     let value_type = matched_type(pattern_match, context, block_context, artifacts);
     // After a `match` statement whose every arm returns, a local is the value no arm handles: `never` when the arms
     // handle every value. A union of classes holds a value of one of its members.
-    let is_union = value_type.types.len() > 1;
-    let is_closed = value_type.types.iter().all(|atomic| {
-        matches!(atomic, TAtomic::Null | TAtomic::Never)
-            || enum_value(atomic, context.codebase).is_some()
-            || closed_class(atomic, context.codebase).is_some()
-            || list_element_type(atomic).is_some()
-            || (is_union && union_member(atomic, context.codebase).is_some())
-    });
+    let is_closed = is_closed(&value_type, context);
 
     let (missing, enums) = if is_closed {
         missing_cases(pattern_match, first_hidden, &value_type, handled, context, block_context, artifacts)
@@ -1067,6 +1080,20 @@ fn report_listed_default<'ctx, 'arena>(
             .with_note("A case added to the enum or the sealed interface later is then a compile error at each `match` that misses it, where a `default` would take it.")
             .with_help("Replace `default` with arms for the cases it misses, and join the cases that share an arm with `or`."),
     );
+}
+
+/// Whether the arms of a `match` can list every value of `value_type`, so it compiles without `default`: an enum, a
+/// sealed interface, a `List`, or a union of classes.
+fn is_closed(value_type: &TUnion, context: &Context<'_, '_>) -> bool {
+    let is_union = value_type.types.len() > 1;
+
+    value_type.types.iter().all(|atomic| {
+        matches!(atomic, TAtomic::Null | TAtomic::Never)
+            || enum_value(atomic, context.codebase).is_some()
+            || closed_class(atomic, context.codebase).is_some()
+            || list_element_type(atomic).is_some()
+            || (is_union && union_member(atomic, context.codebase).is_some())
+    })
 }
 
 /// The type of the value `pattern_match` tests. Each arm reads a local in its own test, never where `match` writes it,

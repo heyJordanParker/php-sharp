@@ -38,6 +38,7 @@ use crate::error::AnalysisError;
 use crate::expression::variable::read_variable;
 use crate::resolver::class_name::report_keyword_in_another_case;
 use crate::resolver::property::resolve_function_value;
+use crate::statement::get_general_type;
 use crate::utils::expression::get_bare_name_variable_id;
 use crate::utils::names::display_value_type;
 use crate::utils::names::display_variable_name;
@@ -283,7 +284,11 @@ fn read_constant(
 fn constant_type(context: &Context<'_, '_>, metadata: &ConstantMetadata, name: &[u8]) -> TUnion {
     let mut constant_type = get_platform_constant_type(name).unwrap_or_else(|| match &metadata.type_metadata {
         Some(declared) => declared.type_union.clone(),
-        None => metadata.inferred_type.clone().unwrap_or_else(get_mixed),
+        None => {
+            let inferred = metadata.inferred_type.clone().unwrap_or_else(get_mixed);
+            // Spec section 21: a check knows a named constant by its declared type, or by its value's general type.
+            if context.reads_declared_types { get_general_type(&inferred, context.codebase) } else { inferred }
+        }
     });
     expander::expand_union(context.codebase, &mut constant_type, &TypeExpansionOptions::default());
 
