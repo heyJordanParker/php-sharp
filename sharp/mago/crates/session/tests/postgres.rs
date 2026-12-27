@@ -17,6 +17,7 @@ case $action in
 status) test -f "$data/postmaster.pid" ;;
 start)
     echo start >> "$(dirname "$0")/../calls"
+    echo "$*" > "$(dirname "$0")/../options"
     port=$(echo "$*" | sed 's/.*-p \([0-9]*\).*/\1/')
     printf '1\n%s\n0\n%s\n' "$data" "$port" > "$data/postmaster.pid" ;;
 stop)
@@ -63,4 +64,33 @@ fn a_server_that_still_runs_is_taken_over_where_it_listens() {
 
     assert_eq!(taken, first);
     assert_eq!(fs::read_to_string(folder.path().join("programs/calls")).unwrap(), "initdb\nstart\n");
+}
+
+#[test]
+fn a_server_starts_small_enough_for_many_worktrees_with_what_its_version_has() {
+    let started_with = |version: &str| {
+        let (folder, postgres) = project();
+        postgres.start().unwrap();
+        postgres.stop();
+        fs::write(folder.path().join(".data/postgresql/PG_VERSION"), version).unwrap();
+        postgres.start().unwrap();
+
+        fs::read_to_string(folder.path().join("programs/options")).unwrap()
+    };
+
+    for version in ["17", "19"] {
+        let options = started_with(version);
+        for setting in [
+            "max_connections=200",
+            "max_locks_per_transaction=256",
+            "shared_buffers=16MB",
+            "max_wal_senders=0",
+            "wal_level=minimal",
+            "max_logical_replication_workers=0",
+        ] {
+            assert!(options.contains(&format!("-c {setting} ")), "{version}: {options}");
+        }
+        // PostgreSQL 17 has no `io_method`, and refuses to start when given one.
+        assert_eq!(options.contains("-c io_method=sync "), version == "19", "{version}: {options}");
+    }
 }
