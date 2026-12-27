@@ -49,7 +49,6 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StaticPropertyAccess;
-use mago_syntax::cst::TraitUseSpecification;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
@@ -75,24 +74,30 @@ mod expressions;
 mod extended;
 mod free;
 mod generator;
+mod guarded;
 mod hooks;
 mod included;
 mod interpolation;
 mod kept;
 mod lambda;
 mod library;
+mod listed;
+mod loaded;
 mod magic;
 mod matching;
 mod missing;
 mod nested;
 pub(crate) mod operators;
+mod overloaded;
 mod parameters;
 mod reference;
 mod scope;
 mod script;
 mod set_hook;
 mod switch;
+mod traits;
 mod unset;
+mod unsettled;
 
 pub use attributes::Attribute;
 pub use included::REST;
@@ -112,11 +117,33 @@ pub use script::parse_error;
 ///
 /// Each method it calls is one too. The method is the first function, at `first`, and the others follow it.
 ///
+/// Every file is one the program loads.
+///
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
 pub fn lower(
     sources: &[(&str, &[u8])],
+    class: &[u8],
+    method: &[u8],
+    first: usize,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let loaded: Vec<&str> = sources.iter().map(|(file, _)| *file).collect();
+
+    lower_package(sources, &loaded, class, method, first)
+}
+
+/// As [`lower`], for the files of an app and its packages.
+///
+/// `loaded` are the app's own files and the ones a package's `autoload.files` lists. A plain PHP file outside any class
+/// that is not one of them, and that no `include` names, declares nothing a call by name reaches.
+///
+/// # Errors
+///
+/// Returns the first construct that is not compiled yet.
+pub fn lower_package(
+    sources: &[(&str, &[u8])],
+    loaded: &[&str],
     class: &[u8],
     method: &[u8],
     first: usize,
@@ -129,6 +156,10 @@ pub fn lower(
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
     let mut traced = false;
+    let mut places = Vec::new();
+    // For each file, whether it does more than declare.
+    let mut runs = Vec::new();
+    let mut included = Vec::new();
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -139,6 +170,9 @@ pub fn lower(
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        runs.push(guarded::runs_more(program.statements.as_slice()));
+        loaded::included(Node::Program(program), false, &mut included);
+        guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
@@ -150,7 +184,11 @@ pub fn lower(
         }
     }
 
+    let never = loaded::never(sources, loaded, &classes, &included);
+    let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
+    let running = guarded::running(&classes, &read, &runs);
     extended::adopt(&mut classes);
+    traits::adapt(&arena, &mut classes)?;
     let mut front = Front {
         file: "",
         class: 0,
@@ -167,6 +205,8 @@ pub fn lower(
         kept: HashSet::default(),
         counting: HashMap::default(),
         traced,
+        enclosing: Enclosing::default(),
+        unsettled: Vec::new(),
         later: Vec::new(),
         later_functions: Vec::new(),
         hook: None,
@@ -182,6 +222,7 @@ pub fn lower(
         named: HashSet::default(),
         runs_text: false,
         computed: false,
+        clones_any: false,
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
@@ -191,10 +232,16 @@ pub fn lower(
         lambdas: Vec::new(),
         free,
         writing_hook: None,
+        late,
+        compiled_declarations: HashMap::default(),
+        running,
+        never,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
-    let Some(class) = front.class_named(class).or_else(by_last) else {
+    let by_shown =
+        || front.classes.iter().position(|declared| guarded::shown(declared.full).eq_ignore_ascii_case(class));
+    let Some(class) = front.class_named(class).or_else(by_shown).or_else(by_last) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec(), class));
@@ -442,6 +489,10 @@ const NAME_OF_CASE: &[u8] = b"->name";
 const CONSTRUCTOR: &[u8] = b"__construct";
 /// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
 const NEW: &[u8] = b"new object";
+
+/// What starts the name of the function that holds the body of a method with `yield`. The class that declares it and
+/// the method's own name follow, each after a byte no PHP name has.
+const YIELDS: &[u8] = b"\x03yields\x03";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
@@ -473,6 +524,8 @@ struct Front<'program> {
     /// Whether the function being written is a script's, whose variables hold values of any type.
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
+    /// The variables of the function being written that may hold nothing where they are read.
+    unsettled: Vec<Vec<u8>>,
     /// The variables of the function being written that it passes where the call keeps the reference.
     kept: HashSet<Vec<u8>>,
     script: bool,
@@ -480,6 +533,8 @@ struct Front<'program> {
     counting: HashMap<Vec<u8>, bool>,
     /// Whether the program reads the arguments of the calls it is in.
     traced: bool,
+    /// The method, function or closure whose body is being written, which names the closures in it.
+    enclosing: Enclosing,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
     later_functions: Vec<&'program mago_syntax::cst::Function<'program>>,
@@ -506,6 +561,8 @@ struct Front<'program> {
     runs_text: bool,
     /// Whether a call's method is named while the program runs, so it may be any method of an object.
     computed: bool,
+    /// Whether the program copies an object of no known class.
+    clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
@@ -524,13 +581,32 @@ struct Front<'program> {
     lambdas: Vec<lambda::Lambda>,
     /// The functions the files declare outside a class.
     free: Vec<free::Free<'program>>,
+    /// The names, in lower case, that stand for a class only once a statement ran.
+    late: HashSet<Vec<u8>>,
+    /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
+    compiled_declarations: HashMap<u32, u64>,
+    /// What ends the compiled name of each class whose file its first use runs.
+    running: HashMap<usize, Vec<u8>>,
+    /// The places of the files the program never loads.
+    never: HashSet<usize>,
 }
 
 /// The locals of the function being written.
+/// What a closure's name in a trace says of the code that writes it.
+#[derive(Default, Clone)]
+struct Enclosing {
+    /// The class the code is in, or nothing outside a class.
+    class: Vec<u8>,
+    /// Whether that code has an object, which a closure in it takes.
+    bound: bool,
+    /// The method or function as `name()`, or the closure as its own name.
+    written: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Body {
     /// The parameters of a function that keeps them for a trace, and their names.
-    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>)>,
+    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>, bool)>,
     /// What a function that asks for its arguments holds of them.
     arguments: Option<arguments::Given>,
     locals: Vec<Type>,
@@ -550,6 +626,10 @@ struct Body {
     returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
+    /// Whether this is the body of a compiled method with `yield`.
+    suspends: bool,
+    /// The variables that code reads by name and that the method never names itself.
+    named_variables: Option<mir::Local>,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
@@ -597,17 +677,20 @@ fn returns_static(method: &Method<'_>) -> bool {
     matches!(method.return_type_hint.as_ref().map(|hint| &hint.hint), Some(Hint::Static(_)))
 }
 
-/// Whether the code says `static`, or asks which class it was called on.
-fn names_static(node: Node<'_, '_>) -> bool {
+/// Whether the code says `static`, or asks which class it was called on. Where `callables` counts, so does a question
+/// of what it can call, which `static::` in a name decides.
+fn names_static(node: Node<'_, '_>, callables: bool) -> bool {
     let mut names = match node {
         Node::Expression(Expression::Static(_)) => true,
         Node::FunctionCall(call) => matches!(
             call.function,
-            Expression::Identifier(name) if name.value().ends_with(b"get_called_class")
+            Expression::Identifier(name)
+                if name.value().ends_with(b"get_called_class")
+                    || (callables && name.value().ends_with(b"is_callable"))
         ),
         _ => false,
     };
-    node.visit_children(&mut |child| names = names || names_static(child));
+    node.visit_children(&mut |child| names = names || names_static(child, callables));
 
     names
 }
@@ -813,6 +896,13 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
+/// The value of a call that gives none, which is null once it has run.
+fn nothing(call: mir::Expression) -> mir::Expression {
+    let ran = vec![mir::Statement::Evaluate(call)];
+
+    mir::Expression::Around(ran, Box::new(mir::Expression::Null(mir::Type::Mixed)), Vec::new())
+}
+
 /// Whether PHP's function of the name writes a variable it is given, and is not answered yet.
 fn writes_argument(name: &[u8]) -> bool {
     let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"extract"];
@@ -831,6 +921,11 @@ fn echoed(text: mir::Expression) -> mir::Statement {
 
 fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
+}
+
+/// The method's name, of the name a function of it goes by.
+fn body_of(name: &[u8]) -> &[u8] {
+    if name.starts_with(YIELDS) { name.rsplit(|byte| *byte == 3).next().unwrap_or(name) } else { name }
 }
 
 impl<'program> Front<'program> {
@@ -962,6 +1057,7 @@ impl<'program> Front<'program> {
                 let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
                 let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
                 let restricted = self.restricted(used.declared);
+                name.extend_from_slice(self.running.get(&used.declared).map_or(&[][..], Vec::as_slice));
 
                 mir::Class {
                     json: None,
@@ -1002,6 +1098,7 @@ impl<'program> Front<'program> {
             classes.extend(self.interfaces());
         }
         classes.extend(self.functions_taken()?);
+        functions.extend(self.copiers());
 
         Ok((classes, functions))
     }
@@ -1041,7 +1138,7 @@ impl<'program> Front<'program> {
                 .iter()
                 .enumerate()
                 .filter(|(_, (class, ..))| classes.contains(class))
-                .map(|(place, (class, name, _))| (mir::FunctionId(self.first + place), *class, name.clone()))
+                .map(|(place, (class, name, _))| (mir::FunctionId(self.first + place), *class, body_of(name).to_vec()))
                 .collect();
             let mut taken = Vec::new();
             for (function, class, name) in written {
@@ -1089,20 +1186,29 @@ impl<'program> Front<'program> {
                     _ => None,
                 };
                 let hint = parameter.hint.as_ref();
-                // A call by name passes each value as it is, so none passes a parameter by reference, and none is gathered
-                // into a variadic one.
-                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+                // A call by name passes each value as it is, so none passes a parameter by reference, and none checks the
+                // class of what it gathers into a variadic one.
+                if parameter.ampersand.is_some()
+                    || parameter.ellipsis.is_some() && hint.and_then(mask).is_some_and(|mask| mask & OBJECT != 0)
+                {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None });
                 }
+                let mut name = parameter.variable.name.to_vec();
                 let default = match &parameter.default_value {
                     Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
+                    // A variadic parameter gathers what the call gives from its place on, and none as an empty array.
+                    None if parameter.ellipsis.is_some() => {
+                        name.splice(0..0, *b"...");
+                        let none = mir::Expression::ArrayOf(Vec::new());
+                        Some(if kind.0 == Type::Mixed { boxed(Type::Array, none) } else { none })
+                    }
                     None => None,
                 };
 
                 Ok(mir::Taken {
-                    name: parameter.variable.name.to_vec(),
+                    name,
                     written: hint.map_or_else(Vec::new, type_written),
                     mask: hint.and_then(mask),
                     default,
@@ -1112,10 +1218,27 @@ impl<'program> Front<'program> {
             .collect()
     }
 
+    /// Whether the class, or one it extends, extends a class that neither a file nor PHP declares.
+    fn orphaned(&self, declared: usize) -> bool {
+        let mut at = declared;
+        while let Some(parent) = self.classes[at].parent {
+            let Some(above) = self.class_named(parent) else {
+                let parent = parent.strip_prefix(b"\\").unwrap_or(parent);
+
+                return !(classes::is_runtime_class(parent) || classes::is_std_class(parent));
+            };
+            at = above;
+        }
+
+        false
+    }
+
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
         self.reach_case_words();
+        // The runtime calls a class's `__get` and its like by name, wherever a property is reached by name.
+        self.name_overloading();
         // A read by name throws PHP's `Error` for a property nothing has written.
         let mut held = self.used.iter().flat_map(|used| &used.properties);
         self.raises |= !self.script && held.any(|property| self.may_be_unset(property));
@@ -1130,7 +1253,8 @@ impl<'program> Front<'program> {
                 let Some(node) = self.classes[declared].class else {
                     continue;
                 };
-                if !(described || self.classes[declared].file == BUILT_IN) {
+                // PHP loads no class whose parent no file declares, so no name reaches one.
+                if !(described || self.classes[declared].file == BUILT_IN) || self.orphaned(declared) {
                     continue;
                 }
                 self.use_class(declared)?;
@@ -1651,6 +1775,10 @@ impl<'program> Front<'program> {
             hint => self.kind(method, hint).map(Some),
         };
         self.enter(outer);
+        // A call of a compiled method with `yield` gives a `Generator`, which the interpreter makes.
+        if !self.script && generator::yields(Node::Method(method)) {
+            return Ok((parameters?, Some((Type::Mixed, None))));
+        }
         let returns = self.returned_as_above(class, method.name.value, returns?)?;
 
         Ok((parameters?, returns))
@@ -1984,7 +2112,7 @@ impl<'program> Front<'program> {
             named => self.class_of_name(named)?,
         };
         if name.value.eq_ignore_ascii_case(b"class") {
-            return Ok((mir::Expression::Text(self.classes[class].full.to_vec()), Type::Text));
+            return Ok((mir::Expression::Text(guarded::shown(self.classes[class].full).to_vec()), Type::Text));
         }
         let case = self.cases_of(class).iter().position(|case| case.item.name().value == name.value);
         if let Some(index) = case {
@@ -2051,9 +2179,6 @@ impl<'program> Front<'program> {
             self.enter((declared, text));
             match member {
                 ClassLikeMember::TraitUse(used) => {
-                    if !matches!(used.specification, TraitUseSpecification::Abstract(_)) {
-                        return self.refuse(member, "A trait whose methods are renamed or picked");
-                    }
                     if used.trait_names.iter().any(|name| self.class_at(name).is_none()) {
                         return self.refuse(member, "A trait no file declares");
                     }
@@ -2217,7 +2342,8 @@ impl<'program> Front<'program> {
         }
         seen.push((class, name.to_vec()));
         let node = Node::Method(method);
-        if names_static(node) || returns_static(method) || scope::runs_text(node) {
+        // A script's call asks by its name, and runs as the class its method is written for.
+        if names_static(node, !self.script) || returns_static(method) || scope::runs_text(node) {
             return true;
         }
         let mut passed = Vec::new();
@@ -2233,7 +2359,14 @@ impl<'program> Front<'program> {
             };
             let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
 
-            (!matches!(by, Passed::This) || private) && self.uses_static(held, called, seen)
+            // `$this->` reaches a static method of the object's class, where a class below declares it again.
+            if matches!(by, Passed::This) && !private {
+                let is_static = method.modifiers.iter().any(Modifier::is_static);
+
+                return is_static && (self.overridden(class, called) || self.uses_static(held, called, seen));
+            }
+
+            self.uses_static(held, called, seen)
         })
     }
 
@@ -2268,6 +2401,8 @@ impl<'program> Front<'program> {
             return self.never_loaded(class, name, missing);
         }
         let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
+        let (written_as, suspends) = (name, name.starts_with(YIELDS));
+        let name = body_of(name);
         let Some(method) = self.find_method(class, name) else {
             return Err(self.unsupported("A call of a method the class does not declare"));
         };
@@ -2301,8 +2436,13 @@ impl<'program> Front<'program> {
                 }
                 statements.push(mir::Statement::Set(local, checked));
             }
+        }
+        // A widened parameter takes a local of its own, after the ones the parameters are passed in.
+        for parameter in method.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.declare_unsettled(&mut body, &mut statements);
+        self.declare_named(&mut body, Node::Method(method), &mut statements);
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
@@ -2310,12 +2450,19 @@ impl<'program> Front<'program> {
                 body.returned = self.script_classes(Some(&hint.hint))?;
             }
         }
-        let generator = self.script && generator::yields(Node::Method(method));
+        let yields = generator::yields(Node::Method(method));
+        if yields && !self.script && !suspends {
+            return self.generator(class, name, method, body, parameters, returns);
+        }
+        body.suspends = suspends;
+        let generator = yields;
         let returns = if generator { Some((Type::Mixed, None)) } else { returns };
         if generator {
             // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
             (body.returns, body.checked) = (returns, None);
         }
+        let written = [self.method_written(class, method).as_slice(), b"()"].concat();
+        self.enclosing = Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written };
         let this = instance.then(|| body.this());
         self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {
@@ -2328,6 +2475,7 @@ impl<'program> Front<'program> {
             body.named = method.name.value.to_vec();
         }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
+        self.unsettle_listed(Node::Method(method))?;
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
         }
@@ -2369,7 +2517,7 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A property the constructor may leave unset"));
         }
 
-        Ok(self.written(class, name, parameters, body, returns, statements))
+        Ok(self.written(class, written_as, parameters, body, returns, statements))
     }
 
     fn written(
@@ -2456,6 +2604,16 @@ impl<'program> Front<'program> {
                 let value = mir::Expression::SetField(object, id, index, Box::new(value));
                 statements.push(mir::Statement::Evaluate(value));
             }
+        }
+        // One made by a call of its class's name keeps the calls it is made in too, and takes its place as it is thrown.
+        if site.is_some_and(|site| !site.contains(&b' '))
+            && let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == b"trace")
+            && self.thrown_class(class)
+        {
+            let calls = mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new());
+            let object = Box::new(mir::Expression::Local(this));
+            let value = mir::Expression::SetField(object, id, index, Box::new(calls));
+            statements.push(mir::Statement::Evaluate(value));
         }
         if let Some((held, _)) = constructor.filter(|_| site.is_some()) {
             let call = mir::Expression::Call(self.function_bound(held, CONSTRUCTOR, class), arguments);
@@ -2649,6 +2807,14 @@ impl<'program> Front<'program> {
             {
                 written.push(unset);
             }
+            Statement::Unset(unset)
+                if !self.script
+                    && unset.values.iter().all(|value| matches!(value, Expression::Variable(Variable::Direct(_)))) =>
+            {
+                for value in unset.values.iter() {
+                    written.push(self.variable_unset(body, value)?);
+                }
+            }
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
                     written.push(self.script_unset(body, value)?);
@@ -2806,9 +2972,15 @@ impl<'program> Front<'program> {
         if self.script {
             return Ok(mir::Statement::Throw(self.value_of(body, expression, Type::Mixed)?));
         }
-        let value = self.value_of(body, expression, Type::Object)?;
-        if !self.class_of(body, &value).is_some_and(|class| self.thrown_class(class)) {
-            return self.refuse(expression, "A `throw` of an object of no known exception class");
+        let mut value = self.value_of(body, expression, Type::Object)?;
+        match self.class_of(body, &value) {
+            Some(class) if self.thrown_class(class) => {}
+            // An object whose class the code does not tell is checked as it is thrown.
+            None if let Some(throwable) = self.class_named(b"Throwable") => {
+                let told = b"Cannot throw objects that do not implement Throwable";
+                value = self.instance(throwable, mir::Expression::Boxed(Type::Object, Box::new(value)), told)?;
+            }
+            _ => return self.refuse(expression, "A `throw` of an object of no known exception class"),
         }
         if !matches!(expression, Expression::Instantiation(_)) {
             return Ok(mir::Statement::Throw(value));
@@ -2962,6 +3134,11 @@ impl<'program> Front<'program> {
                     loose = true;
                     boxed(Type::Object, object)
                 }
+                // A value of any type, such as what a method with `yield` gives, is walked as what it then is.
+                (made, Type::Mixed) => {
+                    loose = true;
+                    made
+                }
                 value => self.coerced(each.expression, value, Type::Array, UNTOLD)?,
             }
         };
@@ -2976,9 +3153,17 @@ impl<'program> Front<'program> {
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
         let mut first = Vec::new();
+        let referenced = if self.script { None } else { reference::referenced_value(value) };
         // PHP writes the value's target before the key's.
-        let value = self.element(body, value, &mut first)?;
-        let key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        let (value, bound) = match referenced {
+            Some(name) => (body.temporary((Type::Mixed, None)), Some(name)),
+            None => (self.element(body, value, &mut first)?, None),
+        };
+        let mut key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        if let Some(name) = bound {
+            let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
+            first.splice(0..0, self.bound_entry(body, each, name, read)?);
+        }
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });
@@ -3369,7 +3554,7 @@ impl<'program> Front<'program> {
             Expression::Match(found) => {
                 return Ok(mir::Statement::Evaluate(self.matched(body, found)?.0));
             }
-            Expression::Yield(yielded) if self.script => {
+            Expression::Yield(yielded) if self.script || body.suspends => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
             Expression::Construct(Construct::Print(print)) => {
@@ -3394,6 +3579,15 @@ impl<'program> Front<'program> {
             }
             Expression::Assignment(assignment) if matches!(assignment.operator, AssignmentOperator::Coalesce(_)) => {
                 return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
+            }
+            Expression::Assignment(assignment)
+                if !self.script
+                    && !self.scoped
+                    && assignment.operator.is_assign()
+                    && let Expression::Variable(variable @ (Variable::Indirect(_) | Variable::Nested(_))) =
+                        assignment.lhs =>
+            {
+                return self.named_write(body, variable, assignment.rhs);
             }
             Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
@@ -3422,7 +3616,7 @@ impl<'program> Front<'program> {
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
-                    _ => match operators::compound(&assignment.operator, self.script) {
+                    _ => match operators::compound(&assignment.operator) {
                         Some(operator) => Some(operator),
                         None => return self.refuse(expression, "This assignment"),
                     },
@@ -3685,6 +3879,9 @@ impl<'program> Front<'program> {
         if self.script && operators::loose(operator) {
             return self.loose_operator(node, operator, lhs, rhs);
         }
+        if operator == mir::Binary::Divide {
+            return self.mixed(node, MixedOperator::Divide, lhs, rhs);
+        }
         if !matches!(
             operator,
             mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
@@ -3718,8 +3915,19 @@ impl<'program> Front<'program> {
         (rhs, right): Value,
     ) -> Result<Value, Unsupported> {
         if left == Type::Object || right == Type::Object {
-            let identity = matches!(operator, MixedOperator::Identical | MixedOperator::NotIdentical);
-            if !identity {
+            let compares = matches!(
+                operator,
+                MixedOperator::Identical
+                    | MixedOperator::NotIdentical
+                    | MixedOperator::Equal
+                    | MixedOperator::NotEqual
+                    | MixedOperator::Less
+                    | MixedOperator::LessOrEqual
+                    | MixedOperator::Greater
+                    | MixedOperator::GreaterOrEqual
+                    | MixedOperator::Compare
+            );
+            if !compares {
                 return self.refuse(node, "This operator on an object");
             }
         }
@@ -3745,6 +3953,15 @@ impl<'program> Front<'program> {
     }
 
     fn value(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+        let loads = self.loads(expression);
+        let (value, kind) = self.value_loaded(body, expression)?;
+        let value = loads.into_iter().rfold(value, |then, load| mir::Expression::Then(Box::new(load), Box::new(then)));
+
+        Ok((value, kind))
+    }
+
+    /// The expression's value, once the files of the class it names have run.
+    fn value_loaded(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
         if let Some((local, kind)) = body.held.get(&assign::place_of(expression)) {
             return Ok((mir::Expression::Local(*local), *kind));
         }
@@ -3770,6 +3987,11 @@ impl<'program> Front<'program> {
             },
             Expression::Array(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::LegacyArray(array) => self.array_of(body, expression, array.elements.iter()),
+            Expression::Variable(variable @ (Variable::Indirect(_) | Variable::Nested(_)))
+                if !self.script && !self.scoped =>
+            {
+                self.named_read(body, expression, variable)
+            }
             Expression::ArrayAccess(access) => {
                 if let Some(held) = self.untyped(body, access.array)? {
                     let key = self.value_of(body, access.index, Type::Mixed)?;
@@ -3836,6 +4058,11 @@ impl<'program> Front<'program> {
                     let read = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, held);
                     return Ok((read, mir::Type::Mixed));
                 }
+                if self.is_unsettled(variable.name)
+                    && let Some(&local) = body.names.get(variable.name)
+                {
+                    return Ok((self.unsettled_read(expression, variable.name, local), mir::Type::Mixed));
+                }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, _)) if self.interpreted() || global => Ok((defined(local), mir::Type::Mixed)),
@@ -3849,6 +4076,7 @@ impl<'program> Front<'program> {
                         body.set.remove(variable.name);
                         Ok((defined(local), mir::Type::Mixed))
                     }
+                    None if !self.script => self.unsettle(expression, variable.name),
                     None => self.refuse(expression, "A variable that may not be set"),
                 }
             }
@@ -3862,7 +4090,11 @@ impl<'program> Front<'program> {
                     let operator = match kind {
                         Type::Int => mir::Unary::NegateInt,
                         Type::Float => mir::Unary::NegateFloat,
-                        _ => return self.refuse(expression, "`-` of a value of this type"),
+                        // PHP multiplies a value of any type by -1.
+                        _ => {
+                            let by = (mir::Expression::Int(-1), Type::Int);
+                            return self.mixed(expression, MixedOperator::Multiply, (value, kind), by);
+                        }
                     };
                     Ok((mir::Expression::Unary(operator, Box::new(value)), kind))
                 }
@@ -3914,13 +4146,13 @@ impl<'program> Front<'program> {
             }
             Expression::Call(Call::Function(call)) => match self.free_call(body, expression, call)? {
                 Some((call, Some(kind))) => Ok((call, kind.0)),
-                Some((_, None)) => self.refuse(expression, "A value of a function that gives none"),
+                Some((call, None)) => Ok((nothing(call), Type::Mixed)),
                 None => self.function_call(body, expression, call),
             },
             Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
                 match self.call(body, expression)? {
                     (call, Some(kind)) => Ok((call, kind.0)),
-                    (_, None) => self.refuse(expression, "A value of a method that gives none"),
+                    (call, None) => Ok((nothing(call), Type::Mixed)),
                 }
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
@@ -3929,7 +4161,7 @@ impl<'program> Front<'program> {
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
-            Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
+            Expression::Yield(yielded) if self.script || body.suspends => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
@@ -4082,6 +4314,20 @@ impl<'program> Front<'program> {
             (held, method) = (self.class, own);
         }
         let is_static = method.modifiers.iter().any(Modifier::is_static);
+        // A static method called on an object runs for the object's class. `$this` is of the class `static` names.
+        let mut on_this = false;
+        if is_static && let Some(object) = &receiver {
+            if !matches!(object, mir::Expression::Local(local) if *local == body.this()) {
+                let object = boxed(Type::Object, object.clone());
+                return self.named(body, object, selector, list);
+            }
+            (receiver, on_this) = (None, true);
+            if !is_private(method)
+                && let Some(declared_again) = self.method_of(self.class_named_by_static(), called)
+            {
+                (held, method) = declared_again;
+            }
+        }
         // `parent::` and `self::` call an instance method on this object.
         if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
             if !above
@@ -4107,7 +4353,11 @@ impl<'program> Front<'program> {
         // on another object starts from that class.
         let forwards = match expression {
             Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
-            _ => matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+            // A static method holds no `$this`, so its first local is a variable like any other.
+            _ => {
+                on_this
+                    || matches!(receiver, Some(mir::Expression::Local(local)) if body.names.get(b"$this".as_slice()) == Some(&local))
+            }
         };
         let by_object = receiver.is_some()
             && !above
@@ -4225,33 +4475,31 @@ impl<'program> Front<'program> {
         let counts = method.is_some_and(|(_, method)| self.counts(method.name.value));
         let last = method
             .and_then(|(_, method)| method.parameter_list.parameters.iter().nth(parameters.len().checked_sub(1)?));
+        // A function that reads its arguments is told what a spread gives past its parameters too.
         if let Some((class, method)) = method
             && parameters::spreads(
-                &arguments[..arguments.len().min(
+                &arguments[..arguments.len().min(if counts && last.is_none_or(|last| last.ellipsis.is_none()) {
+                    arguments.len()
+                } else {
                     method.parameter_list.parameters.len()
-                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some())),
-                )],
+                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some()))
+                })],
             )
         {
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let taken = &method.parameter_list;
 
-            if counts {
-                return self.refuse(node, "A call of a function that reads its arguments, with a spread argument");
-            }
+            let passed = self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments, counts)?;
 
-            return Ok((self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments)?, None));
+            return Ok((passed, None));
         }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
-            if counts {
-                return self.refuse(node, "A call of a function that reads its arguments, with a variadic parameter");
-            }
-            let (mut values, _) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
+            let (mut values, held) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             // The parameter's type reads the names of the method's own class.
@@ -4259,8 +4507,21 @@ impl<'program> Front<'program> {
             let rest = self.variadic(body, last, rest, |position| told_argument(&of, last, fixed + position));
             self.enter(outer);
             values.push(rest?);
+            let told = if counts {
+                let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
+                // What the call gives a fixed parameter is what it writes there, until it reaches the variadic one.
+                Some(self.telling(body, &mut values, &kinds, first.len(), &[], true)?)
+            } else {
+                None
+            };
 
-            return Ok((values, None));
+            // The fixed parameters' values are worked out where the call says them, before the whole call says its own.
+            let told = match (held, told) {
+                (Some(held), Some(told)) => Some(mir::Expression::Then(Box::new(held), Box::new(told))),
+                (_, told) => told,
+            };
+
+            return Ok((values, told));
         }
         let past = if counts { arguments.get(parameters.len()..).unwrap_or_default() } else { &[] };
         let arguments = self.without_unread(body, &arguments[..arguments.len() - past.len()], parameters.len());
@@ -4306,7 +4567,7 @@ impl<'program> Front<'program> {
         }
         let told = if counts {
             let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
-            Some(self.telling(body, &mut values, &kinds, given + past.len(), past)?)
+            Some(self.telling(body, &mut values, &kinds, given + past.len(), past, false)?)
         } else {
             None
         };
@@ -4404,9 +4665,30 @@ impl<'program> Front<'program> {
             return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
+        // `call_user_func` hands names and spreads on, as the call of the value itself does.
+        if !self.script
+            && name == b"call_user_func"
+            && let Some((Argument::Positional(callee), rest)) = written.split_first()
+            && rest.iter().any(|argument| !classes::is_plain(argument))
+        {
+            let callee = self.value_of(body, callee.value, Type::Mixed)?;
+            return Ok((self.spread_call(body, callee, rest)?, Type::Mixed));
+        }
+        if let Some(called) = self.named_library_call(body, expression, &name, written)? {
+            return Ok(called);
+        }
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
+        }
+        if !self.script && name == b"extract" {
+            return self.extract_variables(body, expression, &arguments);
+        }
+        if !self.script && !self.scoped && name == b"compact" {
+            return self.compact_variables(body, expression, &arguments);
+        }
+        if let ([object, held, value, class], b"sharp_write_property") = (arguments.as_slice(), name.as_slice()) {
+            return self.private_written(body, &[object, held, value, class]);
         }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
             return Ok((self.defined_variables(body), Type::Mixed));

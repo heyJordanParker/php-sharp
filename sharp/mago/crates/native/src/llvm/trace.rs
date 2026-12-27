@@ -2,6 +2,7 @@
 //! It is read from the object's own debug information, so a call costs nothing until a program asks.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use addr2line::gimli;
 use addr2line::gimli::Endianity;
@@ -37,11 +38,12 @@ const TABLE: &str = "sharp.trace";
 pub(super) struct Traces<'context> {
     builder: DebugInfoBuilder<'context>,
     unit: DICompileUnit<'context>,
-    listed: HashMap<String, Listed>,
+    listed: RefCell<HashMap<String, Listed>>,
 }
 
 #[derive(Debug)]
 struct Listed {
+    name: Vec<u8>,
     file: String,
     instance: bool,
 }
@@ -71,16 +73,11 @@ impl<'context> Traces<'context> {
         let pointer = module.get_context().ptr_type(AddressSpace::default());
         module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
 
-        Self { builder, unit, listed: HashMap::default() }
+        Self { builder, unit, listed: RefCell::default() }
     }
 
     /// Gives `declared` the information its code is found by. One whose body says no line is listed in no trace.
-    pub(super) fn declare(
-        &mut self,
-        context: &'context Context,
-        declared: FunctionValue<'context>,
-        body: &mir::Function,
-    ) {
+    pub(super) fn declare(&self, context: &'context Context, declared: FunctionValue<'context>, body: &mir::Function) {
         let name = declared.get_name().to_string_lossy().into_owned();
         let site = body.body.iter().find_map(|statement| match statement {
             mir::Statement::Line(site) => Some(site),
@@ -100,7 +97,9 @@ impl<'context> Traces<'context> {
         declared.add_attribute(AttributeLoc::Function, context.create_enum_attribute(tables, 2));
         if let Some(site) = site {
             let instance = body.body.iter().any(|statement| matches!(statement, mir::Statement::Instance));
-            self.listed.insert(name, Listed { file: site.file.clone(), instance });
+            self.listed
+                .borrow_mut()
+                .insert(name, Listed { name: shown(body).to_vec(), file: site.file.clone(), instance });
         }
     }
 
@@ -149,11 +148,12 @@ impl<'context> Traces<'context> {
                 // The outermost first, as each inner site names the one around it.
                 let mut outer = 0;
                 for (function, line) in levels.into_iter().rev() {
-                    let Some(listed) = self.listed.get(&function) else {
+                    let held = self.listed.borrow();
+                    let Some(listed) = held.get(&function) else {
                         continue;
                     };
                     outer = *kept.entry((function.clone(), line, outer)).or_insert_with(|| {
-                        let (name, file) = (function.as_bytes(), listed.file.as_bytes());
+                        let (name, file) = (listed.name.as_slice(), listed.file.as_bytes());
                         let held = [
                             text(name).into(),
                             number(name.len() as u64).into(),
@@ -332,6 +332,16 @@ fn relocated(parsed: &object::File<'_>, section: &object::Section<'_, '_>) -> Re
     }
 
     Ok(bytes)
+}
+
+/// The name a trace lists the function by.
+pub(super) fn shown(function: &mir::Function) -> &[u8] {
+    let shown = function.body.iter().find_map(|statement| match statement {
+        mir::Statement::Shown(name) => Some(name),
+        _ => None,
+    });
+
+    shown.unwrap_or(&function.name)
 }
 
 /// The global `main` loads the table from.

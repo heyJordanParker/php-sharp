@@ -14,6 +14,7 @@ mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod locale;
 pub(crate) mod object_storage;
+pub(crate) mod overloaded;
 pub(crate) mod pdo;
 pub(crate) mod recursive_iterator;
 pub(crate) mod reflection_attribute;

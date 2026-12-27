@@ -118,7 +118,12 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
     // The values of an object whose class the interpreter doesn't run, read all at once. The interpreter's are read
     // where they are.
     let mut read = None;
-    let class = match object.declared().and_then(|declared| stored.class(declared)) {
+    // One that holds nothing in a property is read as compiled ones are, which leaves that property out.
+    let whole = object
+        .declared()
+        .and_then(|declared| stored.class(declared))
+        .filter(|class| (0..class.keys.len()).all(|at| object.field_is_written(at) != Some(false)));
+    let class = match whole {
         Some(class) => Some(class),
         None => names::shape(object).map(|shape| {
             let properties = shape.properties.into_iter();

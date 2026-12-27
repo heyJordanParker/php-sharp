@@ -53,7 +53,7 @@ impl Front<'_> {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
         }
 
-        Ok(mir::Expression::Runtime("sharp_call_computed", mir::Type::Mixed, passed))
+        Ok(self.located(expression, mir::Expression::Runtime("sharp_call_computed", mir::Type::Mixed, passed)))
     }
 
     pub(super) fn class_of_value(

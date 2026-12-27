@@ -27,12 +27,13 @@ impl Front<'_> {
     /// reference is kept.
     pub(super) fn retyped(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.widened.clear();
+        self.unsettled.clear();
         self.kept.clear();
         loop {
             let (called, lambdas) = (self.called.len(), self.lambdas.len());
-            let known = self.widened.len() + self.kept.len();
+            let known = self.widened.len() + self.unsettled.len() + self.kept.len();
             let written = self.function(class, name);
-            if written.is_ok() || self.widened.len() + self.kept.len() == known {
+            if written.is_ok() || self.widened.len() + self.unsettled.len() + self.kept.len() == known {
                 return written;
             }
             self.called.truncate(called);

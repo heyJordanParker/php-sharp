@@ -123,6 +123,31 @@ pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
 }
 
 impl Front<'_> {
+    /// `sharp_write_property($object, $name, $value, $class)`, which a class written for a built-in one restores a
+    /// private property of a class below it with: a write as code of that class makes it.
+    pub(super) fn private_written(
+        &mut self,
+        body: &mut Body,
+        arguments: &[&Expression<'_>; 4],
+    ) -> Result<(mir::Expression, mir::Type), Unsupported> {
+        let [object, name, value, class] = *arguments;
+        let object = self.value_of(body, object, Type::Mixed)?;
+        let name = self.cast(body, name, Type::Text)?.0;
+        let value = self.value_of(body, value, Type::Mixed)?;
+        let mut passed = vec![object, name, value];
+        // A text's writes name no class.
+        let symbol = if self.script {
+            "sharp_property_set"
+        } else {
+            self.raises = true;
+            passed.push(self.cast(body, class, Type::Text)?.0);
+
+            "sharp_property_write"
+        };
+
+        Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
+    }
+
     /// `$object[$key] = $value` and `$object[] = $value` on a variable that holds an object, whose `offsetSet` takes
     /// them, or none for any other target.
     pub(super) fn object_written(

@@ -4,11 +4,13 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
@@ -28,6 +30,7 @@ use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::locale;
 use crate::classes::object_storage;
+use crate::classes::overloaded;
 use crate::classes::pdo;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
@@ -71,6 +74,15 @@ impl Words {
         Self { word: 1, tag: Self::new(Mixed::Null).tag }
     }
 
+    /// The words a place of a property holds, as they lie there.
+    pub(crate) fn from_slot([word, tag]: [u64; 2]) -> Self {
+        Self { word, tag }
+    }
+
+    pub(crate) fn into_slot(self) -> [u64; 2] {
+        [self.word, self.tag]
+    }
+
     /// Whether these are not [`Words::unwritten`].
     pub(crate) fn is_written(&self) -> bool {
         self.word != 1 || self.tag != Self::unwritten().tag
@@ -79,6 +91,12 @@ impl Words {
     /// The words of the object `header` starts.
     pub(crate) fn object(header: *const c_void) -> Self {
         Self { word: header as u64, tag: crate::mixed::OBJECT }
+    }
+
+    /// The value, held once more, whose holder stays theirs.
+    #[must_use]
+    pub fn value(&self) -> Mixed {
+        (*self.lent()).clone()
     }
 
     /// The value these words hold, whose holder stays theirs.
@@ -132,6 +150,8 @@ pub struct Slot {
     pub name: Vec<u8>,
     pub visibility: Visibility,
     pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
     pub kind: Kind,
 }
 
@@ -392,6 +412,14 @@ const INTERFACES: [&str; 12] = [
     "UnitEnum",
 ];
 
+/// A compiled declaration of a class: the name it binds, its own key and the key of its parent, all folded.
+#[derive(Clone)]
+struct Variant {
+    name: Vec<u8>,
+    key: Vec<u8>,
+    parent: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
@@ -405,6 +433,10 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
+    /// The compiled declarations a statement binds, by the hash of each one's text.
+    variants: HashMap<u64, Vec<Variant>>,
+    /// The file that declares each class by running, by the class's folded name, until it ran.
+    files: HashMap<Vec<u8>, Vec<u8>>,
     /// Every name a declared class or interface is below.
     above: HashSet<Vec<u8>>,
     /// What each compiled function and method takes of a call by name, by its folded `class::method`, with no class
@@ -616,15 +648,137 @@ pub fn declare_class(
     above: &[Vec<u8>],
 ) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    // A class of a file that does more than declare gives its text's hash and the file, each after a mark.
+    let mut name = name;
+    let mut loaded = None;
+    if let Some(at) = name.iter().position(|byte| *byte == 2) {
+        loaded = Some(name[at + 1..].splitn(2, |byte| *byte == 2));
+        name = &name[..at];
+    }
     let key = folded(name);
+    if let Some(mut loaded) = loaded {
+        if let (Some(hash), Some(file)) = (loaded.next().and_then(hex), loaded.next()) {
+            let variant = Variant { name: key.clone(), key: key.clone(), parent: Vec::new() };
+            names.variants.entry(hash).or_default().push(variant);
+            names.files.insert(key.clone(), file.to_vec());
+        }
+    }
     names.tables.insert(table.addr(), key.clone());
     let above = names.listed(above);
     let parent = names.named(parent);
+    // A declaration a statement binds is kept under its whole name, and shows the part before the mark.
+    if let Some(at) = name.iter().position(|byte| *byte == 1) {
+        let mut marked = name[at + 1..].splitn(2, |byte| *byte == 1);
+        let hash = marked.next().unwrap_or_default().split(|byte| *byte == b'.').next().unwrap_or_default();
+        if let Some(file) = marked.next() {
+            names.files.insert(folded(&name[..at]), file.to_vec());
+        }
+        let hash = hex(hash);
+        name = &name[..at];
+        if let Some(hash) = hash {
+            let variant = Variant { name: folded(name), key: key.clone(), parent: parent.clone() };
+            names.variants.entry(hash).or_default().push(variant);
+        }
+    }
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
     held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
+}
+
+fn hex(digits: &[u8]) -> Option<u64> {
+    std::str::from_utf8(digits).ok().and_then(|digits| u64::from_str_radix(digits, 16).ok())
+}
+
+/// What a `require` in compiled PHP calls, which the interpreter has.
+pub type Require = unsafe extern "C" fn(Text, bool, *mut Words, Words, Text, Text) -> Words;
+
+/// The program's `require`, where a class is declared by running its file.
+static REQUIRE: OnceLock<Require> = OnceLock::new();
+
+/// Keeps what runs a class's file, which a program with such a class gives when it starts.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_load_files(require: Require) {
+    let _ = REQUIRE.set(require);
+}
+
+thread_local! {
+    /// The class files this thread ran, whose constants and functions it keeps.
+    static RAN: RefCell<HashSet<Vec<u8>>> = RefCell::default();
+}
+
+/// Runs the file that declares the class, the first time the class is wanted, as PHP's autoload does.
+pub fn run_file(name: &[u8]) {
+    let Some(require) = REQUIRE.get() else {
+        return;
+    };
+    let file = NAMES.read().unwrap_or_else(PoisonError::into_inner).files.get(&folded(name)).cloned();
+    let Some(file) = file.filter(|file| RAN.with_borrow_mut(|ran| ran.insert(file.clone()))) else {
+        return;
+    };
+    let mut scope = Words::new(Mixed::Null);
+    let text = || Text::new(Vec::new());
+    let held = &raw mut scope;
+    // SAFETY: the file runs in a scope of its own, and each value has one holder.
+    let returned = unsafe { require(Text::new(file), true, held, Words::new(Mixed::Null), text(), text()) };
+    // SAFETY: the file gave one holder of what it returns.
+    drop(unsafe { returned.take() });
+    // SAFETY: the scope holds one holder of what the file left in it.
+    drop(unsafe { scope.take() });
+}
+
+/// Runs the file of a class compiled code is about to use, where that file does more than declare.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_load_class(name: Text) -> Words {
+    let name = std::mem::ManuallyDrop::new(name);
+    handlers::load_class(&name);
+
+    Words::new(Mixed::Null)
+}
+
+/// Whether the program compiled the declaration whose text has this hash.
+#[must_use]
+pub fn declares_variant(hash: u64) -> bool {
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).variants.contains_key(&hash)
+}
+
+/// Makes a name stand for the compiled declaration whose statement ran: of those with this text, the one below the
+/// parent that is bound.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+pub fn bind_variant(hash: u64) {
+    let refused = {
+        let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+        let bound = |parent: &[u8]| match parent.iter().position(|byte| *byte == 1) {
+            Some(at) => names.aliases.get(&parent[..at]).is_some_and(|bound| bound == parent),
+            None => true,
+        };
+        let found = names.variants.get(&hash).and_then(|held| held.iter().find(|variant| bound(&variant.parent)));
+        match found.cloned() {
+            None => Some("A class extends one that is not declared".to_owned()),
+            // The class is declared already: it is the compiled one, or a file ran again.
+            Some(Variant { name, key, .. }) if name == key || names.aliases.get(&name) == Some(&key) => None,
+            Some(Variant { name, key, .. })
+                if names.aliases.contains_key(&name) || names.classes.contains_key(&name) =>
+            {
+                let shown = names.classes.get(&key).map_or(&[][..], |held| &held.name);
+                let shown = String::from_utf8_lossy(shown);
+
+                Some(format!("Cannot declare class {shown}, because the name is already in use"))
+            }
+            Some(Variant { name, key, .. }) => {
+                names.aliases.insert(name, key);
+
+                None
+            }
+        }
+    };
+    if let Some(message) = refused {
+        assert!(raise(b"Error", &message), "{message}");
+    }
 }
 
 /// Declares a class the interpreter runs, and gives what its objects say their class by.
@@ -986,7 +1140,7 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
                 visibility: slot.visibility,
                 declared_by: slot.declared_by.clone(),
                 value: object.field(at)?,
-                unwritten: None,
+                unwritten: (!object.field_is_written(at)?).then(|| slot.written.clone()),
             })
         });
         let properties = properties.chain(added_properties(class, object));
@@ -1111,6 +1265,17 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     Some(read(field.read, object.object()))
 }
 
+/// Whether the object's class declares a property of the name, which no hook is run to answer.
+pub(crate) fn has_slot(object: &Reference, name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        return class.slots.iter().any(|slot| slot.name == name);
+    }
+    let class = names.tables.get(&table(object.object())).and_then(|held| names.classes.get(held));
+
+    class.is_some_and(|class| class.fields.iter().any(|field| field.name == name))
+}
+
 /// The class that declares the property of the name, where the object's class is a compiled one and nothing has written
 /// the property.
 pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> {
@@ -1199,6 +1364,41 @@ fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
     true
 }
 
+/// Refuses PHP's `unset` of `$object->name` from code of the class `from` where the object's class declares the
+/// property, with PHP's `Error`, and gives whether it did.
+pub(crate) fn refused_unset(object: &Reference, name: &[u8], from: &[u8]) -> bool {
+    let Some((class, places)) = places(object) else {
+        return false;
+    };
+    let Some(place) = places.iter().rev().find(|place| place.name == name) else {
+        return false;
+    };
+    let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let (class, name) = (shown(&class), shown(name));
+    let narrowed = match place.writers {
+        Writers::Readers => None,
+        Writers::Protected => (!reaches(Visibility::Protected, &place.declared_by, from)).then_some("protected(set)"),
+        Writers::Private => (!reaches(Visibility::Private, &place.declared_by, from)).then_some("private(set)"),
+        Writers::Once => Some("readonly"),
+    };
+    let message = if !reaches(place.visibility, &place.declared_by, from) {
+        let kind = if place.visibility == Visibility::Private { "private" } else { "protected" };
+        format!("Cannot access {kind} property {class}::${name}")
+    } else if let Some(narrowed) = narrowed {
+        let scope = match place.writers {
+            Writers::Once => String::new(),
+            _ if from.is_empty() => " from global scope".to_owned(),
+            _ => format!(" from scope {}", shown(from)),
+        };
+        format!("Cannot unset {narrowed} property {class}::${name}{scope}")
+    } else {
+        format!("An `unset` of the declared property {class}::${name} is not answered yet")
+    };
+    assert!(raise(b"error", &message), "{message}");
+
+    true
+}
+
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
@@ -1211,6 +1411,11 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     };
     let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let Some(place) = places.iter().rev().find(|place| place.name == name) else {
+        let written = Text::new(name.to_vec());
+        if overloaded::call(object, b"__set", &written, Some(value.clone())).is_some() {
+            return None;
+        }
+
         return Some(value);
     };
     // PHP's words for why code of the class `from` may not write a property that it reads.
@@ -1240,7 +1445,7 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     }
     if !reaches(place.visibility, &place.declared_by, from) {
         let kind = if place.visibility == Visibility::Private { "private" } else { "protected" };
-        let message = format!("Cannot modify {kind} property {}::${}", shown(&class), shown(name));
+        let message = format!("Cannot access {kind} property {}::${}", shown(&class), shown(name));
         assert!(raise(b"error", &message), "{message}");
 
         return None;
@@ -1670,6 +1875,9 @@ pub unsafe extern "C" fn sharp_arguments(
     // SAFETY: as above.
     let mut given: Vec<Mixed> = arguments.iter().map(|held| unsafe { held.take() }).collect();
     let passed = count.saturating_sub(first);
+    let gaps = GAPS.take();
+    TAKEN_GAPS.set(gaps);
+    let left = |place: usize| place < 64 && gaps & (1 << place) != 0;
     let required = parameters.iter().rposition(|held| held.get(3) == Some(&"0")).map_or(0, |last| last + 1);
     if passed < required {
         let many = if required == parameters.len() { "exactly" } else { "at least" };
@@ -1678,11 +1886,16 @@ pub unsafe extern "C" fn sharp_arguments(
 
         return usize::MAX;
     }
-    for (place, held) in parameters.iter().enumerate().take(passed) {
+    let gathers = parameters.last().and_then(|held| held.first()).is_some_and(|name| name.starts_with("..."));
+    // A variadic parameter takes each argument from its place on, and checks each.
+    let taking = |place: usize| parameters.get(place).or_else(|| parameters.last().filter(|_| gathers));
+    for (place, held) in (0..passed).filter(|&place| !left(place)).filter_map(|place| Some((place, taking(place)?))) {
         let [name, written, mask, _] = held.as_slice() else {
             continue;
         };
-        let (Ok(mask), Some(value)) = (mask.parse::<u64>(), given.get_mut(first + place)) else {
+        // A variadic parameter of no type takes each value as it is.
+        let untyped = written.is_empty() && name.starts_with("...");
+        let (false, Ok(mask), Some(value)) = (untyped, mask.parse::<u64>(), given.get_mut(first + place)) else {
             continue;
         };
         match crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
@@ -1697,7 +1910,17 @@ pub unsafe extern "C" fn sharp_arguments(
             }
         }
     }
-    let holds = count.min(total);
+    let from = total.saturating_sub(1);
+    // A function that reads its arguments is told how many the call passed, and those no parameter takes.
+    let beyond = if gathers || given.len() <= total { Array::new() } else { Array::list(given[total..].to_vec()) };
+    crate::library::arguments::passed_by_name(i64::try_from(passed).unwrap_or(i64::MAX), beyond);
+    let holds = if gathers && given.len() > from {
+        let rest = given.split_off(from);
+        given.push(Mixed::Array(Array::list(rest)));
+        total
+    } else {
+        count.min(total)
+    };
     given.truncate(holds);
     given.resize(total, Mixed::Null);
     for (at, value) in given.into_iter().enumerate() {
@@ -1736,11 +1959,59 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     drop(names);
     let copy = Reference::instance(object.class()?, object.declared()?, fields);
     for at in 0..fields {
-        copy.set_field(at, object.field(at)?)?;
+        if object.field_is_written(at)? {
+            copy.set_field(at, object.field(at)?)?;
+        } else {
+            copy.unwrite_field(at)?;
+        }
     }
 
     Some(Mixed::Object(copy))
 }
+
+/// PHP's `clone` of a value compiled code knows no class of, from code of the class `from`: a copy of the object, on
+/// which its `__clone` then runs.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+///
+/// # Safety
+///
+/// `value` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_clone_object(value: *const Words, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let value = (*unsafe { &*value }.lent()).clone();
+    let class = class_of(&value, b"");
+    let copy = if matches!(value, Mixed::Object(_)) && has_method(&class, COPIES) {
+        Some(invoke_static(&class, COPIES, vec![value], &class))
+    } else if matches!(value, Mixed::Object(_)) {
+        copied(&value)
+    } else {
+        let message = format!("clone(): Argument #1 ($object) must be of type object, {} given", type_name(&value));
+        assert!(raise(b"Error", &message), "{message}");
+
+        return Words::default();
+    };
+    let Some(copy) = copy else {
+        let message = "Trying to clone an uncloneable object";
+        assert!(raise(b"Error", message), "{message}");
+
+        return Words::default();
+    };
+    if has_method(&class, b"__clone") {
+        let held = Words::new(copy.clone());
+        // SAFETY: a declared method gives one holder of its result.
+        drop(unsafe { call_method(b"__clone", &[held], &from).take() });
+    }
+
+    Words::new(copy)
+}
+
+/// The name under which a compiled class registers how its objects are copied.
+const COPIES: &[u8] = b"\x03copy";
 
 /// What PHP's messages call the type of the value.
 /// A value's type as PHP's messages name it.
@@ -1799,6 +2070,14 @@ impl Drop for Outer {
 /// where `static` means `called`.
 pub fn calling_at<R>(file: &[u8], line: i64, class: &[u8], called: &[u8], call: impl FnOnce() -> R) -> R {
     let _outer = Outer(SITE.replace(Site { file, line, class, called }));
+
+    call()
+}
+
+/// Runs a call compiled code makes from code of `class` where `static` means `called`, at the line that runs.
+pub fn calling_from<R>(class: &[u8], called: &[u8], call: impl FnOnce() -> R) -> R {
+    let site = SITE.get();
+    let _outer = Outer(SITE.replace(Site { class, called, ..site }));
 
     call()
 }
@@ -2321,15 +2600,27 @@ pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
     if !NAMES.read().unwrap_or_else(PoisonError::into_inner).throws(object) {
         return None;
     }
-    let read = |method: &[u8]| {
-        let given = invoke_method(method, vec![exception.clone()], b"");
-        String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned()
+    // A program compiles the getters only where its own code calls them, so the report reads the properties.
+    let held = std_class::to_array(exception);
+    let read = |name: &str| {
+        let given = held.get(&Key::Text(Text::new(format!("\0*\0{name}").into_bytes())));
+        given.map_or_else(String::new, |given| String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned())
     };
-    let (file, line, message) = (read(b"getFile"), read(b"getLine"), read(b"getMessage"));
+    let (file, line, message) = (read("file"), read("line"), read("message"));
     let said = if message.is_empty() { class.to_owned() } else { format!("{class}: {message}") };
 
+    // The calls it keeps are private to the one of PHP's two classes it is of.
+    let trace = ["Exception", "Error"].into_iter().find_map(|owner| {
+        match held.get(&Key::Text(Text::new(format!("\0{owner}\0trace").into_bytes()))) {
+            Some(Mixed::Array(trace)) => Some(trace),
+            _ => None,
+        }
+    });
+    let trace = crate::library::traces::told(&trace.unwrap_or_default());
+    let trace = String::from_utf8_lossy(&trace);
+
     Some(format!(
-        "\nFatal error: Uncaught {said} in {file}:{line}\nStack trace:\n#0 {{main}}\n  thrown in {file} on line {line}\n"
+        "\nFatal error: Uncaught {said} in {file}:{line}\nStack trace:\n{trace}\n  thrown in {file} on line {line}\n"
     ))
 }
 
@@ -2346,14 +2637,60 @@ pub const BARE: &[u8] = b"bare object";
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
     let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
 
-    makes(class).then(|| invoke_new(class, vec![message]))
+    makes(class).then(|| at_call(invoke_new(class, vec![message])))
 }
 
 /// As `made`, with the exception's code.
 pub(crate) fn made_coded(class: &[u8], message: &str, code: i64) -> Option<Mixed> {
     let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
 
-    makes(class).then(|| invoke_new(class, vec![message, Mixed::Int(code)]))
+    makes(class).then(|| at_call(invoke_new(class, vec![message, Mixed::Int(code)])))
+}
+
+/// The exception, at the file and line of the call that runs, which a `throw` in the program's code writes itself.
+fn at_call(exception: Mixed) -> Mixed {
+    let site = SITE.get();
+    if site.line != 0 {
+        // SAFETY: as in `caller`.
+        place(&exception, unsafe { &*site.file }, site.line);
+    }
+
+    exception
+}
+
+/// Writes where the exception was made.
+fn place(exception: &Mixed, file: &[u8], line: i64) {
+    let file = Mixed::String(Text::new(file.to_vec()));
+    for (property, value) in [("file", file), ("line", Mixed::Int(line))] {
+        let property = Text::new(property.as_bytes().to_vec());
+        std_class::write_as(exception, &property, value, &class_of(exception, b""));
+    }
+}
+
+/// Places at this line what a call compiled code makes there threw, where it has no place yet, as an `Error` the
+/// runtime raised has none.
+///
+/// # Safety
+///
+/// `exception` points at the thrown object, and `file` is a text of the program's own.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_place_thrown(exception: *const c_void, file: std::mem::ManuallyDrop<Text>, line: i64) {
+    if exception.is_null() {
+        return;
+    }
+    let words = Words { word: exception.addr() as u64, tag: crate::mixed::OBJECT };
+    // SAFETY: what compiled code raised is an object, whose holder stays with the code.
+    let held = std::mem::ManuallyDrop::new(unsafe { words.take() });
+    let Mixed::Object(object) = &*held else {
+        return;
+    };
+    if !NAMES.read().unwrap_or_else(PoisonError::into_inner).throws(object) {
+        return;
+    }
+    let line_held = std_class::to_array(&held).get(&Key::Text(Text::new(b"\0*\0line".to_vec())));
+    if line_held.is_some_and(|held| matches!(held, Mixed::Int(0))) {
+        place(&held, &file, line);
+    }
 }
 
 /// Whether the value is an object of the class of the name, or of one below it.
@@ -2426,6 +2763,29 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
     assert!(raise(b"error", message), "{message}");
 
     Words::default()
+}
+
+/// A read of a variable that may hold nothing, which gives null and PHP's warning where it does.
+///
+/// # Safety
+///
+/// `value` and `line` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_variable(
+    value: &Words,
+    name: std::mem::ManuallyDrop<Text>,
+    file: std::mem::ManuallyDrop<Text>,
+    line: *const crate::value::Slot,
+) -> Words {
+    if value.is_written() {
+        return Words::new(value.value());
+    }
+    // SAFETY: the caller's contract above.
+    let line = crate::compiled::int(&crate::mixed::borrowed(unsafe { &*line }));
+    let message = format!("Undefined variable ${}", String::from_utf8_lossy(&name));
+    calling_at(&file, line, b"", b"", || warn(&message));
+
+    Words::new(Mixed::Null)
 }
 
 #[unsafe(no_mangle)]
@@ -2680,6 +3040,17 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     let Some(class) = class else {
         return failed(&missing("method", method), arguments);
     };
+    // PHP calls a static method through an object of its class, and gives it no object.
+    if let Some(held) = names.classes.get(class)
+        && held.methods.get(&folded(method)).is_some_and(|found| !found.instance)
+    {
+        let name = held.name.clone();
+        drop(names);
+        // SAFETY: the caller gives one holder of each, and the object's is done with here.
+        drop(unsafe { object.take() });
+
+        return call_static(&name, method, rest, from);
+    }
     let found = names.method(class, method, from, b"__call");
     drop(names);
 
@@ -2743,6 +3114,11 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
     caller(|class, called| call_from(callable, arguments, class, called))
 }
 
+/// As `call_value`, with the arguments of an array, in order, and by name for a string key.
+pub(crate) fn call_value_with(callable: &Mixed, arguments: &Array) -> Option<Mixed> {
+    caller(|class, called| call_with(callable, arguments, class, called))
+}
+
 /// As `call_value`, from code of the class `from`, or of none, where `static` means `called`.
 #[must_use]
 pub fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
@@ -2783,6 +3159,45 @@ pub fn invoke_new(class: &[u8], arguments: Vec<Mixed>) -> Mixed {
 
     // SAFETY: what makes an object gives one holder of it.
     unsafe { new(class, &words).take() }
+}
+
+/// The class `new $class` makes: the one a string names, or an object's own. Any other value throws PHP's `Error`.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+#[must_use]
+pub fn class_to_make(class: &Mixed) -> Option<Vec<u8>> {
+    match class {
+        Mixed::String(name) => Some(name.strip_prefix(b"\\").unwrap_or(name).to_vec()),
+        Mixed::Object(_) => Some(class_of(class, b"")),
+        _ => {
+            let message = "Class name must be a valid object or a string";
+            assert!(raise(b"Error", message), "{message}");
+
+            None
+        }
+    }
+}
+
+/// `new` of the class the first value gives, with the others, as compiled code calls it.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, each with a holder for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_new_of(arguments: *const Words, count: usize, from: Text) -> Words {
+    let _from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
+    let class = given.next().unwrap_or(Mixed::Null);
+    let passed: Vec<Mixed> = given.collect();
+
+    Words::new(class_to_make(&class).map_or(Mixed::Null, |class| invoke_new(&class, passed)))
 }
 
 /// What a call by name stops with where a method is called with no object.
@@ -2937,6 +3352,25 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
     }))
 }
 
+thread_local! {
+    /// The parameters the next call by name gives nothing, a bit for each place, as its arguments are by name.
+    static GAPS: Cell<u64> = const { Cell::new(0) };
+    /// The same of the call whose wrapper runs now.
+    static TAKEN_GAPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The parameters the call that runs a wrapper gave nothing, which take their defaults.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_arguments_gaps() -> i64 {
+    TAKEN_GAPS.take().cast_signed()
+}
+
+/// Whether the wrapper's parameter at the place takes its default.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_arguments_left(gaps: i64, place: i64) -> bool {
+    (0..64).contains(&place) && gaps & (1 << place) != 0
+}
+
 /// A call of a value whose arguments spread an array: in order, and by name for a string key.
 ///
 /// # Safety
@@ -2956,20 +3390,30 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
         return Words::new(Mixed::Null);
     };
     crate::library::declare();
-    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
-        arguments.iter().map(|(_, value)| value).collect()
-    } else {
-        match by_name(&callee, &arguments) {
-            Some(passed) => passed,
-            None => return Words::new(Mixed::Null),
-        }
-    };
 
-    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+    Words::new(call_with(&callee, &arguments, &from, &from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
 
         Mixed::Null
     }))
+}
+
+/// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value
+/// is not callable, and `null` where PHP throws for the arguments, which this then has.
+pub(crate) fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
+    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
+        arguments.iter().map(|(_, value)| value).collect()
+    } else {
+        match by_name(callee, arguments) {
+            Some(passed) => passed,
+            None => return Some(Mixed::Null),
+        }
+    };
+    let returned = call_from(callee, passed, from, bound);
+    // What calls no wrapper takes none of them.
+    GAPS.set(0);
+
+    returned
 }
 
 /// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
@@ -3005,17 +3449,35 @@ fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
     };
     let signature = signature.unwrap_or_else(|| method.clone());
     let ordered = crate::spread::ordered(&signature, arguments)?;
-    let mut passed = Vec::with_capacity(ordered.len());
-    for at in 0..ordered.len() {
-        // A call by name has no place for a default before an argument it gives.
-        let Some(value) = i64::try_from(at).ok().and_then(|at| ordered.get(&Key::Word(at))) else {
-            let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
-            assert!(raise(b"argumentcounterror", &why), "{why}");
+    let lines = || signature.split(|&byte| byte == b'\n');
+    let gathers = lines().next_back().is_some_and(|line| line.starts_with(b"..."));
+    let fixed = i64::try_from(lines().count().saturating_sub(1 + usize::from(gathers))).unwrap_or(0);
+    let highest = (0..fixed).rev().find(|&at| ordered.get(&Key::Word(at)).is_some());
+    let rest = match ordered.get(&Key::Word(fixed)) {
+        Some(Mixed::Array(rest)) if gathers => rest.iter().map(|(_, value)| value).collect(),
+        _ => Vec::new(),
+    };
+    let held = if rest.is_empty() { highest.map_or(0, |at| at + 1) } else { fixed };
+    let mut passed = Vec::with_capacity(usize::try_from(held).unwrap_or(0) + rest.len());
+    let mut gaps = 0u64;
+    for at in 0..held {
+        match ordered.get(&Key::Word(at)) {
+            Some(value) => passed.push(value),
+            // `ordered` has refused a parameter with no default that is given nothing.
+            None if at < 64 => {
+                gaps |= 1 << at;
+                passed.push(Mixed::Null);
+            }
+            None => {
+                let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
+                assert!(raise(b"argumentcounterror", &why), "{why}");
 
-            return None;
-        };
-        passed.push(value);
+                return None;
+            }
+        }
     }
+    passed.extend(rest);
+    GAPS.set(gaps);
 
     Some(passed)
 }

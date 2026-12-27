@@ -199,6 +199,8 @@ pub struct Compiled {
     pub class: fn(&[u8]) -> bool,
     /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
     pub writes: Writes,
+    /// Whether the program compiled the declaration whose text has this hash.
+    pub declares: fn(u64) -> bool,
 }
 
 pub type Writes = fn(&[u8]) -> (u32, u32);
@@ -269,7 +271,22 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         }
         place += 1;
     }
+    // A declaration the program compiled is bound where its statement runs, and the text declares none of it.
+    let mut compiled_declarations = HashMap::default();
+    for held in &mut classes {
+        let Some(node) = held.class.filter(|_| held.unit == 0) else {
+            continue;
+        };
+        let hash = super::guarded::hash(source, node);
+        if (compiled.declares)(hash) {
+            compiled_declarations.insert(node.left_brace.start.offset, hash);
+            // The file's own classes are those of unit 0.
+            held.unit = 1;
+        }
+    }
+    nested.retain(|&at| classes[at].unit == 0);
     extended::adopt(&mut classes);
+    super::traits::adapt(&arena, &mut classes)?;
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
     classes.push(Declared {
@@ -306,6 +323,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         kept: HashSet::default(),
         counting: HashMap::default(),
         traced: false,
+        enclosing: super::Enclosing::default(),
+        unsettled: Vec::new(),
         hook: None,
         static_starts: Vec::new(),
         static_locals: HashMap::default(),
@@ -325,6 +344,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         computed: false,
+        clones_any: false,
         reflects: false,
         raises: false,
         unserializes: false,
@@ -334,6 +354,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         lambdas: Vec::new(),
         free: Vec::new(),
         writing_hook: None,
+        late: HashSet::default(),
+        compiled_declarations,
+        running: HashMap::default(),
+        never: HashSet::default(),
         later: nested,
         later_functions: Vec::new(),
     };
@@ -575,10 +599,19 @@ impl<'program> Front<'program> {
         Some(declaring(self.later.len() + at))
     }
 
+    /// Binds a class the program compiled, as its statement runs.
+    pub(super) fn bind_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
+        let hash = *self.compiled_declarations.get(&node.left_brace.start.offset)?;
+        let hash = mir::Expression::Int(hash.cast_signed());
+        let passed = vec![super::boxed(mir::Type::Int, hash)];
+
+        Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_bind_class", mir::Type::Mixed, passed)))
+    }
+
     /// Declares the class written inside a block or a function, as its statement runs.
     pub(super) fn declare_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
         let written = |class: &usize| self.classes[*class].class.is_some_and(|held| held.left_brace == node.left_brace);
-        self.later.iter().position(written).map(declaring)
+        self.later.iter().position(written).map(declaring).or_else(|| self.bind_now(node))
     }
 
     /// Writes what each method of a class the text declares runs.
@@ -659,9 +692,50 @@ impl<'program> Front<'program> {
 
             return Ok(Some((self.sited(new, made), mir::Type::Mixed)));
         }
+        // `new $class`, or of any other value, finds the class while the program runs.
+        if !matches!(
+            new.class,
+            Expression::Identifier(_)
+                | Expression::Self_(_)
+                | Expression::Static(_)
+                | Expression::Parent(_)
+                | Expression::AnonymousClass(_)
+        ) {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+            let arguments: Vec<_> =
+                std::iter::once(new.class).chain(written.iter().map(|argument| argument.value())).collect();
+            let (made, _) = self.named_call(body, "sharp_new_of", &[], &arguments)?;
+            // Compiled code gives an exception its place as `throw new` does.
+            let made = if self.script {
+                self.sited(new, made)
+            } else {
+                let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
+                mir::Expression::At(site, Box::new(made))
+            };
+
+            return Ok(Some((made, mir::Type::Mixed)));
+        }
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
         };
+        if !self.script
+            && let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))
+            && self.late.contains(&full_name(unit, class).to_ascii_lowercase())
+        {
+            let named = full_name(unit, class);
+            // Its object is found, and its methods are called, by name.
+            (self.runs_text, self.raises) = (true, true);
+            self.reach_late(named)?;
+            let name = mir::Expression::Text(named.to_vec());
+            let mut passed = vec![super::boxed(mir::Type::Text, name)];
+            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
+            }
+            let made = mir::Expression::Runtime("sharp_new_of", mir::Type::Mixed, passed);
+
+            return Ok(Some((made, mir::Type::Mixed)));
+        }
         if !self.script || self.class_at(class).is_some_and(|declared| !self.foreign.contains(&declared)) {
             return Ok(None);
         }
@@ -745,7 +819,8 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         for statement in statements {
             match statement {
-                Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
+                Statement::Class(node) => written.extend(self.bind_now(node)),
+                Statement::Interface(_) | Statement::Function(_) => {}
                 Statement::Enum(_) | Statement::Trait(_) => {}
                 Statement::Use(_) | Statement::Declare(_) => {}
                 Statement::HaltCompiler(_) => break,
@@ -801,7 +876,12 @@ impl<'program> Front<'program> {
         };
         let id = self.function_of(top, function.name.value);
 
-        Ok(Some((Self::written_back(body, from, mir::Expression::Call(id, passed)), mir::Type::Mixed)))
+        let mut call = mir::Expression::Call(id, passed);
+        if arguments.len() < parameters.len() {
+            call = mir::Expression::Gave(arguments.len(), Box::new(call));
+        }
+
+        Ok(Some((Self::written_back(body, from, call), mir::Type::Mixed)))
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
@@ -1143,6 +1223,23 @@ impl<'program> Front<'program> {
 
             return Ok(Some((called, Some((mir::Type::Mixed, None)))));
         }
+        // `$class::method()`, or of any other value, finds the class while the program runs.
+        if !self.script
+            && !matches!(
+                call.class,
+                Expression::Identifier(_) | Expression::Self_(_) | Expression::Static(_) | Expression::Parent(_)
+            )
+            && let ClassLikeMemberSelector::Identifier(method) = &call.method
+        {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let class = self.value_of(body, call.class, mir::Type::Mixed)?;
+            let name = super::boxed(mir::Type::Text, mir::Expression::Text(method.value.to_vec()));
+            let pair = [class, name].map(mir::Item::Next);
+            let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+            let called = self.spread_call(body, pair, call.argument_list.arguments.as_slice())?;
+
+            return Ok(Some((called, Some((mir::Type::Mixed, None)))));
+        }
         let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
         else {
             return Ok(None);
@@ -1201,8 +1298,11 @@ impl<'program> Front<'program> {
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         for (position, parameter) in list.parameters.iter().enumerate() {
-            // A closure is called by value, and a call by name gathers no arguments.
-            if (parameter.ampersand.is_some() && of == CLOSURE_PARAMETERS) || parameter.ellipsis.is_some() {
+            // A closure is called by value, and only a closure's call gathers the arguments of a variadic parameter,
+            // whose type no check reads yet.
+            let closure = of == CLOSURE_PARAMETERS;
+            let gathers = parameter.ellipsis.is_some();
+            if (closure && parameter.ampersand.is_some()) || (gathers && (!closure || parameter.hint.is_some())) {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             if parameter.ampersand.is_some() {
@@ -1247,6 +1347,8 @@ impl<'program> Front<'program> {
         };
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
+        let written = [name, b"()".as_slice()].concat();
+        self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written };
         self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
         let mut written = function.body.statements.iter();
