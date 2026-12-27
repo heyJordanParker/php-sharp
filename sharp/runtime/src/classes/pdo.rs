@@ -552,7 +552,11 @@ fn place(query: &Query, name: &Key) -> Option<i64> {
         Key::Text(name) => query.statement.parameter(&[b":".as_slice(), name].concat()),
     };
 
-    eprintln!("PLACE {name:?} {found} of {}", query.statement.parameters());
+    let named = match name {
+        Key::Word(word) => word.to_string(),
+        Key::Text(name) => String::from_utf8_lossy(name).into_owned(),
+    };
+    names::warn(&format!("PLACE {named} {found} of {}", query.statement.parameters()));
     (found > 0 && usize::try_from(found).is_ok_and(|found| found <= query.statement.parameters())).then_some(found)
 }
 
