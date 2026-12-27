@@ -175,6 +175,9 @@ struct Job {
     cases: usize,
     /// The steps the first check of each law's cases gets.
     firsts: Vec<u32>,
+    /// Whether a refusal of a question proves a law, so its facts are checked too. A trace's question only looks for a
+    /// run, and is refused where no run of its length exists.
+    proofs: bool,
 }
 
 /// The constructors and fields a data type's declaration makes. The sorts of its fields are names it only uses.
@@ -384,7 +387,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
     let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
     let assembled = spent() - started;
-    let mut solved = ask::ask(&written, &counts, &job.firsts)?;
+    let mut solved = ask::ask(&written, &counts, &job.firsts, job.proofs)?;
     solved.parts.assemble += assembled;
     solved.processor += assembled;
 
@@ -394,6 +397,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
         .collect();
     if !again.is_empty() {
         let rest = Job {
+            proofs: job.proofs,
             file: job.file,
             laws: again.iter().map(|&at| job.laws[at]).collect(),
             questions: again
@@ -493,6 +497,7 @@ pub(crate) fn check<'translation>(
                 jobs.extend(job.take());
             }
             let job = job.get_or_insert_with(|| Job {
+                proofs: true,
                 file,
                 laws: Vec::new(),
                 questions: Vec::new(),
@@ -541,7 +546,7 @@ pub(crate) fn check<'translation>(
             let cases = law.proof.traces.len();
             let firsts = vec![ask::LAST_STEPS];
             let (laws, questions, split) = (vec![0], vec![question], vec![None]);
-            let job = Job { file: 0, laws, questions, split, order, missing, cases, firsts };
+            let job = Job { file: 0, laws, questions, split, order, missing, cases, firsts, proofs: false };
 
             (law.statement.as_str(), job)
         })

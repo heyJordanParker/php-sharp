@@ -126,7 +126,7 @@ const SMALLER_STEPS: u64 = 400_000;
 
 /// Asks the commands of one job, whose laws have `counts` cases each, of one solver of `context`. `firsts` holds the
 /// steps the first check of each law's cases gets.
-pub(crate) fn ask(written: &[Term], counts: &[usize], firsts: &[u32]) -> Result<Solved, String> {
+pub(crate) fn ask(written: &[Term], counts: &[usize], firsts: &[u32], proofs: bool) -> Result<Solved, String> {
     let (wall, started) = (Instant::now(), spent());
     let mut parts = Parts::default();
     let before = spent();
@@ -205,7 +205,7 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], firsts: &[u32]) -> Result<
                     took.full = spent() - clock;
                 }
             }
-            if matches!(answer, build::Answer::Proven) {
+            if proofs && matches!(answer, build::Answer::Proven) {
                 let (asking, end) =
                     if took.full > 0.0 { (&last, asked[answers.len()]) } else { (&commands, at) };
                 let open = open_at(&asking[..end]);
