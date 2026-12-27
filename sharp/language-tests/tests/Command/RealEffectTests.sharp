@@ -75,7 +75,7 @@ public class Web
         await this.databaseTest(hello, "FileTests", "SystemSqliteDatabase", `"${scratch.path("notes.db")}"`, rows);
         int tests = 2;
         // A database server, where the environment names one as `connection|user|password`.
-        const postgres = this.environment.variable("SHARP_TEST_POSTGRES");
+        const postgres = this.environment.variable<string>("SHARP_TEST_POSTGRES");
         if (postgres != null) {
             await this.databaseTest(
                 hello,
@@ -86,7 +86,7 @@ public class Web
             );
             tests++;
         }
-        const mysql = this.environment.variable("SHARP_TEST_MYSQL");
+        const mysql = this.environment.variable<string>("SHARP_TEST_MYSQL");
         if (mysql != null) {
             await this.databaseTest(hello, "MysqlTests", "SystemMySqlDatabase", RealEffectTests.arguments(mysql), rows);
             tests++;

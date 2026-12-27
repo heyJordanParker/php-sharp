@@ -444,7 +444,7 @@ public class EngineTests
                 "plain/php": "#!/bin/sh\necho plain\n",
             ]);
         await this.process.run("chmod", ["755", project.path("plain/php")]);
-        const path = this.environment.require("PATH");
+        const path = this.environment.require<string>("PATH");
 
         const result = await project.under([`PATH=${project.path("plain")}:${path}`], ["test"]);
 
@@ -452,7 +452,7 @@ public class EngineTests
         Expect.that(result.output.contains("Test run with 1 test passed"));
 
         // A copy of the install under test with no engine.
-        const install = this.environment.require("SHARP_UNDER_TEST").replace("/bin/sharp", "");
+        const install = this.environment.require<string>("SHARP_UNDER_TEST").replace("/bin/sharp", "");
         const copy = project.path("install");
         await this.process.run("cp", ["-R", install, copy]);
         await this.process.run("rm", [`${copy}/libexec/sharp/php-http`]);
