@@ -113,6 +113,27 @@ pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &st
                 define(read, &binder, sort, &term, false)
             );
         }
+        if variant == "bad" && sort == "(Seq Int)" {
+            let (bad, at) = (names::member(read, b"$bad"), names::member(read, b"$at"));
+            let held = |index: &str| format!("(seq.nth ({raw} {parameter}) {index})");
+            let inside = |index: &str| format!("(and (<= 0 {index}) (< {index} (seq.len ({raw} {parameter}))))");
+            let ranged = |index: &str| {
+                let value = held(index);
+                format!("(and (<= (- 9223372036854775808) {value}) (<= {value} 9223372036854775807))")
+            };
+            let witness = format!("({at} {parameter})");
+            let element = held("kept.at");
+            let outside = format!("(and {} (not {}))", inside(&witness), ranged(&witness));
+            let each = format!("(=> (and (not ({bad} {parameter})) {}) {})", inside("kept.at"), ranged("kept.at"));
+            let term = format!("(ite ({bad} {parameter}) {empty} ({raw} {parameter}))");
+
+            return format!(
+                "(declare-fun {bad} ({domain}) Bool)\n(declare-fun {at} ({domain}) Int)\n\
+                 (assert (forall ({binder}) (! (=> ({bad} {parameter}) {outside}) :pattern (({bad} {parameter})))))\n\
+                 (assert (forall ({binder} (kept.at Int)) (! {each} :pattern ({element}))))\n{}",
+                define(read, &binder, sort, &term, false)
+            );
+        }
         if variant == "nolink" {
             return format!(
                 "(declare-fun {read} ({domain}) {sort})\n\
