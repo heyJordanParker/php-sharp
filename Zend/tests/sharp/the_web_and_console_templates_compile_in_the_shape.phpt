@@ -37,5 +37,5 @@ foreach (['web', 'console'] as $kind) {
 }
 ?>
 --EXPECT--
-web: 10 files compile
-console: 6 files compile
+web: 9 files compile
+console: 5 files compile

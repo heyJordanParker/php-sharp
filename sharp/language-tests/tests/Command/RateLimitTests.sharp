@@ -87,7 +87,7 @@ internal class Exercise
     [Test]
     public async void everyStoreRefusesSpendsAndResetsAlike()
     {
-        const redis = this.environment.variable("SHARP_TEST_REDIS");
+        const redis = this.environment.variable<string>("SHARP_TEST_REDIS");
         List<string> stores = ["system", "fake"];
         if (redis != null) {
             stores.add("redis");
