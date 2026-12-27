@@ -144,6 +144,17 @@ static __thread bool response_flushed;
 /* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
 static __thread bool response_finished;
 
+/* Sends the response's head, once. PHP sends a head before the first byte a request prints, and a print here is no
+ * response, so a request runs with no_headers set, which holds PHP's send back, until its response sends its head
+ * through this: writeResponse, flush, fastcgi_finish_request and the request's end. A thread that runs no request has no
+ * response, and keeps the flag as it set it. */
+static void send_head(void) {
+  if (current_request) {
+    SG(request_info).no_headers = 0;
+    php_header();
+  }
+}
+
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
  * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
  * unless it called ignore_user_abort(true). */
@@ -188,7 +199,7 @@ static int http_send_headers(sapi_headers_struct *sapi_headers) {
 /* frankenphp_sapi_flush: PHP's flush() sends the response's head and what the request wrote so far. */
 static void http_sapi_flush(void *context) {
   (void)context;
-  sapi_send_headers();
+  send_head();
   flush_to_connection();
 }
 
@@ -201,7 +212,7 @@ static ZEND_FUNCTION(fastcgi_finish_request) {
     RETURN_FALSE;
   }
   php_output_end_all();
-  php_header();
+  send_head();
   smart_str_0(&response_headers);
   http_connection_finish(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
                          response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
@@ -230,7 +241,7 @@ static ZEND_FUNCTION(writeResponse) {
   if (response_finished || !current_request) {
     return;
   }
-  php_header();
+  send_head();
   smart_str_appendl_ex(&response_body, ZSTR_VAL(text), ZSTR_LEN(text), true);
   if (ZSTR_LEN(response_body.s) > 16 * 1024) {
     flush_to_connection();
@@ -320,9 +331,18 @@ void http_fetch_init(void) {
   }
 }
 
+/* A request that ends its worker's PHP request sends its head as PHP's shutdown reaches its modules, after its shutdown
+ * functions and output buffers. */
+static PHP_RSHUTDOWN_FUNCTION(http) {
+  (void)type;
+  (void)module_number;
+  send_head();
+  return SUCCESS;
+}
+
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
-    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, PHP_RSHUTDOWN(http), NULL, PHP_VERSION,
     STANDARD_MODULE_PROPERTIES};
 
 /* The extensions the build's extensions.json lists, which http_extensions sets before the engine starts. */
@@ -671,6 +691,10 @@ static int worker_request_startup(void) {
     PG(header_is_being_sent) = 0;
     PG(connection_status) = PHP_CONNECTION_NORMAL;
     sapi_activate();
+    /* No print sends the head: send_head does. A HEAD request's prints reach the log as any request's do, and the
+     * server leaves the body out of its response. */
+    SG(request_info).no_headers = 1;
+    SG(request_info).headers_only = 0;
     if (PG(expose_php)) {
       sapi_add_header(SAPI_PHP_VERSION_HEADER, sizeof(SAPI_PHP_VERSION_HEADER) - 1, 1);
     }
@@ -740,6 +764,8 @@ static void restore_ini_entries(void) {
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
+  zend_end_try();
+  zend_try { send_head(); }
   zend_end_try();
   zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
   if (filter && filter->request_shutdown_func) {
