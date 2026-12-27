@@ -1648,7 +1648,8 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 }
 
 /// Plain PHP that calls an `async` member inside a running call chain, and ends the request there as the target asks.
-/// `fatal-in-shutdown` registers a shutdown function that calls the member again after the fatal error.
+/// `shutdown` registers a shutdown function that calls the member again after the fatal error. `hold` keeps its worker
+/// until the test ends the hold, before the call.
 const ENDS_IN_A_CALL: &str = r"<?php
 
 namespace App;
@@ -1657,9 +1658,14 @@ final class Legacy
 {
     public static function call(Work $work): string
     {
-        if (str_contains($_SERVER['REQUEST_URI'], 'shutdown')) {
+        if (isset($_GET['hold'])) {
+            echo 'held';
+            flush();
+            file_get_contents($_GET['hold']);
+        }
+        if (isset($_GET['shutdown'])) {
             register_shutdown_function(static function () use ($work): void {
-                $_SERVER['REQUEST_URI'] = '/';
+                unset($_GET['fatal'], $_GET['shutdown']);
                 error_log('after the fatal error: ' . trim($work->run()));
             });
         }
@@ -1669,15 +1675,21 @@ final class Legacy
 
     public static function end(): string
     {
-        $target = $_SERVER['REQUEST_URI'];
-        if (str_contains($target, 'fatal')) {
+        if (isset($_GET['leave'])) {
+            file_get_contents($_GET['leave']);
+            while (true) {
+                echo str_repeat('x', 65536);
+                flush();
+            }
+        }
+        if (isset($_GET['fatal'])) {
             trigger_error('a fatal error inside the call', E_USER_ERROR);
         }
-        if (str_contains($target, 'spin')) {
+        if (isset($_GET['spin'])) {
             while (true) {
             }
         }
-        if (str_contains($target, 'memory')) {
+        if (isset($_GET['memory'])) {
             str_repeat('x', 1 << 30);
         }
         echo 'done';
@@ -1687,10 +1699,8 @@ final class Legacy
 }
 ";
 
-/// A request can end inside a plain PHP call of an `async` member, by a fatal error, its time limit or its memory
-/// limit. It ends alone: the thread's next requests, which make the same call, are all answered.
-#[test]
-fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_answered() {
+/// The app whose front controller runs ENDS_IN_A_CALL, compiled with `server`, its `extra.sharp.server`.
+fn project_ending_in_a_call(name: &str, server: &str) -> Project {
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
                public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
                await this.work.outer();\n    }\n}\n";
@@ -1702,7 +1712,7 @@ fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_ans
     let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
                   transient Work(Clock clock) = new Work(clock);\n}\n";
     let project = Project::new(
-        "ends-in-a-call",
+        name,
         &[
             ("app/Legacy.php", ENDS_IN_A_CALL),
             ("app/Web.sharp", web),
@@ -1710,11 +1720,60 @@ fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_ans
             ("app/Module.sharp", module),
         ],
     );
-    project.server("request-timeout = 1\n");
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Legacy.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.server(server);
     project.compile();
+    project
+}
+
+/// A client can leave while its request writes inside a plain PHP call of an `async` member, which ends the request
+/// there. It ends alone: the thread's next requests, which make the same call, are all answered.
+#[test]
+fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_requests_answered() {
+    let project = project_ending_in_a_call("leaves-in-a-call", "");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    // Every other worker is held, so the worker the client leaves serves the next requests.
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let holds: Vec<Fifo> = (1..workers).map(|hold| Fifo::new(&format!("leaves-in-a-call-{hold}"))).collect();
+    let held: Vec<_> = holds
+        .iter()
+        .map(|fifo| {
+            let head = format!("GET /?hold={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+            let mut reader = send(&server, head.as_bytes());
+            assert_eq!(read_head(&mut reader).0, 200);
+            assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held"[..]));
+            reader
+        })
+        .collect();
+    let leave = Fifo::new("leaves-in-a-call");
+    let head = format!("GET /?leave={} HTTP/1.1\r\nHost: localhost\r\n\r\n", leave.path.display());
+    let mut client = server.connection();
+    client.write_all(head.as_bytes()).expect("the request is sent");
+    drop(client);
+    leave.release();
+
+    let answered: Vec<u16> = server.get_each(&["/"; 8]).iter().map(|reply| reply.status).collect();
+
+    assert_eq!(answered, [200; 8], "{}", server.stderr.lock().expect("the stderr buffer"));
+    for (fifo, mut reader) in holds.iter().zip(held) {
+        fifo.release();
+        while read_chunk(&mut reader).is_some() {}
+    }
+}
+
+/// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
+/// function can call the member after the fatal error.
+#[test]
+fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_answered() {
+    let project = project_ending_in_a_call("ends-in-a-call", "request-timeout = 1\n");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
-    for (target, status) in [("/?fatal", 500), ("/?spin", 504), ("/?memory", 500), ("/?fatal-in-shutdown", 500)] {
+    for (target, status) in [("/?fatal", 500), ("/?spin", 504), ("/?memory", 500), ("/?fatal&shutdown", 500)] {
         let mut targets = vec![target];
         targets.extend(["/"; 8]);
         let answered: Vec<u16> = server.get_each(&targets).iter().map(|reply| reply.status).collect();
