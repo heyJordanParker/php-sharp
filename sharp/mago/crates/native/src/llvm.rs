@@ -414,7 +414,7 @@ fn emit<'context>(
         closing: false,
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields));
+        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
         Writer { lender, ..writer(*value) }.write(function)?;
     }
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
@@ -608,7 +608,7 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields));
+            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
             let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }

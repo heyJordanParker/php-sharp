@@ -8782,9 +8782,14 @@ internal class Box
 
     internal string take(Label given)
     {
-        this.held = new Label("other");
+        this.replace();
         Label later = new Label("later");
         return `${given.said()}, then ${this.held.said()}, then ${later.said()}`;
+    }
+
+    private void replace()
+    {
+        this.held = new Label("other");
     }
 }
 SHARP

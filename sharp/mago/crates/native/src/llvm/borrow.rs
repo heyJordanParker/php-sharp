@@ -2,10 +2,12 @@
 //!
 //! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
 //! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
-//! no code changes it: a field no code writes after its object is made, and an element of a `List` held that way. A
-//! local that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
+//! nothing changes it: a field that neither the function nor anything it calls writes, and an element of a `List` held
+//! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
+//! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
 //! is kept.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::mir::Expression;
@@ -17,7 +19,7 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 
-/// The class and the index of each field that some code writes after its object is made.
+/// The class and the index of each field that is written while a function runs, after its object is made.
 pub(super) type Written = BTreeSet<(usize, usize)>;
 
 /// What one function lends.
@@ -131,21 +133,62 @@ pub(super) fn constructors(program: &Program) -> BTreeSet<usize> {
     found
 }
 
-/// Every field that code writes, once its object is made, and the same field of each class above and below its class.
-pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Written {
-    let mut found = Written::new();
+/// What each function can write while it runs, itself or through what it calls, with the same field of each class above
+/// and below the one the code names.
+pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<Written> {
+    let functions = program.functions.len();
+    let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
+    // One set for each function, then one for each method slot, which a call of the slot can run any method of, and one
+    // for code the compiler can't name, which can write whatever any code writes.
+    let anywhere = functions + width;
+    let mut found = vec![Written::new(); anywhere + 1];
+    let mut calls = vec![BTreeSet::new(); anywhere + 1];
+    for class in &program.classes {
+        for (slot, method) in class.methods.iter().enumerate() {
+            calls[functions + slot].extend(method.map(|method| method.0));
+        }
+    }
     for (id, function) in program.functions.iter().enumerate() {
         // A constructor writes the fields of its own object, which nothing has lent yet.
         let constructs = constructors.contains(&id);
         let own = |object: &Expression| constructs && *object == Expression::Local(Local(0));
+        let (writes, called) = (&mut found[id], &mut calls[id]);
         each_in(&function.body, &mut |node| {
             let place = match node {
+                Node::Expression(Expression::Call(callee, _) | Expression::Parallel(callee, ..)) => {
+                    called.insert(callee.0);
+                    None
+                }
+                Node::Expression(Expression::New(_, constructor, _)) => {
+                    called.insert(constructor.0);
+                    None
+                }
+                Node::Expression(Expression::Invoke(slot, ..)) => {
+                    called.extend((*slot < width).then_some(functions + slot));
+                    None
+                }
+                // The runtime runs the program's code by name, and a paused body runs beside this one.
+                Node::Expression(
+                    Expression::Named(..)
+                    | Expression::Runtime(..)
+                    | Expression::Given(..)
+                    | Expression::Mixed(..)
+                    | Expression::Cast(..)
+                    | Expression::Await(..)
+                    | Expression::Wait(_)
+                    | Expression::Begin(_)
+                    | Expression::Poll(_),
+                )
+                | Node::Statement(Statement::Start(_) | Statement::Resume(_)) => {
+                    called.insert(anywhere);
+                    None
+                }
                 Node::Expression(Expression::SetField(object, class, index, _)) if !own(object) => {
-                    found.insert((class.0, *index));
+                    writes.insert((class.0, *index));
                     None
                 }
                 Node::Expression(Expression::Initialize(_, class, values)) => {
-                    found.extend(values.iter().map(|(index, _)| (class.0, *index)));
+                    writes.extend(values.iter().map(|(index, _)| (class.0, *index)));
                     None
                 }
                 Node::Expression(
@@ -168,7 +211,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Writ
                 place = match held {
                     Place::Element(outer, _) => Some(outer.as_ref()),
                     Place::Field(_, class, index) => {
-                        found.insert((class.0, *index));
+                        writes.insert((class.0, *index));
                         None
                     }
                     Place::Local(_) => None,
@@ -180,14 +223,32 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Writ
         let (one, other) = (&program.classes[one], &program.classes[other]);
         one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
     };
-    let classes = 0..program.classes.len();
+    let every: Written = found.iter().flatten().copied().collect();
+    let widened: BTreeMap<(usize, usize), Vec<(usize, usize)>> = every
+        .iter()
+        .map(|&(class, index)| {
+            let classes = (0..program.classes.len()).filter(|&other| related(class, other));
+            ((class, index), classes.map(|other| (other, index)).collect())
+        })
+        .collect();
+    for writes in &mut found {
+        *writes = writes.iter().flat_map(|field| widened[field].iter().copied()).collect();
+    }
+    found[anywhere] = widened.values().flatten().copied().collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (caller, called) in calls.iter().enumerate() {
+            for &callee in called {
+                let more: Vec<(usize, usize)> = found[callee].difference(&found[caller]).copied().collect();
+                grew |= !more.is_empty();
+                found[caller].extend(more);
+            }
+        }
+    }
+    found.truncate(functions);
 
     found
-        .iter()
-        .flat_map(|&(class, index)| {
-            classes.clone().filter(move |&other| related(class, other)).map(move |other| (other, index))
-        })
-        .collect()
 }
 
 /// A statement or an expression of a body.
