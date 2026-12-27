@@ -25,6 +25,8 @@ internal final class EntityModel
         internal Map<string, Class<Object>> rowClasses { get; },
         /// How many of `columns`, from the first, this class itself stores.
         internal int ownColumns { get; },
+        /// The column names as the build wrote them, or null for a class of a family.
+        private string? written,
     ) {
         this.isFamily = rowClasses.values().any(row => row.name() != type.name());
         this.keyPlaces = columns.map(column => column.isKey);
@@ -173,6 +175,7 @@ internal final class EntityModel
                 root,
                 rowClasses,
                 ownColumns,
+                mapping[7] as string,
             );
         EntityModel.built.set(type.name(), model);
 
@@ -253,6 +256,9 @@ internal final class EntityModel
 
         return positions;
     }
+
+    /// The column names of `columnNames()`, as a `SELECT` takes them.
+    internal string selected => this.written ?? this.columnNames().join(", ");
 
     internal List<string> columnNames()
     {
