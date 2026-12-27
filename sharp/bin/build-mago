@@ -1397,13 +1397,14 @@ temporaries+=("$messages.part.$$")
 rm -f "$messages"
 mkdir -p "$target"
 jobs=$("$root/sharp/bin/jobs")
-# Each cargo run leaves its own line in the build record, under the build's.
+# Each cargo run leaves its own line in the build record, under the build's. It runs from sharp/mago, so cargo reads
+# that folder's .cargo/config.toml from wherever build-mago was called.
 cargo_in_target() {
   local command=$1
   shift
-  RUSTUP_TOOLCHAIN=$toolchain PATH="$(dirname "$cargo"):$PATH" "$record" "cargo $command" -- "$cargo" "$command" --locked \
-    --manifest-path "$root/sharp/mago/Cargo.toml" --target-dir "$target" --jobs "$jobs" \
-    --message-format=json-render-diagnostics "$@"
+  (cd "$root/sharp/mago" && RUSTUP_TOOLCHAIN=$toolchain PATH="$(dirname "$cargo"):$PATH" \
+    "$record" "cargo $command" -- "$cargo" "$command" --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
+    --target-dir "$target" --jobs "$jobs" --message-format=json-render-diagnostics "$@")
 }
 # cargo test prints its messages on its standard output among the tests' own lines, so each message goes to the file and
 # every other line prints.
@@ -1448,7 +1449,7 @@ crates_commands() {
   case $1 in
     tests | bin)
       profile=debug
-      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --test suite$features")
+      commands=("build --workspace --exclude sharp-web --exclude sharp-server --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --exclude sharp-web --exclude sharp-server --test suite$features")
       ;;
     release) profile=release commands=("build --profile release --bin sharp$features") ;;
   esac
@@ -1462,7 +1463,7 @@ third_party_crates() {
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
     --manifest-path "$root/sharp/mago/Cargo.toml")"
   mapfile -t members < <(grep -oE '"name":"[^"]+","version"' <<< "$metadata" | sed -E 's/^"name":"([^"]+)".*/\1/')
-  folder=$PWD
+  folder=$root/sharp/mago
   while :; do
     for name in config config.toml; do
       [[ -f $folder/.cargo/$name ]] && configs+=("$folder/.cargo/$name")
@@ -1479,7 +1480,7 @@ third_party_crates() {
   # A package outside the workspace that sits in the repository, as ext/sharp, prints with its absolute folder, which
   # goes into the hash as its path in the repository.
   packages="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
-    --workspace --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
+    --workspace --exclude sharp-web --exclude sharp-server --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
     | { grep -vE "^($(IFS='|'; echo "${members[*]}")) v" || true; } | LC_ALL=C sort -u)"
   packages=${packages//"($root/"/"("}
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
@@ -1657,12 +1658,12 @@ case $mode in
       exit 0
     fi
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
-      cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
+      cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   bin)
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
+    cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   release)
@@ -1680,7 +1681,7 @@ case $mode in
     # either did. A caller whose RUSTC_WORKSPACE_WRAPPER is clippy-driver had each crate linted as the tests' build
     # compiled it, so no second compile runs.
     failed=()
-    cargo_in_target test --workspace --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
+    cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
       || failed+=("$package's tests")
     # With cargo's build.warnings = "deny", in the release profile (#977, #1394).
     [[ ${RUSTC_WORKSPACE_WRAPPER:-} == */clippy-driver ]] \

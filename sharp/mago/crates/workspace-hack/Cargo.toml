@@ -71,6 +71,7 @@ tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net",
 toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
+tracing = { version = "0.1" }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }
@@ -135,6 +136,7 @@ tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net",
 toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
+tracing = { version = "0.1" }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }

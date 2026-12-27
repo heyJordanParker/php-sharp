@@ -2160,6 +2160,7 @@ dependencies = [
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
  "toml_writer",
+ "tracing",
  "tracing-core",
  "unicode-width",
  "uuid",
