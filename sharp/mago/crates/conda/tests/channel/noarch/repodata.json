@@ -1,0 +1,48 @@
+{
+  "info": {
+    "subdir": "noarch"
+  },
+  "packages": {
+    "greeting-1.0-0.tar.bz2": {
+      "name": "greeting",
+      "version": "1.0",
+      "build": "0",
+      "build_number": 0,
+      "depends": [],
+      "noarch": "generic",
+      "subdir": "noarch",
+      "license": "MIT",
+      "md5": "46d52a8bbe95e18f81bd88231c3c7886",
+      "sha256": "c9558f1ebe88fc9e5f2aa7063a18cb97cb7af14ed86e60b3c35682ce6ae722d0",
+      "size": 400
+    },
+    "hello-1.0-0.tar.bz2": {
+      "name": "hello",
+      "version": "1.0",
+      "build": "0",
+      "build_number": 0,
+      "depends": [],
+      "noarch": "generic",
+      "subdir": "noarch",
+      "license": "MIT",
+      "md5": "470a8a6ce91c681cdf7471575e26c4e6",
+      "sha256": "4556fd7f04fa5a3a6d4132884cfc5ca57e5b25a403b1e4858ede64bd2167a2bf",
+      "size": 399
+    },
+    "hello-2.0-0.tar.bz2": {
+      "name": "hello",
+      "version": "2.0",
+      "build": "0",
+      "build_number": 0,
+      "depends": [
+        "greeting"
+      ],
+      "noarch": "generic",
+      "subdir": "noarch",
+      "license": "MIT",
+      "md5": "59eacd421c663aa2bfa42134b055a327",
+      "sha256": "b0db278c7d148c68e3a76d0bf9bd22df086729870c45c9e6912906117a8e9d6c",
+      "size": 401
+    }
+  }
+}

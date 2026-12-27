@@ -21,20 +21,21 @@ test = false
 [dependencies]
 aho-corasick = { version = "1" }
 allocator-api2 = { version = "0.2", features = ["serde"] }
+blake2 = { version = "0.11" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
 console = { version = "0.16" }
-crc32fast = { version = "1" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
 event-listener = { version = "5" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
+form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-core = { version = "0.3" }
-futures-io = { version = "0.3", default-features = false, features = ["std"] }
+futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
@@ -42,6 +43,7 @@ getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-f
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17", features = ["serde"] }
+hex = { version = "0.4", features = ["serde"] }
 http = { version = "1" }
 httparse = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
@@ -51,6 +53,7 @@ memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 ordered-float = { version = "5", default-features = false, features = ["serde"] }
+percent-encoding = { version = "2" }
 phf_shared = { version = "0.11" }
 ppv-lite86 = { version = "0.2", default-features = false, features = ["simd", "std"] }
 rand-274715c4dabd11b0 = { package = "rand", version = "0.9" }
@@ -62,39 +65,47 @@ regex-syntax = { version = "0.8" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
 subtle = { version = "2" }
+sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["codec", "compat", "io-util"] }
 toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
 tracing-core = { version = "0.1" }
+typed-path = { version = "0.13" }
 unicode-width = { version = "0.2" }
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["fast-rng", "v4"] }
+which = { version = "8" }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
+zip = { version = "9", default-features = false, features = ["deflate", "time"] }
 
 [build-dependencies]
 aho-corasick = { version = "1" }
 allocator-api2 = { version = "0.2", features = ["serde"] }
+blake2 = { version = "0.11" }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
 console = { version = "0.16" }
-crc32fast = { version = "1" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
 event-listener = { version = "5" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
+form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-core = { version = "0.3" }
-futures-io = { version = "0.3", default-features = false, features = ["std"] }
+futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
@@ -102,6 +113,7 @@ getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-f
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17", features = ["serde"] }
+hex = { version = "0.4", features = ["serde"] }
 http = { version = "1" }
 httparse = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
@@ -111,6 +123,7 @@ memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 ordered-float = { version = "5", default-features = false, features = ["serde"] }
+percent-encoding = { version = "2" }
 phf_shared = { version = "0.11" }
 ppv-lite86 = { version = "0.2", default-features = false, features = ["simd", "std"] }
 proc-macro2 = { version = "1" }
@@ -124,92 +137,155 @@ regex-syntax = { version = "0.8" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
 subtle = { version = "2" }
-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["fold", "full", "visit-mut"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["codec", "compat", "io-util"] }
 toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
 tracing-core = { version = "0.1" }
+typed-path = { version = "0.13" }
 unicode-width = { version = "0.2" }
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["fast-rng", "v4"] }
+which = { version = "8" }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
+zip = { version = "9", default-features = false, features = ["deflate", "time"] }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 errno = { version = "0.3" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", features = ["fs", "time"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 rustix = { version = "1", features = ["fs", "termios"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
+security-framework-sys = { version = "2" }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
+tracing = { version = "0.1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 errno = { version = "0.3" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", features = ["fs", "time"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 rustix = { version = "1", features = ["fs", "termios"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
+security-framework-sys = { version = "2" }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
+tracing = { version = "0.1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 event-listener-strategy = { version = "0.5" }
-futures-io = { version = "0.3" }
+fastrand = { version = "2" }
+futures-lite = { version = "2" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 num-bigint = { version = "0.4" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
 toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
-uuid = { version = "1", features = ["serde"] }
+tracing = { version = "0.1" }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 event-listener-strategy = { version = "0.5" }
-futures-io = { version = "0.3" }
+fastrand = { version = "2" }
+futures-lite = { version = "2" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 num-bigint = { version = "0.4" }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
 toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
-uuid = { version = "1", features = ["serde"] }
+tracing = { version = "0.1" }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 event-listener-strategy = { version = "0.5" }
-futures-io = { version = "0.3" }
+fastrand = { version = "2" }
+futures-lite = { version = "2" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 num-bigint = { version = "0.4" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
 toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
-uuid = { version = "1", features = ["serde"] }
+tracing = { version = "0.1" }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 event-listener-strategy = { version = "0.5" }
-futures-io = { version = "0.3" }
+fastrand = { version = "2" }
+futures-lite = { version = "2" }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "http2"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
+nix = { version = "0.31", features = ["fs", "poll", "signal", "term", "time"] }
 num-bigint = { version = "0.4" }
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "ring", "tls12"] }
 toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
-uuid = { version = "1", features = ["serde"] }
+tracing = { version = "0.1" }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zstd-sys = { version = "2", default-features = false, features = ["std", "zstdmt"] }
 
 ### END HAKARI SECTION
 

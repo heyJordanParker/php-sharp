@@ -1,0 +1,31 @@
+[package]
+name = "mago-conda"
+description = "Picks, pins and installs programs from a conda channel."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The newest rattler releases that compile on the toolchain rust-toolchain.toml pins. Each one pins the others exactly.
+rattler = "=0.55.9"
+rattler_conda_types = "=0.58.4"
+rattler_repodata_gateway = { version = "=0.38.5", features = ["gateway"] }
+rattler_solve = "=13.0.1"
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+
+[[test]]
+name = "conda"
+path = "tests/mod.rs"
