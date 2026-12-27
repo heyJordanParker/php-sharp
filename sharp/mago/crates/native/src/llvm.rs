@@ -412,6 +412,8 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         writer(*value).write(function)?;
     }
+    // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
+    let shares = copies.written.iter().any(|copy| copy.get().is_some());
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
@@ -459,14 +461,17 @@ fn emit<'context>(
         };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
+        // What a name calls has its copy too, and a call on a run's thread picks it.
+        let written = |function: &Function, shared: bool| -> Result<FunctionValue<'context>, Failure> {
+            let value = declared::declared(context, module, function);
+            let writer = writer(value);
+            let writer = if shared { Writer { shared, counting: &atomic, ..writer } } else { writer };
+            writer.write(function)?;
+
+            Ok(value)
+        };
         let mut methods = Vec::new();
         for wrapper in &wrappers {
-            let mut values = Vec::new();
-            for function in &wrapper.functions {
-                let value = declared::declared(context, module, function);
-                writer(value).write(function)?;
-                values.push(value);
-            }
             let Some(all) = wrapper.functions.last() else {
                 continue;
             };
@@ -476,7 +481,17 @@ fn emit<'context>(
 
                 (names.literal(signature), first)
             });
-            methods.push((wrapper, declared::called(context, module, &values, signature, taken)?));
+            let called = |shared: bool| -> Result<PointerValue<'context>, Failure> {
+                let values = wrapper.functions.iter().map(|function| written(function, shared));
+                let values = values.collect::<Result<Vec<_>, _>>()?;
+
+                declared::called(context, module, &values, signature, taken)
+            };
+            let mut held = called(false)?;
+            if shares {
+                held = declared::either(context, module, held, called(true)?)?;
+            }
+            methods.push((wrapper, held));
         }
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
@@ -500,9 +515,11 @@ fn emit<'context>(
                 let Some((property, visibility, declared_by)) = class.properties.get(*at) else {
                     continue;
                 };
-                let value = declared::declared(context, module, reader);
-                writer(value).write(reader)?;
-                let read = declared::read(context, module, value, counting.retain)?;
+                let mut read = declared::read(context, module, written(reader, false)?, counting.retain)?;
+                if shares {
+                    let copy = declared::read(context, module, written(reader, true)?, atomic.retain)?;
+                    read = declared::either(context, module, read, copy)?;
+                }
                 let visibility = context.i8_type().const_int(u64::from(*visibility), false);
                 let held = [names.literal(property).into(), names.literal(declared_by).into()];
                 fields.push(context.const_struct(&[held[0], held[1], visibility.into(), read.into()], false));
@@ -571,7 +588,6 @@ fn emit<'context>(
     // that has one there.
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
     // What `Json.encode` calls on a thread of a run is a copy too.
-    let shares = copies.written.iter().any(|copy| copy.get().is_some());
     for (index, other, held) in descriptions {
         let read = if shares {
             let (class, layout) = (&program.classes[index], &classes[index]);

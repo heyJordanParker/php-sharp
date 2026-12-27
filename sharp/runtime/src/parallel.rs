@@ -43,6 +43,12 @@ pub(crate) fn running() -> bool {
     !NUMBERS.get().is_null()
 }
 
+/// [`running`], for what a name calls to pick the copy that counts atomically.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parallel_running() -> bool {
+    running()
+}
+
 /// The list this thread takes object numbers from while it shares objects, or none while it takes them from its own.
 pub(crate) fn numbers() -> Option<*mut c_void> {
     Some(NUMBERS.get()).filter(|list| !list.is_null())

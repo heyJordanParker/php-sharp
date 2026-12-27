@@ -185,7 +185,9 @@ impl<'context> Writer<'context, '_, '_> {
             _ => self.table_of_asyncs(gives, taken)?,
         };
         self.builder.build_store(table, entries)?;
-        let close = gives.and_then(|gives| self.module.get_function(&format!("close.generator.{gives:?}.{taken:?}")));
+        let side = self.side();
+        let close =
+            gives.and_then(|gives| self.module.get_function(&format!("close.generator.{side}{gives:?}.{taken:?}")));
         let close = close.filter(|_| generator);
         let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
         // SAFETY: `llvm.coro.begin` gives a pointer.
@@ -356,10 +358,15 @@ impl<'context> Writer<'context, '_, '_> {
         Ok(value)
     }
 
+    /// What names the tables of this writer: a copy's count atomically, so they are its own.
+    fn side(&self) -> &'static str {
+        if self.shared { "shared." } else { "" }
+    }
+
     /// The table of the objects of a method with `yield`. Its body releases its locals itself, as it ends or as the
     /// frame is destroyed.
     fn table_of_generators(&self, gives: Type, locals: &[Type]) -> Result<PointerValue<'context>, Failure> {
-        let kind = format!("{gives:?}.{locals:?}");
+        let kind = format!("{}{gives:?}.{locals:?}", self.side());
         let name = format!("table.generator.{kind}");
         if let Some(table) = self.module.get_global(&name) {
             return Ok(table.as_pointer_value());
@@ -508,7 +515,7 @@ impl<'context> Writer<'context, '_, '_> {
     /// The table of the `Async` objects of the type, whose one function destroys the frame and releases what the
     /// object holds.
     fn table_of_asyncs(&self, gives: Option<Type>, taken: &[Type]) -> Result<PointerValue<'context>, Failure> {
-        let kind = format!("{gives:?}.{taken:?}");
+        let kind = format!("{}{gives:?}.{taken:?}", self.side());
         let name = format!("table.async.{kind}");
         if let Some(table) = self.module.get_global(&name) {
             return Ok(table.as_pointer_value());
