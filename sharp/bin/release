@@ -24,5 +24,7 @@ if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/master; then
   echo "Run $run checked $commit, which master doesn't hold." >&2
   exit 1
 fi
+# Refuses a release that ships an unfinished thread, before anything changes. A person's release passes.
+board-check release "$commit"
 sharp/bin/network git push --quiet origin "$commit:refs/heads/release/$run"
 gh workflow run release.yml --ref master -f "run=$run"
