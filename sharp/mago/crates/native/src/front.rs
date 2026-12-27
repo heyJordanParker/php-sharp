@@ -4534,11 +4534,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 .type_parameters
                 .iter()
                 .flatten()
-                // A `void` argument, as `Result<void, E>` has, holds null.
-                .map(|parameter| match parameter.is_void() {
-                    true => Some(Concrete::Value(Type::Mixed)),
-                    false => self.concrete(parameter, arguments),
-                })
+                .map(|parameter| self.type_argument(parameter, arguments))
                 .collect::<Option<Vec<_>>>()?;
             let class = object.name.as_bytes().to_ascii_lowercase();
             // No member of `Expression<F>` names its `F`, so each one is the one class.
@@ -4574,6 +4570,11 @@ impl<'program, 'check> Front<'program, 'check> {
 
         (cases.len() == found.types.len() && cases.iter().all(|(other, _)| *other == name))
             .then(|| Concrete::Object(Instance { class: name.as_bytes().to_ascii_lowercase(), arguments: Vec::new() }))
+    }
+
+    /// What a type argument holds, which is null for `void`, as in `Result<void, E>`.
+    fn type_argument(&self, found: &TUnion, arguments: &[(Vec<u8>, Concrete)]) -> Option<Concrete> {
+        if found.is_void() { Some(Concrete::Value(Type::Mixed)) } else { self.concrete(found, arguments) }
     }
 
     /// The enum with data whose value each of `types` is, when they are cases of one and the enum itself.
@@ -10719,7 +10720,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .inferred_type_arguments(expression)
             .unwrap_or_default()
             .iter()
-            .map(|found| self.concrete(found, body.arguments))
+            .map(|found| self.type_argument(found, body.arguments))
             .collect::<Option<Vec<_>>>();
         let type_argument = object.filter(|object| {
             matches!(object, Expression::ConstantAccess(name)
