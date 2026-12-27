@@ -291,8 +291,11 @@ impl Front<'_> {
     ) -> Result<mir::Expression, Unsupported> {
         let mut moved = Vec::new();
         let mut last = None;
-        for (value, kind) in values.iter_mut().zip(kinds) {
-            let local = body.temporary((*kind, None));
+        let gathered = if variadic { values.len().checked_sub(1) } else { None };
+        for (position, (value, kind)) in values.iter_mut().zip(kinds).enumerate() {
+            // A variadic parameter holds its arguments in an array, whatever each is.
+            let kind = if gathered == Some(position) { Type::Array } else { *kind };
+            let local = body.temporary((kind, None));
             last = Some(local);
             let worked = std::mem::replace(value, mir::Expression::Local(local));
             moved.push(mir::Expression::Assign(local, Box::new(worked)));
