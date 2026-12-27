@@ -8191,8 +8191,11 @@ impl<'program, 'check> Front<'program, 'check> {
 
                             mir::Part::Value(shown.call(values))
                         }
-                        Type::Float
-                        | Type::Array
+                        Type::Float => {
+                            let held = vec![self.expression(body, value)?];
+                            mir::Part::Value(mir::Expression::Runtime("sharp_float_to_text", Type::Text, held))
+                        }
+                        Type::Array
                         | Type::Mixed
                         | Type::Async
                         | Type::List(_)

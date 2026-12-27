@@ -757,6 +757,12 @@ mod text {
         Words::new(library::filtered(value, filter, flags))
     }
 
+    /// The text of a `float`, to 14 significant digits.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_float_to_text(value: f64) -> Text {
+        Text::new(number::float_text(value, Some(14)))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_path_name(path: Taken) -> Text {
         Text::new(string::basename(&path, b"").to_vec())

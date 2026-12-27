@@ -115,7 +115,9 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_exception_file(exception: *const Exception) -> value::Text {
     // SAFETY: the caller's contract above.
-    let file = unsafe { (*exception).file.read() };
+    let exception = unsafe { &*exception };
+    // SAFETY: the exception's file points at its bytes.
+    let file = unsafe { exception.file.read() };
 
     value::Text::new(file.into_owned().into_bytes())
 }
