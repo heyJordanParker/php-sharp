@@ -9567,3 +9567,46 @@ class Gathered
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_call_that_gives_nothing_reads_as_null() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Voided
+{
+    private static function said(string $what): void
+    {
+        echo \"$what;\";
+    }
+
+    public static function run(): string
+    {
+        $first = true;
+        $first ? self::said('one') : self::said('two');
+        !$first ? self::said('three') : self::said('four');
+        $given = self::said('five');
+
+        return $given === null ? 'null' : 'value';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Voided.php", source)], b"Voided", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "one;four;five;null\n");
+
+    Ok(())
+}

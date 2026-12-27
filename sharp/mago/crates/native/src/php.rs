@@ -873,6 +873,13 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
+/// The value of a call that gives none, which is null once it has run.
+fn nothing(call: mir::Expression) -> mir::Expression {
+    let ran = vec![mir::Statement::Evaluate(call)];
+
+    mir::Expression::Around(ran, Box::new(mir::Expression::Null(mir::Type::Mixed)), Vec::new())
+}
+
 /// Whether PHP's function of the name writes a variable it is given, and is not answered yet.
 fn writes_argument(name: &[u8]) -> bool {
     let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"extract"];
@@ -4023,13 +4030,13 @@ impl<'program> Front<'program> {
             }
             Expression::Call(Call::Function(call)) => match self.free_call(body, expression, call)? {
                 Some((call, Some(kind))) => Ok((call, kind.0)),
-                Some((_, None)) => self.refuse(expression, "A value of a function that gives none"),
+                Some((call, None)) => Ok((nothing(call), Type::Mixed)),
                 None => self.function_call(body, expression, call),
             },
             Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
                 match self.call(body, expression)? {
                     (call, Some(kind)) => Ok((call, kind.0)),
-                    (_, None) => self.refuse(expression, "A value of a method that gives none"),
+                    (call, None) => Ok((nothing(call), Type::Mixed)),
                 }
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
