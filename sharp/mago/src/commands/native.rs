@@ -307,6 +307,26 @@ impl Named {
                 self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
             }
         }
+        // `Json.schema` reads its type by reflection in the library, which names none of what that reads.
+        let schemas = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"schema" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !schemas.is_empty() {
+            let classes: [&[u8]; 7] = [
+                b"sharp\\attributedata",
+                b"sharp\\constructor",
+                b"sharp\\enumcase",
+                b"sharp\\field",
+                b"sharp\\parameter",
+                b"sharp\\property",
+                b"sharp\\visibility",
+            ];
+            self.made.extend(classes.map(<[u8]>::to_vec));
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
