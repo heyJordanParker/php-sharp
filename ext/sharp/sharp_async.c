@@ -116,6 +116,8 @@ typedef struct {
 	 * the blocked call: spec section 34, a plain PHP call of an `async` member inside a running chain runs to its end. */
 	sharp_deadline *blocked_top;
 	sharp_blocking *blockings;
+	/* The program is stopping, and the driver has not yet stopped its calls. */
+	bool stops_program;
 } sharp_calls;
 
 ZEND_TLS sharp_calls sharp_running;
@@ -246,6 +248,8 @@ typedef struct {
 	sharp_monitor *monitors;
 	/* The exit a call ran, which ends the program at once, spec section 27, so no call waiting for it gets it. */
 	zend_object *exiting;
+	/* sharp_stop_program stopped a call, so every call stops and the stop goes on once they ended. */
+	bool stops_program;
 } sharp_scheduler;
 
 static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent, size_t slot, zval *async, sharp_deadline *frames)
@@ -842,7 +846,14 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 		zend_clear_exception();
 		if (zend_is_graceful_exit(exception)) {
 			OBJ_RELEASE(exception);
+			bool stops_program = sharp_running.stops_program;
+			sharp_running.stops_program = false;
 			sharp_task_end(scheduler, task, NULL, NULL);
+			/* Every call of the program stops, so none takes this call's end for a result of its own. */
+			if (stops_program) {
+				scheduler->stops_program = true;
+				sharp_task_stop(scheduler, scheduler->tasks[0]);
+			}
 		} else if (zend_is_unwind_exit(exception)) {
 			task->state = SHARP_TASK_DONE;
 			if (scheduler->exiting == NULL) {
@@ -1035,6 +1046,12 @@ static void sharp_scheduler_run(sharp_scheduler *scheduler, sharp_task *root)
 	}
 }
 
+ZEND_API ZEND_COLD void sharp_stop_program(void)
+{
+	sharp_running.stops_program = true;
+	zend_throw_exception_internal(zend_create_graceful_exit());
+}
+
 /* Runs the generator `async` as the program's first call until it and every call it started ended, serving each
  * request a call yields. A call that stops, for the request's time limit or a frame that ended, unwinds as the stop of
  * its `await` does it, and an `await` in that cleanup runs to its end. */
@@ -1047,6 +1064,7 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 	sharp_scope *entered_scope = sharp_scope_current();
 
 	sharp_running.drivers++;
+	sharp_running.stops_program = false;
 
 	zend_try {
 		sharp_scheduler_run(&scheduler, root);
@@ -1064,6 +1082,10 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		}
 		zend_atomic_bool_store(&sharp_async_unwinding, false);
 		zend_timeout();
+		ZVAL_NULL(return_value);
+	} else if (scheduler.stops_program && !EG(exception) && scheduler.exiting == NULL) {
+		/* The stop goes on into the code that drives these calls. */
+		sharp_stop_program();
 		ZVAL_NULL(return_value);
 	} else if (scheduler.exiting != NULL) {
 		zend_throw_exception_internal(scheduler.exiting);
