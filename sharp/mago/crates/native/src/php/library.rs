@@ -5,7 +5,6 @@ use mago_syntax::cst::Expression;
 use super::Body;
 use super::Front;
 use super::Value;
-use super::boxed;
 use super::writes_argument;
 use crate::front::Unsupported;
 use crate::mir;
