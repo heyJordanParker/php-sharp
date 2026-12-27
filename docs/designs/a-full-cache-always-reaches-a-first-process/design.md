@@ -20,9 +20,9 @@ The server has two ways to move to a new process, and this design leaves one.
 
 ## Problem
 
-A developer saves while `php-http` serves a PHP# web project, and the new build is served within 2 s. When opcache fills, the server moves to a new process. A save after such a move is sometimes never served: the old build answers until the next save.
+A developer saves while `php-http` serves a PHP# web project, and the build is served within 2 s. When opcache fills, the server moves to a new process, and a save after such a move is sometimes served only at the next save.
 
-CI run 52135235115 failed so, on a land of Sharp.Data files: `save 10: 9 60302 1`. The bugs lane reproduced it two runs of two, logging `SIGUSR2 ignored, this process is not the first process`. Each such run costs a builder a whole CI run.
+CI run 52135235115 failed so, on a land of Sharp.Data files: `save 10: 9 60302 1`. The bugs lane reproduced it two runs of two, with a request held open. Each such run costs a builder a whole CI run.
 
 ## Why
 
@@ -34,32 +34,19 @@ none
 
 ## Current state
 
-A `php-http` server starts with no first process. Its first move works; a move asked while the process before it still drains is lost. On the Mac, a killed first process leaves its workers serving.
+A `php-http` server has no first process, and a move asked while the process before it drains is lost.
 
 ## Root cause
 
-A `php-http` server with builds starts as a serving process with no first process. When opcache fills, `move_from_full_cache` starts a successor, retires, drains, and only then becomes the successor's first process (`become_supervisor`, after `finish_in_flight`). During the drain the successor's parent throws SIGUSR2 away (`libc::SIGUSR2 => {}` in `stop_on_signal`), so the successor's own ask is lost, and `follow_builds` counts the build as taken.
+A `php-http` server with builds has no first process. On a full cache it starts a successor, drains, and only then becomes its first process. During the drain it throws the successor's SIGUSR2 away, in `stop_on_signal`, and `follow_builds` counts the build as taken.
 
-The decision behind it: the server has two ways to move to a new process, a SIGUSR2 to a first process and a successor it starts itself, and the second turns into the first only after a drain a request decides the length of.
+The decision behind it: the server has two ways to move, and the second becomes the first only after a drain a request decides the length of.
 
-The same decision leaves two more faults: `supervise` handles a SIGUSR2 before it reads the newest worker's ready byte, so an ask within 10 ms of `tell_ready` is dropped, and on the Mac nothing tells a worker that its first process ended.
+Two more faults stand beside it: `supervise` drops an ask within 10 ms of `tell_ready`, and on the Mac a worker outlives its first process.
 
 ## Solution
 
-Every server runs under a first process from its start, as HAProxy's master-worker mode does. A full cache is then always a SIGUSR2 to a first process that exists, and the server's own successor start goes.
-
-## Ways
-
-| What is wanted | CURRENT | A: always a first process | B: answer the ask |
-|---|---|---|---|
-| Every save served within 2 s | no | yes | no |
-| Requests in flight finish | yes | yes | yes |
-| One process ID per container | yes | yes | yes |
-| One way to move | no | yes | no |
-| No worker outlives its first process | no | yes | no |
-| No retry around a lost ask | yes | yes | no |
-
-CURRENT fails the first row in the bugs lane's runs. B keeps the drain, so a slow request delays the build up to `shutdown-timeout`, and its later read is a retry.
+The weighed ways are in `shaping.md`. Every server runs under a first process from its start, as HAProxy's master-worker mode does. A full cache is then always a SIGUSR2 to a first process that exists, and the server's own successor start goes.
 
 ## User's perspective
 
@@ -71,11 +58,15 @@ none. `Now listening on:` prints once, as today, from the first worker.
 
 ## Architecture
 
+Each worker's states, from starting to gone, with where each is held and which process changes it, are in `workers.md`.
 
+- A1. `php-http` with builds starts under `first_process`, as `run_replaceable` does: `supervise` binds, starts one worker, and serves nothing. The worker follows builds.
+- A2. A full cache is always a SIGUSR2 to `getppid()`. The successor path goes whole: `start_successor`, `become_supervisor`, `supervise_successor`, `SUCCESSOR`, `SUCCESSOR_ID`, `SUPERVISED` and the drain-then-exec branch.
+- A3. On a SIGUSR2, `supervise` first reads the newest worker's ready byte. A worker writes it in `tell_ready` before it accepts a connection, and asks only once a request filled its cache, so the byte is in the pipe when the ask arrives, and the 10 ms window ends. An ask that still finds `newest` starting comes from a retiring worker, which the starting one already replaces.
+- A4. Each worker holds the read end of a pipe whose write end only the first process holds, as HAProxy's master pipe. At end of file the worker stops as at SIGTERM. This replaces `PR_SET_PDEATHSIG`, which only Linux has.
+- A5. Every first process watches its own file. For `php-http` that is its binary, which a save never touches, so a save reaches workers only through `follow_builds`.
 
-### Breadboard
-
-`breadboard.md`.
+The breadboard is `breadboard.md`.
 
 ## sharp-runtime, `sharp/runtime`
 
@@ -146,16 +137,19 @@ none.
 
 ## Verification
 
-- `cargo test --manifest-path sapi/http/Cargo.toml saves_that_fill_opcache_move_the_server_to_a_new_process` passes 50 runs of 50 on the Mac, with no `SIGUSR2 ignored` in its log.
-- A new test in `sharp/runtime/server` kills the first process with SIGKILL, and its worker ends within `shutdown-timeout`, on the Mac and on Linux.
-- `a_replaced_file_keeps_every_request` passes as before.
+- A new test, `a_save_while_a_request_holds_the_old_process_is_served`, in `sapi/http/tests/http.rs`, runs the opcache test's saves with one request held open on the process before the move. The next save is served within 2 s. Today's code fails it, as the bugs lane's two runs of two did.
+- A new test in `sharp/runtime/server` starts a replaceable app whose first request fills its cache, and sends that request as soon as `Now listening on:` prints. A new worker listens within 2 s. The builder shows it fail on today's code before A3.
+- A new test in `sharp/runtime/server` kills the first process with SIGKILL, and its worker ends within `shutdown-timeout`.
+- `saves_that_fill_opcache_move_the_server_to_a_new_process` and `a_replaced_file_keeps_every_request` pass as before.
 
 ## Done when
 
-- The Mac test host passes `saves_that_fill_opcache_move_the_server_to_a_new_process` on 50 consecutive runs, and the land's Mac job passes it.
+- The two new save tests pass 50 runs of 50 on the Mac test host and on Linux, and the land's Mac job passes them.
 - `git grep -n "become_supervisor\|supervise_successor\|SUCCESSOR_ID\|PR_SET_PDEATHSIG"` prints nothing.
-- After `kill -9` of a server's first process, `ps` shows none of its workers past `shutdown-timeout`.
+- After `kill -9` of a server's first process, `ps` shows none of its workers past `shutdown-timeout`, on the Mac and on Linux.
 
 ## Revisions
 
 - 1: first revision.
+- 2: the successor path goes whole.
+- 3: each worker's states in `workers.md`, A3 ends the 10 ms window, and Verification holds a request open.

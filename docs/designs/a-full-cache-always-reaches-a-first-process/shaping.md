@@ -72,3 +72,16 @@ B serves a full cache for a whole drain, keeps two ways, and leaves R4 open.
 ## Selected shape
 
 A. It deletes the second way and its three faults with it, and copies HAProxy whole. It costs one process per server that serves nothing, a few MB.
+
+## Ways, as the design weighed them
+
+| What is wanted | CURRENT | A: always a first process | B: answer the ask |
+|---|---|---|---|
+| Every save served within 2 s | no | yes | no |
+| Requests in flight finish | yes | yes | yes |
+| One process ID per container | yes | yes | yes |
+| One way to move | no | yes | no |
+| No worker outlives its first process | no | yes | no |
+| No retry around a lost ask | yes | yes | no |
+
+CURRENT fails the first row in the bugs lane's runs. B keeps the drain, so a slow request delays the build up to `shutdown-timeout`, and its later read is a retry.
