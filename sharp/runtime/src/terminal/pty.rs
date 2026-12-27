@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::ffi::OsStr;
 use std::io;
 use std::io::Error;
 use std::os::fd::AsRawFd;
@@ -9,10 +10,10 @@ use std::os::fd::FromRawFd;
 use std::os::fd::OwnedFd;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 use crate::child::Setting;
-use crate::child::c_text;
-use crate::child::pointers;
 
 #[cfg(not(target_vendor = "apple"))]
 use libc::ptsname_r;
@@ -108,6 +109,27 @@ fn open() -> io::Result<(OwnedFd, CString)> {
     Ok((master, path))
 }
 
+/// Makes the program, between `fork` and `exec`, the leader of a session whose terminal is its input, with no signal
+/// ignored and no other file open.
+fn lead(closed: &[RawFd]) -> io::Result<()> {
+    // SAFETY: the call takes nothing.
+    checked(unsafe { libc::setsid() })?;
+    // macOS gives a session its terminal only when asked, and Linux accepts the same question.
+    // SAFETY: the call takes the number of the input, which is the terminal's, and a flag.
+    checked(unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) })?;
+    for signal in 1..32 {
+        // `SIGKILL` and `SIGSTOP` refuse, and keep what they do.
+        // SAFETY: the default installs no handler.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    for &descriptor in closed {
+        // SAFETY: the call takes a number.
+        unsafe { libc::close(descriptor) };
+    }
+
+    Ok(())
+}
+
 /// Starts the program in a terminal of its own, and gives our end of the terminal with the program's id. The program
 /// leads a session, and is given no other file this one has open.
 pub(crate) fn start(start: &Start) -> io::Result<(OwnedFd, libc::pid_t)> {
@@ -116,7 +138,7 @@ pub(crate) fn start(start: &Start) -> io::Result<(OwnedFd, libc::pid_t)> {
     };
     let name = String::from_utf8_lossy(program).into_owned();
     if let Some(folder) = &start.setting.folder
-        && !std::path::Path::new(std::ffi::OsStr::from_bytes(folder)).is_dir()
+        && !std::path::Path::new(OsStr::from_bytes(folder)).is_dir()
     {
         let folder = String::from_utf8_lossy(folder);
 
@@ -130,84 +152,30 @@ pub(crate) fn start(start: &Start) -> io::Result<(OwnedFd, libc::pid_t)> {
     let held = unsafe { OwnedFd::from_raw_fd(held) };
     resize(held.as_raw_fd(), SIZE.0, SIZE.1)?;
 
-    let arguments: Vec<CString> = start.command.iter().map(|argument| c_text(argument)).collect();
-    let arguments = pointers(&arguments);
-    let lines: Option<Vec<CString>> =
-        start.setting.environment.as_ref().map(|lines| lines.iter().map(|line| c_text(line)).collect());
-    let lines = lines.as_deref().map(pointers);
-    let folder = start.setting.folder.as_deref().map(c_text);
-    let mut actions = std::mem::MaybeUninit::<libc::posix_spawn_file_actions_t>::zeroed();
-    let actions = actions.as_mut_ptr();
-    let mut attributes = std::mem::MaybeUninit::<libc::posix_spawnattr_t>::zeroed();
-    let attributes = attributes.as_mut_ptr();
-    #[cfg(not(target_vendor = "apple"))]
+    let mut command = Command::new(OsStr::from_bytes(program));
+    command.args(start.command.iter().skip(1).map(|argument| OsStr::from_bytes(argument)));
+    if let Some(lines) = &start.setting.environment {
+        command.env_clear();
+        for line in lines {
+            if let Some(at) = line.iter().position(|byte| *byte == b'=') {
+                let (name, value) = line.split_at(at);
+                command.env(OsStr::from_bytes(name), OsStr::from_bytes(value.get(1..).unwrap_or_default()));
+            }
+        }
+    }
+    if let Some(folder) = &start.setting.folder {
+        command.current_dir(OsStr::from_bytes(folder));
+    }
+    command.stdin(held.try_clone()?).stdout(held.try_clone()?).stderr(held);
     let closed = inherited()?;
-    // SAFETY: each is initialised before it is used, and destroyed once below.
-    unsafe { libc::posix_spawn_file_actions_init(actions) };
-    // SAFETY: as above.
-    unsafe { libc::posix_spawnattr_init(attributes) };
-    // The session is made before the file actions run, so the terminal they open first is its controlling one.
-    // SAFETY: the actions are initialised, and keep their own copy of the path.
-    unsafe { libc::posix_spawn_file_actions_addopen(actions, 0, path.as_ptr(), libc::O_RDWR, 0) };
-    // SAFETY: the actions are initialised.
-    unsafe { libc::posix_spawn_file_actions_adddup2(actions, 0, 1) };
-    // SAFETY: as above.
-    unsafe { libc::posix_spawn_file_actions_adddup2(actions, 0, 2) };
-    #[cfg(not(target_vendor = "apple"))]
-    for descriptor in closed {
-        // SAFETY: the actions are initialised.
-        unsafe { libc::posix_spawn_file_actions_addclose(actions, descriptor) };
-    }
-    if let Some(folder) = &folder {
-        // SAFETY: the actions are initialised, and keep their own copy of the path.
-        unsafe { crate::child::posix_spawn_file_actions_addchdir_np(actions, folder.as_ptr()) };
-    }
-    let mut none = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
-    let mut defaults = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
-    // SAFETY: the call writes the whole set.
-    unsafe { libc::sigemptyset(none.as_mut_ptr()) };
-    // SAFETY: as above.
-    unsafe { libc::sigfillset(defaults.as_mut_ptr()) };
-    // The program starts with no signal blocked or ignored, whatever this one does with them.
-    // SAFETY: the attributes are initialised, and keep their own copy of the set.
-    unsafe { libc::posix_spawnattr_setsigmask(attributes, none.as_ptr()) };
-    // SAFETY: as above.
-    unsafe { libc::posix_spawnattr_setsigdefault(attributes, defaults.as_ptr()) };
-    #[cfg(target_vendor = "apple")]
-    let cloexec = libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
-    #[cfg(not(target_vendor = "apple"))]
-    let cloexec = 0;
-    let flags =
-        SETSID | cloexec | libc::POSIX_SPAWN_SETSIGMASK as libc::c_int | libc::POSIX_SPAWN_SETSIGDEF as libc::c_int;
-    // SAFETY: as above.
-    unsafe { libc::posix_spawnattr_setflags(attributes, flags as libc::c_short) };
-    let environment = match &lines {
-        Some(lines) => lines.as_ptr(),
-        // SAFETY: the C library keeps this program's environment, which nothing changes during the call.
-        None => unsafe { crate::child::environ },
-    };
-    let mut pid = 0;
-    // SAFETY: each list ends in a null, and every pointer outlives the call.
-    let refused = unsafe {
-        libc::posix_spawnp(&raw mut pid, c_text(program).as_ptr(), actions, attributes, arguments.as_ptr(), environment)
-    };
-    // SAFETY: both were initialised above.
-    unsafe { libc::posix_spawn_file_actions_destroy(actions) };
-    // SAFETY: as above.
-    unsafe { libc::posix_spawnattr_destroy(attributes) };
-    drop(held);
-    if refused != 0 {
-        return Err(named(&name, Error::from_raw_os_error(refused)));
-    }
+    // SAFETY: the closure makes only calls that may run between `fork` and `exec`, and takes no lock or memory.
+    unsafe { command.pre_exec(move || lead(&closed)) };
+    // The handle is dropped: the caller waits for the program by its id.
+    let child = command.spawn().map_err(|error| named(&name, error))?;
+    let pid = libc::pid_t::try_from(child.id()).map_err(Error::other)?;
 
     Ok((master, pid))
 }
-
-/// `POSIX_SPAWN_SETSID`, which the `libc` crate doesn't name on every platform.
-#[cfg(target_vendor = "apple")]
-const SETSID: libc::c_int = 0x0400;
-#[cfg(not(target_vendor = "apple"))]
-const SETSID: libc::c_int = 0x80;
 
 /// A file that is readable once the child ends.
 #[cfg(target_vendor = "apple")]
