@@ -132,6 +132,10 @@ Goes to: the app, until it ends, which ends its workers.
 Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production` a missing setting is an error too.
 Goes to: the program, or the shell after an error.
 
+## Run a fresh clone
+Sees: `sharp run` prints "Installed sharp 0.24.227." when the project pins a release this computer lacks, then "Installed 12 packages." for the packages it lacks, then what it prints for any project. `sharp build` installs those two and nothing else. A release that can't be downloaded, or whose SHA-256 differs, prints why, exits 1 and runs nothing.
+Goes to: the program, until it ends.
+
 ## Run a lone file
 Sees: `sharp run Hello.sharp` prints the build's INFO lines, then the program's output, and exits 0.
 Goes to: the program, until it ends.

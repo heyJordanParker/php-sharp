@@ -23,6 +23,7 @@ use crate::commands::run::run_generated;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
+use crate::consts;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -120,7 +121,8 @@ fn is_package_name(name: &str) -> bool {
         })
 }
 
-/// Writes each of `files` under `root`, a text file with `{{name}}` filled in.
+/// Writes each of `files` under `root`, a text file with `{{name}}` filled in, and `{{sharp}}` as this release, which
+/// the project then builds with.
 fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::Result<()> {
     for (path, bytes) in files {
         let target = root.join(path);
@@ -128,7 +130,7 @@ fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::R
             std::fs::create_dir_all(folder)?;
         }
         match std::str::from_utf8(bytes) {
-            Ok(text) => std::fs::write(&target, text.replace("{{name}}", name))?,
+            Ok(text) => std::fs::write(&target, text.replace("{{name}}", name).replace("{{sharp}}", consts::VERSION))?,
             Err(_) => std::fs::write(&target, bytes)?,
         }
     }

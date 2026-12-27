@@ -222,7 +222,12 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         match version_check::pin_refusal(pinned, consts::VERSION) {
             Ok(None) => {}
             Ok(Some(refusal)) => {
-                eprintln!("{refusal}");
+                // One release can be fetched. A range names none to fetch.
+                if commands::toolchain::names_one_release(pinned) {
+                    eprintln!("{}", commands::toolchain::run_pinned(pinned));
+                } else {
+                    eprintln!("{refusal}");
+                }
 
                 return Ok(ExitCode::FAILURE);
             }
@@ -281,6 +286,21 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
+    // A command that builds the project first installs what a clone of it lacks.
+    let builds = match &command {
+        SharpCommand::Build(_)
+        | SharpCommand::Watch(_)
+        | SharpCommand::Test(_)
+        | SharpCommand::Task(_)
+        | SharpCommand::Database(_) => true,
+        SharpCommand::Run(run) => !run.no_build,
+        _ => false,
+    };
+    if builds && let Err(message) = commands::packages::restore_missing(&workspace) {
+        eprintln!("error: {}", message.strip_prefix("error: ").unwrap_or(&message));
+
+        return Ok(ExitCode::FAILURE);
+    }
     let result = match command {
         SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),

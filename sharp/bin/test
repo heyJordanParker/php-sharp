@@ -2070,6 +2070,29 @@ check_database_upgrade() {
   rm -r "$shop"
 }
 
+# A cloned project: `sharp run` installs the packages it lists, and runs the release it pins.
+check_clone_runs() {
+  local scratch="$TMPDIR/clone-runs" shop install sharp added cloned
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  added="$(cd "$shop" && "${sharp[@]}" add package psr/log 2>&1)" || true
+  rm -r "$shop/vendor"
+  cloned="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
+  if [[ $cloned != *"Installed 1 package."* || ! -d $shop/vendor/psr/log ]] ||
+    ! grep -q '^requires-sharp = "' "$shop/sharp.toml"; then
+    printf '%s\n' "$added" "$cloned" >&2
+    failed+=("sharp run installs a clone's packages")
+  fi
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
@@ -2084,6 +2107,8 @@ if $projects; then
   add_unit 1 "sharp run starts a service of sharp.toml, with its tasks and workers" '' "$root" check_supplied_service
   ready_unit "$unit"
   add_unit 1 "sharp database upgrade keeps the rows in a newer PostgreSQL" '' "$root" check_database_upgrade
+  ready_unit "$unit"
+  add_unit 1 "sharp run installs a clone's packages" '' "$root" check_clone_runs
   ready_unit "$unit"
 fi
 
