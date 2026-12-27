@@ -10711,6 +10711,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     return Ok(mir::Expression::Call(walk, values));
                 }
+                eprintln!("PROBE {element:?} {:?}", function_of(kind));
                 let Some((_, Some(mut given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
