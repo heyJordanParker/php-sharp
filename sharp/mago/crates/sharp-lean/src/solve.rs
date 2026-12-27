@@ -344,7 +344,7 @@ fn broken_by(declarations: &Declarations<'_>, traces: Option<&Job>, law: &Law) -
     let Some(job) = traces else {
         return Ok(None);
     };
-    let solved = solve(declarations, job, None)?;
+    let solved = solve(declarations, job)?;
     let Some(Ended::Broken(Some(values))) = solved.failing.into_iter().flatten().map(|failing| failing.ended).next()
     else {
         return Ok(None);
