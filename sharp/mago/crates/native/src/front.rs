@@ -6746,7 +6746,10 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
-            None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
+            None => {
+                eprintln!("DBG {:?}", self.checked.types().expression_type(expression));
+                self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object")
+            }
         }
     }
 
