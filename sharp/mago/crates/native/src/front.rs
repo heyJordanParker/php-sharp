@@ -8542,7 +8542,7 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
         let gives_none = builtin_of(value).is_some() || failed || self.may_be_null(body, value);
-        if !kind.is_maybe() && !(kind.is_counted() && gives_none) {
+        if !(kind.is_maybe() || kind.is_counted() && gives_none) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
         let held = body.temporary(kind);
