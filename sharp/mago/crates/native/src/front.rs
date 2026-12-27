@@ -4534,7 +4534,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 .type_parameters
                 .iter()
                 .flatten()
-                .map(|parameter| self.concrete(parameter, arguments))
+                // A `void` argument, as `Result<void, E>` has, holds null.
+                .map(|parameter| match parameter.is_void() {
+                    true => Some(Concrete::Value(Type::Mixed)),
+                    false => self.concrete(parameter, arguments),
+                })
                 .collect::<Option<Vec<_>>>()?;
             let class = object.name.as_bytes().to_ascii_lowercase();
             // No member of `Expression<F>` names its `F`, so each one is the one class.
@@ -6746,10 +6750,7 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
-            None => {
-                eprintln!("DBG {:?}", self.checked.types().expression_type(expression));
-                self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object")
-            }
+            None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
         }
     }
 
