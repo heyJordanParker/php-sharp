@@ -332,6 +332,26 @@ impl Named {
                 self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
             }
         }
+        // `Json.schema` reads its type by reflection in the library, which names none of what that reads.
+        let schemas = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"schema" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !schemas.is_empty() {
+            let classes: [&[u8]; 7] = [
+                b"sharp\\attributedata",
+                b"sharp\\constructor",
+                b"sharp\\enumcase",
+                b"sharp\\field",
+                b"sharp\\parameter",
+                b"sharp\\property",
+                b"sharp\\visibility",
+            ];
+            self.made.extend(classes.map(<[u8]>::to_vec));
+        }
         // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
         // one that takes a query's lambda, which the compiler makes an `Expression`.
         if !members {
@@ -565,9 +585,11 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        // The last two are the enums those members' parameters default to.
-        let extensions: [&[u8]; 7] = [
+        // `ListMembers.parallel` makes a `ParallelList`, and the last two are the enums those members' parameters default
+        // to.
+        let extensions: [&[u8]; 8] = [
             b"sharp\\listmembers",
+            b"sharp\\parallellist",
             b"sharp\\text\\stringmembers",
             b"sharp\\int",
             b"sharp\\float",

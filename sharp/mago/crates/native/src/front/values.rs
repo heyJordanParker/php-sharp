@@ -10,12 +10,15 @@ use super::Front;
 use super::Instance;
 use super::Kind;
 use super::STARTED;
+use super::Specialization;
 use super::Tables;
 use super::Unsupported;
+use super::Use;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
 use super::methods::reaches;
+use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::setter;
 use super::type_of::type_text;
@@ -25,6 +28,8 @@ use crate::mir::Type;
 
 const READ: &str = "read";
 const WRITE: &str = "write";
+const HAS_DEFAULT: &str = "has default";
+const DEFAULT: &str = "default";
 const READ_ANY: &str = "readProperty";
 const FILL: &str = "fill";
 
@@ -260,6 +265,58 @@ impl<'program> Front<'program, '_> {
         let error = Box::new(mir::Expression::Exception(Exception::Type, message));
 
         Some(mir::Expression::Throw(error, Type::Bool))
+    }
+
+    /// What `ClassMembers.hasDefaultValue(declaring, name)` gives of the values `read`, and `defaultValue` of them.
+    pub(super) fn initial_read(&self, tables: &Tables, read: Vec<mir::Expression>, value: bool) -> mir::Expression {
+        if value {
+            self.used.borrow_mut().insert(Specialization(Use::ReadsInitials));
+        }
+        let function = match tables.reflection(if value { DEFAULT } else { HAS_DEFAULT }) {
+            Some(function) => function,
+            None => self.initial_function(tables, value),
+        };
+
+        mir::Expression::Call(function, read)
+    }
+
+    /// The function that reads the initial value of the property the class it is given declares, by its name.
+    fn initial_function(&self, tables: &Tables, value: bool) -> mir::FunctionId {
+        let gives = if value { Type::Mixed } else { Type::Bool };
+        let [class, name] = [mir::Local(0), mir::Local(1)];
+        let locals = vec![Type::Text, Type::Text];
+        let failed = |exception: Exception, message: Vec<u8>| throws(exception, message, gives);
+        let none = |name: &[u8]| {
+            let message = [b"`defaultValue` reads a property that has a default, and `", name, b"` has none."].concat();
+
+            if value { failed(Exception::ArgumentOutOfRange, message) } else { mir::Expression::Bool(false) }
+        };
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some((members, _)) = listed(tables, &instance) else {
+                continue;
+            };
+            let declared = members.into_iter().filter(|(declaring, _)| *declaring == instance.class.as_slice());
+            let found = declared.map(|(_, member)| {
+                let does = match &member.initial {
+                    None => none(&member.name),
+                    Some(_) if !value => mir::Expression::Bool(true),
+                    // A pass that has not yet seen the program read initial values holds no function, and its code
+                    // is compiled again.
+                    Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
+                        let function = tables.initials.get(&(instance.clone(), member.name.clone()));
+
+                        function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
+                    }),
+                };
+
+                (member.name.clone(), does)
+            });
+            arms.push((text, by_text(found.collect(), name, &none(b""))));
+        }
+        let found = by_text(arms, class, &none(b""));
+
+        tables.reflecting(if value { DEFAULT } else { HAS_DEFAULT }, 2, locals, gives, found)
     }
 
     fn access_function(&self, tables: &Tables, writes: bool, any_access: bool) -> mir::FunctionId {

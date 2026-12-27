@@ -8,6 +8,7 @@ use inkwell::IntPredicate;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
+use inkwell::values::AnyValue;
 use inkwell::values::FunctionValue;
 use inkwell::values::PointerValue;
 
@@ -245,7 +246,7 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
             let field = Expression::Field(Box::new(object), ClassId(class), at);
             let mut value = boxed(*kind, field);
             // A `string` or an object property that holds nothing yet is a null pointer, which says so here.
-            if held.late.iter().any(|(late, _)| *late == at) {
+            if held.late.iter().any(|late| late.field == at) {
                 let object = Box::new(Expression::Local(Local(0)));
                 let set = Expression::IsWritten(object, ClassId(class), at);
                 let nothing = Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new());
@@ -434,6 +435,37 @@ pub(super) fn called<'context>(
     builder.build_return(Some(&mixed.into_struct_type().const_zero()))?;
     builder.position_at_end(returns);
     builder.build_return(Some(&builder.build_extract_value(pair, 0, "")?))?;
+
+    Ok(function.as_global_value().as_pointer_value())
+}
+
+/// The function the table calls in place of `plain` and `shared`, which take and give the same: `shared` while a
+/// `parallel()` runs, whose threads count atomically, and `plain` otherwise.
+pub(super) fn either<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    plain: PointerValue<'context>,
+    shared: PointerValue<'context>,
+) -> Result<PointerValue<'context>, Failure> {
+    let of = |held: PointerValue<'context>| {
+        let name = held.as_any_value_enum().into_function_value().get_name().to_owned();
+
+        module.get_function(&name.to_string_lossy()).ok_or(Failure::new("a function is not in its module"))
+    };
+    let signature = of(plain)?.get_type();
+    let function = module.add_function("either", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let asks = module.get_function("sharp_parallel_running").unwrap_or_else(|| {
+        module.add_function("sharp_parallel_running", context.bool_type().fn_type(&[], false), None)
+    });
+    let running = builder.build_call(asks, &[], "")?.try_as_basic_value().basic();
+    let running = running.ok_or(Failure::new("a runtime function gives no value"))?.into_int_value();
+    let held = builder.build_select(running, shared, plain, "")?.into_pointer_value();
+    let passed: Vec<_> = function.get_params().into_iter().map(Into::into).collect();
+    let result = builder.build_indirect_call(signature, held, &passed, "")?.try_as_basic_value().basic();
+    let result = result.ok_or(Failure::new("a function gives no result"))?;
+    builder.build_return(Some(&result))?;
 
     Ok(function.as_global_value().as_pointer_value())
 }
