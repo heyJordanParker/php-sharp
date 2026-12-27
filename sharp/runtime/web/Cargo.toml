@@ -4,6 +4,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 description = "The library a native PHP# web program links: sharp/runtime, its HTTP server and the interpreter."
+# A member of sharp/mago's workspace, so it compiles each crate the compiler's and the interpreter's builds hold once.
+# sharp/bin/build-mago leaves it and sharp-server out of the workspace's builds, which would turn their features on in
+# the tests.
+workspace = "../../mago"
 
 [lib]
 crate-type = ["staticlib"]
@@ -13,8 +17,7 @@ crate-type = ["staticlib"]
 mago-native = { path = "../../mago/crates/native", features = ["interpret"] }
 serde_json = "1"
 sharp-runtime = { path = "..", features = ["budget"] }
-# Built with --cfg tokio_unstable, as sapi/http builds it, so its caller sets RUSTFLAGS.
+# Built with --cfg tokio_unstable, as sapi/http builds it, which sharp/mago/.cargo/config.toml sets for the workspace.
 sharp-server = { path = "../server" }
-
-# A workspace of its own, as sapi/http is, so sharp/mago's builds neither compile the server nor lock its crates.
-[workspace]
+# `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
+workspace-hack = { version = "0.1", path = "../../mago/crates/workspace-hack" }

@@ -4618,6 +4618,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharp-server"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "httparse",
+ "itoa",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "sharp-web"
+version = "0.0.0"
+dependencies = [
+ "mago-native",
+ "serde_json",
+ "sharp-runtime",
+ "sharp-server",
+ "workspace-hack",
+]
+
+[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6053,6 +6082,7 @@ dependencies = [
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
  "toml_writer",
+ "tracing",
  "tracing-core",
  "unicode-width",
  "uuid",
