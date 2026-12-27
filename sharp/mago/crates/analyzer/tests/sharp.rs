@@ -30261,3 +30261,11 @@ fn a_value_tested_against_one_function_type_of_a_union_has_that_type() {
 
     assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
 }
+
+/// A local named as a plain PHP function is the local when it is called, so no check reads the call as PHP's.
+#[test]
+fn a_call_of_a_local_named_as_a_php_function_runs_the_local() {
+    let report = "namespace App;\n\npublic class Report\n{\n    public static void write(string message) { }\n\n    public void run()\n    {\n        const log = Report.write;\n        log(\"slow query\");\n    }\n}\n";
+
+    assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
+}
