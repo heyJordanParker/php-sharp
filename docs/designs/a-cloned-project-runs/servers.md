@@ -22,13 +22,20 @@ Each PostgreSQL that `sharp` starts takes 200 connections and 256 locks for each
 - **Tests** connect to a server itself and not through the session, because `sharp test` knows which ones its tests reach.
 - **Whose rows:** each folder has its own. Tests have databases of their own on the same PostgreSQL or MySQL, and a second copy of any other server under `.data/test/`. They take no server's address from `.env`, so no test meets a developer's rows. An address in the shell is used by tests as today, for CI.
 - **`sharp build`** installs only the pinned `sharp` and the packages.
-- **A host name:** an app that finds its customer by it is opened at `http://testing.localhost:8080`, which each browser sends to this computer.
+- **A host name:** an app that finds its customer by it is opened at `http://testing.localhost:3000`, which each browser sends to this computer.
 - `sharp update` moves a server to a newer minor version. A new major one is refused with "Run `sharp database upgrade`.", which keeps the rows.
-- The port moves only when nobody chose one.
+- **The port:** `sharp run` and `sharp watch` take 3000, or the next free one when nobody chose one. A published container image keeps 8080, so no deployed app moves.
 - `sharp new` writes `requires-sharp`, and no `.env.example`.
 - The spec says that stopping `sharp` stops what it started. It stays true for the app, and the session's servers are named there.
 - **Extensions:** when a migration says `CREATE EXTENSION`, `sharp` installs that extension's program from conda-forge first, and `sharp.lock` pins it. One it doesn't have fails with its name.
 - **Tables:** `sharp` migrates a database it supplied. For any other, `sharp database update` stays the developer's call.
+
+## A setting
+
+- The last build knows each name that `require` or `variable` is given as a text, with its type and its line. Before the app starts, `sharp run` reads each value into its type, with or without `--no-build`. A key that is missing starts anyway, because only a person can get it.
+- `T` is any type that a form's field or a command's option can have, read in the same way: a number, a `bool`, a `Url`, an enum, or a type of the app with its own rule.
+- The type comes from where the value goes, so `environment.variable("REGION") ?? "eu"` stays as it is.
+- A value that doesn't fit throws an `ArgumentException` that names the variable and the type. `FakeEnvironment` does the same.
 
 ## A service
 

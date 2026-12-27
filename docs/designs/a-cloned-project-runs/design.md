@@ -6,14 +6,26 @@ The language owner, 12-26:
 
 > create a thread for a standartized way to setup projects (ignore the bin/setup thing; traige & shape this from first principels & system precedent)
 
-- "standartized": the same one command in every project, `sharp run`.
-- "setup projects": from a fresh clone to a page that answers and tests that pass.
-- "ignore the bin/setup thing": no script, and no setup command.
-- "system precedent": Encore. Three things are added to it, and Precedent says what forces each.
+- One command in every project, `sharp run`, from a fresh clone to a page that answers and tests that pass. No script, and no setup command. The precedent is Encore.
 
 > how would the [larger web app's] config after that & will this be able to be a flexible enough command for any usecase?
 
 - [projects.md](projects.md) has that app's whole file, and each kind of need.
+
+12-27:
+
+> why is our default port 8080? isn't that unusual for web apps in 2026?
+
+- It becomes 3000, Bun's.
+
+> also do we support env files? and also SHOULD we? (is there a more modern paradigm/format or anything like that)
+
+- `.env` holds the values that only a person has. The list of settings, which newer tools keep in a schema file, is the code.
+
+> Varlock checks a value's type before the start too, and the proposal doesn't.
+> should it?
+
+- Yes. Encore checks it too. The code names the type, and `sharp run` checks the value before the app starts.
 
 ## Related requests
 
@@ -25,7 +37,7 @@ The language owner, 12-26:
 
 An agent clones a web app with a PostgreSQL database and wants its page. I did it on 0.24.219:
 
-1. `sharp run` serves, and every page answers 500. The agent has to find out which server the app needs, install one and write its address.
+1. `sharp run` serves, and every page answers 500. The agent has to find the server the app needs, install it and write its address.
 2. With both done, every page answers 500, because the tables are missing.
 3. `sharp database update` fails, because it doesn't read the `.env` that `sharp run` reads.
 4. `sharp test` fails for the same reason.
@@ -66,7 +78,7 @@ Each command that runs the app first supplies what is missing: the `sharp` the p
 - **They no longer** write a database's address, or list it in `.env.example`.
 - **Stays:** an address of their own in the shell or in `.env` is used as today, and `sharp run` never changes the tables there.
 - **Changes:** when the shell and `.env` both set a variable, the shell wins in `sharp run` too. A server runs on for 15 minutes after its last use.
-- **They give up** nothing.
+- **They give up** nothing. Where nothing says the type, as in `const key = environment.require("KEY")`, they write `require<string>`, and `sharp build --fix` writes it for them.
 
 ## UX
 
@@ -77,19 +89,14 @@ $ sharp run
 Installed 12 packages.
 Installed postgresql 18.6 and minio-server 2025.10.
 Applied M20261226100000_CreateVisits.
-Now listening on: http://127.0.0.1:8080
+Now listening on: http://127.0.0.1:3000
 $ sharp test
 ✔ 1 test passed.
 ```
 
-A second worktree, while the first runs, has servers and rows of its own, and listens on 8081.
+A second worktree, while the first runs, has servers and rows of its own, and listens on 3001.
 
-`sharp database shell` opens the database, and another program gets its address:
-
-```text
-$ sharp database conn-uri
-postgresql://app:k3v9@127.0.0.1:52144/shop
-```
+`sharp database shell` opens the database, and `sharp database conn-uri` prints its address for another program.
 
 A setting the code requires and nobody gave is named, and the program starts:
 
@@ -97,20 +104,21 @@ A setting the code requires and nobody gave is named, and the program starts:
 note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.
 ```
 
-An S3 store, which no code names, stands in `sharp.toml`, with the app's workers:
+A setting whose value doesn't fit its type is an error, and nothing starts. The value isn't printed, because it can be a key:
 
-```toml
-workers = ["jobs:work"]          # under [workspace]
-
-[services.storage]
-cmd = "minio server {{ data }} --address 127.0.0.1:{{ port }}"
-env = { MINIO_ROOT_PASSWORD = "{{ secret }}" }
-provides = { S3_ENDPOINT = "http://127.0.0.1:{{ port }}", S3_SECRET = "{{ secret }}" }
+```sharp
+singleton JobQueue(Environment environment) = new JobQueue(environment.require<int>("WORKERS"));
 ```
+
+```text
+error: WORKERS in .env is no int. app/Module.sharp:15 needs one.
+```
+
+An S3 store, which no code names, stands in `sharp.toml` with the app's workers, as [projects.md](projects.md) shows.
 
 `sharp watch`, `task` and `database update` supply all of it too, and `sharp test` does on a new database for each run.
 
-UX.md: "Run a project", "Run the tests", "Update the database" and "Create a project" take the lines above. "Look into the database" and "Upgrade the database" are added.
+UX.md: these lines go under "Run a project", "Run the tests", "Update the database" and "Create a project". "Look into the database" and "Upgrade the database" are new.
 
 ## Architecture
 
@@ -137,6 +145,7 @@ The rule: a fact the code states is read from the code, and any other stands onc
 - **What is supplied:** whatever the code or `[services]` names and the developer gave no value for. Under `SHARP_ENV=Production`, nothing.
 - **How long:** a server starts when something first connects to it, and stops 15 minutes after the last use.
 - **A worker is the app.** It starts and ends with `sharp run`, and `sharp watch` starts it again with each build. `sharp test` starts none.
+- **Settings:** before the app starts, `sharp run` reads each value into the type the code gives it.
 - **Whose rows:** each folder has its own, and its tests have theirs. No test and no migration reaches a database that `sharp` didn't supply, unless somebody names it.
 
 [servers.md](servers.md) holds each rule whole, what a run costs, and what happens when something goes wrong. [ways.md](ways.md) answers the five questions.
@@ -223,6 +232,7 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 +- A PHP# developer can have the app's workers run beside it, always on its newest build. (not built)
 +- A PHP# developer can run several worktrees of a project at once, each with its own servers and data. (not built)
 +- A PHP# developer can see which settings a project still needs. (not built)
++- A PHP# developer can have each setting's value checked against its type before the app starts. (not built)
  - A PHP# developer can choose the URL a web project listens on.
  - A PHP# developer can run the last build without building again.
  - A PHP# developer can run a lone file with no project around it.
@@ -267,13 +277,14 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 ### Precedent
 
 ```diff
-+- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
++- What a project runs on: Encore's `encore run`. The code names the servers and the settings with their types, and a session for each checkout supplies the servers.
 +  - Deviation: `[services]` <- both of our web apps need a server whose client is their own.
 +  - Deviation: `workers` and `depends-on` <- Encore runs its own queue, and builds a page's assets itself. Our apps do both by commands of their own.
 +- The programs of tasks and services: pixi's `[dependencies]`, by the name `[conda-dependencies]`, because `[dependencies]` holds PHP# packages.
 +  - Deviation: the data stands in the project's folder <- it goes when the worktree goes.
 +  - Deviation: the version is pinned in the project <- the servers have to match production's.
 +  - Deviation: the app itself ends with `sharp run` <- it does today.
++- Where a web app listens while somebody develops: port 3000, as Bun, whose commands `sharp` copies.
 +- Which `sharp` runs: Go's toolchain line. The project names it, and `sharp` gets it.
 ```
 
@@ -295,6 +306,32 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 ### Depends on
 
 It adds conda-forge, by the Rust library `rattler`, which pixi is built on. `sharp.toml` copies pixi already.
+
+## Sharp.System, `sharp/composer/library/Sharp/System`
+
+### Capabilities
+
+The folder has no such file yet. This adds one line: "A PHP# developer can read a setting as the type it has."
+
+### Precedent
+
+Encore, whose configuration is typed and checked before the app runs.
+
+### API
+
+```diff
+  Environment
+-   string require(string name)
++   T require<T>(string name)
+-   string? variable(string name)
++   T? variable<T>(string name)
+```
+
+[servers.md](servers.md) has the rules.
+
+### Depends on
+
+None changes.
 
 ## Sharp.Data, `sharp/composer/library/Sharp/Data`
 
@@ -353,24 +390,14 @@ Other projects: our two web apps, as [projects.md](projects.md) says.
 
 ## Verification
 
-- The app of the Problem, cloned on a Mac and on Linux with only `sharp` installed: `sharp run` answers 200, and `sharp test` passes. The same with MySQL, SQLite, and a cache in Redis.
-- An app shaped as the larger of our two is: two roles, Redis, an S3 store, Mercure, a worker, first rows, and a customer found by the host name. One command shows its page.
-- A job's code is changed under `sharp watch`: the next job runs the new code.
-- Ten worktrees whose page reads PostgreSQL and Redis alone hold under 400 MB of servers, and none after 15 idle minutes.
-- Two worktrees run at once, and each counts its own visits.
-- `kill -9` on `sharp run`: the rows are there at the next one, and 45 minutes later no process is left.
-- A row in the database that `.env` names is still there after `sharp test`, and its tables are unchanged after `sharp run`.
-- `DATABASE_URL` in the shell and in `.env`: the shell wins.
-- 10,001 tests that reach no database start no server. The second run of one that does takes at most 0.1 seconds longer than on a database that stands.
-- A deleted worktree leaves no process, and no file but the shared downloads.
+[verification.md](verification.md) lists the runs. The first: the app of the Problem, cloned on a Mac and on Linux with only `sharp` installed, answers 200 with `sharp run`, and `sharp test` passes.
 
 ## Done when
 
-- Each check above passes on the `sharp` its CI run built.
+- Each run of [verification.md](verification.md) passes on the `sharp` its CI run built.
 - A second project, with other packages and another database, runs by the same command.
 
 ## Revisions
 
-- 5: programs stand once, as in pixi. A service's own variables and the ones it provides are apart. A server can be for the tests alone. Of the larger app, only the domain tests need Docker.
-- 4: any project fits.
-- 1 to 3: the servers the code names, in a session, as Encore has.
+- 7: a web app listens on 3000, and a setting has a type that is checked before the start.
+- 1 to 6: the servers the code names, in a session, as Encore has, for any project.

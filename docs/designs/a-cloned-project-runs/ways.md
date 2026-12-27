@@ -21,6 +21,13 @@
 
 Two agents worked a way out alone. One came to A, the other to B.
 
+## Where the settings are listed
+
+- **A schema file,** as Varlock's `.env.schema`: it lists each name and type, and the code names both again.
+- **The code, chosen:** `environment.require<int>("WORKERS")` holds the name and the type once. Encore does the same with a struct.
+
+Tried on 0.24.227, with two methods of these shapes in a small app: the type came from `<int>`, from a `string` parameter, and from the text after `??`. `nonsense` for a `Url` was refused.
+
 ## The five questions
 
 1. **One Precedent?** Encore for what a project runs on. `[services]` and `workers` are the part it lacks. Encore ships its own S3 store and its own queue, so its apps have no server it doesn't know. Our two web apps do. Which `sharp` runs is a system of its own, and copies Go.

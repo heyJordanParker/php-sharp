@@ -112,7 +112,7 @@ provides = { DNS_API = "http://127.0.0.1:{{ port }}", DNS_RESOLVERS = "127.0.0.1
 - `bun run css`, `VITE_URL` and `DNS_API` stand for that app's own names. The other companies' addresses follow Stripe's.
 - **Goes:** its Compose file, the command that picks ports and makes keys, and the variables of `.env` for the database, Redis, the store and Mercure.
 - **Docker** stays for the domain tests alone, because conda-forge has no PowerDNS, their DNS server. The app and all its other tests run without it.
-- **Its pages** are at `http://testing.localhost:8080`, so it needs no Caddy and no certificate while somebody develops.
+- **Its pages** are at `http://testing.localhost:3000`, so it needs no Caddy and no certificate while somebody develops.
 - **Its rehearsal,** with a copy of production's database, stays a command of its own.
 
 I ran the store and Mercure with these commands on a Mac, without Docker, with that app's own Mercure settings. Mercure answered after 1.4 seconds and held 46 MB. The store answered after 7.3 seconds and held 115 MB, on a busy computer. WireMock from npm, on conda-forge's Java, answered after 3.4 seconds and held 160 MB with one mapping.
