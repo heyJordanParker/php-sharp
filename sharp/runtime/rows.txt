@@ -501,6 +501,7 @@ curl_version 0 0
 curl_upkeep 0 0
 curl_pause 0 0
 curl_share_init 0 0
+curl_share_init_persistent 0 0
 curl_share_close 0 0
 curl_share_setopt 0 0
 curl_share_errno 0 0

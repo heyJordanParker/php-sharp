@@ -8,6 +8,7 @@ use std::ffi::c_int;
 use std::ffi::c_void;
 
 use super::Refused;
+use super::Transfer;
 use super::held;
 use super::library;
 use crate::classes::reflection_class::passed;
@@ -24,6 +25,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::number;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
@@ -66,9 +68,144 @@ fn of(value: &Mixed) -> Option<&Share> {
     }
 }
 
+/// A share that stays for as long as its thread, as PHP's stays for its process.
+struct Persistent {
+    handle: *mut c_void,
+    /// The `CURL_LOCK_DATA_` numbers it shares, in order.
+    options: Vec<i64>,
+}
+
+static PERSISTENT_TABLE: Table = Table::built_in::<Persistent>();
+
+pub(crate) static PERSISTENT_CLASS: BuiltIn = BuiltIn {
+    name: b"CurlSharePersistentHandle",
+    table: &PERSISTENT_TABLE,
+    make: construct_persistent,
+    methods: &[],
+    statics: &[],
+};
+
+unsafe extern "C" fn construct_persistent(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    drop(taken(unsafe { passed(arguments, count) }));
+    let why = "Cannot directly construct CurlSharePersistentHandle, use curl_share_init_persistent() instead";
+    assert!(names::raise(b"error", why), "{why}");
+
+    Words::default()
+}
+
+fn persistent(value: &Mixed) -> Option<&Persistent> {
+    match value {
+        Mixed::Object(object) => object.held_by::<Persistent>(&PERSISTENT_TABLE),
+        _ => None,
+    }
+}
+
 /// libcurl's share of the value, or none for any other value.
 pub(super) fn shared(value: &Mixed) -> Option<*mut c_void> {
-    of(value).map(|share| share.handle)
+    of(value).map(|share| share.handle).or_else(|| persistent(value).map(|share| share.handle))
+}
+
+/// `$handle->options` of a persistent share, or none for any other property or object.
+pub(crate) fn property(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    let share = object.held_by::<Persistent>(&PERSISTENT_TABLE).filter(|_| name == b"options")?;
+
+    Some(Mixed::Array(Array::list(share.options.iter().map(|&option| Mixed::Int(option)))))
+}
+
+/// Refuses a write of a persistent share's property, which is read-only, and gives back the value of any other.
+pub(crate) fn set_property(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    if property(object, name).is_none() {
+        return Some(value);
+    }
+    let why = "Cannot modify readonly property CurlSharePersistentHandle::$options";
+    assert!(names::raise(b"error", why), "{why}");
+
+    None
+}
+
+const COOKIE: i64 = 2;
+/// `CURL_LOCK_DATA_DNS`, `_SSL_SESSION`, `_CONNECT` and `_PSL`, which PHP shares across requests.
+const LASTING: [i64; 4] = [3, 4, 5, 6];
+
+thread_local! {
+    /// The share of each set of `LASTING`, by the bits of its members.
+    static KEPT: [Cell<*mut c_void>; 16] = const { [const { Cell::new(std::ptr::null_mut()) }; 16] };
+}
+
+fn init_persistent(a: &[Mixed]) -> Result<Mixed, Refused> {
+    let curl = library("curl_share_init_persistent")?;
+    let refused = |why: &str| {
+        let why = format!("curl_share_init_persistent(): Argument #1 ($share_options) {why}");
+
+        (b"ValueError".as_slice(), why)
+    };
+    let Mixed::Array(options) = at(a, 0) else {
+        return Ok(Mixed::Null);
+    };
+    if options.is_empty() {
+        return Err(refused("must not be empty"));
+    }
+    let mut chosen = 0usize;
+    for (_, value) in options.iter() {
+        let numeric = match &value {
+            Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => true,
+            Mixed::String(text) => number::is_numeric(text),
+            _ => false,
+        };
+        if !numeric {
+            let given = names::type_name(&value);
+            let why = format!(
+                "curl_share_init_persistent(): Argument #1 ($share_options) must contain only int values, {given} given"
+            );
+
+            return Err((b"TypeError", why));
+        }
+        let option = int(&value);
+        if option == COOKIE {
+            return Err(refused(
+                "must not contain CURL_LOCK_DATA_COOKIE because sharing cookies across PHP requests is unsafe",
+            ));
+        }
+        let Some(member) = LASTING.iter().position(|&known| known == option) else {
+            return Err(refused("must contain only CURL_LOCK_DATA_* constants"));
+        };
+        chosen |= 1 << member;
+    }
+    let options: Vec<i64> = LASTING
+        .iter()
+        .enumerate()
+        .filter(|(member, _)| chosen & (1 << member) != 0)
+        .map(|(_, &option)| option)
+        .collect();
+    let handle = KEPT.with(|slots| {
+        let kept = slots.get(chosen).map_or(std::ptr::null_mut(), Cell::get);
+        if !kept.is_null() {
+            return Ok(kept);
+        }
+        // SAFETY: libcurl started.
+        let made = unsafe { (curl.share_init)() };
+        for &option in &options {
+            // SAFETY: the share is open, and the option takes an int.
+            let code = unsafe { (curl.share_set)(made, SHARE, option as c_int) };
+            if code != 0 {
+                // SAFETY: no handle uses it yet.
+                unsafe { (curl.share_cleanup)(made) };
+                // SAFETY: libcurl gives a constant string for any code.
+                let found = unsafe { (curl.share_error_text)(code) };
+                let why = format!("Could not construct persistent cURL share handle: {}", shown(found));
+
+                return Err((b"Exception".as_slice(), why));
+            }
+        }
+        if let Some(slot) = slots.get(chosen) {
+            slot.set(made);
+        }
+
+        Ok(made)
+    })?;
+
+    Ok(Mixed::Object(Reference::built_in(&PERSISTENT_TABLE, Persistent { handle, options })))
 }
 
 fn share<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Share, Refused> {
@@ -82,13 +219,22 @@ fn share<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Share, Refus
     })
 }
 
+/// The bytes of the text libcurl points at, or none where there is none.
+fn bytes_at<'text>(pointer: *const c_char) -> &'text [u8] {
+    if pointer.is_null() {
+        return &[];
+    }
+    // SAFETY: a string libcurl gives ends in zero, and lasts as long as the program.
+    unsafe { CStr::from_ptr(pointer) }.to_bytes()
+}
+
+fn shown(pointer: *const c_char) -> String {
+    String::from_utf8_lossy(bytes_at(pointer)).into_owned()
+}
+
 /// The text libcurl points at, which PHP lists as empty where there is none.
 fn text(pointer: *const c_char) -> Mixed {
-    if pointer.is_null() {
-        return written(Vec::new());
-    }
-    // SAFETY: a string libcurl gives ends in zero.
-    written(unsafe { CStr::from_ptr(pointer) }.to_bytes().to_vec())
+    written(bytes_at(pointer).to_vec())
 }
 
 /// Each feature PHP lists, by its bit.
@@ -193,11 +339,14 @@ pub(crate) const SHARE_ROWS: &[(&str, Function)] = &[
     }),
     ("curl_pause(mixed $handle, int $flags)", |a| {
         let held = held(a, "curl_pause")?;
+        // libcurl calls the callbacks as it goes on, which outside a transfer have no context yet.
+        let _transfer = (!held.calling.get()).then(|| Transfer::connected(at(a, 0), "curl_pause"));
         // SAFETY: the handle is open.
         let code = unsafe { (held.curl.pause)(held.easy, int(at(a, 1)) as c_int) };
 
         Ok(Mixed::Int(code.into()))
     }),
+    ("curl_share_init_persistent(array $share_options)", init_persistent),
     ("curl_share_init()", |_| {
         let curl = library("curl_share_init")?;
         // SAFETY: libcurl started.

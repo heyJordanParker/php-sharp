@@ -832,7 +832,10 @@ pub(super) use multi::MULTI;
 pub(crate) use multi::MULTI_CLASS;
 pub(super) use multi::MULTI_WRITERS;
 pub(crate) use share::CLASS as SHARE_CLASS;
+pub(crate) use share::PERSISTENT_CLASS;
 pub(super) use share::SHARE_ROWS;
+pub(crate) use share::property as share_property;
+pub(crate) use share::set_property as set_share_property;
 
 pub(super) const CURL: &[(&str, Function)] = &[
     ("curl_init(?string $url=)", |a| {

@@ -354,6 +354,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&curl::MULTI_CLASS);
     names.declare_built_in(&curl::SHARE_CLASS);
+    names.declare_built_in(&curl::PERSISTENT_CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
@@ -865,7 +866,7 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    if let Some(value) = date_time::interval_property(object, name) {
+    if let Some(value) = date_time::interval_property(object, name).or_else(|| curl::share_property(object, name)) {
         return Some(value);
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
@@ -913,6 +914,7 @@ fn refuse_hooked(class: &[u8], name: &[u8], only: &str) {
 /// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
 pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
     let value = date_time::set_interval_property(object, name, value)?;
+    let value = curl::set_share_property(object, name, value)?;
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let found = names.interpreted_class(object).and_then(|(_, class)| {
         let at = class.slots.iter().rposition(|slot| slot.name == name)?;
