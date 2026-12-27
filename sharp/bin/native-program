@@ -44,8 +44,8 @@ build_library() {
       archive=libmago_native.a
       ;;
     web)
-      cargo=(env MACOSX_DEPLOYMENT_TARGET=12.0 "RUSTFLAGS=--cfg tokio_unstable" cargo build --locked
-        --manifest-path "$root/sharp/runtime/web/Cargo.toml")
+      cargo=(env MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --manifest-path "$root/sharp/mago/Cargo.toml"
+        -p sharp-web)
       archive=libsharp_web.a
       ;;
     *)
@@ -87,34 +87,20 @@ fi
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
-# both builds lint as they compile. The package's name holds the features the caller passes and the cargo configurations
-# above its folder, so the bin runs from the root with the features of the Mac job's test build, and installs no second
-# package over that build's there. Neither build then compiles a workspace crate again but those the interpreter changes.
+# both builds lint as they compile. The package's name holds the features the caller passes, so the bin builds with the
+# features of the Mac job's test build, and installs no second package over that build's there. Neither build then
+# compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
-# sharp/runtime/web has a target folder of its own, so it builds beside the compiler and waits on none of it. Only what
-# links it waits for it: the web sections below, and the interpreter's tests, which read web_built.
-mkfifo "$project/web_built"
-exec 8<> "$project/web_built"
-web_build=
-if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
-  (
-    trap 'echo >&8' EXIT
-    build_library web "$build/native-library"
-  ) &
-  web_build=$!
-else
-  echo >&8
-fi
 (cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
-# The runtime and the interpreter build into the compiler's folder, from the same place and for the same macOS as the
-# bin, so each crate the bin's build holds compiles once. sharp/runtime/web is a workspace of its own, with its own flags.
+# The libraries build into the compiler's folder, from the same place and for the same macOS as the bin, so each crate
+# the bin's build holds compiles once.
 if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
   # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
   sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
-  for library in runtime interpreter; do
-    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
+  for library in runtime interpreter web; do
+    (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
       SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
   done
 fi
@@ -6870,10 +6856,27 @@ interpreter() {
 # The compiler's tests and the interpreter's, built from the folder the compiler's build runs cargo in.
 cd "$root/sharp/mago"
 local tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
-# The tests compile while the web library builds, and run once it has, since some link it.
 "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}" --no-run
-read -r -u 8
-"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}"
+# cargo test runs a package's test programs one after the other, so each runs here, beside the other.
+local line number programs=() pids=() failed=0
+while read -r line; do
+  [[ $line == *'"reason":"compiler-artifact"'*'"kind":["test"]'* && $line =~ \"executable\":\"([^\"]+)\" ]] &&
+    programs+=("${BASH_REMATCH[1]}")
+  true
+done < "$build/mago-native/crate-mago-native.json"
+if ((${#programs[@]} != 2)); then
+  echo "The build of mago-native's tests names ${#programs[@]} test programs, not its native and interpret ones." >&2
+  return 1
+fi
+for number in 0 1; do
+  (cd "$root/sharp/mago/crates/native" && "${programs[number]}") > "$project/tests-$number.out" 2>&1 &
+  pids+=($!)
+done
+for number in 0 1; do
+  wait "${pids[number]}" || failed=1
+  cat "$project/tests-$number.out"
+done
+return "$failed"
 }
 
 modules() {
@@ -7265,13 +7268,9 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-# The sections that link the web library come last, and start once it is built.
 sections=(interpreter spec modules defaults tested causes commands tasks cycles inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
-  if [[ $section == web && -n $web_build ]]; then
-    wait "$web_build"
-  fi
   read -r -u 9
   (
     trap 'echo >&9' EXIT
