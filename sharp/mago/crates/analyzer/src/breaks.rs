@@ -31,6 +31,21 @@ pub struct Break {
     pub to: String,
 }
 
+impl Break {
+    /// `source` with this break in it.
+    #[must_use]
+    pub fn applied(&self, source: &[u8]) -> Vec<u8> {
+        let mut edits: Vec<&(Span, String)> = self.edits.iter().collect();
+        // From the last edit back, so each span still says where its part is.
+        edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start.offset));
+        let mut broken = source.to_vec();
+        for (span, with) in edits {
+            broken.splice(span.start.offset as usize..span.end.offset as usize, with.bytes());
+        }
+        broken
+    }
+}
+
 /// Every break of `program`, whose text is `source`, in the order of the source. `keeps_type` says of a method call,
 /// by its own span and its receiver's, whether it returns its receiver's type.
 pub fn breaks(program: &Program<'_>, source: &[u8], keeps_type: &dyn Fn(Span, Span) -> bool) -> Vec<Break> {
