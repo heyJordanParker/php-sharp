@@ -381,6 +381,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_tool, 0, 1, IS_OB
 	ZEND_ARG_OBJ_INFO(0, handler, Closure, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_methodOf, 0, 1, IS_STRING, 1)
+	ZEND_ARG_OBJ_INFO(0, handler, Closure, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callTool, 0, 2, Generator, 0)
 	ZEND_ARG_OBJ_INFO(0, handler, Closure, 0)
 	ZEND_ARG_TYPE_INFO(0, argument, IS_MIXED, 0)
@@ -826,6 +830,7 @@ ZEND_FUNCTION(Sharp_Internal_openScope);
 ZEND_FUNCTION(Sharp_Internal_openScopeWith);
 ZEND_FUNCTION(Sharp_Internal_closeScope);
 ZEND_FUNCTION(Sharp_Internal_tool);
+ZEND_FUNCTION(Sharp_Internal_methodOf);
 ZEND_FUNCTION(Sharp_Internal_callTool);
 ZEND_FUNCTION(Sharp_Internal_reportException);
 ZEND_FUNCTION(Sharp_Internal_endpoint);
@@ -999,6 +1004,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openScopeWith"), zif_Sharp_Internal_openScopeWith, arginfo_Sharp_Internal_openScopeWith, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeScope"), zif_Sharp_Internal_closeScope, arginfo_Sharp_Internal_closeScope, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "tool"), zif_Sharp_Internal_tool, arginfo_Sharp_Internal_tool, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "methodOf"), zif_Sharp_Internal_methodOf, arginfo_Sharp_Internal_methodOf, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "reportException"), zif_Sharp_Internal_reportException, arginfo_Sharp_Internal_reportException, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
