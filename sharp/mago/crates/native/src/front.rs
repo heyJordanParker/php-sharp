@@ -106,8 +106,10 @@ use mago_syntax::cst::YieldValue;
 use mago_word::word;
 
 use crate::builtins;
+use crate::front::any::any_shape;
 use crate::mir;
 use crate::mir::Type;
+use crate::php::library::row_number;
 use crate::web;
 
 /// The `Sharp.Data.DriverConnection` a native program compiles in place of the library's, whose calls reach
@@ -384,6 +386,83 @@ fn builtin_of(expression: &Expression<'_>) -> Option<builtins::Builtin> {
         .then(|| builtins::function(name.value, call.argument_list.arguments.len()))
         .flatten()
         .filter(|_| name.value != b"abs")
+}
+
+/// The row of sharp/runtime's table a `global.name(…)` calls, where no function of its own takes it.
+fn table_row(expression: &Expression<'_>) -> Option<i64> {
+    let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+        return None;
+    };
+    let count = call.argument_list.arguments.len();
+
+    (names_global(call.object) && name.value != b"get_class" && builtins::function(name.value, count).is_none())
+        .then(|| row_number(name.value, count))
+        .flatten()
+}
+
+/// How what a row of the table gives, a value of any type, is read.
+enum TableAnswer {
+    Any,
+    Scalar {
+        nullable: bool,
+    },
+    /// The collection of the shape, as sharp/runtime's `sharp_parse` reads it.
+    Collection(Vec<u8>),
+}
+
+/// What `called`, a call of the table's row of `name`, gave as a `kind`, checked, since the row gives a value of any
+/// type.
+fn table_answer(
+    body: &mut Body<'_>,
+    name: &[u8],
+    called: mir::Expression,
+    kind: Type,
+    answer: TableAnswer,
+) -> mir::Expression {
+    if matches!(answer, TableAnswer::Any) {
+        return called;
+    }
+    let held = body.temporary(Type::Mixed);
+    let value = || Box::new(mir::Expression::Local(held));
+    let why = format!("{}() gave a value of another type than it is read as", String::from_utf8_lossy(name));
+    let thrown = mir::Expression::Exception(mir::Exception::Type, Box::new(mir::Expression::Text(why.into_bytes())));
+    let mut otherwise = mir::Expression::Throw(Box::new(thrown), kind);
+    let (test, read) = match answer {
+        TableAnswer::Collection(shape) => {
+            let out = body.temporary(kind);
+            let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
+
+            (mir::Expression::Parsed(shape, value(), out, problems), mir::Expression::Local(out))
+        }
+        TableAnswer::Scalar { nullable } => {
+            let scalar = match kind {
+                Type::MaybeInt => Type::Int,
+                Type::MaybeFloat => Type::Float,
+                Type::MaybeBool => Type::Bool,
+                other => other,
+            };
+            let mut read = mir::Expression::Unboxed(scalar, value());
+            if kind != scalar {
+                read = mir::Expression::Some(Box::new(read));
+            }
+            if nullable {
+                otherwise = mir::Expression::Conditional(
+                    Box::new(mir::Expression::IsNull(value())),
+                    Box::new(mir::Expression::Null(kind)),
+                    Box::new(otherwise),
+                );
+            }
+
+            (mir::Expression::IsKind(scalar, value()), read)
+        }
+        TableAnswer::Any => return called,
+    };
+    let chosen = mir::Expression::Conditional(Box::new(test), Box::new(read), Box::new(otherwise));
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(chosen))
 }
 
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
@@ -3932,6 +4011,25 @@ impl<'program, 'check> Front<'program, 'check> {
             Some(builtin) if builtin.parameters == types => {
                 Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values))
             }
+            None if row_number(name, values.len()).is_some() => {
+                let mut passed = vec![mir::Expression::Int(row_number(name, values.len()).unwrap_or_default())];
+                for (value, kind) in values.into_iter().zip(types) {
+                    passed.push(match kind {
+                        Type::Mixed => value,
+                        Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
+                            mir::Expression::Boxed(kind, Box::new(value))
+                        }
+                        _ => return self.refuse(at, "A call of this PHP function or native"),
+                    });
+                }
+                let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
+                let returns = body.returns.unwrap_or(Type::Mixed);
+                if returns != Type::Mixed {
+                    return self.refuse(at, "An imported function read as other than an `Any`");
+                }
+
+                Ok(called)
+            }
             _ => self.refuse(at, "A call of this PHP function or native"),
         }
     }
@@ -6839,6 +6937,56 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// The type the checker found `expression` to have.
+    /// What a call the table answers is read as: the scalar or collection the checker gives it, and a value of any
+    /// type otherwise, which `is`, `as` and `??` then read.
+    fn table_kind(&self, body: &Body<'_>, expression: &Expression<'_>) -> (Type, TableAnswer) {
+        let Some(found) = self.concrete(self.checked.types().expression_type(expression), body.arguments) else {
+            return (Type::Mixed, TableAnswer::Any);
+        };
+        let nullable = matches!(found, Concrete::Nullable(_));
+        match found.kind() {
+            kind @ (Type::Bool
+            | Type::Int
+            | Type::Float
+            | Type::Text
+            | Type::MaybeBool
+            | Type::MaybeInt
+            | Type::MaybeFloat) => (kind, TableAnswer::Scalar { nullable }),
+            kind @ (Type::List(_) | Type::Table { .. }) => match any_shape(&found) {
+                Some(shape) => (kind, TableAnswer::Collection(shape)),
+                None => (Type::Mixed, TableAnswer::Any),
+            },
+            _ => (Type::Mixed, TableAnswer::Any),
+        }
+    }
+
+    /// The call of the table's row that `global.name(…)` is, or none when the table has no row that answers it.
+    fn table_call(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Some(row) = row_number(name, arguments.arguments.len()) else {
+            return Ok(None);
+        };
+        let mut passed = vec![mir::Expression::Int(row)];
+        for argument in arguments.arguments.iter() {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(expression, "A named argument to a function of the runtime's table");
+            };
+            if argument.ellipsis.is_some() {
+                return self.refuse(expression, "A spread argument to a function of the runtime's table");
+            }
+            passed.push(self.expression_as(body, argument.value, Some(Type::Mixed))?);
+        }
+        let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
+        let (kind, answer) = self.table_kind(body, expression);
+
+        Ok(Some(table_answer(body, name, called, kind, answer)))
+    }
+
     fn type_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Result<Type, Unsupported> {
         // The checker gives a PHP function's `false` beside its value, which compiled code holds as null.
         if let Some(builtin) = builtin_of(expression) {
@@ -6848,6 +6996,9 @@ impl<'program, 'check> Front<'program, 'check> {
             && let Some(builtin) = builtin_of(converted.value)
         {
             return Ok(builtin.kind());
+        }
+        if table_row(expression).is_some() {
+            return Ok(self.table_kind(body, expression).0);
         }
         if let Expression::Conditional(conditional) = expression.unparenthesized()
             && self.never_holds(body, conditional.condition)
@@ -6871,7 +7022,13 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
-            None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
+            None => match expression.unparenthesized() {
+                // A local holding a value of any type, as a call of the runtime's table gives one of a union.
+                Expression::ConstantAccess(name) if let Some((_, Type::Mixed)) = body.read(name.name.value()) => {
+                    Ok(Type::Mixed)
+                }
+                _ => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
+            },
         }
     }
 
@@ -10143,6 +10300,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 builtins::internal(name.value)
             };
             let Some(mut builtin) = builtin else {
+                if names_global(object)
+                    && let Some(call) = self.table_call(body, expression, name.value, arguments)?
+                {
+                    return Ok(call);
+                }
                 return self.refuse(expression, "A call of this PHP function or native");
             };
             // `intval` of a `float` cuts it toward zero, where the built-in reads a text.

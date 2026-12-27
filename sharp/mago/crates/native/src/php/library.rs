@@ -49,6 +49,16 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32))> {
     })
 }
 
+/// What a call of `name` with `arguments` arguments gives its row of the table, where the row answers it from what
+/// it is passed alone: it writes none of them, and its answer doesn't depend on the class that calls it.
+pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<i64> {
+    let scoped = SCOPED.contains(&name) || (name == b"get_class" && arguments == 0);
+    let (place, (written, _)) = row(name).filter(|_| !scoped && !writes_argument(name))?;
+
+    // A row's number is twice its place, and one more for what it wrote.
+    (written == 0 || arguments <= written.trailing_zeros() as usize).then_some(place * 2)
+}
+
 impl Front<'_> {
     /// A call of a function of PHP's that compiled code has no function of its own for.
     pub(super) fn library_call(

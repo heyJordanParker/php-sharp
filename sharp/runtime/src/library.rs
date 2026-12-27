@@ -1656,7 +1656,7 @@ unsafe fn ran(row: &Row, arguments: *const Words, count: usize, writing: bool) -
         // SAFETY: each is initialized.
         let words = unsafe { argument.read() };
         // SAFETY: the caller gives one holder of each.
-        unsafe { words.take() }
+        unsafe { words.take() }.received()
     };
     let call = |given: &mut [Mixed]| {
         let returned = row.answer(given);
@@ -1731,10 +1731,7 @@ fn int(value: &Mixed) -> i64 {
 fn float(value: &Mixed) -> f64 {
     match value {
         Mixed::Float(value) => *value,
-        Mixed::String(text) => {
-            let text = String::from_utf8_lossy(text);
-            text.trim().parse().unwrap_or_else(|_| int(value) as f64)
-        }
+        Mixed::String(text) => Scalar::String(text).to_float(),
         other => int(other) as f64,
     }
 }

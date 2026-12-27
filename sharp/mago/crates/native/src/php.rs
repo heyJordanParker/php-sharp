@@ -80,7 +80,7 @@ mod included;
 mod interpolation;
 mod kept;
 mod lambda;
-mod library;
+pub(crate) mod library;
 mod magic;
 mod matching;
 mod missing;
