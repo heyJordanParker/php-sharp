@@ -2,7 +2,7 @@
 
 ## Decision
 
-Namespaces, types, type parameters, events and enum cases are PascalCase. Methods, properties, fields, parameters and locals are camelCase. Constants are UPPER_SNAKE_CASE. Mago warns on a `.sharp` name that breaks the rule, through its existing naming lint rules and in their message shape.
+Namespaces, types, type parameters, events and enum cases are PascalCase. Methods, properties, fields, parameters and locals are camelCase. Constants are UPPER_SNAKE_CASE. A `.sharp` name that breaks the rule is a compile error, through the existing naming lint rules and in their message shape.
 
 ## Options
 
@@ -34,7 +34,7 @@ public class Invoice<TLine : Line> : Model
 
 public class Receipt
 {
-    public Money TotalIn(string currency) { … }          // compiles; Mago warns: Method name `TotalIn` should be in camel case.
+    public Money TotalIn(string currency) { … }          // compile error: Method name `TotalIn` should be in camel case.
 }
 ```
 

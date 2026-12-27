@@ -31,6 +31,7 @@ public class Rates
 public class Pricing
 {
     private Function<int(int)> rate = (cents) => cents;          // a field: no uses means pure, as today
+    public int price(int cents) => this.rate(cents);
 
     public void setRate(Function<int(int) uses none> rate)
         => this.rate = rate;                                      // compiles: the type states it's pure
