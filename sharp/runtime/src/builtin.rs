@@ -148,7 +148,7 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
-    number(bcmath::bcadd(&text, b"0", scale_of(&text)))
+    number(bcmath::number(&text))
 }
 
 #[unsafe(no_mangle)]
