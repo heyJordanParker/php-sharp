@@ -74,6 +74,35 @@ pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), 
     Ok(())
 }
 
+/// Installs what the project in `workspace` lists and lacks, as a clone lacks all of it, and prints what it did when
+/// that was anything.
+///
+/// # Errors
+///
+/// As [`restore`].
+pub fn restore_missing(workspace: &Path) -> Result<(), String> {
+    let Some(packages) = mago_database::project::read_packages(workspace)? else {
+        // Composer installs those of a composer.json beside sharp.toml, which a project with a vendor/ has had done.
+        let listed = [mago_database::project::FILE, "composer.json"].iter().all(|file| workspace.join(file).is_file());
+        let lacks = listed && !workspace.join("vendor").is_dir();
+        if lacks && Install::find()?.composer(workspace, &["install"]) != ExitCode::SUCCESS {
+            return Err("Composer can't install the packages composer.json lists.".to_owned());
+        }
+
+        return Ok(());
+    };
+    let done = restored(workspace, &packages, Mode::Update, Update::Nothing, false, this_platform())?;
+    let changed = match &done {
+        Report::One(one) => one.locked.is_some() || one.installed > 0,
+        Report::Many(many) => many.locked.is_some() || many.installed.iter().any(|(_, installed)| *installed > 0),
+    };
+    if changed {
+        report(&done);
+    }
+
+    Ok(())
+}
+
 /// The folder of each neighbor the member in `folder` uses, and the copy of it in `vendor/`.
 ///
 /// Empty for any other folder.
