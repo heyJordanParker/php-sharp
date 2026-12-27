@@ -11,6 +11,7 @@ use mago_syntax::cst::Node;
 
 use super::Body;
 use super::Declared;
+use super::Enclosing;
 use super::Field;
 use super::Front;
 use super::Used;
@@ -231,9 +232,29 @@ impl Front<'_> {
 
         let mut inner = Body { returns: Some((Type::Mixed, None)), kept, ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
-        let mut statements = Vec::new();
+        let outer = self.enclosing.clone();
+        let line = self.line_of(expression);
+        let within = if outer.written.is_empty() { self.file.as_bytes() } else { &outer.written };
+        let named = [b"{closure:".as_slice(), within, format!(":{line}}}").as_bytes()].concat();
+        let bound = outer.bound
+            && match expression {
+                Expression::ArrowFunction(arrow) => arrow.r#static.is_none(),
+                Expression::Closure(closure) => closure.r#static.is_none(),
+                _ => false,
+            };
+        let shown = match outer.class.as_slice() {
+            b"" => named.clone(),
+            class => [class, b"::", &named].concat(),
+        };
+        self.enclosing = Enclosing { class: outer.class.clone(), bound, written: named };
+        let mut statements = vec![mir::Statement::Shown(shown)];
+        if bound {
+            statements.push(mir::Statement::Instance);
+        }
         self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
+        let passed = (1..=parameters.parameters.len()).map(mir::Local).collect();
+        self.take_arguments(&mut inner, Node::Expression(expression), None, passed, &mut statements);
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
             let local = if referenced.contains(name) {
                 let holder = inner.temporary(*kind);
@@ -265,6 +286,8 @@ impl Front<'_> {
         }
         match expression {
             Expression::ArrowFunction(arrow) => {
+                let line = self.line_of(arrow.expression);
+                statements.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line }));
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
                     given = self.check(mask, given, super::UNTOLD);
@@ -283,6 +306,7 @@ impl Front<'_> {
             }
             _ => {}
         }
+        self.enclosing = outer;
         let null = mir::Expression::Null(Type::Mixed);
         let written =
             super::script::scripted(&[&name, b"::".as_slice(), INVOKE].concat(), count, inner, statements, null);

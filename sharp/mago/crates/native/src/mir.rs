@@ -344,6 +344,8 @@ pub enum Statement {
     Line(Site),
     /// The function is a method of an object, as a trace writes it with `->`.
     Instance,
+    /// The name a trace lists the function by, where it is not the function's own, as a closure's.
+    Shown(Vec<u8>),
     /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
     Frame(Expression, Expression),
     /// Keeps the arguments again, after a parameter was written to.

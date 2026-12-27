@@ -203,6 +203,7 @@ pub fn lower_package(
         widened: HashSet::default(),
         counting: HashMap::default(),
         traced,
+        enclosing: Enclosing::default(),
         unsettled: Vec::new(),
         later: Vec::new(),
         later_functions: Vec::new(),
@@ -528,6 +529,8 @@ struct Front<'program> {
     counting: HashMap<Vec<u8>, bool>,
     /// Whether the program reads the arguments of the calls it is in.
     traced: bool,
+    /// The method, function or closure whose body is being written, which names the closures in it.
+    enclosing: Enclosing,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
     later_functions: Vec<&'program mago_syntax::cst::Function<'program>>,
@@ -585,6 +588,17 @@ struct Front<'program> {
 }
 
 /// The locals of the function being written.
+/// What a closure's name in a trace says of the code that writes it.
+#[derive(Default, Clone)]
+struct Enclosing {
+    /// The class the code is in, or nothing outside a class.
+    class: Vec<u8>,
+    /// Whether that code has an object, which a closure in it takes.
+    bound: bool,
+    /// The method or function as `name()`, or the closure as its own name.
+    written: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Body {
     /// The parameters of a function that keeps them for a trace, and their names.
@@ -2393,6 +2407,8 @@ impl<'program> Front<'program> {
             // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
             (body.returns, body.checked) = (returns, None);
         }
+        let written = [self.method_written(class, method).as_slice(), b"()"].concat();
+        self.enclosing = Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written };
         let this = instance.then(|| body.this());
         self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {

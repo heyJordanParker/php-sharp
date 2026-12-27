@@ -8,6 +8,7 @@ use super::Function;
 use super::bytes;
 use super::given;
 use super::int;
+use crate::classes::fiber;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -48,14 +49,26 @@ struct Kept {
     start: usize,
 }
 
-/// What each running function keeps, the innermost last. The arguments stand in one list, so a call allocates nothing.
-struct Stack {
+/// What each function running on one stack keeps, the innermost last. The arguments stand in one list, so a call
+/// allocates nothing.
+pub(crate) struct Stack {
     functions: Vec<Kept>,
     arguments: Vec<Mixed>,
 }
 
+impl Stack {
+    pub(crate) const fn new() -> Self {
+        Self { functions: Vec::new(), arguments: Vec::new() }
+    }
+
+    /// Exchanges it with what the running stack keeps, as a `Fiber` is switched into or left.
+    pub(crate) fn swap(&mut self) {
+        KEPT.with_borrow_mut(|kept| std::mem::swap(kept, self));
+    }
+}
+
 thread_local! {
-    static KEPT: RefCell<Stack> = const { RefCell::new(Stack { functions: Vec::new(), arguments: Vec::new() }) };
+    static KEPT: RefCell<Stack> = const { RefCell::new(Stack::new()) };
 }
 
 /// Keeps what the function that starts was called on, until it calls [`sharp_frame_leave`].
@@ -183,32 +196,51 @@ struct Frame {
     kept: Option<(Mixed, Array)>,
 }
 
-/// The calls made, the last one first: each function the program is in, with the line it was called at. The outermost
-/// has no caller of the program's, and is not listed. `None` where the program holds no table to read them from.
-fn frames(limit: i64) -> Option<Vec<Frame>> {
+/// A function the program is in and the line it is at, with the object and the arguments it keeps.
+pub(crate) type Running = (Level, Option<(Mixed, Array)>);
+
+/// The functions running, the innermost first: those of the stack the program is on, then those of what resumed its
+/// `Fiber`. `None` where the program holds no table to read them from.
+pub(crate) fn running() -> Option<Vec<Running>> {
     let levels = trace::levels()?;
-    let mut frames = KEPT.with_borrow(|kept| {
+    let mut running: Vec<Running> = KEPT.with_borrow(|kept| {
         let mut functions = kept.functions.iter().rev().peekable();
         let mut end = kept.arguments.len();
-        let called = levels.iter().zip(levels.iter().skip(1));
-        called
-            .map(|(&Level { name, instance, .. }, &Level { file, line, .. })| {
-                let held = functions.next_if(|held| held.name == name).map(|held| {
+        levels
+            .into_iter()
+            .map(|level| {
+                let held = functions.next_if(|held| held.name == level.name).map(|held| {
                     let arguments = kept.arguments.get(held.start..end).unwrap_or_default();
                     end = held.start;
 
                     (held.object.clone(), Array::list(arguments.iter().cloned()))
                 });
-                let (class, function) = match name.windows(2).position(|pair| pair == b"::") {
-                    Some(0) => (None, &name[2..]),
-                    Some(at) => (Some(&name[..at]), &name[at + 2..]),
-                    None => (None, name),
-                };
 
-                Frame { function, class, file, line, instance, kept: held }
+                (level, held)
             })
-            .collect::<Vec<_>>()
+            .collect()
     });
+    fiber::resumers(&mut running);
+
+    Some(running)
+}
+
+/// The calls made, the last one first: each function the program is in, with the line it was called at. The outermost
+/// has no caller of the program's, and is not listed. `None` where the program holds no table to read them from.
+fn frames(limit: i64) -> Option<Vec<Frame>> {
+    let mut running = running()?.into_iter().peekable();
+    let mut frames = Vec::new();
+    while let Some((Level { name, instance, .. }, kept)) = running.next() {
+        let Some(&(Level { file, line, .. }, _)) = running.peek() else {
+            break;
+        };
+        let (class, function) = match name.windows(2).position(|pair| pair == b"::") {
+            Some(0) => (None, &name[2..]),
+            Some(at) => (Some(&name[..at]), &name[at + 2..]),
+            None => (None, name),
+        };
+        frames.push(Frame { function, class, file, line, instance, kept });
+    }
     if limit > 0 {
         frames.truncate(limit as usize);
     }
@@ -228,8 +260,11 @@ fn key(name: &[u8]) -> Key {
 fn listed(frames: Vec<Frame>, objects: bool, arguments: bool) -> Array {
     let listed = frames.into_iter().map(|frame| {
         let mut held = Array::new();
-        held.insert(key(b"file"), text(frame.file));
-        held.insert(key(b"line"), Mixed::Int(frame.line as i64));
+        // What one of PHP's own functions calls has no place.
+        if !frame.file.is_empty() {
+            held.insert(key(b"file"), text(frame.file));
+            held.insert(key(b"line"), Mixed::Int(frame.line as i64));
+        }
         held.insert(key(b"function"), text(frame.function));
         let (object, kept) = frame.kept.map_or((Mixed::Null, None), |(object, kept)| (object, Some(kept)));
         if let Some(class) = frame.class {
@@ -258,10 +293,15 @@ fn text_of_frames(frames: &Array) -> Vec<u8> {
         };
         let part = |name: &[u8]| frame.get(&key(name)).map(|held| bytes(&held)).unwrap_or_default();
         written.extend(format!("#{count} ").into_bytes());
-        written.extend(part(b"file"));
-        written.push(b'(');
-        written.extend(part(b"line"));
-        written.extend(b"): ");
+        let file = part(b"file");
+        if file.is_empty() {
+            written.extend(b"[internal function]: ");
+        } else {
+            written.extend(file);
+            written.push(b'(');
+            written.extend(part(b"line"));
+            written.extend(b"): ");
+        }
         written.extend(part(b"class"));
         written.extend(part(b"type"));
         written.extend(part(b"function"));

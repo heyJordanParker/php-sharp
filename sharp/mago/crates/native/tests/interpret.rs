@@ -10320,3 +10320,75 @@ class Told
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code, less its frame of the call of `run`, which no line of a file makes here.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_trace_lists_closures_and_goes_on_past_a_fiber() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+function shown(): void { echo (new \\Exception(\"x\"))->getTraceAsString(), \"\\n\"; }
+final class Walkf
+{
+    private int $k = 1;
+    public function go(): void
+    {
+        $f = function (int $a) { $g = fn () => shown(); $g(); };
+        $f(5);
+        $s = static function () { shown(); };
+        $s();
+    }
+    public static function fibers(): void
+    {
+        $outer = new \\Fiber(function (string $first) {
+            $inner = new \\Fiber(function () {
+                $got = \\Fiber::suspend();
+                shown();
+                \\Fiber::suspend();
+            });
+            $inner->start();
+            shown();
+            $inner->resume(7);
+            \\Fiber::suspend();
+            shown();
+        });
+        $outer->start('one');
+        shown();
+        $outer->resume();
+        $calls = new \\Fiber(function (int $one, int $two) {
+            foreach (debug_backtrace() as $frame) {
+                echo $frame['function'], ':', $frame['line'] ?? '-', ':', count($frame['args'] ?? []), ';';
+            }
+            echo \"\\n\";
+        });
+        $calls->start(1, 2);
+    }
+    public static function run(): string
+    {
+        (new Walkf())->go();
+        self::fibers();
+        return '';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Walkf.php", source)], b"Walkf", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "#0 Walkf.php(8): shown()\n#1 Walkf.php(8): Walkf->{closure:{closure:Walkf::go():8}:8}()\n#2 Walkf.php(9): Walkf->{closure:Walkf::go():8}(5)\n#3 Walkf.php(40): Walkf->go()\n#4 {main}\n#0 Walkf.php(10): shown()\n#1 Walkf.php(11): Walkf::{closure:Walkf::go():10}()\n#2 Walkf.php(40): Walkf->go()\n#3 {main}\n#0 Walkf.php(22): shown()\n#1 [internal function]: Walkf::{closure:Walkf::fibers():15}('one')\n#2 Walkf.php(27): Fiber->start('one')\n#3 Walkf.php(41): Walkf::fibers()\n#4 {main}\n#0 Walkf.php(18): shown()\n#1 [internal function]: Walkf::{closure:{closure:Walkf::fibers():15}:16}()\n#2 Walkf.php(23): Fiber->resume(7)\n#3 [internal function]: Walkf::{closure:Walkf::fibers():15}('one')\n#4 Walkf.php(27): Fiber->start('one')\n#5 Walkf.php(41): Walkf::fibers()\n#6 {main}\n#0 Walkf.php(28): shown()\n#1 Walkf.php(41): Walkf::fibers()\n#2 {main}\n#0 Walkf.php(25): shown()\n#1 [internal function]: Walkf::{closure:Walkf::fibers():15}('one')\n#2 Walkf.php(29): Fiber->resume()\n#3 Walkf.php(41): Walkf::fibers()\n#4 {main}\n{closure:Walkf::fibers():30}:-:2;start:36:2;fibers:41:0;\n\n"
+    );
+
+    Ok(())
+}

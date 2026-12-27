@@ -10,6 +10,7 @@ use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Declared;
+use super::Enclosing;
 use super::Front;
 use super::Kind;
 use super::UNTOLD;
@@ -243,6 +244,7 @@ impl Front<'_> {
         for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.enclosing = Enclosing { class: Vec::new(), bound: false, written: [full, b"()".as_slice()].concat() };
         self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
         self.declare_unsettled(&mut body, &mut statements);
         self.declare_named(&mut body, Node::Function(function), &mut statements);

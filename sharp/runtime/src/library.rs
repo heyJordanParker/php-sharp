@@ -12,7 +12,7 @@ mod program;
 mod signals;
 mod standard;
 mod system;
-mod traces;
+pub(crate) mod traces;
 mod writers;
 
 use std::borrow::Cow;

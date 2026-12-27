@@ -5,10 +5,14 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 
+use crate::library::traces;
+use crate::library::traces::Running;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::trace::Level;
 use crate::value::Reference;
 use crate::value::Table;
 
@@ -89,11 +93,39 @@ struct Fiber {
     /// What `start` was given, which the fiber's first switch takes.
     arguments: RefCell<Vec<Mixed>>,
     returned: RefCell<Mixed>,
+    /// The method that switched into it last, with its arguments, as a trace lists the call.
+    called: RefCell<(&'static [u8], Array)>,
+    /// What the functions of its stack keep for a trace, while another stack runs, and while it runs what the stack
+    /// that resumed it keeps.
+    kept: RefCell<traces::Stack>,
 }
 
 thread_local! {
     /// The fibers that run, each resumed by the one before it, the running one last.
     static RUNNING: RefCell<Vec<Reference>> = const { RefCell::new(Vec::new()) };
+    /// Set by a fiber that switches out only for the calls of who resumed it, which that side leaves in `SEEN`.
+    static WANTED: Cell<bool> = const { Cell::new(false) };
+    static SEEN: RefCell<Option<Vec<Running>>> = const { RefCell::new(None) };
+}
+
+/// Adds what the running fiber was resumed by. No unwinder goes from one stack to another, so the fiber switches back to
+/// who resumed it, which lists its own calls and switches in again. Nothing is kept for this until it is asked.
+pub(crate) fn resumers(running: &mut Vec<Running>) {
+    let Some(object) = RUNNING.with(|running| running.borrow().last().cloned()) else {
+        return;
+    };
+    let this = fiber(&object);
+    WANTED.set(true);
+    // SAFETY: the context is who resumed the fiber, which waits in `go_on`.
+    let back = names::keeping_site(|| unsafe { jump_fcontext(this.context.get(), std::ptr::null()) });
+    this.context.set(back.context);
+    let Some(seen) = SEEN.take() else {
+        return;
+    };
+    let (name, arguments) = this.called.borrow().clone();
+    let level = Level { name, file: b"", line: 0, instance: true };
+    running.push((level, Some((Mixed::Object(object.clone()), arguments))));
+    running.extend(seen);
 }
 
 static TABLE: Table = Table::built_in::<Box<Fiber>>();
@@ -182,13 +214,27 @@ unsafe extern "C" fn run(entered: Transfer) -> ! {
 }
 
 /// Switches into the fiber until it suspends or ends, and gives what it suspended with, or null once it ended.
-fn go_on(object: &Reference, this: &Fiber) -> Mixed {
+fn go_on(object: &Reference, this: &Fiber, method: &'static [u8], arguments: Array) -> Mixed {
+    drop(this.called.replace((method, arguments)));
     this.status.set(Status::Running);
     RUNNING.with(|running| running.borrow_mut().push(object.clone()));
     let data = std::ptr::from_ref(this).cast();
-    // SAFETY: the context is the fiber's, which is ready or waits in `suspend`.
-    let back = names::keeping_site(|| unsafe { jump_fcontext(this.context.get(), data) });
-    this.context.set(back.context);
+    loop {
+        this.kept.borrow_mut().swap();
+        // SAFETY: the context is the fiber's, which is ready or waits in `suspend` or `resumers`.
+        let back = names::keeping_site(|| unsafe { jump_fcontext(this.context.get(), data) });
+        this.context.set(back.context);
+        this.kept.borrow_mut().swap();
+        if !WANTED.take() {
+            break;
+        }
+        // The calls listed here are those of the stack that resumed it, so its fiber is the running one meanwhile.
+        let running = RUNNING.with(|running| running.borrow_mut().pop());
+        let seen = traces::running();
+        RUNNING.with(|held| held.borrow_mut().extend(running));
+        SEEN.replace(seen);
+    }
+    drop(this.called.replace((b"", Array::new())));
     let left = RUNNING.with(|running| running.borrow_mut().pop());
     drop(left);
     match this.status.get() {
@@ -222,6 +268,8 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
         throws: Cell::new(false),
         arguments: RefCell::new(Vec::new()),
         returned: RefCell::new(Mixed::Null),
+        called: RefCell::new((b"", Array::new())),
+        kept: RefCell::new(traces::Stack::new()),
     });
 
     Words::new(Mixed::Object(Reference::built_in(&TABLE, fiber)))
@@ -238,9 +286,10 @@ unsafe extern "C" fn start(_: *const c_void, arguments: *const Words, count: usi
         // SAFETY: the stack is mapped, and lives while the fiber may run.
         this.context.set(unsafe { make_fcontext(stack.top(), STACK, run) });
         this.stack.set(Some(stack));
+        let arguments = Array::list(values.iter().cloned());
         this.arguments.replace(values);
 
-        go_on(object, this)
+        go_on(object, this, b"Fiber::start", arguments)
     };
 
     // SAFETY: a method's call passes its arguments so.
@@ -248,29 +297,27 @@ unsafe extern "C" fn start(_: *const c_void, arguments: *const Words, count: usi
 }
 
 /// Goes on with a suspended fiber, whose `suspend` gives the value, or throws it.
-fn resumed(object: &Reference, this: &Fiber, value: Mixed, throws: bool) -> Mixed {
+fn resumed(object: &Reference, this: &Fiber, values: Vec<Mixed>, throws: bool) -> Mixed {
     if this.status.get() != Status::Suspended {
         return refuse("Cannot resume a fiber that is not suspended");
     }
-    this.passed.replace(value);
+    let method: &[u8] = if throws { b"Fiber::throw" } else { b"Fiber::resume" };
+    let arguments = Array::list(values.iter().cloned());
+    this.passed.replace(values.into_iter().next().unwrap_or(Mixed::Null));
     this.throws.set(throws);
 
-    go_on(object, this)
+    go_on(object, this, method, arguments)
 }
 
 unsafe extern "C" fn resume(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| {
-        resumed(object, this, values.into_iter().next().unwrap_or(Mixed::Null), false)
-    };
+    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| resumed(object, this, values, false);
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }
 }
 
 unsafe extern "C" fn throw(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| {
-        resumed(object, this, values.into_iter().next().unwrap_or(Mixed::Null), true)
-    };
+    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| resumed(object, this, values, true);
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }

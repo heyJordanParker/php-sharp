@@ -7,6 +7,8 @@ use inkwell::AtomicOrdering;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
@@ -404,7 +406,7 @@ fn emit<'context>(
     let exception = ExceptionLayout::new(context, module, &counting, numbered)?;
     // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
     let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
-    let mut traces = trace::Traces::new(module);
+    let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
@@ -443,7 +445,6 @@ fn emit<'context>(
         written.located(0);
         written.write(function)?;
     }
-    traces.finish();
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
@@ -511,7 +512,14 @@ fn emit<'context>(
             let mut values = Vec::new();
             for function in &wrapper.functions {
                 let value = declared::declared(context, module, function);
-                writer(value).write(function)?;
+                // What a wrapper inlines stays in a trace only where the wrapper says its own calls' places, and only
+                // the table of names calls one, which says none.
+                traces.declare(context, value, function);
+                let kept = context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+                value.add_attribute(AttributeLoc::Function, kept);
+                let written = writer(value);
+                written.located(0);
+                written.write(function)?;
                 values.push(value);
             }
             let Some(all) = wrapper.functions.last() else {
@@ -691,6 +699,8 @@ fn emit<'context>(
         None => status.const_zero(),
     };
     builder.build_return(Some(&code))?;
+
+    traces.finish();
 
     Ok(traces)
 }
@@ -1398,7 +1408,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.end_if_timed_out()?;
         // A paused body's calls are on no stack, so it keeps nothing.
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
-        self.name = &function.name;
+        self.name = trace::shown(function);
         let goes_on = self.statements(&function.body)?;
         match function.returns {
             _ if !goes_on => {}
@@ -1502,7 +1512,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Start(local) => self.start_reading(*local)?,
             Statement::Resume(local) => self.resume(*local)?,
             Statement::Line(site) => self.located(site.line),
-            Statement::Instance => {}
+            Statement::Instance | Statement::Shown(_) => {}
             Statement::Frame(object, arguments) if self.framed => self.enter_frame(object, arguments)?,
             Statement::Reframe(arguments) if self.framed => {
                 self.call_runtime("sharp_frame_again", &[])?;
