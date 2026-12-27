@@ -128,6 +128,11 @@ internal class CommandWords
 
     private string? give(CommandOption option, string value)
     {
+        if (option.choices.isNotEmpty() && !option.choices.contains(value)) {
+            const choices = option.choices.join(", ");
+
+            return `invalid value '${value}' for '${option.shown()}'\n  [possible values: ${choices}]`;
+        }
         if (option.isList) {
             let held = this.lists.get(option.key) ?? [];
             held.add(value);

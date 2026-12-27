@@ -10862,7 +10862,15 @@ public class Commands
             .add("add", "Adds a name.", this.add)
             .add("list", "Lists paths.", this.listing)
             .add("remote add", "Adds a remote.", this.remote)
+            .root("Keeps names.", this.status)
             .run();
+
+    private ExitCode status(Output options)
+    {
+        this.console.writeLine(`status json ${options.json}`);
+
+        return ExitCode.success;
+    }
 
     private ExitCode add(Add options)
     {
@@ -10912,6 +10920,10 @@ SHARP
     ran add
     ran add x --times 1 --times 2
     ran remote
+    ran remote --help
+    ran help remote add
+    ran
+    ran --json
 } > commands.out
 diff - commands.out <<'OUTPUT'
 OUTPUT

@@ -72,8 +72,14 @@ public final class Commands
             return this.refuse(`unexpected argument '${words[0]}' found`, found.usage(program));
         }
         const first = rest.isEmpty() ? "" : rest[0];
+        const asksHelp = rest.contains("-h".trim()) || rest.contains("--help".trim());
         if (first == "--version".trim() || first == "-V".trim()) {
             this.console.writeLine(this.version is string version ? `${program} ${version}` : program);
+
+            return ExitCode.success;
+        }
+        if (first == "help".trim() && this.named(rest.slice(1)) is Command asked) {
+            this.console.writeLine(asked.help(program));
 
             return ExitCode.success;
         }
@@ -98,7 +104,18 @@ public final class Commands
                 return this.finish(program, main, words);
             }
         }
-        if (first == "" || this.commands.filter((Command held) => held.words[0] == first).isNotEmpty()) {
+        const under = this.commands.filter((Command held) => held.words[0] == first);
+        if (under.isNotEmpty()) {
+            if (asksHelp) {
+                this.console.writeLine(Commands.group(program, first, under));
+
+                return ExitCode.success;
+            }
+            this.console.writeError(`${Commands.group(program, first, under)}\n`);
+
+            return new ExitCode(2);
+        }
+        if (first == "") {
             this.console.writeError(`${this.help(program)}\n`);
 
             return new ExitCode(2);
@@ -200,9 +217,20 @@ public final class Commands
         let lines = this.commands.map((Command command) => [command.name, command.description]);
         lines.add(["completions", "Print the script that completes these in bash, zsh or fish"]);
         text += Command.columns(lines);
-        let options = [["-h, --help", "Print help"], ["-V, --version", "Print version"]];
+        let options = this.main is Command root ? root.listed() : [];
+        options.add(["-h, --help", "Print help"]);
+        options.add(["-V, --version", "Print version"]);
 
         return `${text}\n\nOptions:\n${Command.columns(options)}`;
+    }
+
+    // The help of the commands under `name`, as `remote add` is under `remote`.
+    private static string group(string program, string name, List<Command> commands)
+    {
+        const lines = commands.map((Command command) => [command.words.slice(1).join(" "), command.description]);
+
+        return `Usage: ${program} ${name} <COMMAND>\n\nCommands:\n${Command.columns(lines)}\n\n`
+            + "Options:\n  -h, --help  Print help";
     }
 
     private ExitCode refuse(string problem, string usage)
