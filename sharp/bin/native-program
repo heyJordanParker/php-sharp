@@ -2228,6 +2228,92 @@ if [[ $(sed 's| /[^ ]*/php[A-Za-z0-9]*$||' <<< "$posted") != "$expected" ]]; the
   exit 1
 fi
 echo "The native web program read a posted form and its uploaded files."
+# The app `sharp new web` creates, with a typed route in a group whose filter may answer for it.
+cd "$project"
+"$sharp" new web routed
+cd routed
+cat > app/Home/ItemRoute.sharp <<'SHARP'
+namespace App.Home;
+
+internal struct ItemRoute
+{
+    public int id { get; }
+
+    public ItemRoute(int id)
+    {
+        this.id = id;
+    }
+}
+SHARP
+cat > app/Home/HomeRoutes.sharp <<'SHARP'
+namespace App.Home;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public static class HomeRoutes
+{
+    public static void map(HttpContext context)
+    {
+        new Routes(context)
+            .get(new RoutePath<HomeRoute>("/"), (HttpContext c, HomeRoute route) => HttpResponse.html(
+                new HomePage(title: "routed"),
+            ))
+            .group(
+                "/shop",
+                async (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => {
+                    if (c.request.method == HttpMethod.Delete) {
+                        return HttpResponse.statusCode(403);
+                    }
+
+                    return await next(c);
+                },
+                (Routes shop) => {
+                    shop.get(new RoutePath<ItemRoute>("/shop/{id}"), (HttpContext c, ItemRoute route) => {
+                        const next = route.id + 1;
+
+                        return HttpResponse.text(`item ${route.id}, then ${next}`);
+                    });
+                },
+            );
+    }
+}
+SHARP
+"$sharp" debug native "$project/routes" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+cd "$project"
+mkfifo routes-address
+"$project/routes" --listen 127.0.0.1:0 > routes-address &
+server=$!
+read -r -t 30 _ _ _ address < routes-address
+local asked answers=""
+for asked in "GET /" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /none"; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --request "${asked% *}" \
+    --write-out ' %{http_code}' "${address%/}${asked#* }")"
+  answers+="$asked:$output"$'\n'
+done
+kill "$server"
+wait "$server"
+expected='GET /:<!doctype html>
+<html>
+<head><title>routed</title></head>
+<body><h1>routed</h1></body>
+</html>
+
+ 200
+GET /shop/7:item 7, then 8 200
+GET /shop/x:400
+POST /shop/7:405
+DELETE /shop/7:403
+GET /none:404'
+# A problem's body is the engine's, so only its status is compared here.
+if [[ $(sed 's|^GET /shop/x:{.*} 400$|GET /shop/x:400|; s|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; then
+  echo "The native web app routed: $answers" >&2
+  exit 1
+fi
+echo "The native web app answered its routes."
 }
 
 timeouts() {

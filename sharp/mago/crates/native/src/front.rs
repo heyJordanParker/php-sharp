@@ -149,6 +149,8 @@ mod tasks;
 mod type_of;
 mod values;
 
+/// The class that matches a request's route.
+const ROUTES: &[u8] = b"sharp\\net\\routes";
 /// PHP's `WeakMap`, which compiled code holds as the object sharp/runtime makes.
 const WEAK_MAP: &[u8] = b"weakmap";
 /// The class of PHP#'s that holds one, whose keys compiled code numbers.
@@ -1958,6 +1960,18 @@ impl Tables {
                     let made = container.object(&feature)?;
                     receiver.push(mir::Expression::Call(context.id, vec![made]));
                 }
+                // The route a web program's `main` matched runs once `main` returns, spec section 29.
+                let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
+                let dispatched = (entry == web::ENTRY && asks)
+                    .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
+                    .flatten()
+                    .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
+                let context = dispatched.and_then(|_| receiver.pop());
+                if context.is_some() {
+                    container.locals.push(Type::Object);
+                    receiver.push(mir::Expression::Local(mir::Local(container.locals.len() - 1)));
+                }
+                let asked = receiver.last().cloned();
                 let call = mir::Expression::Call(main, receiver);
                 let mut start = match gives {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
@@ -1967,6 +1981,11 @@ impl Tables {
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
                 start.locals = std::mem::take(&mut container.locals);
+                if let (Some((dispatch, gives)), Some(context), Some(mir::Expression::Local(held))) =
+                    (dispatched, context, asked)
+                {
+                    dispatching(&mut start, held, context, dispatch, gives);
+                }
                 if container.kept.is_some() {
                     // A thread that answers requests builds every singleton when it starts, spec section 7.
                     container.starting = true;
@@ -3446,6 +3465,48 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     mir::Function { name, parameters: 0, locals: Vec::new(), returns, asynchronous: false, yields: None, body }
 }
 
+/// The values the `return`s of a lambda's block give, those of the lambdas inside it left out.
+fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expression<'program>> {
+    let inner: Vec<Span> = Node::Block(block)
+        .filter_map(|node| match node {
+            Node::ArrowFunction(lambda) => Some(lambda.span()),
+            Node::Closure(lambda) => Some(lambda.span()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+
+    Node::Block(block)
+        .filter_map(|node| match node {
+            Node::Return(written) => written.value,
+            _ => None,
+        })
+        .into_iter()
+        .filter(|value| {
+            let place = value.span();
+
+            !inner.iter().any(|lambda| lambda.start.offset <= place.start.offset && place.end.offset <= lambda.end.offset)
+        })
+        .collect()
+}
+
+/// Has `start` keep the request's `context` in `held` for `main`, then run the route `main` matched.
+fn dispatching(
+    start: &mut mir::Function,
+    held: mir::Local,
+    context: mir::Expression,
+    dispatch: mir::FunctionId,
+    gives: Option<Type>,
+) {
+    let matched = mir::Expression::Runtime("sharp_route_matched", Type::Bool, Vec::new());
+    let call = mir::Expression::Call(dispatch, vec![mir::Expression::Local(held)]);
+    let run = mir::Statement::Evaluate(mir::Expression::Await(Box::new(call), gives));
+    let route = mir::Statement::If { condition: matched, then: vec![run], otherwise: Vec::new() };
+    let end = start.body.len().saturating_sub(1);
+    start.body.insert(end, route);
+    start.body.insert(0, mir::Statement::Set(held, context));
+}
+
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
 fn equality(name: &[u8], fields: Vec<mir::Expression>) -> mir::Function {
     let equal = fields
@@ -3721,6 +3782,8 @@ struct Body<'tables> {
     /// The locals that hold the object of a changing local, with its class and the type of its value.
     cells: HashMap<mir::Local, (mir::ClassId, Type)>,
     returns: Option<Type>,
+    /// Whether a `return` of an `Async` awaits it, in a lambda that also returns what the `Async` gives.
+    awaits: bool,
     /// The type of the values a `yield` in the body gives.
     yields: Option<Type>,
     /// The name of the field `field` reads and writes, in an accessor.
@@ -4682,6 +4745,91 @@ impl<'program, 'check> Front<'program, 'check> {
             Some(Type::Mixed) | None => Ok(called),
             Some(_) => self.refuse(expression, "What this PHP function gives"),
         }
+    }
+
+    /// A call of one of the natives `Sharp.Net.Routes` records and runs the matched route by, or none for another.
+    fn route_native(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let runtime = |symbol, returns, values| mir::Expression::Runtime(symbol, returns, values);
+        let written: Vec<&Expression<'_>> = arguments
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Positional(argument) => Some(argument.value),
+                _ => None,
+            })
+            .collect();
+        let function_value = |body: &mut Body<'_>, value: &Expression<'_>| {
+            if matches!(value.unparenthesized(), Expression::Literal(Literal::Null(_))) {
+                return Ok(mir::Expression::Null(Type::Object));
+            }
+            self.expression(body, value)
+        };
+
+        Ok(Some(match (name, written.as_slice()) {
+            (b"endpoint", [handler, argument]) => {
+                // The request runs the route once `main` returns, so the program declares what runs it.
+                let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
+                if self.method_of(body.tables, &routes, b"dispatch", Vec::new()).is_none() {
+                    return self.refuse(expression, "A route without the library's `Routes`");
+                }
+                let handler = function_value(body, handler)?;
+                let argument = self.expression_as(body, argument, Some(Type::Mixed))?;
+
+                runtime("sharp_route_endpoint", Type::Bool, vec![handler, argument])
+            }
+            (b"openGroup", [filter]) => {
+                runtime("sharp_route_open", Type::Bool, vec![function_value(body, filter)?])
+            }
+            (b"closeGroup", []) => runtime("sharp_route_close", Type::Bool, Vec::new()),
+            (b"callEndpoint", [context, depth, next]) => {
+                let values = vec![
+                    self.expression_as(body, context, Some(Type::Object))?,
+                    self.expression_as(body, depth, Some(Type::Int))?,
+                    function_value(body, next)?,
+                ];
+                let Some(function) = self.route_layer(body.tables) else {
+                    return self.refuse(expression, "A route without the library's `Routes`");
+                };
+
+                mir::Expression::Call(function, values)
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The function of `Internal.callEndpoint`: the layer `depth` of the matched route, which takes the request's
+    /// context and what runs the layer inside it. It gives the filter of the group `depth`, or past the groups, the
+    /// handler with its value, or the response the match answered.
+    fn route_layer(&self, tables: &Tables) -> Option<mir::FunctionId> {
+        let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
+        let ready = self.method_of(tables, &routes, b"ready", Vec::new())?.id;
+        let [context, depth, next, held] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| mir::Expression::Local(local);
+        let runtime = |symbol, returns, values| mir::Expression::Runtime(symbol, returns, values);
+        let argument = || runtime("sharp_route_argument", Type::Mixed, Vec::new());
+        let object = || mir::Expression::Unboxed(Type::Object, Box::new(argument()));
+        let run = |values| mir::Statement::Return(Some(mir::Expression::Invoke(0, Some(Type::Async), values)));
+        let when = |condition, then| mir::Statement::If { condition, then: vec![then], otherwise: Vec::new() };
+        let none = |local| mir::Expression::IsNull(Box::new(read(local)));
+        let some = |local| mir::Expression::Unary(mir::Unary::Not, Box::new(none(local)));
+        let empty = mir::Expression::IsNull(Box::new(argument()));
+        let body = vec![
+            mir::Statement::Set(held, runtime("sharp_route_filter", Type::Object, vec![read(depth)])),
+            when(some(held), run(vec![read(held), read(context), read(next)])),
+            mir::Statement::Set(held, runtime("sharp_route_handler", Type::Object, Vec::new())),
+            when(none(held), mir::Statement::Return(Some(mir::Expression::Call(ready, vec![object()])))),
+            when(empty, run(vec![read(held), read(context)])),
+            run(vec![read(held), read(context), object()]),
+        ];
+        let locals = vec![Type::Object, Type::Int, Type::Object, Type::Object];
+
+        Some(tables.written("callEndpoint", 3, locals, Type::Async, body))
     }
 
     /// Whether the value is only ever an `int`, a `float` or a `string`, which PHP# writes as PHP's `(string)` does.
@@ -6180,6 +6328,7 @@ impl<'program, 'check> Front<'program, 'check> {
         statics: &Statics,
     ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
         let mut body = Body {
+            awaits: false,
             tables,
             this: None,
             arguments: &info.arguments,
@@ -6265,6 +6414,7 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         if let (Some(method), Some(id)) = (constructor, statics.constructor) {
             let mut ran = Body {
+                awaits: false,
                 tables,
                 this: None,
                 arguments: &info.arguments,
@@ -6377,6 +6527,7 @@ impl<'program, 'check> Front<'program, 'check> {
     /// The body of one of the class's functions, holding its object when it has one.
     fn start<'tables>(tables: &'tables Tables, instance: &Instance, signature: &'tables Signature) -> Body<'tables> {
         let mut body = Body {
+            awaits: false,
             tables,
             this: None,
             arguments: &signature.arguments,
@@ -6653,7 +6804,7 @@ impl<'program, 'check> Front<'program, 'check> {
     fn leave(&self, body: &mut Body<'_>, leave: &Leave<'_>) -> Result<mir::Statement, Unsupported> {
         Ok(match leave {
             Leave::Return(r#return) => mir::Statement::Return(match r#return.value {
-                Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                Some(value) => Some(self.given_back(body, value)?),
                 None => None,
             }),
             Leave::Continue(r#continue) => {
@@ -7080,7 +7231,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Statement::Emit(emit) => self.emit(body, emit, written)?,
             Statement::Return(r#return) => {
                 let value = match r#return.value {
-                    Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                    Some(value) => Some(self.given_back(body, value)?),
                     None => None,
                 };
                 written.push(mir::Statement::Return(value));
@@ -10009,6 +10160,11 @@ impl<'program, 'check> Front<'program, 'check> {
             && (names_global(object) || self.names_internal(object))
         {
             if !names_global(object)
+                && let Some(value) = self.route_native(body, expression, name.value, arguments)?
+            {
+                return Ok(value);
+            }
+            if !names_global(object)
                 && let Some((function, parameters)) = self.headers_native(body, name.value)
             {
                 let values = self.arguments(body, expression, arguments, &parameters, None, &[])?;
@@ -11568,6 +11724,7 @@ impl<'program, 'check> Front<'program, 'check> {
         value: &Expression<'_>,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Body {
+            awaits: false,
             tables,
             this: None,
             arguments: &[],
@@ -11633,12 +11790,25 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(expression, "A lambda that leaves parameters out");
         }
         // A lambda that gives a `T` where a `T|Async<T>` is read is compiled as an `async` one.
-        let ready = match &code {
-            Lambda::Value(value) if !is_async && returns == Some(Type::Async) => self
-                .concrete(self.checked.types().expression_type(value), body.arguments)
-                .filter(|given| !matches!(given, Concrete::Async(_))),
-            _ => None,
+        let answers = match &code {
+            _ if is_async || returns != Some(Type::Async) => Vec::new(),
+            Lambda::Value(value) => vec![*value],
+            Lambda::Block(block) => returned(block),
+            Lambda::Listed(_) => Vec::new(),
         };
+        let mut ready = None;
+        let mut waited = false;
+        for value in answers {
+            let found = self.checked.types().expression_type(value);
+            match self.concrete(found, body.arguments) {
+                Some(Concrete::Async(_)) if found.is_some_and(|found| found.types.len() > 1) => {
+                    return self.refuse(value, "A lambda that gives a `T|Async<T>` in one expression");
+                }
+                Some(Concrete::Async(_)) => waited = true,
+                given => ready = ready.or(given),
+            }
+        }
+        let awaits = waited && ready.is_some();
         let is_async = is_async || ready.is_some();
         // An `async` lambda gives its `Async`, and its body returns what that gives.
         let returns = if let Some(ready) = ready {
@@ -11657,7 +11827,22 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let parameters: Vec<_> = parameter_list.parameters.iter().zip(taken).collect();
 
-        self.closed(body, expression, &parameters, returns, is_async, code)
+        self.closed(body, expression, &parameters, returns, (is_async, awaits), code)
+    }
+
+    /// The value a `return` in `body` gives.
+    fn given_back(&self, body: &mut Body<'_>, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        let waited = body.awaits
+            && matches!(
+                self.concrete(self.checked.types().expression_type(value), body.arguments),
+                Some(Concrete::Async(_))
+            );
+        if !waited {
+            return self.expression_as(body, value, body.returns);
+        }
+        let run = self.expression_as(body, value, Some(Type::Async))?;
+
+        Ok(mir::Expression::Await(Box::new(run), body.returns))
     }
 
     /// The function value of a lambda written at `expression`, which holds the locals that code captures.
@@ -11667,7 +11852,7 @@ impl<'program, 'check> Front<'program, 'check> {
         expression: &Expression<'_>,
         taken: &[(&FunctionLikeParameter<'_>, Type)],
         returns: Option<Type>,
-        is_async: bool,
+        (is_async, awaits): (bool, bool),
         code: Lambda<'_, '_>,
     ) -> Result<mir::Expression, Unsupported> {
         let mut captured = Vec::new();
@@ -11701,6 +11886,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let class = body.tables.add_class(b"lambda", fields, Some(number));
 
         let mut inner = Body {
+            awaits,
             tables: body.tables,
             this: None,
             arguments: body.arguments,
@@ -11867,7 +12053,7 @@ impl<'program, 'check> Front<'program, 'check> {
             lambda,
             &[],
             Some(Type::List(mir::Element::Mixed)),
-            false,
+            (false, false),
             Lambda::Listed(&translation.captures),
         )?;
         let decimals = translation.decimals.into_iter().map(text).collect();
