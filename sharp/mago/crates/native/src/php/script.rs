@@ -353,6 +353,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         late: HashSet::default(),
         compiled_declarations,
         running: HashMap::default(),
+        never: HashSet::default(),
         later: nested,
         later_functions: Vec::new(),
     };

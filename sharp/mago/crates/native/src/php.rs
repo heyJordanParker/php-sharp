@@ -80,6 +80,7 @@ mod included;
 mod interpolation;
 mod lambda;
 mod library;
+mod loaded;
 mod magic;
 mod matching;
 mod missing;
@@ -112,11 +113,33 @@ pub use script::parse_error;
 ///
 /// Each method it calls is one too. The method is the first function, at `first`, and the others follow it.
 ///
+/// Every file is one the program loads.
+///
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
 pub fn lower(
     sources: &[(&str, &[u8])],
+    class: &[u8],
+    method: &[u8],
+    first: usize,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let loaded: Vec<&str> = sources.iter().map(|(file, _)| *file).collect();
+
+    lower_package(sources, &loaded, class, method, first)
+}
+
+/// As [`lower`], for the files of an app and its packages.
+///
+/// `loaded` are the app's own files and the ones a package's `autoload.files` lists. A plain PHP file outside any class
+/// that is not one of them, and that no `include` names, declares nothing a call by name reaches.
+///
+/// # Errors
+///
+/// Returns the first construct that is not compiled yet.
+pub fn lower_package(
+    sources: &[(&str, &[u8])],
+    loaded: &[&str],
     class: &[u8],
     method: &[u8],
     first: usize,
@@ -132,6 +155,7 @@ pub fn lower(
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
+    let mut included = Vec::new();
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -143,6 +167,7 @@ pub fn lower(
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
         runs.push(guarded::runs_more(program.statements.as_slice()));
+        loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
@@ -155,6 +180,7 @@ pub fn lower(
         }
     }
 
+    let never = loaded::never(sources, loaded, &classes, &included);
     let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
     let running = guarded::running(&classes, &read, &runs);
     extended::adopt(&mut classes);
@@ -202,6 +228,7 @@ pub fn lower(
         late,
         compiled_declarations: HashMap::default(),
         running,
+        never,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -547,6 +574,8 @@ struct Front<'program> {
     compiled_declarations: HashMap<u32, u64>,
     /// What ends the compiled name of each class whose file its first use runs.
     running: HashMap<usize, Vec<u8>>,
+    /// The places of the files the program never loads.
+    never: HashSet<usize>,
 }
 
 /// The locals of the function being written.

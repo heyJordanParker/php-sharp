@@ -8982,3 +8982,18 @@ class Changed
 
     Ok(())
 }
+
+#[test]
+fn a_call_by_name_reaches_no_function_of_a_script_nothing_names() -> Result<(), Box<dyn std::error::Error>> {
+    let main: &[u8] = b"<?php class Shown { public static function run(): string {
+        $arguments = ['a']; $name = 'shown_of'; return $name(...$arguments); } }";
+    let helpers: &[u8] = b"<?php function shown_of($one) { return $one; }";
+    let script: &[u8] = b"<?php echo 'started'; function read_of($path) { return new ByHandOnly($path); }";
+    let sources = [("Shown.php", main), ("helpers.php", helpers), ("by-hand.php", script)];
+    let loaded = ["Shown.php", "helpers.php"];
+    mago_native::php::lower_package(&sources, &loaded, b"Shown", b"run", 1)?;
+    let every = mago_native::php::lower(&sources, b"Shown", b"run", 1);
+    assert_eq!(every.err().map(|refused| refused.construct), Some("A class that no file declares"));
+
+    Ok(())
+}

@@ -86,7 +86,9 @@ impl Front<'_> {
         }
         for place in 0..self.free.len() {
             let Free { full, class, .. } = self.free[place];
-            self.function_of(class, full);
+            if !self.never.contains(&self.classes[class].unit) {
+                self.function_of(class, full);
+            }
         }
     }
 
