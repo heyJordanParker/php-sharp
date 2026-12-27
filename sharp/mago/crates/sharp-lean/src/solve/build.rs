@@ -909,7 +909,9 @@ impl Builder {
                 self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
                 step.items().unwrap_or_default().iter().try_for_each(|command| self.command(command))?;
                 self.limit(super::ask::BUILD_STEPS);
-                proven &= matches!(self.check(), Answer::Proven);
+                let answer = self.check();
+                eprintln!("LEMMA {claim:?} {}", match &answer { Answer::Proven => "yes".to_owned(), Answer::Broken(values) => format!("no {values}"), Answer::Unknown(why) => why.clone() });
+                proven &= matches!(answer, Answer::Proven);
                 self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
             }
             self.within = within;
