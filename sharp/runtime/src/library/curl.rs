@@ -330,7 +330,8 @@ const CONTEXTS: [c_int; 8] = [
 /// Gives `data` to where `sink` says, and answers how much of it was taken.
 fn give(transfer: &Transfer, sink: &Sink, data: &[u8]) -> usize {
     match sink {
-        Sink::Printed => console::write(|output| output.write_all(data)),
+        // Sent on at once, as PHP's command line does, so what libcurl writes to standard error comes after it.
+        Sink::Printed => console::write(|output| output.write_all(data).and_then(|()| output.flush())),
         Sink::Ignored => {}
         Sink::Returned => transfer.held.returned.borrow_mut().extend_from_slice(data),
         Sink::Stream(Mixed::Resource(stream)) => {
@@ -404,6 +405,7 @@ fn exec(a: &[Mixed]) -> Given {
     callbacks::verify(held, Some("curl_exec"));
     held.clear();
     let _transfer = Transfer::connected(at(a, 0), "curl_exec");
+    console::write(|output| output.flush());
     // SAFETY: the handle is open, and each context outlives the transfer.
     let code = unsafe { (held.curl.perform)(held.easy) };
     held.code.set(code);
