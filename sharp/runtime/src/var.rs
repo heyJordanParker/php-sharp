@@ -494,9 +494,11 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
     } else {
         for property in &shape.properties {
             spaces(written, indent + 2);
-            written.extend_from_slice(b"[\"");
+            let quote: &[u8] = if property.declared_by == classes::INDEX { b"" } else { b"\"" };
+            written.push(b'[');
+            written.extend_from_slice(quote);
             written.extend_from_slice(&property.name);
-            written.push(b'"');
+            written.extend_from_slice(quote);
             match property.visibility {
                 Visibility::Public => {}
                 Visibility::Protected => written.extend_from_slice(b":protected"),

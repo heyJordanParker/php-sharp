@@ -25,6 +25,9 @@ pub mod std_class;
 pub(crate) mod weak_map;
 pub(crate) mod weak_reference;
 
+/// What a shown property names as its class where its name is an index, which is written as a number.
+pub(crate) const INDEX: &[u8] = b"[]";
+
 /// A property `var_dump` and `print_r` show of an object of a built-in class, which keeps what it holds to itself.
 fn kept(name: &[u8], class: &[u8], value: crate::mixed::Mixed) -> crate::names::Property {
     let (name, declared_by) = (name.to_vec(), class.to_vec());

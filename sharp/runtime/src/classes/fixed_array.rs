@@ -244,7 +244,7 @@ pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
     let entries = values.into_iter().enumerate().map(|(index, value)| names::Property {
         name: index.to_string().into_bytes(),
         visibility: names::Visibility::Public,
-        declared_by: Vec::new(),
+        declared_by: super::INDEX.to_vec(),
         value,
         unwritten: None,
     });
