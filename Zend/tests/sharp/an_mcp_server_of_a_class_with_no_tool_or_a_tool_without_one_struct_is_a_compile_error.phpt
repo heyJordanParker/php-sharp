@@ -122,6 +122,7 @@ foreach ($cases as $name => $tools) {
             'app/SwipeId.sharp' => "namespace App;\n\npublic struct SwipeId : int\n{\n}\n",
         ]);
         echo "compiled\n";
+        if ($name == "mcp-unheld") { $r = sys_get_temp_dir() . "/sharp-test-$name-" . getmypid(); echo shell_exec("find $r -name .sharp -prune -exec rm -r {} +; " . escapeshellarg(sharp_executable()) . " --no-version-check --workspace " . escapeshellarg($r) . " build 2>&1"); }
     } catch (RuntimeException $e) {
         foreach (preg_grep('/error - /', explode("\n", $e->getMessage())) as $line) {
             echo preg_replace('~^\S+?:\d+:\d+:~', '', $line), "\n";

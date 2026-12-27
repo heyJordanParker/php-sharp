@@ -1167,6 +1167,7 @@ fn unheld_tools(
             })
         })
         .collect();
+    eprintln!("DBG unheld {:?} held {:?} classes {:?}", unheld, held.iter().filter(|h| h.1.as_bytes().starts_with(b"[")).collect::<Vec<_>>(), classes.iter().map(|(n, c)| (**n, c.flags.is_project(), c.methods.len())).collect::<Vec<_>>());
     unheld.sort_by(|a, b| (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes())));
 
     unheld.into_iter().map(|(class, method)| Finding::UnheldTool { class, method }).collect()
