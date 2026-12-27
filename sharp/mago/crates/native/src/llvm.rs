@@ -428,7 +428,7 @@ fn emit<'context>(
         closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        let mut written = writer(*value);
+        let written = writer(*value);
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;

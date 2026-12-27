@@ -129,17 +129,17 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             None
         };
         // A function that asks for its arguments, or the constructor `new` runs that does, is told the count given.
-        let takes = |held: &Function| {
+        let asks = |held: &Function| {
             let take = |statement: &Statement| {
                 matches!(statement, Statement::Set(_, Expression::Runtime("sharp_arguments_take", ..)))
             };
             held.body.iter().any(take)
         };
         let constructs = |statement: &Statement| match statement {
-            Statement::Evaluate(Expression::Call(called, _)) => program.functions.get(called.0).is_some_and(takes),
+            Statement::Evaluate(Expression::Call(called, _)) => program.functions.get(called.0).is_some_and(asks),
             _ => false,
         };
-        let counts = takes(function) || (id.is_some() && function.body.iter().any(constructs));
+        let counts = asks(function) || (id.is_some() && function.body.iter().any(constructs));
         // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
         let written = |count: usize| {
             let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
