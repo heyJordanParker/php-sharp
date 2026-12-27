@@ -95,6 +95,10 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("pcntl_sigprocmask(int $mode, array $signals, &$old_signals=)", pcntl_sigprocmask),
     ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
     ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
+    (
+        "mb_convert_variables(string $to_encoding, array|string $from_encoding, mixed &$var, mixed &...$vars=)",
+        mb_convert_variables,
+    ),
     ("flock($stream, int $operation, &$would_block=)", flock),
     ("passthru(path $command, &$result_code=)", passthru),
     ("parse_str(string $string, &$result=)", |a| {
@@ -484,6 +488,26 @@ fn shuffle(arguments: &mut [Mixed]) -> Given {
     *array = Array::from(values);
 
     Ok(Mixed::Bool(true))
+}
+
+fn mb_convert_variables(arguments: &mut [Mixed]) -> Given {
+    let [to, from, variables @ ..] = arguments else {
+        let why = "mb_convert_variables() expects at least 3 arguments";
+        return Err((b"ArgumentCountError", why.to_owned()));
+    };
+    let answer = mbstring::mb_convert_variables(&bytes(to), from, variables, &mut names::warn);
+    let answer = answer.map_err(|error| (b"ValueError".as_slice(), error.0))?;
+
+    match answer {
+        Ok(from) => Ok(from.map_or(Mixed::Bool(false), Mixed::text)),
+        Err(mbstring::Unwalked::Recursive) => {
+            names::warn("mb_convert_variables(): Cannot handle recursive references");
+            Ok(Mixed::Bool(false))
+        }
+        Err(mbstring::Unwalked::Declared) => {
+            Err((b"Error", "mb_convert_variables() of an object is not answered yet".to_owned()))
+        }
+    }
 }
 
 fn sscanf(arguments: &mut [Mixed]) -> Given {

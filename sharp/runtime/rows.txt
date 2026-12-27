@@ -634,6 +634,7 @@ stream_socket_accept 4 0
 pcntl_sigprocmask 4 0
 sscanf 4294967292 4294967292
 fscanf 4294967292 4294967292
+mb_convert_variables 4294967292 4294967292
 flock 4 0
 passthru 2 0
 parse_str 2 0
