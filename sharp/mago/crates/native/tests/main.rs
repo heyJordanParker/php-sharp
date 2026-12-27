@@ -4116,9 +4116,15 @@ final class Posting
 {
     public static function run(int $turns): string
     {
-        $named = curl_file_create('a.txt', 'text/plain');
+        try {
+            $made = new \\CURLFile('z');
+            $first = json_encode([$made]);
+            $named = curl_file_create('a.txt', 'text/plain');
+        } catch (\\Throwable $e) {
+            return $first . get_class($e) . ':' . $e->getMessage() . ':' . $e->getLine();
+        }
 
-        return json_encode([$named]);
+        return $first . json_encode([$named]);
     }
 }
 ";
