@@ -486,6 +486,7 @@ fn emit<'context>(
         "sharp_suspend_pair",
         "sharp_callable",
         "sharp_callable_method",
+        "sharp_callable_value",
         "sharp_property_set",
         "sharp_property_write",
         "sharp_unpack",

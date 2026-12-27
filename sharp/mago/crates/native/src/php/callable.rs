@@ -42,7 +42,11 @@ impl Front<'_> {
                     ("sharp_callable", vec![text(&named)])
                 }
                 held if script => ("sharp_callable", vec![self.value_of(body, held, Type::Mixed)?]),
-                _ => return self.refuse(expression, "A closure of a value"),
+                held => {
+                    let value = self.value_of(body, held, Type::Mixed)?;
+
+                    ("sharp_callable_value", vec![value, text(self.classes[self.text].full)])
+                }
             },
             PartialApplication::Method(call) if takes_all(&call.argument_list) => {
                 let ClassLikeMemberSelector::Identifier(name) = &call.method else {
@@ -84,7 +88,7 @@ impl Front<'_> {
             _ => return self.refuse(expression, "A call that leaves only some arguments"),
         };
         self.raises = true;
-        self.computed |= symbol == "sharp_callable_method";
+        self.computed |= matches!(symbol, "sharp_callable_method" | "sharp_callable_value");
 
         Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
     }
