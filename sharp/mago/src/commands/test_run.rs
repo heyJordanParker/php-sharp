@@ -129,7 +129,15 @@ enum Due {
 
 impl Limit {
     fn new(now: Instant, used: processes::Used) -> Self {
-        Self { started: now, used, taken: Counted::default(), asked: None, heard: now, stood: Duration::ZERO, again: now }
+        Self {
+            started: now,
+            used,
+            taken: Counted::default(),
+            asked: None,
+            heard: now,
+            stood: Duration::ZERO,
+            again: now,
+        }
     }
 
     /// What the case has used so far, of a process that has used `used`.

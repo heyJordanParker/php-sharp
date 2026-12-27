@@ -398,12 +398,12 @@ public class Commands
         if (server == null) {
             return this.environment.variable("SHARP_TEST_MYSQL") == null;
         }
-        const busy = BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64))
-            .map(sql => `        await this.database.execute("${sql}");`)
-            .join("\n");
-        const project = await this.projects.create(
-            "run-busy-database",
-            [
+        const busy =
+            BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64)).map(
+                sql => `        await this.database.execute("${sql}");`,
+            ).join("\n");
+        const project =
+            await this.projects.create("run-busy-database", [
                 "app/Module.sharp": `namespace App;
 
 import Sharp.Data.Database;
@@ -471,8 +471,7 @@ public class QueryTests
     }
 }
 `,
-            ],
-        );
+            ]);
 
         // The server is still busy from the run when the tests start: a test's limit would count what made it busy.
         const run = await project.sharp(["run"]);
@@ -482,9 +481,9 @@ public class QueryTests
         await project.remove();
 
         return table.filter(line => line.startsWith("  works ") && line.endsWith("of 2.0s")).count() == 1
-            && table.filter(line => line.startsWith("  over ") && line.endsWith("of 2.0s, ended")).count() == 1
-            && test.output.contains("failed QueryTests.aQueryThatWorksThreeSeconds")
-            && test.output.contains("1 failed, 1 passed.");
+        && table.filter(line => line.startsWith("  over ") && line.endsWith("of 2.0s, ended")).count() == 1
+        && test.output.contains("failed QueryTests.aQueryThatWorksThreeSeconds")
+        && test.output.contains("1 failed, 1 passed.");
     }
 
     [Test]
