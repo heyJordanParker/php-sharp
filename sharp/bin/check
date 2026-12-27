@@ -2360,7 +2360,8 @@ land_fixture() {
   git -C "$folder/tree" add -A
   git -C "$folder/tree" commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
   git -C "$folder/tree" remote add origin "file://$folder/origin.git"
-  git -C "$folder/tree" push -q origin HEAD:refs/heads/master
+  git -C "$folder/tree" tag v0.1.0
+  git -C "$folder/tree" push -q origin HEAD:refs/heads/master v0.1.0
   # The release pre-land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
@@ -2918,6 +2919,41 @@ pre_land_refuses_unformatted_sharp() {
     return 1
   fi
 }
+# Once the branch's formatter differs from the latest release's, sharp/bin/check pre-land checks its .sharp files with a
+# sharp built from the branch: it passes a layout the release would change, and refuses one the release keeps.
+pre_land_formats_with_the_branch_formatter_once_it_differs() {
+  local folder="$TMPDIR/land-formatter" printed
+  local -x XDG_CACHE_HOME="$folder/cache"
+  land_fixture "$folder"
+  # The stand-in for sharp/bin/build-mago builds a sharp that refuses a .sharp file that holds REPLACED.
+  # shellcheck disable=SC2016 # The program is the stand-in's own, whose variables the shell must not expand.
+  sed 's/UNFORMATTED/REPLACED/' "$folder/bin/fake-sharp" > "$folder/bin/built-sharp"
+  chmod +x "$folder/bin/built-sharp"
+  printf '#!/bin/sh\nout="%s"\nmkdir -p "$out" && cp "%s" "$out/sharp"\n' \
+    "$folder/tree/sharp/build/$os-$(uname -m)/mago/debug" "$folder/bin/built-sharp" > "$folder/tree/sharp/bin/build-mago"
+  printf '/sharp/build/\n' > "$folder/tree/.gitignore"
+  mkdir -p "$folder/tree/sharp/mago/crates/formatter/src" "$folder/tree/app"
+  printf '// another layout\n' > "$folder/tree/sharp/mago/crates/formatter/src/lib.rs"
+  printf 'UNFORMATTED\n' > "$folder/tree/app/One.sharp"
+  git -C "$folder/tree" add -A
+  git -C "$folder/tree" commit -q -m "chore: a layout the release would change"
+  printed="$(pre_land_in "$folder")"
+  if ! step_noted "$folder" sharp_files_are_formatted; then
+    echo "sharp/bin/check pre-land refused the layout of the branch's own formatter: $printed" >&2
+    return 1
+  fi
+  printf 'REPLACED\n' > "$folder/tree/app/One.sharp"
+  git -C "$folder/tree" commit -q -am "chore: the layout the branch replaces"
+  printed="$(pre_land_in "$folder")"
+  if step_noted "$folder" sharp_files_are_formatted || [[ $printed != *"app/One.sharp"* ]]; then
+    echo "sharp/bin/check pre-land passed a layout the branch's formatter would change: $printed" >&2
+    return 1
+  fi
+  if grep -q '/releases/download/' "$folder/bin/curl.log"; then
+    echo "sharp/bin/check pre-land downloaded a release it doesn't run." >&2
+    return 1
+  fi
+}
 gate_mago_checks() {
   local sharp="$target/release/sharp"
   local -x CARGO_TARGET_DIR="$target"
@@ -2950,6 +2986,7 @@ gate_mago_checks() {
   step land_starts_from_the_newest_passed_commit
   step pre_land_notes_only_the_commit_it_checked
   step pre_land_refuses_unformatted_sharp
+  step pre_land_formats_with_the_branch_formatter_once_it_differs
   step pre_land_goes_on_after_a_stopped_run
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
@@ -3125,11 +3162,13 @@ rust_is_formatted() {
   fi
 }
 
-# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter of the latest published
-# release runs on the .sharp files this branch changes. That release is downloaded once per version into
+# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter CI's run will have, the
+# one this commit builds, runs on the .sharp files this branch changes. The latest published release stands for it while
+# the sources that decide a file's layout are the release's. Once they differ, the release would ask for the layout the
+# branch replaces, so sharp is built from the branch. The release is downloaded once per version into
 # ~/.cache/php-sharp/release/<version>, and only the one in use stays, since one unpacks to 252 MB.
 sharp_files_are_formatted() {
-  local file latest version target released staging archive
+  local file latest version platform formatter released staging archive
   local -a sharp_files=()
   cd "$root"
   while IFS= read -r -d '' file; do
@@ -3144,31 +3183,41 @@ sharp_files_are_formatted() {
     echo "No published release of sharp was found, so pre-land can't check that its .sharp files are formatted." >&2
     return 1
   fi
-  case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) target=aarch64-apple-darwin ;;
-    Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
-    Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
-    *)
-      echo "No published sharp runs on $(uname -sm), so pre-land can't check that its .sharp files are formatted." >&2
-      return 1
-      ;;
-  esac
-  released="${XDG_CACHE_HOME:-$HOME/.cache}/php-sharp/release/$version"
-  if [[ ! -x $released/bin/sharp ]]; then
-    mkdir -p "$(dirname "$released")"
-    staging=$(mktemp -d "$released.XXXXXX")
-    archive="sharp-$version-$target.tar.gz"
-    sharp/bin/network curl -fsSL -o "$staging/$archive" \
-      "https://github.com/heyJordanParker/php-sharp/releases/download/v$version/$archive"
-    tar -xzf "$staging/$archive" -C "$staging" --strip-components 1
-    rm -f "$staging/$archive"
-    mv "$staging" "$released" 2> /dev/null || rm -rf "$staging"
+  if ! git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+    sharp/bin/network git fetch --quiet origin "refs/tags/v$version:refs/tags/v$version" || return 1
   fi
-  find "$(dirname "$released")" -mindepth 1 -maxdepth 1 ! -path "$released" -exec rm -rf {} +
-  if ! "$released/bin/sharp" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
+  if git diff --quiet "v$version" HEAD -- sharp/mago/crates/formatter/src sharp/mago/crates/syntax/src \
+    sharp/mago/crates/syntax-core/src; then
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) platform=aarch64-apple-darwin ;;
+      Linux-aarch64 | Linux-arm64) platform=aarch64-unknown-linux-gnu ;;
+      Linux-x86_64) platform=x86_64-unknown-linux-gnu ;;
+      *)
+        echo "No published sharp runs on $(uname -sm), so pre-land can't check that its .sharp files are formatted." >&2
+        return 1
+        ;;
+    esac
+    released="${XDG_CACHE_HOME:-$HOME/.cache}/php-sharp/release/$version"
+    if [[ ! -x $released/bin/sharp ]]; then
+      mkdir -p "$(dirname "$released")"
+      staging=$(mktemp -d "$released.XXXXXX")
+      archive="sharp-$version-$platform.tar.gz"
+      sharp/bin/network curl -fsSL -o "$staging/$archive" \
+        "https://github.com/heyJordanParker/php-sharp/releases/download/v$version/$archive"
+      tar -xzf "$staging/$archive" -C "$staging" --strip-components 1
+      rm -f "$staging/$archive"
+      mv "$staging" "$released" 2> /dev/null || rm -rf "$staging"
+    fi
+    find "$(dirname "$released")" -mindepth 1 -maxdepth 1 ! -path "$released" -exec rm -rf {} +
+    formatter="$released/bin/sharp"
+  else
+    sharp/bin/build-mago --bin || return 1
+    formatter="$root/sharp/build/$os-$(uname -m)/mago/debug/sharp"
+  fi
+  if ! "$formatter" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
     echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
     printf '  %s\n' "${sharp_files[@]}" >&2
-    echo "Run $released/bin/sharp format ${sharp_files[*]}, commit, and run sharp/bin/check pre-land again." >&2
+    echo "Run $formatter format ${sharp_files[*]}, commit, and run sharp/bin/check pre-land again." >&2
     return 1
   fi
 }
