@@ -1844,7 +1844,7 @@ GIT
 fake_build_mago() {
   local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
-  cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
+  cp "$root/sharp/bin/build-mago" "$root/sharp/bin/engine-sqlite" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
     cp -R "$root/sharp/.cargo" "$fake/sharp/.cargo"
   fi
@@ -1858,6 +1858,11 @@ RECORD
   echo 'version = 4' > "$fake/sharp/mago/Cargo.lock"
   echo '<?php' > "$fake/sharp/mago/vendor/autoload.php"
   echo '[toolchain]' > "$fake/rust-toolchain.toml"
+  # The engine each run names in MAGO_ENGINE, whose SQLite sharp/bin/engine-sqlite copies.
+  mkdir -p "$fake/engine/lib" "$fake/engine/include"
+  echo sqlite > "$fake/engine/lib/libsqlite3.a"
+  echo '#define SQLITE_VERSION "3.0.0"' > "$fake/engine/include/sqlite3.h"
+  : > "$fake/engine/include/sqlite3ext.h"
   cat > "$fake/tools/rustup" <<'RUSTUP'
 #!/usr/bin/env bash
 case $1 in
