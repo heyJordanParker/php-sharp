@@ -9,6 +9,7 @@ use super::reflection_class::passed;
 use super::reflection_class::refuse;
 use super::reflection_class::taken;
 use super::reflection_class::text;
+use super::reflection_method;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
@@ -16,6 +17,7 @@ use crate::names::ReflectedProperty;
 use crate::names::State;
 use crate::names::Visibility;
 use crate::names::Words;
+use crate::var;
 use crate::value::Reference;
 use crate::value::Table;
 
@@ -39,6 +41,8 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"isInitialized", is_initialized),
         (b"hasDefaultValue", has_default_value),
         (b"getDefaultValue", get_default_value),
+        (b"hasHook", has_hook),
+        (b"getHook", get_hook),
     ],
     statics: &[],
 };
@@ -177,6 +181,33 @@ unsafe extern "C" fn get_default_value(_: *const c_void, arguments: *const Words
         crate::destructors::cancel(&object);
 
         Words::new(names::property_value(&object, &held.name).unwrap_or(Mixed::Null))
+    })
+}
+
+/// The class's method of the hook a `PropertyHookType` names, where the property has that hook.
+fn hook(held: &ReflectedProperty, values: &[Mixed]) -> Option<Vec<u8>> {
+    let Some(Mixed::Object(case)) = values.first() else {
+        return None;
+    };
+    let value = var::shape(case)?.properties.into_iter().find(|property| property.name == b"value")?.value;
+    let hook = crate::mixed::text_of(&value, &mut |_| {}).to_vec();
+    let method = [b"$".as_slice(), &held.name, b"::", &hook].concat();
+
+    names::has_method(&held.declared_by, &method).then_some(method)
+}
+
+unsafe extern "C" fn has_hook(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        Words::new(Mixed::Bool(hook(held, &values).is_some()))
+    })
+}
+
+unsafe extern "C" fn get_hook(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| match hook(held, &values) {
+        Some(name) => reflection_method::described(&held.declared_by, &name),
+        None => Words::new(Mixed::Null),
     })
 }
 

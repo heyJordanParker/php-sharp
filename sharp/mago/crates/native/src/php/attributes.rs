@@ -138,6 +138,15 @@ impl<'program> Front<'program> {
                         let place = Place { kind: "property", member: &name, ..place };
                         self.listed_attributes(&place, lists, found)?;
                     }
+                    // Reflection reads a hook as a method of this name.
+                    if let Property::Hooked(hooked) = property {
+                        let name = variable_name(hooked.item.variable().name);
+                        for hook in &hooked.hook_list.hooks {
+                            let member = [b"$".as_slice(), &name, b"::", hook.name.value].concat();
+                            let place = Place { kind: "method", member: &member, ..place };
+                            self.listed_attributes(&place, &hook.attribute_lists, found)?;
+                        }
+                    }
                 }
                 ClassLikeMember::Constant(constant) => {
                     for item in &constant.items {

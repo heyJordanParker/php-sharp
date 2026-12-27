@@ -1551,6 +1551,33 @@ echo read('made');
     Ok(())
 }
 
+/// What PHP 8.5 prints: reflection finds a property's hooks and reads their attributes.
+#[test]
+fn a_text_finds_a_property_s_hooks_through_reflection() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+#[Attribute]
+class Mark {}
+class Hooked { public int $plain = 1; public string $word = 'a' { #[Mark] get => $this->word . '!'; } }
+$word = new ReflectionProperty(Hooked::class, 'word');
+$get = $word->getHook(PropertyHookType::Get);
+echo (int) $word->hasHook(PropertyHookType::Get), (int) $word->hasHook(PropertyHookType::Set);
+echo (int) ((new ReflectionProperty(Hooked::class, 'plain'))->getHook(PropertyHookType::Get) === null);
+echo ' ', $get->getName(), ' ', $get->getAttributes()[0]->getName(), ' ', PropertyHookType::from('set')->name;
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "101 $word::get Mark Set");
+
+    Ok(())
+}
+
 /// What PHP prints: an object with `__toString` as text, and an entry of a value that is no array.
 #[test]
 fn a_text_reads_an_object_as_text_and_a_byte_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
