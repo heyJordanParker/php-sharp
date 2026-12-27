@@ -6,7 +6,7 @@ The language owner, 12-26:
 
 > create a thread for a standartized way to setup projects (ignore the bin/setup thing; traige & shape this from first principels & system precedent)
 
-- One command in every project, `sharp run`, from a fresh clone to a page that answers and tests that pass. No script, and no setup command. The precedent is Encore.
+- One command in every project, `sharp run`, and no script. The precedent is Encore.
 
 > how would the [larger web app's] config after that & will this be able to be a flexible enough command for any usecase?
 
@@ -18,18 +18,18 @@ The language owner, 12-26:
 
 - It becomes 3000, Bun's.
 
-> also do we support env files? and also SHOULD we? (is there a more modern paradigm/format or anything like that)
+> also do we support env files? and also SHOULD we?
 
-- `.env` holds the values that only a person has. The list of settings, which newer tools keep in a schema file, is the code.
+- `.env` holds the values that only a person has. The list of settings, which newer tools keep in a file, is the code.
 
 > Varlock checks a value's type before the start too, and the proposal doesn't.
 > should it?
 
-- Yes. Encore checks it too. The code names the type, and `sharp run` checks the value before the app starts.
+- Yes, as .NET does with `ValidateOnStart`. The code names the type, and the app checks the value before it starts, on a computer and in production.
 
 ## Related requests
 
-- **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from is another project's.
+- **12-26:** "this is required so agents can setup their own projects & work environment as needed".
 - **12-26:** "why are we typing stuff taht can easily be taken from the code". The app's code already names its database.
 - **12-26:** "Shit should be fast & not accumulate". A server runs only while something uses it.
 
@@ -145,7 +145,7 @@ The rule: a fact the code states is read from the code, and any other stands onc
 - **What is supplied:** whatever the code or `[services]` names and the developer gave no value for. Under `SHARP_ENV=Production`, nothing.
 - **How long:** a server starts when something first connects to it, and stops 15 minutes after the last use.
 - **A worker is the app.** It starts and ends with `sharp run`, and `sharp watch` starts it again with each build. `sharp test` starts none.
-- **Settings:** before the app starts, `sharp run` reads each value into the type the code gives it.
+- **Settings:** before the app starts, `sharp run` reads each value into the type the code gives it. A published image starts with `sharp run --no-build`, so it checks them too. There a missing setting also stops the start.
 - **Whose rows:** each folder has its own, and its tests have theirs. No test and no migration reaches a database that `sharp` didn't supply, unless somebody names it.
 
 [servers.md](servers.md) holds each rule whole, what a run costs, and what happens when something goes wrong. [ways.md](ways.md) answers the five questions.
@@ -277,7 +277,7 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 ### Precedent
 
 ```diff
-+- What a project runs on: Encore's `encore run`. The code names the servers and the settings with their types, and a session for each checkout supplies the servers.
++- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
 +  - Deviation: `[services]` <- both of our web apps need a server whose client is their own.
 +  - Deviation: `workers` and `depends-on` <- Encore runs its own queue, and builds a page's assets itself. Our apps do both by commands of their own.
 +- The programs of tasks and services: pixi's `[dependencies]`, by the name `[conda-dependencies]`, because `[dependencies]` holds PHP# packages.
@@ -315,7 +315,7 @@ The folder has no such file yet. This adds one line: "A PHP# developer can read 
 
 ### Precedent
 
-Encore, whose configuration is typed and checked before the app runs.
+.NET's configuration. An environment variable is read into a type, and `ValidateOnStart` stops the app before its first request.
 
 ### API
 
@@ -399,5 +399,5 @@ Other projects: our two web apps, as [projects.md](projects.md) says.
 
 ## Revisions
 
-- 7: a web app listens on 3000, and a setting has a type that is checked before the start.
+- 7 and 8: a web app listens on 3000, and a typed setting is checked before the start.
 - 1 to 6: the servers the code names, in a session, as Encore has, for any project.

@@ -32,7 +32,9 @@ Each PostgreSQL that `sharp` starts takes 200 connections and 256 locks for each
 
 ## A setting
 
-- The last build knows each name that `require` or `variable` is given as a text, with its type and its line. Before the app starts, `sharp run` reads each value into its type, with or without `--no-build`. A key that is missing starts anyway, because only a person can get it.
+- The last build knows each name that `require` or `variable` is given as a text, with its type and its line. Before the app starts, `sharp run` reads each value into its type, with or without `--no-build`.
+- **A missing one,** on a developer's computer, is named and the app starts, because only a person can get a key. Under `SHARP_ENV=Production` the app ends with exit 1, so the platform keeps the version before it running.
+- **A wrong one** ends it with exit 1 in both places, before the first request.
 - `T` is any type that a form's field or a command's option can have, read in the same way: a number, a `bool`, a `Url`, an enum, or a type of the app with its own rule.
 - The type comes from where the value goes, so `environment.variable("REGION") ?? "eu"` stays as it is.
 - A value that doesn't fit throws an `ArgumentException` that names the variable and the type. `FakeEnvironment` does the same.

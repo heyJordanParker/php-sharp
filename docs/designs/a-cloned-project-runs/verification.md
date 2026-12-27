@@ -9,5 +9,6 @@
 - A row in the database that `.env` names is still there after `sharp test`, and its tables are unchanged after `sharp run`.
 - `DATABASE_URL` in the shell and in `.env`: the shell wins.
 - `WORKERS=four`: exit 1 with the error above, and no server started. The same for a `Url`, an enum and a type with a rule. No output holds the value.
+- A published image with `WORKERS=four`, and one with no `STRIPE_KEY`: each container ends with exit 1 and answers no request.
 - 10,001 tests that reach no database start no server. The second run of one that does takes at most 0.1 seconds longer than on a database that stands.
 - A deleted worktree leaves no process, and no file but the shared downloads.

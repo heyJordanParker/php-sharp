@@ -24,7 +24,7 @@ Two agents worked a way out alone. One came to A, the other to B.
 ## Where the settings are listed
 
 - **A schema file,** as Varlock's `.env.schema`: it lists each name and type, and the code names both again.
-- **The code, chosen:** `environment.require<int>("WORKERS")` holds the name and the type once. Encore does the same with a struct.
+- **The code, chosen:** `environment.require<int>("WORKERS")` holds the name and the type once. .NET reads environment variables into a class and checks it with `ValidateOnStart`. Encore types its configuration files, and keeps secrets as plain texts.
 
 Tried on 0.24.227, with two methods of these shapes in a small app: the type came from `<int>`, from a `string` parameter, and from the text after `??`. `nonsense` for a `Url` was refused.
 
