@@ -78,7 +78,12 @@ fn file_cases() {
         let path = format!("/tmp/sharp-runtime-bench-{size}-{}", measure::part().0).into_bytes();
         let other = [path.as_slice(), b".copy"].concat();
         answered!("file_put_contents", size, |v| text(v.unwrap()), file::file_put_contents(&path, black_box(&data), 0));
-        answered!("file_get_contents", size, |v| v.unwrap(), file::file_get_contents(black_box(&path)));
+        answered!(
+            "file_get_contents",
+            size,
+            |v| v.unwrap().unwrap(),
+            file::file_get_contents(black_box(&path), 0, None, &mut |_| {})
+        );
         answered!("file_exists", size, |v| flag(v).to_vec(), file::file_exists(black_box(&path)));
         answered!("is_readable", size, |v| flag(v).to_vec(), file::is_readable(black_box(&path)));
         answered!("is_writable", size, |v| flag(v).to_vec(), file::is_writable(black_box(&path)));
