@@ -11,9 +11,12 @@ use std::process::Command;
 
 use mago_analyzer::effects::Server;
 use mago_conda::Program;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use mago_database::project;
 use mago_database::project::Source;
 use mago_database::workspace::Scope;
+use mago_packages::lock::sha256;
 use mago_packages::lock;
 use mago_packages::lock::Lock;
 use mago_session::Server as _;
@@ -94,6 +97,10 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         }
     }
     let mut supplied = Supplied { programs, ..Supplied::default() };
+    if set(KEYS).is_none() && !services.provides(KEYS) {
+        let key = key_ring(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
+        supplied.variables.push((KEYS.to_owned(), key));
+    }
     if !files.is_empty() {
         folder::prepare(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
         for name in files {
@@ -106,6 +113,22 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     start_servers(root, databases, caches, &services, set, &mut supplied)?;
 
     Ok(supplied)
+}
+
+/// The variable a `Secret`'s key ring is read from.
+const KEYS: &str = "SHARP_KEYS";
+
+/// The key ring of the project at `root`, of one key, the same at every run while its `.data/` lasts.
+fn key_ring(root: &Path) -> std::io::Result<String> {
+    let password = folder::password_of(root)?;
+    let digest = sha256(format!("{password} {KEYS}").as_bytes());
+    let mut bytes = [0u8; 32];
+    for (byte, pair) in bytes.iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok()).unwrap_or_default();
+    }
+    let id = sha256(digest.as_bytes());
+
+    Ok(format!("{}:{}", &id[..8], STANDARD.encode(bytes)))
 }
 
 /// Starts the session of `root` for each server that `databases` reach, the Redis that `caches` reach and each of

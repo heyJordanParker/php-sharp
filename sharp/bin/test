@@ -2072,7 +2072,7 @@ check_database_upgrade() {
 
 # A cloned project: `sharp run` installs the packages it lists, and runs the release it pins.
 check_clone_runs() {
-  local scratch="$TMPDIR/clone-runs" shop install sharp added cloned
+  local scratch="$TMPDIR/clone-runs" shop install sharp added cloned first second
   rm -rf "$scratch"
   mkdir -p "$scratch"
   shop="$scratch/shop"
@@ -2085,6 +2085,12 @@ check_clone_runs() {
   rm -r "$shop/tests"
   added="$(cd "$shop" && "${sharp[@]}" add package psr/log 2>&1)" || true
   rm -r "$shop/vendor"
+  printf '%s\n' '' '[tasks]' 'keys = "echo key=$SHARP_KEYS"' >> "$shop/sharp.toml"
+  first="$(cd "$shop" && env -u SHARP_KEYS -u SHARP_ENV "${sharp[@]}" task keys 2>&1 | grep '^key=')" || true
+  second="$(cd "$shop" && env -u SHARP_KEYS -u SHARP_ENV "${sharp[@]}" task keys 2>&1 | grep '^key=')" || true
+  if [[ ! $first =~ ^key=[0-9a-f]{8}:.{43}=$ || $first != "$second" ]]; then
+    failed+=("sharp supplies one SHARP_KEYS to a project that has none")
+  fi
   cloned="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
   if [[ $cloned != *"Installed 1 package."* || ! -d $shop/vendor/psr/log ]] ||
     ! grep -q '^requires-sharp = "' "$shop/sharp.toml"; then
