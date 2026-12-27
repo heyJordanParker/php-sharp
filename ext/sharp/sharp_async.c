@@ -237,6 +237,9 @@ struct sharp_task {
 	/* The scope its call chain builds scoped services in, which it holds: its parent's, or for a program's first call
 	 * the running fiber's, until a Scope.run in its chain opens a child of it. */
 	sharp_scope *scope;
+	/* The step of Sharp.Diagnostics its call chain is in: its parent's when it started, or for a program's first call the
+	 * running fiber's. */
+	zend_long activity;
 };
 
 typedef struct {
@@ -266,6 +269,7 @@ static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent
 	task->frames = frames;
 	task->scope = parent != NULL ? parent->scope : sharp_scope_current();
 	sharp_scope_retain(task->scope);
+	task->activity = parent != NULL ? parent->activity : sharp_activity_current();
 	if (scheduler->count == scheduler->capacity) {
 		scheduler->capacity = scheduler->capacity == 0 ? 8 : scheduler->capacity * 2;
 		scheduler->tasks = erealloc(scheduler->tasks, scheduler->capacity * sizeof(sharp_task *));
@@ -799,9 +803,11 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	sharp_deadline *saved_frames = sharp_running.deadlines;
 	sharp_task *saved_task = sharp_task_running();
 	sharp_scope *saved_scope = sharp_scope_current();
+	zend_long saved_activity = sharp_activity_current();
 	sharp_running.deadlines = task->frames;
 	sharp_task_set_running(task);
 	sharp_scope_set_current(task->scope);
+	sharp_activity_set_current(task->activity);
 	zval *async = &task->async;
 	zval next, valid, current;
 	ZVAL_UNDEF(&next);
@@ -840,6 +846,8 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	sharp_running.deadlines = saved_frames;
 	sharp_task_set_running(saved_task);
 	sharp_scope_set_current(saved_scope);
+	task->activity = sharp_activity_current();
+	sharp_activity_set_current(saved_activity);
 	if (EG(exception)) {
 		zend_object *exception = EG(exception);
 		GC_ADDREF(exception);
