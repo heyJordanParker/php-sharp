@@ -5466,6 +5466,188 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
     Ok(())
 }
 
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_array_keeps_a_variable_it_appends_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private array $arrays = [];
+
+    public function add(array &$array): void
+    {
+        $this->arrays[] = &$array;
+        $array[] = "marked";
+    }
+
+    public static function counted(): array
+    {
+        $held = new Held();
+        $one = [1];
+        $held->add($one);
+        $one[] = 2;
+
+        return [$one, $held->arrays];
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo json_encode(Held::counted()), " ", filled(), "\n";
+function filled(): string { $slot = 5; $list = [1]; $list[] = &$slot; $slot = 7; return json_encode($list); }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "[[1,\"marked\",2],[[1,\"marked\",2]]] [1,7]\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_reference_a_call_keeps_stays_the_caller_s_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Keeper
+{
+    public function keep(array &$values): void;
+}
+
+class Held implements Keeper
+{
+    private array $arrays = [];
+
+    public function keep(array &$values): void
+    {
+        $this->arrays["key"] = &$values;
+    }
+
+    public function through(array &$values): void
+    {
+        $this->keep($values);
+    }
+
+    public function later(array &$values): Closure
+    {
+        return function () use (&$values): string {
+            $values[] = "closure";
+
+            return json_encode($values);
+        };
+    }
+
+    public function add(string $mark): void
+    {
+        $this->arrays["key"][] = $mark;
+    }
+
+    public function kept(): string
+    {
+        return json_encode($this->arrays);
+    }
+
+    private static function by(Keeper $keeper): string
+    {
+        $one = [1];
+        $keeper->keep($one);
+        $one[] = 2;
+
+        return json_encode($one);
+    }
+
+    public static function counted(): array
+    {
+        $held = new Held();
+        $keyed = [1];
+        $held->keep($keyed);
+        $keyed[] = 2;
+        $held->add("kept");
+        $first = [json_encode($keyed), $held->kept()];
+
+        $nested = new Held();
+        $passed = [3];
+        $nested->through($passed);
+        $passed[] = 4;
+        $nested->add("kept");
+        $second = [json_encode($passed), $nested->kept()];
+
+        $closed = [5];
+        $call = $held->later($closed);
+        $closed[] = 6;
+        $third = [$call(), json_encode($closed)];
+
+        $entry = new Held();
+        $list = ["a" => [7]];
+        $entry->keep($list["a"]);
+        $list["a"][] = 8;
+        $entry->add("kept");
+
+        return [$first, $second, $third, self::by(new Held()), json_encode($list), $entry->kept()];
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo json_encode(Held::counted()), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected = concat!(
+        r#"[["[1,2,\"kept\"]","{\"key\":[1,2,\"kept\"]}"],"#,
+        r#"["[3,4,\"kept\"]","{\"key\":[3,4,\"kept\"]}"],"#,
+        r#"["[5,6,\"closure\"]","[5,6,\"closure\"]"],"#,
+        r#""[1,2]","{\"a\":[7,8,\"kept\"]}","{\"key\":[7,8,\"kept\"]}"]"#,
+        "\n0\n",
+    );
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_property_passed_to_a_call_that_keeps_its_reference_is_refused() {
+    let source = b"<?php
+
+class Held
+{
+    private array $list = [];
+    private array $arrays = [];
+
+    public function keep(array &$values): void
+    {
+        $this->arrays[] = &$values;
+    }
+
+    public static function counted(): void
+    {
+        $held = new Held();
+        $held->keep($held->list);
+    }
+}
+";
+    let refused =
+        mago_native::php::lower(&[("Held.php", source)], b"Held", b"counted", 1).err().map(|why| why.construct);
+
+    assert_eq!(refused, Some("A property passed by reference to a call that keeps the reference"));
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
