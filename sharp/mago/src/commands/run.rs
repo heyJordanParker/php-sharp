@@ -14,6 +14,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::ExitCode;
+use std::thread;
 use std::time::Duration;
 
 use clap::ColorChoice;
@@ -496,7 +497,13 @@ impl RunCommand {
             }
         };
         if !self.no_build {
-            let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
+            // The last build names the servers, so they start while this one checks the code.
+            let (folder, given) = (app.root.clone(), app.environment.clone());
+            let waking = thread::spawn(move || supply::wake(&folder, &given));
+            let outcome = BuildCommand::default().execute(configuration.clone(), color_choice);
+            // Joined first, so two never pin in sharp.lock at once. A panic of it was printed, and ends nothing.
+            let _ = waking.join();
+            let outcome = outcome?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }

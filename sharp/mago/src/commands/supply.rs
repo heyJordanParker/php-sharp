@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::net::Ipv4Addr;
+use std::net::TcpStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -22,6 +24,7 @@ use mago_packages::lock::Lock;
 use mago_packages::lock::sha256;
 use mago_session::Server as _;
 use mago_session::folder;
+use mago_session::folder::Connected;
 use mago_session::folder::Wanted;
 use mago_session::mysql;
 use mago_session::postgres;
@@ -134,6 +137,76 @@ fn key_ring(root: &Path) -> std::io::Result<String> {
     Ok(format!("{}:{}", &id[..8], STANDARD.encode(bytes)))
 }
 
+/// Starts the servers the last build of the project at `root` reaches and nobody gave, so that they start while the
+/// code is checked. `given` holds what [`servers`] takes. It says nothing of what goes wrong, which [`servers`] says
+/// once the code is checked.
+pub fn wake(root: &Path, given: &[(String, String)]) {
+    let set = |name: &str| std::env::var_os(name).is_some() || given.iter().any(|(variable, _)| variable == name);
+    let production = std::env::var("SHARP_ENV").is_ok_and(|value| value == "Production")
+        || given.iter().any(|(variable, value)| variable == "SHARP_ENV" && value == "Production");
+    let Ok(reached) = read(root) else {
+        return;
+    };
+    let kinds: BTreeSet<&str> = reached
+        .iter()
+        .filter(|(name, _)| !set(name))
+        .filter_map(|(_, reached)| match reached.server {
+            Server::Postgres => Some("postgresql"),
+            Server::MySql => Some("mysql"),
+            Server::Redis => Some("redis"),
+            Server::Sqlite => None,
+        })
+        .collect();
+    if production || kinds.is_empty() {
+        return;
+    }
+    let servers = [("postgresql", Server::Postgres), ("mysql", Server::MySql), ("redis", Server::Redis)];
+    let wanted: Vec<Wanted> = servers
+        .into_iter()
+        .filter(|(kind, _)| kinds.contains(kind))
+        .filter_map(|(_, server)| wanted_server(root, server).ok())
+        .collect();
+    if let Ok(connected) = connect(root, &wanted) {
+        // The session starts a server at its first connection.
+        for port in connected.ports {
+            drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)));
+        }
+    }
+}
+
+/// The server a session runs for a `server` the code reaches, its programs installed. SQLite has none.
+fn wanted_server(root: &Path, server: Server) -> Result<Wanted, String> {
+    let (name, programs) = match server {
+        Server::MySql => ("mysql-server", installed(root, "mysql-server", &["mysql-client".to_owned()])?),
+        Server::Redis => ("redis", installed(root, "redis-server", &[])?),
+        Server::Postgres | Server::Sqlite => {
+            let programs = postgresql(root)?;
+            check_rows(root, &programs)?;
+
+            ("postgresql", programs)
+        }
+    };
+
+    Ok(Wanted { server: name.to_owned(), programs, service: None })
+}
+
+/// Asks the session of `root`, started when none runs, for `wanted`.
+fn connect(root: &Path, wanted: &[Wanted]) -> Result<Connected, String> {
+    let sessions = cache()?.join("sessions");
+    folder::end_orphans(&sessions, folder::backend);
+    folder::remember(&sessions, root, wanted)
+        .map_err(|error| format!("error: {} can't be written: {error}.", sessions.display()))?;
+    let executable =
+        std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
+
+    folder::connect(root, std::process::id(), wanted, || {
+        let mut session = Command::new(executable);
+        session.arg("session").arg(root);
+        folder::start(session, root)
+    })
+    .map_err(|error| format!("error: sharp can't start a server: {error}"))
+}
+
 /// Starts the session of `root` for each server that `databases` reach, the Redis that `caches` reach and each of
 /// `services`, and adds their variables to `supplied`. `set` reads a variable somebody gave.
 fn start_servers(
@@ -159,41 +232,17 @@ fn start_servers(
     }
     let mut wanted = Vec::new();
     for (server, _) in &databases {
-        wanted.push(match server {
-            Server::MySql => {
-                let programs = installed(root, "mysql-server", &["mysql-client".to_owned()])?;
-
-                Wanted { server: "mysql-server".to_owned(), programs, service: None }
-            }
-            _ => {
-                let programs = postgresql(root)?;
-                check_rows(root, &programs)?;
-
-                Wanted { server: "postgresql".to_owned(), programs, service: None }
-            }
-        });
+        wanted.push(wanted_server(root, *server)?);
     }
     if !caches.is_empty() {
-        let programs = installed(root, "redis-server", &[])?;
-        wanted.push(Wanted { server: "redis".to_owned(), programs, service: None });
+        wanted.push(wanted_server(root, Server::Redis)?);
     }
     wanted.extend(services.wanted());
     if wanted.is_empty() {
         return Ok(());
     }
 
-    let sessions = cache()?.join("sessions");
-    folder::end_orphans(&sessions, folder::backend);
-    folder::remember(&sessions, root, &wanted)
-        .map_err(|error| format!("error: {} can't be written: {error}.", sessions.display()))?;
-    let executable =
-        std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
-    let connected = folder::connect(root, std::process::id(), &wanted, || {
-        let mut session = Command::new(executable);
-        session.arg("session").arg(root);
-        folder::start(session, root)
-    })
-    .map_err(|error| format!("error: sharp can't start a server: {error}"))?;
+    let connected = connect(root, &wanted)?;
     if connected.ports.len() != wanted.len() {
         return Err("error: the session of this folder gave no port.".to_owned());
     }
