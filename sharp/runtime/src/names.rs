@@ -724,7 +724,7 @@ fn added_of(object: &Reference) -> Option<(Vec<u8>, Option<Added>)> {
 }
 
 /// The value of the property a program added to the object.
-fn added_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
+pub(crate) fn added_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
     let (_, added) = added_of(object)?;
 
     added?.read(object)?.get(&crate::mixed::key_of(&Text::new(name.to_vec())))
@@ -2198,19 +2198,23 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     let readable =
         |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
     if let Some((_, class)) = names.interpreted_class(object) {
-        let found = class.slots.iter().any(|slot| slot.name == **name && readable(class, slot.visibility));
+        let mut declared = class.slots.iter().filter(|slot| slot.name == **name).peekable();
+        let found = declared.peek().is_none() || declared.any(|slot| readable(class, slot.visibility));
         drop(names);
 
         return found.then(|| field(object, name)).flatten().unwrap_or(Mixed::Null);
     }
-    let object = object.object();
-    let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
+    let Some(class) = names.tables.get(&table(object.object())).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let found =
-        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let mut declared = class.fields.iter().rev().filter(|field| field.name.as_slice() == &**name).peekable();
+    if declared.peek().is_none() {
+        drop(names);
+        return added_value(object, name).unwrap_or(Mixed::Null);
+    }
+    let found = declared.find(|field| readable(class, field.visibility));
 
-    found.map_or(Mixed::Null, |field| read(field.read, object))
+    found.map_or(Mixed::Null, |field| read(field.read, object.object()))
 }
 
 /// The value with the entry the keys lead to removed, which is what PHP's `unset` of it leaves.

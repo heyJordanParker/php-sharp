@@ -2112,7 +2112,7 @@ fn property_exists(a: &[Mixed]) -> Given {
                 return Ok(Mixed::Bool(names::property_value(object, &name).is_some()));
             }
 
-            if own(at(a, 0)) {
+            if own(at(a, 0)) || names::added_value(object, &name).is_some() {
                 return Ok(Mixed::Bool(true));
             }
 
