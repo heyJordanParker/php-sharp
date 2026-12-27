@@ -136,7 +136,7 @@ pub(super) fn is_runtime_type(name: &[u8]) -> bool {
 }
 
 /// Whether the argument is one value, written in its place.
-fn is_plain(argument: &Argument<'_>) -> bool {
+pub(super) fn is_plain(argument: &Argument<'_>) -> bool {
     matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())
 }
 

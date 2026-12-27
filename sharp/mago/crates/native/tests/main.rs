@@ -5007,15 +5007,15 @@ final class Posting
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (
             Some(0),
-            "0:||-\n \
-                1:1|1|-\n \
-                2:1,2|1,2|2\n \
-                4:1,2,3,4|1,2,3,4|2\n \
-                3:1,3,4|1,3,4|3\n \
-                1:a a\n \
-                3:a,b,c a\n \
-                3:a,d,e a\n \
-                App\\Posting::thrown(1, 2, 3, 4)\n \
+            "0:||-\n\
+                1:1|1|-\n\
+                2:1,2|1,2|2\n\
+                4:1,2,3,4|1,2,3,4|2\n\
+                3:1,3,4|1,3,4|3\n\
+                1:a a\n\
+                3:a,b,c a\n\
+                3:a,d,e a\n\
+                App\\Posting::thrown(1, 2, 3, 4)\n\
                 App\\Posting::thrown()\n"
         )
     );

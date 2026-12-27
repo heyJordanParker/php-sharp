@@ -142,20 +142,35 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         };
         let counts = asks(function) || (id.is_some() && function.body.iter().any(constructs));
         // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
+        // A call by name may give a parameter nothing and a later one a value.
+        let signed = signature.is_some();
+        let optional = |index: usize| {
+            signed && index >= first && parameters.get(index - first).is_some_and(|held| held.default.is_some())
+        };
+        let gapped = |count: usize| (0..count.saturating_sub(1)).any(optional);
         let written = |count: usize| {
             let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
                 if index >= count {
                     return parameters.get(index - first)?.default.clone();
                 }
                 let held = Expression::Local(Local(index));
-                Some(if let Some(check) = checked(index) {
+                let value = if let Some(check) = checked(index) {
                     let (classes, name, told) = (check.classes.clone(), check.name.clone(), check.told.clone());
                     Expression::Instance(Box::new(held), classes, name, told)
                 } else if matches!(kind, Type::Mixed | Type::Object) {
                     held
                 } else {
                     Expression::Cast(*kind, Box::new(held))
-                })
+                };
+                if index + 1 >= count || !optional(index) {
+                    return Some(value);
+                }
+                let default = parameters.get(index - first)?.default.clone()?;
+                let place = Expression::Int(i64::try_from(index - first).ok()?);
+                let asked = vec![Expression::Local(Local(count)), place];
+                let left = Expression::Runtime("sharp_arguments_left", Type::Bool, asked);
+
+                Some(Expression::Conditional(Box::new(left), Box::new(default), Box::new(value)))
             });
             let arguments = arguments.collect();
             let body = if let Some(id) = id {
@@ -170,15 +185,28 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             };
             let mut body = body;
             if counts {
-                let told = Expression::Int(count.saturating_sub(first) as i64);
-                let told = vec![told, Expression::ArrayOf(Vec::new())];
-                let told = Expression::Runtime("sharp_arguments_give", Type::Bool, told);
+                let passed = Expression::Int(count.saturating_sub(first) as i64);
+                // A call by name says what it passed, which may be more than the parameters take.
+                let told = if signed {
+                    Expression::Runtime("sharp_arguments_give_named", Type::Bool, vec![passed])
+                } else {
+                    Expression::Runtime(
+                        "sharp_arguments_give",
+                        Type::Bool,
+                        vec![passed, Expression::ArrayOf(Vec::new())],
+                    )
+                };
                 body.insert(0, Statement::Evaluate(told));
+            }
+            if gapped(count) {
+                let gaps = Expression::Runtime("sharp_arguments_gaps", Type::Int, Vec::new());
+                body.insert(0, Statement::Set(Local(count), gaps));
             }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
             let locals =
                 (0..count).map(|index| if checked(index).is_some() { Type::Mixed } else { given(taken[index]) });
+            let locals = locals.chain(gapped(count).then_some(Type::Int));
 
             Function {
                 yields: None,

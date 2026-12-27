@@ -130,12 +130,14 @@ impl Front<'_> {
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
         let counts = self.counts(full);
-        let past = if counts && variadic.is_none() { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        // A spread tells the function what it gives once it runs.
+        let counted = counts && variadic.is_none() && !super::parameters::spreads(written);
+        let past = if counted { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
         let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
-        if super::parameters::spreads(first) {
+        if super::parameters::spreads(if counts && variadic.is_none() { written } else { first }) {
             let list = &function.parameter_list;
-            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written)?;
+            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written, counts)?;
             let call = mir::Expression::Call(self.function_of(class, full), passed);
 
             return Ok(Some((call, returns)));
