@@ -1,6 +1,7 @@
 //! The rows of ext/curl's functions, and the `CurlHandle` they take, as ext/curl/interface.c answers them.
 
 mod basedir;
+mod callbacks;
 mod multi;
 mod options;
 
@@ -39,13 +40,13 @@ use crate::value::Text;
 const URL: i64 = 10002;
 const INFILE: i64 = 10009;
 const POSTFIELDS: i64 = 10015;
+const BINARYTRANSFER: i64 = 19914;
+const DNS_USE_GLOBAL_CACHE: i64 = 91;
 const FILE: i64 = 10001;
 const WRITEHEADER: i64 = 10029;
 const STDERR: i64 = 10037;
 const PRIVATE: i64 = 10103;
 const RETURNTRANSFER: i64 = 19913;
-const WRITEFUNCTION: i64 = 20011;
-const HEADERFUNCTION: i64 = 20079;
 const SAFE_UPLOAD: i64 = -1;
 const SSL_VERIFYHOST: i64 = 81;
 const POSTREDIR: i64 = 161;
@@ -65,7 +66,6 @@ const SET_MIME: c_int = 10269;
 const SET_WRITE: c_int = 20011;
 const SET_READ: c_int = 20012;
 const SET_HEADER: c_int = 20079;
-const SET_DEBUG: c_int = 20094;
 const SET_VERBOSE: c_int = 41;
 const SET_NO_PROGRESS: c_int = 43;
 const SET_POSTFIELD_SIZE: c_int = 60;
@@ -96,13 +96,21 @@ struct Settings {
     write: Sink,
     header: Sink,
     read: Option<Mixed>,
+    calls: callbacks::Calls,
     private: Option<Mixed>,
     header_out: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { write: Sink::Printed, header: Sink::Ignored, read: None, private: None, header_out: false }
+        Self {
+            write: Sink::Printed,
+            header: Sink::Ignored,
+            read: None,
+            calls: callbacks::Calls::default(),
+            private: None,
+            header_out: false,
+        }
     }
 }
 
@@ -183,7 +191,7 @@ impl Held {
         self.set_pointer(SET_ERROR_BUFFER, self.error.as_ptr().cast());
         self.set_pointer(SET_WRITE, write as *const c_void);
         self.set_pointer(SET_HEADER, header as *const c_void);
-        self.set_pointer(SET_READ, read as *const c_void);
+        self.set_pointer(SET_READ, callbacks::read as *const c_void);
         self.set_long(SET_DNS_CACHE_TIMEOUT, 120);
         self.set_long(SET_NO_SIGNAL, 1);
     }
@@ -237,6 +245,13 @@ fn held<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Held, Refused
     })
 }
 
+/// PHP's `(int)` of a handle, which is its number, or none for any other object.
+pub(crate) fn number(object: &Reference) -> Option<i64> {
+    let handle = object.held_by::<Held>(&TABLE).is_some() || multi::is(object);
+
+    handle.then(|| object.handle()).flatten().map(i64::from)
+}
+
 /// `clone` of a handle, or `None` for any other value.
 pub(crate) fn cloned(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
@@ -279,14 +294,36 @@ impl Transfer {
         // SAFETY: the object is held beside the borrow, which ends with it.
         let held = unsafe { &*std::ptr::from_ref(reference.held_by::<Held>(&TABLE)?) };
         let transfer = Box::new(Self { held, object: object.clone() });
-        let context = std::ptr::from_ref(&*transfer).cast::<c_void>();
-        for option in [SET_WRITE_DATA, SET_HEADER_DATA, SET_READ_DATA, SET_DEBUG_DATA] {
-            held.set_pointer(option, context);
-        }
+        transfer.connect(std::ptr::from_ref(&*transfer).cast());
 
         Some(transfer)
     }
+
+    fn connect(&self, context: *const c_void) {
+        for option in CONTEXTS {
+            self.held.set_pointer(option, context);
+        }
+    }
 }
+
+impl Drop for Transfer {
+    /// libcurl still calls after a transfer, as it closes a connection, and finds no context then.
+    fn drop(&mut self) {
+        self.connect(std::ptr::null());
+    }
+}
+
+/// The options that hold the context a callback is given.
+const CONTEXTS: [c_int; 8] = [
+    SET_WRITE_DATA,
+    SET_HEADER_DATA,
+    SET_READ_DATA,
+    SET_DEBUG_DATA,
+    callbacks::SET_PROGRESS_DATA,
+    callbacks::SET_FNMATCH_DATA,
+    callbacks::SET_PREREQ_DATA,
+    callbacks::SET_SSH_HOSTKEY_DATA,
+];
 
 /// Gives `data` to where `sink` says, and answers how much of it was taken.
 fn give(transfer: &Transfer, sink: &Sink, data: &[u8]) -> usize {
@@ -300,23 +337,10 @@ fn give(transfer: &Transfer, sink: &Sink, data: &[u8]) -> usize {
         Sink::Stream(_) => return 0,
         Sink::Called(callable) => {
             let arguments = vec![transfer.object.clone(), Mixed::String(Text::new(data.to_vec()))];
-
-            // A callback may set another in its place, so this call holds it, and what it destructs on its way out
-            // still runs inside the callback.
-            let callable = callable.clone();
-            let was = transfer.held.calling.replace(true);
-            let answered = super::call(&callable, arguments);
-            drop(callable);
-            transfer.held.calling.set(was);
-
-            return match answered {
-                Ok(taken) => usize::try_from(int(&taken)).unwrap_or(0),
-                Err(_) => {
-                    transfer.held.threw.set(true);
-
-                    usize::MAX
-                }
-            };
+            // PHP gives all as taken where the callback threw, and calls no other.
+            if let Some(taken) = callbacks::invoke(transfer, callable, arguments) {
+                return usize::try_from(int(&taken)).unwrap_or(0);
+            }
         }
     }
 
@@ -336,9 +360,21 @@ unsafe fn received<'data>(data: *const c_char, length: usize) -> &'data [u8] {
     unsafe { std::slice::from_raw_parts(data.cast(), length) }
 }
 
+/// The transfer a callback is given, or none once it has ended.
+///
+/// # Safety
+///
+/// `context` is null, or the transfer that runs the call.
+unsafe fn running<'call>(context: *mut c_void) -> Option<&'call Transfer> {
+    // SAFETY: the caller's contract.
+    unsafe { context.cast::<Transfer>().as_ref() }
+}
+
 unsafe extern "C" fn write(data: *const c_char, size: usize, count: usize, context: *mut c_void) -> usize {
     // SAFETY: the transfer set itself as the context before it started.
-    let transfer = unsafe { &*context.cast::<Transfer>() };
+    let Some(transfer) = (unsafe { running(context) }) else {
+        return size * count;
+    };
     let sink = transfer.held.settings.borrow().write.clone();
     // SAFETY: libcurl gives that many bytes.
     give(transfer, &sink, unsafe { received(data, size * count) })
@@ -346,7 +382,9 @@ unsafe extern "C" fn write(data: *const c_char, size: usize, count: usize, conte
 
 unsafe extern "C" fn header(data: *const c_char, size: usize, count: usize, context: *mut c_void) -> usize {
     // SAFETY: as in `write`.
-    let transfer = unsafe { &*context.cast::<Transfer>() };
+    let Some(transfer) = (unsafe { running(context) }) else {
+        return size * count;
+    };
     let (mut sink, body) = {
         let settings = transfer.held.settings.borrow();
         (settings.header.clone(), settings.write.clone())
@@ -357,38 +395,6 @@ unsafe extern "C" fn header(data: *const c_char, size: usize, count: usize, cont
     }
     // SAFETY: libcurl gives that many bytes.
     give(transfer, &sink, unsafe { received(data, size * count) })
-}
-
-unsafe extern "C" fn read(into: *mut u8, size: usize, count: usize, context: *mut c_void) -> usize {
-    // SAFETY: as in `write`.
-    let transfer = unsafe { &*context.cast::<Transfer>() };
-    let Some(Mixed::Resource(stream)) = transfer.held.settings.borrow().read.clone() else {
-        return 0;
-    };
-    let part = stream.with(|open| open.fread(size * count)).unwrap_or_default();
-    // SAFETY: libcurl gives room for that many bytes, and the stream gives no more than asked.
-    unsafe { std::ptr::copy_nonoverlapping(part.as_ptr(), into, part.len()) };
-
-    part.len()
-}
-
-/// Keeps the headers a request is sent with, for `CURLINFO_HEADER_OUT`.
-unsafe extern "C" fn debug(
-    _: *mut c_void,
-    kind: c_int,
-    data: *const c_char,
-    size: usize,
-    context: *mut c_void,
-) -> c_int {
-    // 2 is `CURLINFO_HEADER_OUT`, which libcurl gives only while a transfer runs.
-    if kind == 2 {
-        // SAFETY: as in `write`.
-        let transfer = unsafe { &*context.cast::<Transfer>() };
-        // SAFETY: libcurl gives that many bytes.
-        *transfer.held.sent.borrow_mut() = Some(unsafe { received(data, size) }.to_vec());
-    }
-
-    0
 }
 
 fn exec(a: &[Mixed]) -> Given {
@@ -502,28 +508,17 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
             held.settings.borrow_mut().read = stream;
             0
         }
-        WRITEFUNCTION | HEADERFUNCTION => {
-            let written = option == WRITEFUNCTION;
-            let sink = match value {
-                Mixed::Null if written => Sink::Printed,
-                Mixed::Null => Sink::Ignored,
-                callable => Sink::Called(callable.clone()),
-            };
-            let mut settings = held.settings.borrow_mut();
-            if written {
-                settings.write = sink;
-            } else {
-                settings.header = sink;
-            }
+        _ if callbacks::OPTIONS.contains(&option) => {
+            callbacks::set(held, option, value, function)?;
             0
         }
+        BINARYTRANSFER | DNS_USE_GLOBAL_CACHE => 0,
         HEADER_OUT => {
             held.settings.borrow_mut().header_out = value.to_bool();
             if value.to_bool() {
-                held.set_pointer(SET_DEBUG, debug as *const c_void);
+                held.set_pointer(callbacks::SET_DEBUG, callbacks::debug as *const c_void);
                 held.set_long(SET_VERBOSE, 1)
             } else {
-                held.set_pointer(SET_DEBUG, std::ptr::null());
                 held.set_long(SET_VERBOSE, 0)
             }
         }
@@ -536,7 +531,10 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
             }
             held.set_text(option, &bytes(value))?
         }
-        STDERR => return Err((b"Error", "curl_setopt() of CURLOPT_STDERR is not answered yet".to_owned())),
+        STDERR => {
+            let stream = written_to(value)?;
+            callbacks::stderr(held, stream.as_ref())
+        }
         _ if options::LONGS.contains(&option) => {
             let mut long = int(value);
             if option == SSL_VERIFYHOST && long == 1 {
