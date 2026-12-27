@@ -127,9 +127,12 @@ Invalid assignment to `kept`: it is declared as `int`.
 `this.one()` gives an Async<int>, and this assignment needs the int. Write `await this.one()`.
 `this.one()` is an Async<int> that is never awaited, so it never runs. Write `await this.one()`.
 `this.one()` gives an Async<int>, and this assignment needs the int. Write `await this.one()`.
+Redundant null coalesce: left-hand side can never be `null` or undefined.
 `this.maybe()` gives an Async<int?>, and this assignment needs the int?. Write `await this.maybe()`.
 `-` cannot apply to `int` and `Async<string>`: `Async<string>` declares no `operator -`.
 `&&` takes a `bool`, but this is `Async<string>`.
+Redundant `&&` operation: left operand is always `true` and right operand is evaluated.
+Redundant `&&` operation: left operand is evaluated and right operand is always `true`.
 A template shows `int`, `float`, `string`, `bool` or a type that declares `toString()`, and `Async<List<int>>` is none of them.
 List<Async<string>> cannot be used as List<int>.
 `this.one()` gives an Async<int>, and this operand needs the int. Write `await this.one()`.
