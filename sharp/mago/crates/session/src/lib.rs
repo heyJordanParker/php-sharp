@@ -1,6 +1,7 @@
 //! The part of a project's session that stands between an app and its servers. It listens at a port for each server,
 //! starts the server when something first connects, passes the bytes on, and stops it once it has been unused.
 
+pub mod folder;
 pub mod postgres;
 
 use std::io;
@@ -30,6 +31,16 @@ pub trait Server: Send + Sync + 'static {
     fn stop(&self);
 }
 
+impl Server for Box<dyn Server> {
+    fn start(&self) -> io::Result<SocketAddr> {
+        (**self).start()
+    }
+
+    fn stop(&self) {
+        (**self).stop();
+    }
+}
+
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// The servers of one project, each behind a port of its own.
@@ -57,9 +68,9 @@ impl Session {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let served = Arc::new(Served {
-            server: Box::new(backend),
+            port,
             clock: Arc::clone(&self.clock),
-            state: Mutex::new(State { address: None, open: 0, used: self.started }),
+            state: Mutex::new(State { server: Box::new(backend), address: None, open: 0, used: self.started }),
         });
         locked(&self.servers).push(Arc::clone(&served));
         thread::Builder::new().name(format!("sharp-session-{port}")).spawn(move || {
@@ -80,13 +91,33 @@ impl Session {
             // Held while it stops, so a connection that arrives meanwhile starts it again afterwards.
             let mut state = locked(&served.state);
             if state.address.is_some() && state.open == 0 && now.duration_since(state.used) >= idle {
-                served.server.stop();
+                state.server.stop();
                 state.address = None;
                 stopped = true;
             }
         }
 
         stopped
+    }
+
+    /// Puts `backend` behind `port`, which [`Session::listen`] returned, in place of the server there. That one is
+    /// stopped, and the next connection starts the new one.
+    pub fn replace(&self, port: u16, backend: impl Server) {
+        if let Some(served) = locked(&self.servers).iter().find(|served| served.port == port) {
+            let mut state = locked(&served.state);
+            state.server.stop();
+            state.address = None;
+            state.server = Box::new(backend);
+        }
+    }
+
+    /// Stops every server, the used ones too, and those an earlier session left running.
+    pub fn stop_all(&self) {
+        for served in locked(&self.servers).iter() {
+            let mut state = locked(&served.state);
+            state.server.stop();
+            state.address = None;
+        }
     }
 
     /// How many connections are open to all the servers together.
@@ -111,12 +142,13 @@ impl Session {
 }
 
 struct Served {
-    server: Box<dyn Server>,
+    port: u16,
     clock: Clock,
     state: Mutex<State>,
 }
 
 struct State {
+    server: Box<dyn Server>,
     /// Where the server listens, while it runs.
     address: Option<SocketAddr>,
     /// How many connections are open.
@@ -132,7 +164,7 @@ impl Served {
         let address = {
             let mut state = locked(&self.state);
             if state.address.is_none() {
-                state.address = self.server.start().ok();
+                state.address = state.server.start().inspect_err(report).ok();
             }
             let Some(address) = state.address else {
                 return;
@@ -147,6 +179,12 @@ impl Served {
         state.open -= 1;
         state.used = (self.clock)();
     }
+}
+
+/// Says why a server didn't start, on the standard error stream, which a session's process keeps in its log.
+#[expect(clippy::print_stderr, reason = "the session's standard error is its log")]
+fn report(error: &io::Error) {
+    eprintln!("error: {error}");
 }
 
 fn relay(client: &TcpStream, address: SocketAddr) -> io::Result<()> {

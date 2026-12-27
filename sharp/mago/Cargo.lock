@@ -3025,6 +3025,7 @@ dependencies = [
  "mago-prelude",
  "mago-reporting",
  "mago-server",
+ "mago-session",
  "mago-sharp-bridge",
  "mago-sharp-lean",
  "mago-span",
@@ -3663,8 +3664,12 @@ dependencies = [
 name = "mago-session"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "mago-conda",
  "mago-database",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
  "tempfile",
  "workspace-hack",
 ]

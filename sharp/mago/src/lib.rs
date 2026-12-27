@@ -320,7 +320,8 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         | SharpCommand::Update(_)
         | SharpCommand::List(_)
         | SharpCommand::Why(_)
-        | SharpCommand::Auth(_) => {
+        | SharpCommand::Auth(_)
+        | SharpCommand::Session(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")
         }
     };

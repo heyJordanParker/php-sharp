@@ -9,6 +9,8 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use mago_database::process;
 
@@ -25,15 +27,21 @@ const SYNCHRONOUS_IO: (u32, &str) = (18, "-c io_method=sync ");
 
 /// One PostgreSQL, whose one user is `sharp`.
 pub struct Postgres {
-    /// The folder the conda packages were installed into.
-    pub programs: PathBuf,
-    /// The folder of its data, made on the first start.
-    pub data: PathBuf,
-    /// The password of its user, which the first start gives it.
-    pub password: String,
+    programs: PathBuf,
+    data: PathBuf,
+    password: String,
+    /// The process of the running server, by which it is ended once its folder is deleted.
+    process: Mutex<Option<i32>>,
 }
 
 impl Postgres {
+    /// The PostgreSQL of the conda packages installed into `programs`, whose data stays in the folder `data`, and whose
+    /// user has `password`.
+    #[must_use]
+    pub const fn new(programs: PathBuf, data: PathBuf, password: String) -> Self {
+        Self { programs, data, password, process: Mutex::new(None) }
+    }
+
     fn program(&self, name: &str) -> Command {
         let mut command = Command::new(self.programs.join("bin").join(name));
         command.arg("-D").arg(&self.data).stdin(Stdio::null()).stdout(Stdio::null());
@@ -78,15 +86,19 @@ impl Postgres {
         Ok(if has_it { format!("{SETTINGS}{synchronous}") } else { SETTINGS.to_owned() })
     }
 
+    /// The line of the running server's own record of itself, counted from 0.
+    fn recorded(&self, line: usize) -> io::Result<Option<String>> {
+        let record = fs::read_to_string(self.data.join("postmaster.pid"))?;
+
+        Ok(record.lines().nth(line).map(|line| line.trim().to_owned()))
+    }
+
     /// The port the server of this folder listens on, or `None` when none runs.
     fn running(&self) -> io::Result<Option<u16>> {
         if !process::status(self.program("pg_ctl").arg("status"))?.success() {
             return Ok(None);
         }
-        // The fourth line of the server's own record of itself.
-        let record = fs::read_to_string(self.data.join("postmaster.pid"))?;
-
-        Ok(record.lines().nth(3).and_then(|port| port.trim().parse().ok()))
+        Ok(self.recorded(3)?.and_then(|port| port.parse().ok()))
     }
 }
 
@@ -114,11 +126,21 @@ impl Server for Postgres {
             }
         };
 
+        *self.process.lock().unwrap_or_else(PoisonError::into_inner) =
+            self.recorded(0)?.and_then(|process| process.parse().ok());
+
         Ok((Ipv4Addr::LOCALHOST, port).into())
     }
 
     fn stop(&self) {
-        // A server that already ended leaves `pg_ctl` nothing to stop, which it reports and nobody needs to hear.
-        let _ = process::output(self.program("pg_ctl").args(["-m", "fast", "-w", "stop"]));
+        let process = self.process.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if self.data.exists() {
+            // A server that already ended leaves `pg_ctl` nothing to stop, which it reports and nobody needs to hear.
+            let _ = process::output(self.program("pg_ctl").args(["-m", "fast", "-w", "stop"]));
+        } else if let Some(process) = process {
+            // `pg_ctl` finds a server by its folder, which is gone. This signal is its fast stop.
+            // SAFETY: `kill` takes a process number and a signal, and reads no memory.
+            unsafe { libc::kill(process, libc::SIGINT) };
+        }
     }
 }

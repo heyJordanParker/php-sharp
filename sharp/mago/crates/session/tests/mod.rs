@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::missing_assert_message)]
 
 #[cfg(unix)]
+mod folder;
+#[cfg(unix)]
 mod postgres;
 #[cfg(unix)]
 mod real_postgres;

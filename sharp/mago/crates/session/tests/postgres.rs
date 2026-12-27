@@ -2,7 +2,11 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::Command;
 
+use mago_database::process;
 use mago_session::Server;
 use mago_session::postgres::Postgres;
 
@@ -26,18 +30,22 @@ stop)
 esac
 "#;
 
+fn program(bin: &Path, name: &str, script: &str) {
+    let path = bin.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn project() -> (tempfile::TempDir, Postgres) {
     let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     fs::create_dir_all(programs.join("bin")).unwrap();
     for (name, script) in [("initdb", INITDB), ("pg_ctl", PG_CTL)] {
-        let path = programs.join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        program(&programs.join("bin"), name, script);
     }
     let data = folder.path().join(".data/postgresql");
 
-    (folder, Postgres { programs, data, password: "secret".to_owned() })
+    (folder, Postgres::new(programs, data, "secret".to_owned()))
 }
 
 #[test]
@@ -93,4 +101,31 @@ fn a_server_starts_small_enough_for_many_worktrees_with_what_its_version_has() {
         // PostgreSQL 17 has no `io_method`, and refuses to start when given one.
         assert_eq!(options.contains("-c io_method=sync "), version == "19", "{version}: {options}");
     }
+}
+
+#[test]
+fn a_server_whose_folder_was_deleted_is_still_ended() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join(".data/postgresql");
+    let programs = folder.path().join("programs");
+    let bin = programs.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let mut server = process::spawn(Command::new("sleep").arg("30")).unwrap();
+    // A server that records the process above as its own, as a real one records its first process.
+    program(&bin, "initdb", INITDB);
+    program(
+        &bin,
+        "pg_ctl",
+        &format!(
+            "#!/bin/sh\n[ \"$3\" = status ] && exit 3\n[ \"$3\" = -l ] && printf '{}\\n' > \"$2/postmaster.pid\"\nexit 0\n",
+            server.id()
+        ),
+    );
+    let postgres = Postgres::new(programs, data.clone(), "secret".to_owned());
+    postgres.start().unwrap();
+
+    fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    postgres.stop();
+
+    assert_eq!(server.wait().unwrap().signal(), Some(2));
 }
