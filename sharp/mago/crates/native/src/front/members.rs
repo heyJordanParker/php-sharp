@@ -28,10 +28,12 @@ use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
+use super::SELF;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
+use super::names_self;
 use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::type_of::type_text;
@@ -71,6 +73,8 @@ pub(super) struct Member {
     names: Vec<Option<Vec<u8>>>,
     /// The type it is written with, none for one that is not compiled.
     pub(super) written: Option<Written>,
+    /// Its type where it names `Self`, which reflection reads as the class it reads the member of.
+    own: Option<Written>,
     /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
     pub(super) accessors: Option<[bool; 2]>,
     /// The initial value it declares, when it declares one: `None` for one that runs code.
@@ -283,7 +287,11 @@ impl<'program> Front<'program, '_> {
         let is_override = declared.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_)));
         let stored = is_field || (!is_extern && !declared.runs_accessor && !is_abstract && !is_virtual);
         let written = declared.hint.and_then(|hint| self.written(hint, type_parameters).ok());
-        let spelled = declared.hint.and_then(|hint| self.hint_text(hint));
+        let own = declared
+            .hint
+            .filter(|hint| names_self(hint))
+            .and_then(|hint| self.written(hint, &[type_parameters, &[SELF.to_vec()]].concat()).ok());
+        let spelled = declared.hint.filter(|hint| !names_self(hint)).and_then(|hint| self.hint_text(hint));
         let names = declared.hint.map_or_else(Vec::new, element_names);
 
         // Which accessors the other kinds run is not followed.
@@ -308,6 +316,7 @@ impl<'program> Front<'program, '_> {
             spelled,
             names,
             written,
+            own,
         })
     }
 
@@ -631,12 +640,13 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
 /// The text of the class value of the type of `member`, with `arguments` for its class's type parameters.
 fn member_type(tables: &Tables, member: &Member, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
     let text = |written: &Written| declared_text(tables, &written.with(arguments)?);
+    let written = member.own.as_ref().or(member.written.as_ref());
     // The checker's text leaves out the names of a tuple's elements, which the class value keeps.
     if !member.names.is_empty() {
-        return tuple_text(&member.names, member.written.as_ref()?, &text);
+        return tuple_text(&member.names, written?, &text);
     }
 
-    member.spelled.clone().or_else(|| text(member.written.as_ref()?))
+    member.spelled.clone().or_else(|| text(written?))
 }
 
 /// The names of the elements of the tuple type `hint` writes, empty where it names none.
@@ -731,8 +741,9 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 /// are not compiled yet: an interface's. A generic class named without its arguments gives none for its parameters.
 pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
-    let arguments =
+    let mut arguments =
         if instance.arguments.is_empty() { Vec::new() } else { bound(&template.type_parameters, &instance.arguments)? };
+    arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
     let mut members: Vec<(&[u8], &Member)> = Vec::new();
     let mut class = template;
     loop {

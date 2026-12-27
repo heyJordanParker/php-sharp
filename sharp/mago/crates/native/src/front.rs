@@ -559,6 +559,15 @@ fn late_methods(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The name a reflected type binds to the class it is read on, which no type parameter can have.
+const SELF: &[u8] = b"Self";
+
+fn names_self(hint: &Hint<'_>) -> bool {
+    let reads = |node: &Node<'_, '_>| matches!(node, Node::Hint(Hint::Self_(_))).then_some(());
+
+    !Node::Hint(hint).filter_map(reads).is_empty()
+}
+
 fn yield_in(node: &Node<'_, '_>) -> Option<()> {
     matches!(node, Node::Yield(_)).then_some(())
 }
@@ -5820,6 +5829,8 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
+            // Reflection gives `Self` the class it reads, so it names `Self` in the scope.
+            Hint::Self_(_) if scope.iter().any(|parameter| parameter == SELF) => Written::Parameter(SELF.to_vec()),
             // The class that declares what `Self` is written in.
             Hint::Self_(keyword) => match self.enclosing(keyword.span.start.offset) {
                 Some(class) => Written::Class(class, Vec::new()),
