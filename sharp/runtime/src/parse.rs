@@ -56,7 +56,7 @@ pub unsafe extern "C" fn sharp_parse(
 /// Reads `value` into the type of the shape, as compiled code holds it.
 ///
 /// A shape is one [`crate::any::sharp_box`] takes, of no object and no `Set` of other than `int`s or `string`s, whose
-/// `Map`s have `string` keys, and whose `List`s hold no `T?`.
+/// `Map`s have `string` or `int` keys, and whose `List`s hold no `T?`.
 ///
 /// # Errors
 ///
@@ -169,6 +169,27 @@ impl Reader {
 
                 Some([pointer(table), 0])
             }
+            ([b'M', b'i', element @ ..], Mixed::Array(_) | Mixed::Map(_)) => {
+                let entries: Vec<(Key, Mixed)> = match value {
+                    Mixed::Array(array) => array.iter().collect(),
+                    Mixed::Map(table) => {
+                        table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(&[slot[0], slot[1]]))).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if entries.iter().any(|(key, _)| matches!(key, Key::Text(_))) {
+                    return self.refuse(value, named, path);
+                }
+                let mut table = if element == b"a" { Keyed::of_mixed() } else { Keyed::new(is_counted(element)) };
+                for (key, each) in entries {
+                    let at = format!("{path}[{}]", word(&key));
+                    if let Some(held) = self.read(&each, element, &at) {
+                        table.put(key, held);
+                    }
+                }
+
+                Some([pointer(table), 0])
+            }
             _ => None,
         };
 
@@ -209,9 +230,10 @@ fn name(shape: &[u8]) -> (String, &[u8]) {
             let (element, rest) = name(element);
             (format!("Set<{element}>"), rest)
         }
-        [b'M', _, value @ ..] => {
+        [b'M', key, value @ ..] => {
+            let key = if *key == b'i' { "int" } else { "string" };
             let (value, rest) = name(value);
-            (format!("Map<string, {value}>"), rest)
+            (format!("Map<{key}, {value}>"), rest)
         }
         [_, rest @ ..] => ("Any?".to_owned(), rest),
         [] => (String::new(), shape),

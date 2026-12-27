@@ -195,7 +195,15 @@ impl<'program> Front<'program, '_> {
                 let kind = found.kind();
                 let read = body.temporary(kind);
                 let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
-                let test = mir::Expression::Parsed(shape, value, read, problems);
+                let mut test = mir::Expression::Parsed(shape, value.clone(), read, problems);
+                // A list, the empty one included, is no `Map` of `string` keys, spec section 12.
+                if matches!(&found, Concrete::Map(key, _) if key.kind() == Type::Text) {
+                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*value]);
+                    let list = Box::new(mir::Expression::Int(3));
+                    let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
+                    let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
+                    test = mir::Expression::And(Box::new(keyed), Box::new(test));
+                }
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
