@@ -19,6 +19,8 @@ mago-database = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+mago-conda = { workspace = true }
+mago-database = { workspace = true, features = ["loader"] }
 tempfile = { workspace = true }
 
 [[test]]
