@@ -9777,7 +9777,7 @@ OUTPUT
 cd "$project"
 "$sharp" new console fakes-app
 cd fakes-app
-sed "s/^namespace App;/namespace Tests;/; s/internal /public /" ../processes-app/app/Relay.sharp > tests/Relay.sharp
+sed "s/^namespace App;/namespace Tests;/; s/^internal class/public class/" ../processes-app/app/Relay.sharp > tests/Relay.sharp
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -9843,6 +9843,9 @@ public class CommandsTests
         const opened = new FakeTerminalProcess("heard");
         const said = await new Relay(opened).talk("typed", "heard");
         Expect.that(said == "heard" && opened.written == ["typed"]);
+        const child = new FakeChildProcess("all");
+        const through = await new Relay(child).through("a", "b", "c");
+        Expect.that(through == "all" && child.written == ["a", "b", "c"]);
     }
 
     [Test]
