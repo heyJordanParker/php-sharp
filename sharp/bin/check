@@ -419,7 +419,7 @@ land_run_that_cannot_merge_gives_up_the_mac() {
   commit() {
     echo "$1" > "$folder/repo/$2"
     git -C "$folder/repo" add "$2"
-    git -C "$folder/repo" commit -q -m "$1"
+    git -C "$folder/repo" -c user.name=check -c user.email=check@example.com commit -q -m "$1"
     git -C "$folder/repo" rev-parse HEAD
   }
   git init -q -b master "$folder/repo"
