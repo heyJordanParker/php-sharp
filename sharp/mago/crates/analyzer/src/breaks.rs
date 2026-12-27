@@ -222,7 +222,7 @@ impl Breaker<'_> {
     /// The statement left out. An empty statement stands where it was, as an `if` needs one.
     fn remove(&mut self, statement: Span) {
         let from = self.text(statement).to_owned();
-        self.breaks.push(Break { statement, edits: vec![(statement, ";".to_owned())], from, to: String::new() });
+        self.breaks.push(Break { statement, edits: vec![(statement, String::new())], from, to: String::new() });
     }
 
     fn text(&self, span: Span) -> &str {
