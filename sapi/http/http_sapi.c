@@ -682,10 +682,6 @@ static int worker_request_startup(void) {
     PG(header_is_being_sent) = 0;
     PG(connection_status) = PHP_CONNECTION_NORMAL;
     sapi_activate();
-    /* No print sends the head: send_head does. A HEAD request's prints reach the log as any request's do, and the
-     * server leaves the body out of its response. */
-    SG(request_info).no_headers = 1;
-    SG(request_info).headers_only = 0;
     if (PG(expose_php)) {
       sapi_add_header(SAPI_PHP_VERSION_HEADER, sizeof(SAPI_PHP_VERSION_HEADER) - 1, 1);
     }
