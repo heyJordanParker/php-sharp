@@ -314,6 +314,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.ByteOrder;
 import Sharp.Time.TimeZone;
 
 public class Commands
@@ -576,6 +577,14 @@ public class Commands
         Lazy.rate = 7;
         this.settle(2);
         this.zones("Europe/Sofia");
+        this.numbers(-2);
+    }
+
+    private void numbers(int number)
+    {
+        let big = Int.fromBytes(number.toBytes());
+        let little = Int.fromBytes(number.toBytes(ByteOrder.Little), ByteOrder.Little);
+        this.console.writeLine(`${(string) big} ${little}`);
     }
 
     private void zones(string region)
@@ -1082,6 +1091,7 @@ Typed static property App\Lazy::$rate must not be accessed before initialization
 Cannot access uninitialized non-nullable property App\Lazy::$prices by reference
 7
 180 -1 true
+-2 -2
 paid tx-1 40
 large tx-2 4000
 card expired

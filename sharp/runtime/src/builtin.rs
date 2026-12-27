@@ -619,6 +619,16 @@ mod text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
     }
 
+    // What `Sharp.Int.fromBytes` asks PHP's `unpack`: the int 8 bytes write in the format `J`, big-endian, or `P`.
+
+    #[unsafe(no_mangle)]
+    #[allow(clippy::big_endian_bytes, clippy::little_endian_bytes, reason = "the format names the byte order")]
+    pub extern "C" fn sharp_unpack_int(format: Taken, data: Taken) -> i64 {
+        let bytes = data.first_chunk().copied().unwrap_or_default();
+
+        if format.first() == Some(&b'P') { i64::from_le_bytes(bytes) } else { i64::from_be_bytes(bytes) }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_pad(text: Taken, length: i64, pad: Taken) -> Text {
         // `STR_PAD_RIGHT`.

@@ -5860,8 +5860,11 @@ impl<'program, 'check> Front<'program, 'check> {
             _ => None,
         };
         let zone = zone.filter(|_| self.checked.file().is_standard_library && owner == b"TimeZone");
+        // What `Int.fromBytes` asks PHP's `unpack`, whose table a native program makes none of.
+        let bytes = (self.checked.file().is_standard_library && owner == b"Int" && method.name == b"unpacked")
+            .then_some(("sharp_unpack_int", Type::Int));
         let statements = match method.body {
-            _ if let Some((symbol, gives)) = zone => {
+            _ if let Some((symbol, gives)) = zone.or(bytes) => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
 
                 vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
