@@ -64,7 +64,7 @@ pub fn pick(channel: &str, platform: &str, specs: &[&str], cache: &Path) -> Resu
         .map(|spec| MatchSpec::from_str(spec, ParseStrictness::Lenient))
         .collect::<Result<Vec<_>, _>>()
         .map_err(CondaError::from_display)?;
-    let gateway = Gateway::builder().with_cache_dir(cache.join("repodata")).finish();
+    let gateway = Gateway::builder().with_client(client()?).with_cache_dir(cache.join("repodata")).finish();
     let available = runtime()?
         .block_on(async { gateway.query([channel], [platform, Subdir::NoArch], specs.clone()).recursive(true).await })
         .map_err(CondaError::from_display)?;
@@ -86,8 +86,10 @@ pub fn pick(channel: &str, platform: &str, specs: &[&str], cache: &Path) -> Resu
 pub fn install(programs: &[Program], platform: &str, prefix: &Path, cache: &Path) -> Result<(), CondaError> {
     let platform = Subdir::from_str(platform).map_err(CondaError::from_display)?;
     let records = programs.iter().map(|program| program.0.clone()).collect::<Vec<_>>();
-    let installer =
-        Installer::new().with_target_platform(platform).with_package_cache(PackageCache::new(cache.join("packages")));
+    let installer = Installer::new()
+        .with_download_client(client()?)
+        .with_target_platform(platform)
+        .with_package_cache(PackageCache::new(cache.join("packages")));
     runtime()?.block_on(installer.install(prefix, records)).map_err(CondaError::from_display)?;
 
     Ok(())
@@ -113,6 +115,18 @@ fn assumed(platform: Subdir) -> Result<Vec<GenericVirtualPackage>, CondaError> {
             })
         })
         .collect()
+}
+
+/// What downloads from a channel. It trusts Mozilla's roots beside the system's, since a container often holds none of
+/// its own, as a clean Debian does.
+fn client() -> Result<reqwest::Client, CondaError> {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|root| reqwest::Certificate::from_der(root))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(CondaError::from_display)?;
+
+    reqwest::Client::builder().tls_certs_merge(roots).build().map_err(CondaError::from_display)
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, CondaError> {
