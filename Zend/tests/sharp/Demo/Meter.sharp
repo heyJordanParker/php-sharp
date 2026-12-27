@@ -1,0 +1,6 @@
+namespace Demo;
+
+public class Meter
+{
+    public Meter(public int value) {}
+}

@@ -1,0 +1,7 @@
+int(9223372036854775807)
+Sharp.OverflowException: Integer overflow in OverflowObjectProperty.sharp on line 29
+Sharp.OverflowException: Integer overflow in OverflowObjectProperty.sharp on line 35
+Sharp.OverflowException: Integer overflow in OverflowObjectProperty.sharp on line 41
+Sharp.OverflowException: Integer overflow in OverflowObjectProperty.sharp on line 47
+Sharp.OverflowException: Integer overflow in OverflowObjectProperty.sharp on line 29
+int(9223372036854775807)
