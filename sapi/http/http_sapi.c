@@ -144,6 +144,8 @@ static __thread bool response_flushed;
 /* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
 static __thread bool response_finished;
 
+static void answer_throw(void);
+
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
  * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request stops here,
  * unless it called ignore_user_abort(true). It stops as a `timeout` stops a call, where PHP's servers jump out of it, so
@@ -207,6 +209,7 @@ static ZEND_FUNCTION(fastcgi_finish_request) {
   }
   php_output_end_all();
   php_header();
+  answer_throw();
   smart_str_0(&response_headers);
   http_connection_finish(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
                          response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
@@ -1532,6 +1535,34 @@ static void respond_problem(http_response *response, int status) {
   response->body_len = status == 504 ? sizeof(gateway_timeout) - 1 : sizeof(internal_error) - 1;
 }
 
+/* What a request whose program threw answers, unless its response already started: the refusal's problem details, else
+ * those of a 500, and none of the request's headers. The server writes it over what the request held, at the request's
+ * end, or at the response's end where the program still runs what `onCompleted` kept. */
+static void answer_throw(void) {
+  if (EG(exit_status) != 101 || response_flushed) {
+    return;
+  }
+  http_response problem;
+  if (refused_status != 0 && refused_body.s != NULL) {
+    problem = (http_response){.status = refused_status,
+                              .headers = PROBLEM_HEADERS,
+                              .headers_len = sizeof(PROBLEM_HEADERS) - 1,
+                              .body = ZSTR_VAL(refused_body.s),
+                              .body_len = ZSTR_LEN(refused_body.s)};
+  } else {
+    respond_problem(&problem, atomic_load(&timer.fired) ? 504 : 500);
+  }
+  response_status = problem.status;
+  if (response_headers.s) {
+    ZSTR_LEN(response_headers.s) = 0;
+  }
+  if (response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
+  smart_str_appendl_ex(&response_headers, problem.headers, problem.headers_len, true);
+  smart_str_appendl_ex(&response_body, problem.body, problem.body_len, true);
+}
+
 /* SIGURG's handler, which does nothing: its arrival alone makes the worker's blocking call return EINTR. */
 static void interrupted(int signal) { (void)signal; }
 
@@ -1658,19 +1689,13 @@ bool http_handle(const http_request *request, http_response *response) {
     worker_request_shutdown();
   }
 
-  if (panicked && !response_flushed && response_body.s) {
-    ZSTR_LEN(response_body.s) = 0;
+  if (panicked) {
+    answer_throw();
   }
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
-  if (ended && refused_status != 0 && refused_body.s != NULL && !response_flushed) {
-    response->status = refused_status;
-    response->headers = PROBLEM_HEADERS;
-    response->headers_len = sizeof(PROBLEM_HEADERS) - 1;
-    response->body = ZSTR_VAL(refused_body.s);
-    response->body_len = ZSTR_LEN(refused_body.s);
-  } else if (ended && !sent) {
+  if (ended && !sent) {
     respond_problem(response, atomic_load(&timer.fired) ? 504 : 500);
   } else {
     response->status = response_status;
