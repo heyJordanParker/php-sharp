@@ -596,7 +596,7 @@ pub(crate) fn check<'translation>(
                 let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
                 let calls = law.proof.asked_calls.iter().filter(|(case, _)| *case < at).count();
                 let case = law.proof.cases.get(at - calls);
-                let note = match ended {
+                let note = match &ended {
                     Ended::Broken(Some(values)) if values.is_empty() => "it takes no value".to_owned(),
                     Ended::Broken(Some(values)) => format!("fails for: {values}"),
                     Ended::Broken(None) => "no value of it is confirmed".to_owned(),
