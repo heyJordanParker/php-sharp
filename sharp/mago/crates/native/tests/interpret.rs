@@ -1578,6 +1578,28 @@ echo ' ', $get->getName(), ' ', $get->getAttributes()[0]->getName(), ' ', Proper
     Ok(())
 }
 
+/// What PHP 8.5 prints: a class that extends `stdClass` is one, and it is that class's parent.
+#[test]
+fn a_text_extends_std_class() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Bag extends stdClass { public $known = 1; }
+$bag = new Bag;
+echo (int) ($bag instanceof stdClass), ' ', get_parent_class($bag), ' ', json_encode($bag);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, r#"1 stdClass {"known":1}"#);
+
+    Ok(())
+}
+
 /// What PHP prints: an object with `__toString` as text, and an entry of a value that is no array.
 #[test]
 fn a_text_reads_an_object_as_text_and_a_byte_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
