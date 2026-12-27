@@ -84,6 +84,18 @@ impl<F> Json<F> {
     }
 }
 
+/// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
+/// run, unset while its flag is false.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unset {
+    pub field: usize,
+    /// The `Bool` field that a write of a static sets.
+    pub flag: Option<usize>,
+    /// What a read throws, and its message.
+    pub exception: Exception,
+    pub message: String,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
