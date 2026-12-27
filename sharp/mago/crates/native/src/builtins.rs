@@ -180,6 +180,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"htmlspecialchars_decode" if arguments == 1 => ("sharp_html_unescape", &[TEXT], TEXT, false),
         b"html_entity_decode" if arguments == 1 => ("sharp_html_decode_entities", &[TEXT], TEXT, false),
         b"strip_tags" if arguments == 1 => ("sharp_html_strip_tags", &[TEXT], TEXT, false),
+        b"json_decode" if arguments == 2 => ("sharp_json_decode_as", &[TEXT, Type::Bool], Type::Mixed, false),
         b"sprintf" => ("sharp_sprintf_values", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         // Only the format `C*` compiles, which gives a `List` where PHP gives an array.

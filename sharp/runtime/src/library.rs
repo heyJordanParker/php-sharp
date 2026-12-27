@@ -2632,6 +2632,15 @@ fn json_decode(arguments: &[Mixed]) -> Given {
     json_given(decoded, flags, Mixed::Null)
 }
 
+/// PHP's `json_decode` of `json`, which raises what it refuses.
+pub(crate) fn json_decoded(json: Text, arrays: bool) -> Mixed {
+    json_decode(&[Mixed::String(json), Mixed::Bool(arrays)]).unwrap_or_else(|(class, why)| {
+        assert!(names::raise(class, &why), "{why}");
+
+        Mixed::Null
+    })
+}
+
 fn json_validate(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 2, "json_validate", 0)?;
     let depth = json_depth(arguments, 1, "json_validate")?;

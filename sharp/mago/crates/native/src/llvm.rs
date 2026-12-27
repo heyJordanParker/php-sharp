@@ -3507,6 +3507,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_constant"
                         | "sharp_define"
                         | "sharp_exit"
+                        | "sharp_json_decode_as"
                         | "sharp_spread"
                         | "sharp_call_spread"
                         | "sharp_method_target"

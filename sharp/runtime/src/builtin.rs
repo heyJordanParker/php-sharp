@@ -425,6 +425,12 @@ mod text {
         Words::new(read.unwrap_or(Mixed::Null))
     }
 
+    /// PHP's `json_decode` of `json`, its objects read as arrays where `arrays` says so.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_decode_as(json: Taken, arrays: bool) -> Words {
+        Words::new(library::json_decoded((*json).clone(), arrays))
+    }
+
     /// `Internal.storedValue`: the stored form of a value, or null on one JSON can't hold, which
     /// [`sharp_json_error`] then says.
     ///
