@@ -291,27 +291,6 @@ crates_vendor() {
   fi
   printf '%s\n' "$copy"
 }
-# The same holds for the engine's SQLite, which libsqlite3-sys finds through PKG_CONFIG_PATH or SQLITE3_LIB_DIR: its build
-# script reads that path, so a package built beside one checkout's deps folder built again beside another's, with the
-# crate that builds on it. So it takes the archive and headers of the folder `source` holds to a copy at a path that names
-# the archive's content, with a pkg-config file for it, and the cargo builds read that copy.
-crates_sqlite() {
-  local source=$1 key copy version
-  key="$(shasum -a 256 < "$source/lib/libsqlite3.a" | cut -c1-16)"
-  copy="/tmp/sharp-sqlite/$key"
-  if [[ ! -d $copy ]]; then
-    mkdir -p /tmp/sharp-sqlite "$copy.part.$$/lib/pkgconfig" "$copy.part.$$/include"
-    temporaries+=("$copy.part.$$")
-    cp -p "$source/lib/libsqlite3.a" "$copy.part.$$/lib/"
-    cp -p "$source/include/sqlite3.h" "$source/include/sqlite3ext.h" "$copy.part.$$/include/"
-    version="$(sed -n 's/^#define SQLITE_VERSION *"\(.*\)"$/\1/p' "$source/include/sqlite3.h")"
-    printf 'prefix=%s\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: SQLite\nDescription: SQL database engine\nVersion: %s\nLibs: -L${libdir} -lsqlite3\nLibs.private: -lm -lz\nCflags: -I${includedir}\n' \
-      "$copy" "$version" > "$copy.part.$$/lib/pkgconfig/sqlite3.pc"
-    find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
-    mv "$copy.part.$$" "$copy"
-  fi
-  printf '%s\n' "$copy"
-}
 # The third-party crates of the two cargo builds the engine's build makes outside sharp/mago's workspace, ext/sharp's
 # release library, which make builds, and php-http's tests, are a package each, as third_party_crates' packages hold the
 # workspace's: they compiled from source on every run, 330 registry crates in the engine step of run 49777528563 against
@@ -1107,7 +1086,7 @@ build_engine() {
       package_build_notice objects "$started_wall" "$started_cpu"
     fi
   fi
-  sqlite_copy="$(crates_sqlite "$deps/install")"
+  sqlite_copy="$("$root/sharp/bin/engine-sqlite" "$deps/install")"
   export SHARP_PKG_CONFIG_PATH="$sqlite_copy/lib/pkgconfig"
   engine_crates ext-sharp "$root/ext/sharp" "$engine/ext/sharp/target" release sharp \
     env CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" make -C "$engine" ext/sharp/target/release/libsharp.a
@@ -1337,7 +1316,7 @@ fi
 # installs it. Its build script reads these, and without SQLITE3_STATIC it names the library as -lsqlite3, which no
 # Rust archive bundles, so the final link resolves it against the engine's archive alone.
 if $links_engine; then
-  sqlite_copy="$(crates_sqlite "${MAGO_ENGINE:-$install}")"
+  sqlite_copy="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$install}")"
   export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/include"
 fi
 
