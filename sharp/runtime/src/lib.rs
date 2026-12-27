@@ -103,6 +103,7 @@ pub mod version;
 pub mod waits;
 mod whole;
 mod width;
+pub mod zlib;
 
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap;
