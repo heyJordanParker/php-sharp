@@ -23,8 +23,8 @@ use crate::commands::run::run_generated;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
-use crate::consts;
 use crate::config::Configuration;
+use crate::consts;
 use crate::error::Error;
 
 /// The files `sharp new web` writes, each as its path in the project and its template's bytes.
