@@ -13023,6 +13023,7 @@ fn operator_of_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> 
         AssignmentOperator::Multiplication(_) => mir::Binary::Multiply,
         AssignmentOperator::Division(_) => mir::Binary::Divide,
         AssignmentOperator::Modulo(_) => mir::Binary::Remainder,
+        AssignmentOperator::Exponentiation(_) => mir::Binary::Power,
         AssignmentOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
         AssignmentOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
         AssignmentOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
