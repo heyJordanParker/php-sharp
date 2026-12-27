@@ -19700,6 +19700,20 @@ ZEND_FUNCTION(Sharp_Internal_graphHandler)
 	RETURN_COPY_VALUE(&row);
 }
 
+/* What a library call of a method gave as a call to await: its own `async` call, or else one that gives the value. */
+static void sharp_awaitable(zval *returned, zval *return_value)
+{
+	if (Z_TYPE(*returned) == IS_OBJECT && instanceof_function(Z_OBJCE(*returned), zend_ce_generator)) {
+		RETURN_COPY_VALUE(returned);
+	}
+	zend_class_entry *mcp = sharp_library_class(ZEND_STRL("Sharp\\Net\\Mcp"));
+	zend_function *ready = mcp ? zend_hash_str_find_ptr(&mcp->function_table, ZEND_STRL("ready")) : NULL;
+	if (ready) {
+		zend_call_known_function(ready, NULL, mcp, return_value, 1, returned, NULL);
+	}
+	zval_ptr_dtor(returned);
+}
+
 /* Spec section 29: Mcp's call of a tool's handler with `argument`: an `async` method's call, which Mcp awaits, and else
  * what the method gave, as a call to await. */
 ZEND_FUNCTION(Sharp_Internal_callTool)
@@ -19719,15 +19733,31 @@ ZEND_FUNCTION(Sharp_Internal_callTool)
 		zval_ptr_dtor(&returned);
 		RETURN_THROWS();
 	}
-	if (Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
-		RETURN_COPY_VALUE(&returned);
+	sharp_awaitable(&returned, return_value);
+}
+
+/* Spec section 29: GraphQl's call of a group's filter around one field, as Internal.callTool calls a handler. */
+ZEND_FUNCTION(Sharp_Internal_callFilter)
+{
+	zend_object *filter;
+	zval *context, *next;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJ_OF_CLASS(filter, zend_ce_closure)
+		Z_PARAM_OBJECT(context)
+		Z_PARAM_OBJECT_OF_CLASS(next, zend_ce_closure)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zval arguments[2], closure, returned;
+	ZVAL_COPY_VALUE(&arguments[0], context);
+	ZVAL_COPY_VALUE(&arguments[1], next);
+	ZVAL_OBJ(&closure, filter);
+	ZVAL_UNDEF(&returned);
+	if (call_user_function(NULL, NULL, &closure, &returned, 2, arguments) != SUCCESS || EG(exception)) {
+		zval_ptr_dtor(&returned);
+		RETURN_THROWS();
 	}
-	zend_class_entry *mcp = sharp_library_class(ZEND_STRL("Sharp\\Net\\Mcp"));
-	zend_function *ready = mcp ? zend_hash_str_find_ptr(&mcp->function_table, ZEND_STRL("ready")) : NULL;
-	if (ready) {
-		zend_call_known_function(ready, NULL, mcp, return_value, 1, &returned, NULL);
-	}
-	zval_ptr_dtor(&returned);
+	sharp_awaitable(&returned, return_value);
 }
 
 /* Spec section 29: [the receiver, the method's name] of `function_value`, a closure of a method, as a route's handler

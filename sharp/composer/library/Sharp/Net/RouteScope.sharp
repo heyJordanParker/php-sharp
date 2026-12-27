@@ -7,10 +7,24 @@ internal final class RouteScope
     private List<string> documents = [];
     private List<DescribedRoute> routes = [];
     private List<ServedTool> served = [];
+    private List<string> graphs = [];
+    private List<GraphRoute> fields = [];
 
     public List<ServedTool> tools => this.served;
 
     public List<DescribedRoute> covered(string document) => this.documents.contains(document) ? this.routes : [];
+
+    public List<GraphRoute> queried(string graph) => this.graphs.contains(graph) ? this.fields : [];
+
+    public void open(string graph)
+    {
+        this.graphs.add(graph);
+    }
+
+    public void query(GraphRoute field)
+    {
+        this.fields.add(field);
+    }
 
     public void cover(string document)
     {

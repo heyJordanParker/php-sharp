@@ -10,7 +10,28 @@ import Sharp.JsonSchema;
 /// mutation.
 internal static class GraphQl
 {
-    internal static async HttpResponse answer(HttpContext context, List<GraphRoute> routes)
+    /// Each route beside a `.graphql` line of `at`'s path, by the name of its field.
+    internal static Map<string, GraphRoute> fields(List<RouteScope> scopes, Endpoint at)
+    {
+        Map<string, GraphRoute> fields = [:];
+        for (const scope of scopes) {
+            for (const route of scope.queried(at.pattern)) {
+                const name = route.name();
+                const same = fields.get(name);
+                if (same == null) {
+                    fields[name] = route;
+                } else if (same.row.method != route.row.method) {
+                    throw new InvalidOperationException(
+                        `\`${same.row.method}\` and \`${route.row.method}\` are both the GraphQL field \`${name}\``,
+                    );
+                }
+            }
+        }
+
+        return fields;
+    }
+
+    internal static async HttpResponse answer(HttpContext context, Map<string, GraphRoute> routes)
     {
         const body = Json.parse<JsonValue>(context.request.body?.toText() ?? "").ok()?.value;
         if (body is not Map<string, Any?> request) {
@@ -30,11 +51,8 @@ internal static class GraphQl
         List<GraphRoute> asked = [];
         // Every field is checked before the first runs, so a request with a mistake changes nothing.
         for (const selection of document.fields) {
-            const route =
-                routes.firstOrNull(
-                    (GraphRoute each) => each.mutation == document.mutation && each.name() == selection.name,
-                );
-            if (route is null) {
+            const route = routes.get(selection.name);
+            if (route == null || route.mutation != document.mutation) {
                 return GraphQl.refused(`Cannot query field "${selection.name}" on type "${type}".`);
             }
             const problem = GraphQl.problem(route, selection, type);
@@ -44,46 +62,83 @@ internal static class GraphQl
             asked.add(route);
         }
         Map<string, Any?> data = [:];
+        List<Map<string, Any?>> errors = [];
         for (let i = 0; i < asked.count(); i++) {
             const selection = document.fields[i];
-            const route = asked[i];
-            Map<string, Any?> arguments = selection.arguments;
-            for (const [field, value] of route.defaults) {
-                arguments[field] = value;
+            const held = new GraphValue();
+            const refusal = await GraphQl.run(context, asked[i], selection, held);
+            if (refusal == null) {
+                data[selection.alias] = GraphQl.picked(held.value, selection.fields);
+            } else {
+                data[selection.alias] = null;
+                errors.add(["message": refusal, "path": [selection.alias]]);
             }
-            const parsed = Internal.parseAs(route.argument, arguments, false);
-            if (parsed is Result.Err(ParseError invalid)) {
-                List<string> named = [];
-                for (const [field, message] of invalid.fields) {
-                    named.add(`${field}: ${message}`);
-                }
-
-                return GraphQl.failed(selection, named.join(" "));
-            }
-            Any? returned = null;
-            try {
-                returned = await Internal.callTool(route.row.handler, parsed.ok());
-            } catch (Throwable thrown) {
-                Internal.reportException(thrown);
-
-                return GraphQl.failed(selection, "An error occurred.");
-            }
-            if (returned is Result<Any?, Error> outcome) {
-                if (outcome is Result.Err(Error error)) {
-                    return GraphQl.failed(selection, error.message);
-                }
-                returned = outcome.ok();
-            }
-            if (returned is CreatedAnswer created) {
-                returned = created.body;
-            }
-            data[selection.alias] = GraphQl.picked(
-                Json.parse<JsonValue>(Json.encode(returned)).ok()?.value,
-                selection.fields,
-            );
         }
 
-        return GraphQl.json(["data": data]);
+        return GraphQl.json(errors.isEmpty() ? ["data": data] : ["errors": errors, "data": data]);
+    }
+
+    /// Runs one field behind the filters of its group, and puts what it gives in `held`, or says why it gives nothing.
+    private static async string? run(HttpContext context, GraphRoute route, GraphSelection selection, GraphValue held)
+    {
+        Map<string, Any?> arguments = selection.arguments;
+        for (const [field, value] of route.defaults) {
+            arguments[field] = value;
+        }
+        const parsed = Internal.parseAs(route.argument, arguments, false);
+        if (parsed is Result.Err(ParseError invalid)) {
+            List<string> named = [];
+            for (const [field, message] of invalid.fields) {
+                named.add(`${field}: ${message}`);
+            }
+
+            return named.join(" ");
+        }
+        try {
+            const response = await GraphQl.through(context, route, parsed.ok(), held, 0);
+            if (!held.given || response.status >= 400) {
+                return `The request was refused with status ${response.status}.`;
+            }
+        } catch (Throwable thrown) {
+            Internal.reportException(thrown);
+
+            return "An error occurred.";
+        }
+        Any? returned = held.value;
+        if (returned is Result<Any?, Error> outcome) {
+            if (outcome is Result.Err(Error error)) {
+                return error.message;
+            }
+            returned = outcome.ok();
+        }
+        if (returned is CreatedAnswer created) {
+            returned = created.body;
+        }
+        held.value = Json.parse<JsonValue>(Json.encode(returned)).ok()?.value;
+
+        return null;
+    }
+
+    /// The filter at `depth` of the field's groups around the rest, and past the last, the field's handler.
+    private static async HttpResponse through(
+        HttpContext context,
+        GraphRoute route,
+        Any? argument,
+        GraphValue held,
+        int depth,
+    ) {
+        if (depth == route.filters.count()) {
+            held.value = await Internal.callTool(route.row.handler, argument);
+            held.given = true;
+
+            return HttpResponse.statusCode(200);
+        }
+
+        return await Internal.callFilter(
+            route.filters[depth].handler,
+            context,
+            (HttpContext next) => GraphQl.through(next, route, argument, held, depth + 1),
+        );
     }
 
     /// What `selection` asks of `route` that it doesn't have, or null.
@@ -179,9 +234,6 @@ internal static class GraphQl
     }
 
     private static HttpResponse refused(string message) => GraphQl.json(["errors": [["message": message]]]);
-
-    private static HttpResponse failed(GraphSelection selection, string message) =>
-        GraphQl.json(["errors": [["message": message, "path": [selection.alias]]], "data": null]);
 
     private static HttpResponse json(Map<string, Any?> body) =>
         new HttpResponse(200, ["content-type" : ["application/json"]], Json.encode(body, escapeHtml: false).toBytes());

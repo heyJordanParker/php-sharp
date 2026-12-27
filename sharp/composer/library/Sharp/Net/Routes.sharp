@@ -21,14 +21,13 @@ public final class Routes
     private string prefix = "";
     private bool antiforgeryDisabled = false;
     private RouteScope? serving = null;
-    private RouteScope? querying = null;
-    private List<GraphRoute> queries = [];
     private string requestPath;
     private List<string> requestSegments;
     private int refused = 0;
     private bool outside = false;
     private RouteScope scope = new RouteScope();
-    private bool describing = false;
+    private bool listing = false;
+    private List<GraphHandler> filters = [];
     private List<string> opened = [];
 
     public Routes(HttpContext context)
@@ -41,20 +40,13 @@ public final class Routes
 
     public Routes openapi<TRoute : Object>(RoutePath<TRoute> path)
     {
-        // A request for the file enters the groups above this line, and no other unless the path is under its prefix.
-        if (!path.pattern.startsWith(this.prefix) && !this.opened.contains(path.pattern)) {
-            throw new InvalidOperationException(
-                `\`.openapi\` in the group \`${this.prefix}\` writes \`${path.pattern}\`, which no request reaches there: `
-                + "write the same line above the group too",
-            );
-        }
-        this.opened.add(path.pattern);
+        this.reached("openapi", path.pattern);
         if (this.matches(path, HttpMethod.Get)) {
-            this.describing = true;
+            this.listing = true;
             Internal.endpoint(this.document, path);
         }
         // Only a request for a file lists routes, so no other request notes which lines cover them.
-        if (this.describing) {
+        if (this.listing) {
             this.scope.cover(path.pattern);
         }
 
@@ -78,14 +70,17 @@ public final class Routes
 
     public Routes graphql<TRoute : Object>(RoutePath<TRoute> path)
     {
-        this.under(path.pattern);
+        this.reached("graphql", path.pattern);
         if (this.matches(path, HttpMethod.Post)) {
-            this.querying = this.scope;
+            this.listing = true;
             const refused = !this.antiforgeryDisabled && this.forged();
             Internal.endpoint(
                 refused ? null : this.answerGraphQl,
                 refused ? Routes.problem(400, "The antiforgery token is missing or invalid.", null) : path,
             );
+        }
+        if (this.listing) {
+            this.scope.open(path.pattern);
         }
 
         return this;
@@ -159,6 +154,7 @@ public final class Routes
         const outer = this.prefix;
         const outerAntiforgeryDisabled = this.antiforgeryDisabled;
         const outerScope = this.scope;
+        const outerFilters = this.filters;
         const outerOpened = this.opened;
         const outerOutside = this.outside;
         const inner = outer + prefix;
@@ -170,6 +166,15 @@ public final class Routes
         this.antiforgeryDisabled = outerAntiforgeryDisabled || disableAntiforgery;
         this.scope = new RouteScope();
         this.context.scopes.add(this.scope);
+        // A group entered before the request's protocol line has its filter run around the whole request. Each later
+        // one is kept, to run around each GraphQL field of its routes.
+        if (this.listing) {
+            this.filters.add(
+                Internal.graphHandler(filter) ?? throw new InvalidOperationException(
+                    `The filter of the group \`${inner}\` is no method, so GraphQL can't run it: write it as one`,
+                ),
+            );
+        }
         if (entered) {
             Internal.openGroup(filter);
             map(this);
@@ -177,12 +182,13 @@ public final class Routes
                 Internal.endpoint(null, HttpResponse.statusCode(this.elsewhere ? 405 : 404));
             }
             Internal.closeGroup();
-        } else if (this.describing) {
+        } else if (this.listing) {
             this.outside = true;
             map(this);
         }
         this.outside = outerOutside;
         this.scope = outerScope;
+        this.filters = outerFilters;
         this.opened = outerOpened;
         this.prefix = outer;
         this.antiforgeryDisabled = outerAntiforgeryDisabled;
@@ -201,10 +207,10 @@ public final class Routes
         if (this.serving === this.scope) {
             this.serve(Internal.tool(handler), typeof(TAnswer), defaults);
         }
-        if (this.querying === this.scope) {
+        if (this.listing) {
             this.query(Internal.graphHandler(handler), methods, typeof(TRoute), typeof(TAnswer), defaults);
         }
-        if (this.describing) {
+        if (this.listing) {
             this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
         }
         if (this.answered || this.outside) {
@@ -243,6 +249,19 @@ public final class Routes
         }
 
         return this;
+    }
+
+    /// Refuses a protocol's line in a group that no request for its path enters, and that no line above writes, so a
+    /// request for it enters the groups above this line, and no other.
+    private void reached(string line, string pattern)
+    {
+        if (!pattern.startsWith(this.prefix) && !this.opened.contains(pattern)) {
+            throw new InvalidOperationException(
+                `\`.${line}\` in the group \`${this.prefix}\` writes \`${pattern}\`, which no request reaches there: `
+                + "write the same line above the group too",
+            );
+        }
+        this.opened.add(pattern);
     }
 
     private void under(string pattern)
@@ -288,7 +307,9 @@ public final class Routes
         Map<string, Any?> defaults,
     ) {
         if (row is GraphHandler found) {
-            this.queries.add(new GraphRoute(found, !methods.contains(HttpMethod.Get), argument, answer, defaults));
+            this.scope.query(
+                new GraphRoute(found, !methods.contains(HttpMethod.Get), argument, answer, defaults, this.filters),
+            );
         }
     }
 
@@ -354,7 +375,14 @@ public final class Routes
 
     private async HttpResponse answerMcp(Object route) => await Mcp.answer(this.context, this.serving?.tools ?? []);
 
-    private async HttpResponse answerGraphQl(Object route) => await GraphQl.answer(this.context, this.queries);
+    private async HttpResponse answerGraphQl(Object path) =>
+        await GraphQl.answer(
+            this.context,
+            GraphQl.fields(
+                this.context.scopes,
+                path as Endpoint ?? throw new InvalidOperationException("GraphQL: no path"),
+            ),
+        );
 
     private async HttpResponse document(Object path) =>
         HttpResponse.json(OpenApi.document(

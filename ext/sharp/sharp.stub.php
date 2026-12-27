@@ -276,6 +276,8 @@ function tool(\Closure $handler): ?object {}
 
 function graphHandler(\Closure $handler): ?object {}
 
+function callFilter(\Closure $filter, object $context, \Closure $next): \Generator {}
+
 function callTool(\Closure $handler, mixed $argument): \Generator {}
 
 function reportException(\Throwable $thrown): void {}

@@ -176,7 +176,7 @@ remove_project($root);
 php app/Console/Client.sharp
   200 {"data":{"orderDeskSearch":[{"id":7,"who":"ada open","before":{"id":6}}]}}
   200 {"data":{"orderDeskFind":{"customer":"Ada","before":null}}}
-  200 {"errors":[{"message":"This order isn't on your desk.","path":["orderDeskFind"]}],"data":null}
+  200 {"errors":[{"message":"This order isn't on your desk.","path":["orderDeskFind"]}],"data":{"orderDeskFind":null}}
   paid 7
   paid 8
   200 {"data":{"first":null,"second":null}}
@@ -185,6 +185,6 @@ php app/Console/Client.sharp
   200 {"errors":[{"message":"Unknown argument \"state\" on field \"Query.orderDeskSearch\"."}]}
   200 {"errors":[{"message":"Cannot query field \"total\" of \"orderDeskSearch\"."}]}
   200 {"errors":[{"message":"Field \"orderDeskSearch\" must have a selection of subfields."}]}
-  200 {"errors":[{"message":"text: expected string, got int 3","path":["orderDeskSearch"]}],"data":null}
+  200 {"errors":[{"message":"text: expected string, got int 3","path":["orderDeskSearch"]}],"data":{"orderDeskSearch":null}}
   200 {"errors":[{"message":"The document ends too early."}]}
 exit 0

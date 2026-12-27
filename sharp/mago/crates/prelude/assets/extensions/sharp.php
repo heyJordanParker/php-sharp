@@ -1192,6 +1192,14 @@ function tool(\Closure $handler): ?object {}
 function graphHandler(\Closure $handler): ?object {}
 
 /**
+ * Calls a group's `$filter` around one GraphQL field and returns the `Async` of its response. The standard library's
+ * `GraphQl` runs it.
+ *
+ * @return \Sharp\Async<\Sharp\Net\HttpResponse>
+ */
+function callFilter(\Closure $filter, object $context, \Closure $next): \Generator {}
+
+/**
  * Calls a tool's `$handler` with `$argument` and returns the `Async` of what it gives. The standard library's `Mcp`
  * runs it for `tools/call`.
  *
