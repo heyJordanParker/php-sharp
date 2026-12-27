@@ -5053,7 +5053,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         methods.push(declared);
                     }
                     // A library method that is not compiled yet is left out, and a call of it is refused.
-                    Err(u) if self.key(class).starts_with(b"sharp\\") => { if self.key(class).ends_with(b"\\commands") { eprintln!("DBG {u}"); } }
+                    Err(_) if self.key(class).starts_with(b"sharp\\") => {}
                     Err(unsupported) => return Err(unsupported),
                 },
                 // Each case of an enum with data is a class of its own.
