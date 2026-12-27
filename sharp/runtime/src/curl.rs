@@ -27,6 +27,30 @@ pub(crate) struct Curl {
     pub mime_name: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub mime_data: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int,
     pub mime_free: unsafe extern "C" fn(*mut c_void),
+    pub multi_init: unsafe extern "C" fn() -> *mut c_void,
+    pub multi_cleanup: unsafe extern "C" fn(*mut c_void) -> c_int,
+    pub multi_add: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+    pub multi_remove: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+    pub multi_perform: unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int,
+    pub multi_wait: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, c_int, *mut c_int) -> c_int,
+    pub multi_info: unsafe extern "C" fn(*mut c_void, *mut c_int) -> *const Message,
+    pub multi_set: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int,
+    pub multi_error_text: unsafe extern "C" fn(c_int) -> *const c_char,
+    pub push_header: unsafe extern "C" fn(*mut c_void, usize) -> *const c_char,
+}
+
+/// libcurl's `CURLMsg`.
+#[repr(C)]
+pub(crate) struct Message {
+    pub kind: c_int,
+    pub easy: *mut c_void,
+    pub data: MessageData,
+}
+
+#[repr(C)]
+pub(crate) union MessageData {
+    pub whatever: *mut c_void,
+    pub result: c_int,
 }
 
 unsafe extern "C" {
