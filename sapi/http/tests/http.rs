@@ -3584,6 +3584,65 @@ public class Web
 const ORDER_ROUTE: &str =
     "namespace App;\n\ninternal struct OrderRoute\n{\n    public OrderRoute(public int id { get; }) {}\n}\n";
 
+/// A front controller whose handlers each write a console line before they return their response.
+const PRINTING_WEB: &str = r#"namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Console console) {}
+
+    public void main(HttpContext context)
+    {
+        this.console.writeLine("asked");
+        new Routes(context)
+            .get(new RoutePath<Page>("/moved"), this.moved)
+            .get(new RoutePath<Page>("/page"), this.page);
+    }
+
+    private HttpResponse moved(HttpContext context, Page page)
+    {
+        this.console.writeLine("moving");
+
+        return HttpResponse.redirect("/there");
+    }
+
+    private HttpResponse page(HttpContext context, Page page)
+    {
+        this.console.writeLine("showing");
+
+        return HttpResponse.text("the page");
+    }
+}
+"#;
+
+/// Spec section 27: what a program prints goes to the server's log, and the response is what the request writes to it.
+#[test]
+fn a_console_line_leaves_the_response_its_status_and_headers() {
+    let page = "namespace App;\n\ninternal struct Page\n{\n    public Page() {}\n}\n";
+    let project = Project::new("printing", &[("app/Web.sharp", PRINTING_WEB), ("app/Page.sharp", page)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let moved = server.get("/moved", &[]);
+    let head = request(&mut server.connection(), "HEAD", "/by-head", &[], &[]);
+    let page = server.get("/page", &[]);
+
+    assert_eq!((moved.status, moved.header("location")), (302, Some("/there")));
+    assert_eq!(head.status, 404);
+    assert_eq!((page.status, page.body.as_str()), (200, "the page"));
+    assert_eq!(page.header("content-type"), Some("text/plain; charset=utf-8"));
+    assert!(server.writes_to_stderr("showing"), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let written = server.stderr.lock().expect("the stderr buffer").clone();
+    // Each request writes a line, the HEAD request's too.
+    assert_eq!((written.matches("asked").count(), written.matches("moving").count()), (3, 1), "{written}");
+    assert!(!written.contains("Warning"), "{written}");
+}
+
 #[test]
 fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {
     let project = Project::new("endpoint", &[("app/Web.sharp", ENDPOINT_WEB), ("app/OrderRoute.sharp", ORDER_ROUTE)]);
