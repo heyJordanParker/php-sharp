@@ -105,7 +105,7 @@ internal static class Mcp
             [
                 "name": tool.row.name,
                 "description": tool.row.description,
-                "inputSchema": JsonSchema.of(tool.row.argument),
+                "inputSchema": Mcp.input(tool),
             ];
         const output = Mcp.structured(tool.answer);
         if (output != null) {
@@ -113,6 +113,25 @@ internal static class Mcp
         }
 
         return listed;
+    }
+
+    /// The schema of the struct a tool takes, without the fields its route fixes, which a call can't change.
+    private static Any? input(ServedTool tool)
+    {
+        const schema = JsonSchema.of(tool.row.argument).value;
+        if (tool.defaults.isEmpty() || schema is not Map<string, Any?> object) {
+            return schema;
+        }
+        Map<string, Any?> open = object;
+        Map<string, Any?> properties = open.get("properties") as Map<string, Any?> ?? [:];
+        for (const field of tool.defaults.keys()) {
+            properties.remove(field);
+        }
+        open["properties"] = properties;
+        List<Any?> required = open.get("required") as List<Any?> ?? [];
+        open["required"] = required.filter((Any? field) => !tool.defaults.has(field as string ?? ""));
+
+        return open;
     }
 
     /// The struct a tool's answer is, once awaited and out of its `Result` or `Created`, or null for any other answer.
