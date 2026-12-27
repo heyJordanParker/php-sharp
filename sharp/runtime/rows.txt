@@ -646,5 +646,5 @@ preg_match_all 4 0
 preg_replace 16 0
 preg_replace_callback 16 0
 preg_replace_callback_array 8 0
-curl_multi_exec 2 2
+curl_multi_exec 2 2 caller
 curl_multi_info_read 2 2
