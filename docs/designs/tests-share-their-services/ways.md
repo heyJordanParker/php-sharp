@@ -23,16 +23,24 @@
 
 Two agents, each working alone from the facts, came to A's rule: the class's own code calls out of PHP#, and no word says so.
 
-## The same cache in Effect 4.2.2
+## The same in .NET
 
-`RedisCache` is a layer that needs `RedisConnection`. A test that provides the cache and no connection doesn't type check, and the error names the connection:
+`HybridCache` is an abstract class, and .NET ships the class behind it. That class keeps its entries in memory and in the `IDistributedCache` that the app registered, such as Redis. It carries no mark for that. A test that wants no Redis starts the app and replaces `IDistributedCache` alone:
 
-```text
-error TS2345: Argument of type 'Effect<string, never, RedisConnection>' is not assignable
-  to parameter of type 'Effect<string, never, never>'.
+```csharp
+builder.ConfigureTestServices(services =>
+    services.AddSingleton<IDistributedCache, FakeDistributedCache>());
 ```
 
-With a fake connection provided, it type checks, and the test reads what the fake gave. The cache itself was never named as real.
+`HybridCache` runs as in the app. A test that replaces nothing uses the real Redis, and .NET says nothing. PHP# refuses it.
+
+The Precedent of `Cache` is `HybridCache` already, and that of the container is .NET's. `effect` on a class was the one part that .NET doesn't have.
+
+## What it costs
+
+- **A running app:** nothing. The check is part of the build, and the container is compiled as today.
+- **A build:** each class's effects are worked out today, before the word is read. One yes or no for each class is stored with them.
+- **Safety:** a class that reaches the outside can't be written so that the build misses it. Its code has to call PHP, and each such call has a declaration that says what it does.
 
 ## Runs of 0.24.227
 
@@ -45,8 +53,8 @@ On a small web app, whose test binds nothing:
 
 ## The five questions
 
-1. Yes, Effect, whole: its services, its layers, and its tests, which replace only what a layer still needs. Its type checker gives the same answer, as the run above shows.
-2. Yes. Dependency injection stays .NET's: it says how long an object lives and who gets it. Effects say what an object reaches.
+1. Yes: .NET's dependency injection, from the app's module to the test that replaces a service. One deviation, the compile error, is the language owner's own rule.
+2. Yes. `sharp/mago` and `Sharp.Data` both named .NET before, and now name it for the tests too.
 3. One fact: whether a class itself reaches the outside. Its code holds it, and nothing repeats it.
 4. Yes. Each method's summary already holds its own effects apart from its calls.
 5. Yes: a test binds what it wants, and the error names what is missing.

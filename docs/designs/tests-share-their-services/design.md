@@ -22,7 +22,7 @@ A web app asked on 12-26: its 142 test files each bind the same ten services, an
 >
 > And make sure everything tracks from first prinicples.
 
-- One Precedent for all of effects, in place of Koka for one rule. Architecture starts from the facts.
+- .NET's dependency injection, which PHP#'s container already copies.
 
 ## Related requests
 
@@ -75,7 +75,7 @@ A class behind an effect is real when its own code calls out of PHP#. The build 
 
 ## Ways
 
-[ways.md](ways.md) compares five, and answers the five questions. Two agents who worked from the facts alone both came to the chosen one. It keeps most of 11-19: the abstract class, the module that picks the real one, and the fakes. How the build knows what is real is new.
+[ways.md](ways.md) compares five, and answers the five questions. Two agents came to the chosen one alone. It keeps most of 11-19: the abstract class, the module that picks the real one, and the fakes. How the build knows what is real is new.
 
 ## User's perspective
 
@@ -253,9 +253,9 @@ No line changes:
 ### Precedent
 
 ```diff
-+ - Effects: Effect, the TypeScript library. An `effect abstract class` is its service. A class behind it is its layer, and what the class takes is what the layer needs. A test on `RedisCache` with a fake `RedisConnection` is its `layerWithoutDependencies` with a test layer.
-+   - Deviation: the build reads from a layer's code whether it reaches the outside <- a test that reaches something real by accident is refused. Effect leaves that to the name, `CacheLive`.
-+   - Deviation: a test starts from the app's module, and names only what is real <- in Effect each test provides every layer by hand.
+- - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
++ - Services and their tests: .NET's dependency injection, whole. `singleton`, `scoped` and `transient` services, given through constructors. A class behind an abstract one is an ordinary class. A test starts from the app's own services and replaces the ones it wants, as `WebApplicationFactory` and `ConfigureTestServices` do.
++   - Deviation: a test that reaches the outside through a service it doesn't name is a compile error <- no test charges a card by accident. .NET runs it.
 - - A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
 ```
 
@@ -353,12 +353,12 @@ Other projects: the web app takes the word off its classes, renames its Redis co
 - A test that reaches a class whose code writes the disk is refused until it names that class.
 - A test over the three Redis classes builds with one line, for the connection.
 - The web app's test files build with seven lines where they have ten.
+- `sharp build` and `sharp test` take no more processor time than on the release before, and a running app does nothing new.
 
 ## Revisions
 
+8. The Precedent is .NET's dependency injection for the app and its tests, in place of a TypeScript library for this part alone.
 7. The word `effect` goes from every class that isn't abstract. Kept and checked, it held one fact twice.
-6. The Cause goes back to the design of 11-19, which knew two kinds of class where there are three. The Precedent is Effect for the whole system, in place of Koka for one rule.
-5. An `[Import]` method's `uses` counts, and `SystemLocks` becomes `DatabaseLocks`.
-4. The build checks the word, and the shared test module goes.
+4 to 6. The build checks the word.
 
 1 to 3: a test module that many files share.
