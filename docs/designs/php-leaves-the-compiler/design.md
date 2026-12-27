@@ -136,7 +136,7 @@ sharp build && sharp run artisan view:cache && sharp publish
 
 ### Precedent
 
-Swift's runtime. Counts aren't atomic, since each worker thread has its own objects, as it has its own engine today. Code that `parallel()` runs is compiled again with atomic counts. The server keeps php-http's Precedent.
+Swift's runtime. Counts aren't atomic, since each worker thread has its own objects, as it has its own engine today. Code that `parallel()` runs is compiled again with atomic counts. [counts.md](counts.md) says what is counted. The server keeps php-http's Precedent.
 
 ### API changes
 
