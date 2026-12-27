@@ -128,7 +128,7 @@ pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFe
 pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
 
 /// The classes only a native program's library has, each with its file under the library's folder.
-pub const ADDED: [(&str, &[u8]); 14] = [
+pub const ADDED: [(&str, &[u8]); 19] = [
     ("System/TerminalSize.sharp", include_bytes!("library/TerminalSize.sharp")),
     ("System/TerminalProcess.sharp", include_bytes!("library/TerminalProcess.sharp")),
     ("System/SystemChildProcess.sharp", include_bytes!("library/SystemChildProcess.sharp")),
@@ -143,6 +143,11 @@ pub const ADDED: [(&str, &[u8]); 14] = [
     ("IO/SystemProgress.sharp", include_bytes!("library/SystemProgress.sharp")),
     ("Testing/FakeScreen.sharp", include_bytes!("library/FakeScreen.sharp")),
     ("Testing/FakeProgress.sharp", include_bytes!("library/FakeProgress.sharp")),
+    ("System/Option.sharp", include_bytes!("library/Option.sharp")),
+    ("System/Command.sharp", include_bytes!("library/Command.sharp")),
+    ("System/CommandOption.sharp", include_bytes!("library/CommandOption.sharp")),
+    ("System/CommandWords.sharp", include_bytes!("library/CommandWords.sharp")),
+    ("System/CommandCompletions.sharp", include_bytes!("library/CommandCompletions.sharp")),
 ];
 
 /// The library's fake of processes, as a native program compiles it.
@@ -152,6 +157,8 @@ pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");
 pub const CONSOLE_CLASS: &[u8] = include_bytes!("library/Console.sharp");
 pub const SYSTEM_CONSOLE_CLASS: &[u8] = include_bytes!("library/SystemConsole.sharp");
 pub const FAKE_CONSOLE: &[u8] = include_bytes!("library/FakeConsole.sharp");
+pub const COMMANDS: &[u8] = include_bytes!("library/Commands.sharp");
+pub const ARGUMENT: &[u8] = include_bytes!("library/Argument.sharp");
 
 mod any;
 mod assignable;

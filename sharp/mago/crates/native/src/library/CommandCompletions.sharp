@@ -1,0 +1,69 @@
+namespace Sharp.System;
+
+// The script that has a shell complete the app's commands and options.
+internal static class CommandCompletions
+{
+    internal static string? script(string shell, string program, List<Command> commands)
+    {
+        const names = commands.filter((Command command) => command.name != "").map((Command command) => command.name);
+        if (shell == "bash".trim()) {
+            return CommandCompletions.bash(program, names, commands);
+        }
+        if (shell == "zsh".trim()) {
+            return "#compdef " + program + "\n" + "autoload -U +X bashcompinit && bashcompinit\n"
+                + CommandCompletions.bash(program, names, commands);
+        }
+        if (shell == "fish".trim()) {
+            return CommandCompletions.fish(program, commands);
+        }
+
+        return null;
+    }
+
+    private static string bash(string program, List<string> names, List<Command> commands)
+    {
+        const function = `_${program.replace("-", "_")}`;
+        let cases = "";
+        for (const command of commands) {
+            if (command.name != "") {
+                cases += `        "${command.name}"*) words="${CommandCompletions.flags(command)}" ;;\n`;
+            }
+        }
+        const top = names.map((string name) => name.split(" ")[0]).join(" ") + " completions --help --version";
+
+        return `${function}() {\n    local line="\${COMP_WORDS[*]:1:COMP_CWORD-1}" words\n    case "$line" in\n`
+            + cases
+            + `        *) words="${top}" ;;\n    esac\n`
+            + `    COMPREPLY=($(compgen -W "$words" -- "\${COMP_WORDS[COMP_CWORD]}"))\n}\n`
+            + `complete -F ${function} ${program}\n`;
+    }
+
+    private static string fish(string program, List<Command> commands)
+    {
+        let script = "";
+        for (const command of commands) {
+            if (command.name == "") {
+                continue;
+            }
+            const first = command.words[0];
+            script += `complete -c ${program} -n __fish_use_subcommand -a ${first} -d '${command.description}'\n`;
+            for (const option of CommandWords.flat(command.options)) {
+                if (!option.isPositional) {
+                    script += `complete -c ${program} -n '__fish_seen_subcommand_from ${first}' -l ${option.long}\n`;
+                }
+            }
+        }
+
+        return script;
+    }
+
+    private static string flags(Command command)
+    {
+        let flags = CommandWords.flat(command.options).filter((CommandOption option) => !option.isPositional).map(
+            (CommandOption option) => `--${option.long}`,
+        );
+        flags.add("--help");
+
+        return flags.join(" ");
+    }
+}

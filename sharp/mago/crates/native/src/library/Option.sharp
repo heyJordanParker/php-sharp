@@ -1,0 +1,13 @@
+namespace Sharp.System;
+
+import Attribute;
+
+// What an option of a command is for, and the letter that also names it.
+[Attribute(Attribute.TARGET_PARAMETER)]
+public class Option
+{
+    public Option(
+        public string description { get; } = "",
+        public string? short { get; } = null,
+    ) {}
+}

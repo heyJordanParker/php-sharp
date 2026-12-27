@@ -1,0 +1,87 @@
+namespace Sharp.System;
+
+// A command of the app: what names it, what it takes, and what reads its words into its handler's struct.
+internal class Command
+{
+    internal Command(
+        public string name { get; },
+        public string description { get; },
+        public List<CommandOption> options { get; },
+        private Function<string?(Map<int|string, Any?>)> record,
+    ) {}
+
+    internal List<string> words => this.name == "" ? [] : this.name.split(" ");
+
+    // Records the handler with its struct, or says why the words give none.
+    internal string? take(List<string> words)
+    {
+        const read = new CommandWords(this.options);
+        if (read.read(words) is Map<int|string, Any?> values) {
+            return this.record(values);
+        }
+
+        return read.problem;
+    }
+
+    internal string usage(string program)
+    {
+        const all = CommandWords.flat(this.options);
+        let line = this.name == "" ? program : `${program} ${this.name}`;
+        if (all.filter((CommandOption option) => !option.isPositional).isNotEmpty()) {
+            line += " [OPTIONS]";
+        }
+        for (const option of all.filter((CommandOption held) => held.isPositional)) {
+            line += ` ${option.shown()}`;
+        }
+
+        return `Usage: ${line}`;
+    }
+
+    internal string help(string program)
+    {
+        const all = CommandWords.flat(this.options);
+        const arguments = all.filter((CommandOption option) => option.isPositional);
+        let text = `${this.description}\n\n${this.usage(program)}\n`;
+        if (arguments.isNotEmpty()) {
+            const lines = arguments.map((CommandOption option) => [option.shown(), Command.about(option)]);
+            text += `\nArguments:\n${Command.columns(lines)}\n`;
+        }
+        let options = all.filter((CommandOption option) => !option.isPositional).map(
+            (CommandOption option) => [Command.named(option), Command.about(option)],
+        );
+        options.add(["-h, --help", "Print help"]);
+
+        return `${text}\nOptions:\n${Command.columns(options)}`;
+    }
+
+    // Two columns, the second lined up.
+    internal static string columns(List<List<string>> lines)
+    {
+        let width = 0;
+        for (const line of lines) {
+            width = line[0].length() > width ? line[0].length() : width;
+        }
+
+        return lines.map((List<string> line) => `  ${line[0].padEnd(width)}  ${line[1]}`.trimEnd()).join("\n");
+    }
+
+    private static string named(CommandOption option)
+    {
+        const short = option.short is string letter ? `-${letter}, ` : "    ";
+
+        return short + option.shown();
+    }
+
+    private static string about(CommandOption option)
+    {
+        let text = option.description;
+        if (option.preset is string preset && preset != "" && !option.isFlag) {
+            text += ` [default: ${preset}]`;
+        }
+        if (option.choices.isNotEmpty()) {
+            text += ` [possible values: ${option.choices.join(", ")}]`;
+        }
+
+        return text.trim();
+    }
+}

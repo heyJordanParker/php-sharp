@@ -1,0 +1,103 @@
+namespace Sharp.System;
+
+// One option or argument of a command, or a struct of options the command takes whole.
+internal class CommandOption
+{
+    internal CommandOption(
+        public string name { get; },
+        // Where it stands among the structs that hold it, as "output.json".
+        public string key { get; },
+        public string description { get; },
+        public string? short { get; },
+        public bool isPositional { get; },
+        public bool isFlag { get; },
+        public bool isList { get; },
+        public bool isRequired { get; },
+        public string? preset { get; },
+        public List<string> choices { get; },
+        public List<CommandOption> children { get; },
+    ) {}
+
+    // The name on the command line, as `dry-run` for `dryRun`.
+    internal string long => CommandOption.kebab(this.name);
+
+    // What the line writes for it, as `--count <COUNT>` or `<NAME>`.
+    internal string shown()
+    {
+        const value = this.long.uppercase();
+        if (this.isPositional) {
+            const written = this.isRequired ? `<${value}>` : `[${value}]`;
+
+            return this.isList ? `${written}...` : written;
+        }
+
+        return this.isFlag ? `--${this.long}` : `--${this.long} <${value}>`;
+    }
+
+    // The options the constructor of `type` takes, with those of each struct of options among them.
+    internal static List<CommandOption> of(Class<Any?> type, string under = "")
+    {
+        List<CommandOption> options = [];
+        for (const parameter of type.constructor()?.parameters() ?? []) {
+            const held = parameter.type.nonNullable();
+            const key = `${under}${parameter.name}`;
+            const arguments = parameter.attributes<Argument>();
+            const declared = parameter.attributes<Option>();
+            const description = arguments.count() > 0
+                ? arguments[0].description
+                : declared.count() > 0 ? declared[0].description : "";
+            const short = declared.count() > 0 ? declared[0].short : null;
+            const nested = held.isStruct && held.backingType == null;
+            const isFlag = held == typeof(bool);
+            const isList = held.name().startsWith("List<");
+            const omitted = parameter.isOptional || parameter.type.isNullable();
+            const preset = parameter.hasConstantDefault ? CommandOption.text(parameter.defaultValue()) : null;
+            options.add(
+                new CommandOption(
+                    name: parameter.name,
+                    key: key,
+                    description: description,
+                    short: short,
+                    isPositional: arguments.count() > 0,
+                    isFlag: isFlag,
+                    isList: isList,
+                    isRequired: !omitted && !isFlag && !isList && !nested,
+                    preset: preset,
+                    choices: CommandOption.cases(isList ? held.typeArguments()[0] : held),
+                    children: nested ? CommandOption.of(held, `${key}.`) : [],
+                ),
+            );
+        }
+
+        return options;
+    }
+
+    private static List<string> cases(Class<Any?> type)
+    {
+        if (!type.isEnum) {
+            return [];
+        }
+
+        return type.enumCases().map(
+            (EnumCase held) => held.backingValue == null ? held.name : CommandOption.text(held.backingValue),
+        );
+    }
+
+    private static string kebab(string name)
+    {
+        let flag = "";
+        for (const character of name.characters()) {
+            flag = flag + (character.isUppercase() ? "-" + character.lowercase() : character);
+        }
+
+        return flag;
+    }
+
+    // A default as the help shows it, or nothing for one no word writes.
+    private static string text(Any? value) =>
+        value is string text
+            ? text
+            : value is bool flag
+                ? `${flag}`
+                : value is int number ? `${number}` : value is float real ? `${real}` : "";
+}
