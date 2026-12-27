@@ -349,8 +349,16 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
                 && unit.head() == Some("seq.unit")
                 && next.head() == Some(head))
         });
-    // A sum whose steps hold only where each place adds 0 or 1, which the checks of the steps tell.
-    let counted = *sort == Term::atom("Int") && *then == zero();
+    // `(let ((item …)) (+ (ite … 1 0) (f …)))`, a count: each place adds 0 or 1.
+    let one = Term::atom("1");
+    let bit = |term: &Term| *term == zero() || *term == one;
+    let counted = *sort == Term::atom("Int")
+        && *then == zero()
+        && rest.items()?.last()?.items().is_some_and(|parts| {
+            matches!(parts, [plus, added, _] if *plus == Term::atom("+")
+                && added.head() == Some("ite")
+                && added.items().is_some_and(|arms| arms.len() == 4 && bit(&arms[2]) && bit(&arms[3])))
+        });
     if joined.is_none() && !counted && !(sort.head() == Some("Seq") && kept) {
         return None;
     }
