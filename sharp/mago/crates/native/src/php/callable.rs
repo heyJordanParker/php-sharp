@@ -1,6 +1,8 @@
 //! A text's `f(...)`, `$object->method(...)` and `Class::method(...)`: a `Closure` that calls what it names with what it
 //! is given.
 
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
@@ -87,6 +89,37 @@ impl Front<'_> {
         self.computed |= symbol == "sharp_callable_method";
 
         Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
+    }
+
+    /// `Closure::fromCallable(...)`, which asks the class whose code calls it what it can call.
+    pub(super) fn from_callable(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Expression::Call(Call::StaticMethod(call)) = expression else {
+            return Ok(None);
+        };
+        let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
+        else {
+            return Ok(None);
+        };
+        let closure = super::is_closure(&self.named_in_file(expression, class)?);
+        let [Argument::Positional(value)] = call.argument_list.arguments.as_slice() else {
+            return Ok(None);
+        };
+        if !closure || !method.value.eq_ignore_ascii_case(b"fromCallable") || value.ellipsis.is_some() {
+            return Ok(None);
+        }
+        let mut passed = vec![self.value_of(body, value.value, Type::Mixed)?];
+        for class in [self.text, self.class] {
+            let name = mir::Expression::Text(self.classes[class].full.to_vec());
+            passed.push(if self.script { super::boxed(Type::Text, name) } else { name });
+        }
+        self.raises = true;
+        self.computed |= !self.script;
+
+        Ok(Some(mir::Expression::Runtime("sharp_from_callable", Type::Mixed, passed)))
     }
 
     /// The full name of what the file calls by the name.
