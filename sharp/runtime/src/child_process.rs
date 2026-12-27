@@ -295,7 +295,7 @@ pub extern "C" fn sharp_process_run(
             command.process_group(0);
         }
         let restore = move || {
-            for before in interrupts {
+            if let Some(before) = interrupts {
                 restore_interrupts(before);
                 tty::take_back();
             }

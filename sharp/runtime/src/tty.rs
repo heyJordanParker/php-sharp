@@ -362,10 +362,10 @@ fn watch() {
         }
         let changed: extern "C" fn(libc::c_int) = window_changed;
         let ended: extern "C" fn(libc::c_int) = killed;
-        handle(libc::SIGWINCH, changed as libc::sighandler_t);
+        handle(libc::SIGWINCH, changed as *const () as libc::sighandler_t);
         for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
             // A signal the program ignores or catches stays as it is.
-            let before = handle(signal, ended as libc::sighandler_t);
+            let before = handle(signal, ended as *const () as libc::sighandler_t);
             if before != libc::SIG_DFL {
                 handle(signal, before);
             }
