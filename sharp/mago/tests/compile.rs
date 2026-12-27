@@ -9966,3 +9966,276 @@ fn each_edit_of_a_project_gives_the_errors_and_compiled_files_of_a_first_build()
 
     each_edit_builds_as_a_first_build(&projects);
 }
+
+/// The plain PHP the lines of the two tests below call.
+const KIT: &str = r"<?php
+
+namespace App;
+
+final class Kit
+{
+    public static function orNull(): ?int { return null; }
+    /** @return int|list<int> */
+    public static function either(): int|array { return 1; }
+    /** @return array<int>|false */
+    public static function rows(): array|false { return []; }
+    /** @return array<int>|int */
+    public static function mixedRows(): array|int { return []; }
+    /** @return array<int, int> */
+    public static function keyed(): array { return [1 => 2]; }
+    public static function box(): Box|int { return 1; }
+    public static function any(): mixed { return 1; }
+    /** @return array{x: int, y: int} */
+    public static function point(): array { return ['x' => 1, 'y' => 2]; }
+    /** @return resource */
+    public static function stream() { return fopen('php://stdin', 'r'); }
+    public static function two(int $a, int $b = 0): void {}
+    public static function many(int ...$values): void {}
+    public static function untyped(): object { return new Box(); }
+    public static function suit(): Suit { return Suit::Hearts; }
+    public static function name(): Named { return new Named(); }
+    public static function magic(): Magic { return new Magic(); }
+    public static function mixin(): Mixing { return new Mixing(); }
+    /** @deprecated */
+    public static function old(): void {}
+    #[\Deprecated]
+    public static function older(): void {}
+    /** @deprecated */
+    public const OLD = 1;
+    /** @experimental */
+    public static function trial(): void {}
+}
+
+/** @deprecated */
+final class Gone
+{
+    public static function go(): void {}
+}
+
+enum Suit
+{
+    case Hearts;
+}
+
+final class Broke extends \Error {}
+
+final class Box
+{
+    public int $size = 1;
+    public const A = 1;
+    public function open(): void {}
+}
+
+final class Named
+{
+    public function __toString(): string { return 'a'; }
+}
+
+/** @method void magic() */
+class Magic
+{
+}
+
+final class Mixed_
+{
+    public int $extra = 1;
+}
+
+/** @mixin Mixed_ */
+class Mixing
+{
+}
+";
+
+/// The `check`ed output of a build of a project with one file for each of `lines`, its `body` in a method `run` beside
+/// its `members`: each file's issues as `level code`, in the order of `lines`.
+fn issues_of_each_line(lines: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let externs: String = ["Kit", "Box", "Named", "Magic", "Mixing", "Gone", "Broke"]
+        .iter()
+        .map(|class| format!("extern {class} uses any;\n"))
+        .collect();
+    let calls: String = (0..lines.len()).map(|line| format!("        new Line{line}().run();\n")).collect();
+    let mut files = vec![
+        ("app/Kit.php".to_owned(), KIT.to_owned()),
+        (
+            "app/Program.sharp".to_owned(),
+            format!(
+                "namespace App;\n\n{externs}\npublic class Program\n{{\n    public void main()\n    {{\n{calls}    }}\n}}\n"
+            ),
+        ),
+    ];
+    files.extend(lines.iter().enumerate().map(|(line, (body, members))| {
+        (
+            format!("app/Line{line}.sharp"),
+            format!(
+                "namespace App;\n\ninternal class Line{line}\n{{\n    internal void run()\n    {{\n        {body}\n    }}\n{members}}}\n"
+            ),
+        )
+    }));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
+    let directory = lawful_project(&files);
+    let text = printed(&compile(directory.path()));
+
+    let mut issues = vec![Vec::new(); lines.len()];
+    for line in text.lines() {
+        if let Some((_, location)) = line.split_once("app/Line")
+            && let Some((number, rest)) = location.split_once(".sharp:")
+            && let Some((_, issue)) = rest.split_once(": ")
+            && let Some((level, code)) = issue.split_once('[')
+            && let Some((code, _)) = code.split_once(']')
+        {
+            issues[number.parse::<usize>().unwrap()].push(format!("{level} {code}"));
+        }
+    }
+
+    issues
+}
+
+/// Each check of spec section 27 that no test in the analyzer raises: the code, a line that asks for it, the members
+/// beside it, and what that line gives. Where it gives another code, PHP# refuses the line before the check can judge
+/// it. Where it gives nothing, the line is correct PHP# by the spec, and no PHP# line reaches the check.
+#[test]
+fn each_check_of_a_line_of_php_sharp_is_an_error() {
+    let lines: [(&str, &str, &str, &str); 32] = [
+        ("redundant-cast", "let a = (float) 1.5; Kit.two((int) a);", "", "redundant-cast"),
+        ("type-confirmation", "Mago.confirm(5, `int`);", "", "non-existent-class-like"),
+        (
+            "unreachable-match-default-arm",
+            "let a = Kit.orNull() is null; Kit.two(match (a) { true => 1, false => 2, default => 3 });",
+            "",
+            "",
+        ),
+        ("null-operand", "Kit.two(null + 1);", "", "null-operand"),
+        ("false-operand", "Kit.two(false + 1);", "", "false-operand"),
+        ("possibly-invalid-operand", "Kit.two(Kit.either() + 1);", "", "possibly-invalid-operand"),
+        ("possibly-invalid-iterator", "for (const x of Kit.either()) { Kit.two(1); }", "", "possibly-invalid-iterator"),
+        ("possibly-false-array-access", "Kit.two(Kit.rows()[0]);", "", "possibly-false-array-access"),
+        ("possibly-invalid-array-access", "Kit.two(Kit.mixedRows()[0]);", "", "possibly-invalid-array-access"),
+        ("possibly-null-array-index", "Kit.two(Kit.keyed()[Kit.orNull()]);", "", "mismatched-array-index"),
+        ("possibly-invalid-clone", "let a = clone Kit.box();", "", "parse"),
+        ("mixed-clone", "let a = clone Kit.any();", "", "parse"),
+        (
+            "possibly-invalid-property-write",
+            "this.size = 2;",
+            "    public int size { get; } = 1;\n",
+            "invalid-property-write",
+        ),
+        ("possibly-non-existent-method", "Kit.magic().magic();", "", "possibly-non-existent-method"),
+        ("possibly-non-existent-property", "Kit.two(Kit.mixin().extra);", "", "possibly-non-existent-property"),
+        (
+            "possibly-undefined-variable",
+            "if (Kit.orNull() is null) { let a = 1; Kit.two(a); } Kit.two(a);",
+            "",
+            "semantics",
+        ),
+        ("ambiguous-class-like-constant-access", "Kit.two(Kit.untyped().A);", "", "ambiguous-object-property-access"),
+        (
+            "ambiguous-instantiation-target",
+            "let kind = Kit.orNull() is null ? typeof(Line0) : typeof(Line1); let a = new (kind)();",
+            "",
+            "ambiguous-instantiation-target",
+        ),
+        ("array-to-string-conversion", "let a = `${Kit.either()}`;", "", "invalid-operand"),
+        ("implicit-to-string-cast", "let a = `${Kit.name()}`;", "", ""),
+        ("implicit-resource-to-string-cast", "let a = `${Kit.stream()}`;", "", "invalid-operand"),
+        ("invalid-type-cast", "Kit.two((int) Kit.untyped());", "", "invalid-operand"),
+        ("list-destructure-string-key", "let [a, b] = Kit.point(); Kit.two(a, b);", "", "invalid-destructuring-source"),
+        ("named-argument-after-positional", "Kit.many(1, values: 2);", "", ""),
+        ("enum-iteration", "for (const x of Kit.suit()) { Kit.two(1); }", "", "invalid-iterator"),
+        ("generic-object-iteration", "for (const x of Kit.untyped()) { Kit.two(1); }", "", "invalid-iterator"),
+        ("non-iterable-object-iteration", "for (const x of Kit.box()) { Kit.two(1); }", "", "invalid-iterator"),
+        (
+            "hidden-generator-return",
+            "for (const x of this.counts()) { Kit.two(x); }",
+            "    private Iterable<int> counts() { yield 1; return 2; }\n",
+            "semantics",
+        ),
+        ("useless-control-flow", "for (const x of [1]) { Kit.two(x); continue; }", "", ""),
+        ("missing-constant-type", "Kit.two(Line29.A);", "    private const A = 1;\n", ""),
+        ("missing-property-type", "Kit.two(this.a);", "    private a = 1;\n", "parse"),
+        ("missing-return-type", "this.go();", "    private go() {}\n", "semantics"),
+    ];
+
+    let asked: Vec<_> = lines.iter().map(|(_, body, members, _)| (*body, *members)).collect();
+    let wrong: Vec<_> = lines
+        .iter()
+        .zip(issues_of_each_line(&asked))
+        .filter(|((_, _, _, expected), issues)| {
+            if expected.is_empty() {
+                !issues.is_empty()
+            } else {
+                !issues.contains(&format!("error {expected}"))
+                    || !issues.iter().all(|issue| issue.starts_with("error "))
+            }
+        })
+        .map(|((code, ..), issues)| format!("{code}: {issues:?}"))
+        .collect();
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One line for each gone check that PHP# has the syntax for. `duplicate-switch-case`,
+/// `reference-reused-from-confusing-scope`, `reference-to-undefined-variable`, `unsafe-instantiation`,
+/// `string-member-selector` and `clone-inside-loop` have none. A check that is off without a setting stays off, since
+/// no PHP# project can set it.
+#[test]
+fn a_check_that_is_gone_says_nothing() {
+    let lines: [(&str, &str, &str); 30] = [
+        ("deprecated-class", "Gone.go();", ""),
+        ("deprecated-closure", "let a = Kit.old; a();", ""),
+        ("deprecated-constant", "Kit.two(Kit.OLD);", ""),
+        ("deprecated-feature", "Kit.older();", ""),
+        ("deprecated-function", "let a = Kit.older; a();", ""),
+        ("deprecated-method", "Kit.old();", ""),
+        (
+            "rejected-nullable-parameter",
+            "this.need(Kit.orNull());",
+            "    private void need(int? value) { if (value is null) { return; } Kit.two(value); }\n",
+        ),
+        ("avoid-catching-error", "try { Kit.two(1); } catch (Broke e) { throw e; }", ""),
+        ("unused-template-parameter", "this.tell<int>();", "    private void tell<T>() {}\n"),
+        ("unused-parameter", "this.take(1);", "    private void take(int value) {}\n"),
+        ("mixed-assignment", "let a = Kit.any(); if (a is int) { Kit.two(a); }", ""),
+        ("side-effects-in-condition", "let seen = [1]; if (seen.remove(1)) { Kit.two(1); }", ""),
+        ("overly-wide-return-type", "Kit.two(this.size() ?? 0);", "    private int? size() => 1;\n"),
+        ("experimental-usage", "Kit.trial();", ""),
+        ("possibly-undefined-int-array-index", "List<int> items = [1]; Kit.two(items[0]);", ""),
+        (
+            "possibly-undefined-string-array-index",
+            "this.read([\"a\": 1], `a`);",
+            "    private void read(Map<string, int> prices, string key) { Kit.two(prices[key] ?? 0); }\n",
+        ),
+        (
+            "a tuple of more than four",
+            "let [a, b, c, d, e] = this.five(); Kit.two(a + b + c + d + e);",
+            "    private [int, int, int, int, int] five() => [1, 2, 3, 4, 5];\n",
+        ),
+        (
+            "condition-is-too-complex",
+            "if (Kit.orNull() == 1 || Kit.orNull() == 2 || Kit.orNull() == 3) { Kit.two(1); }",
+            "",
+        ),
+        ("expression-is-too-complex", "Kit.two(1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12);", ""),
+        ("imprecise-type", "this.take([1]);", "    private void take(List<int> values) { Kit.two(values.count()); }\n"),
+        ("possibly-array-append-overflow", "let items = [1]; items.add(2); Kit.two(items.count());", ""),
+        ("class-must-be-final", "Kit.two(1);", ""),
+        ("missing-api-or-internal", "Kit.two(1);", ""),
+        ("non-documented-constant", "Kit.two(Line23.A);", "    private const int A = 1;\n"),
+        ("non-documented-method", "this.go();", "    private void go() {}\n"),
+        ("non-documented-property", "Kit.two(this.a);", "    private int a = 1;\n"),
+        ("docblock-type-mismatch", "this.go();", "    /** @return string */\n    private void go() {}\n"),
+        ("redundant-docblock-type", "Kit.two(this.go());", "    /** @return int */\n    private int go() => 1;\n"),
+        ("psalm-trace", "let a = 1; Kit.two(a);", ""),
+        ("type-inspection", "Kit.two(1);", ""),
+    ];
+
+    let asked: Vec<_> = lines.iter().map(|(_, body, members)| (*body, *members)).collect();
+    let wrong: Vec<_> = lines
+        .iter()
+        .zip(issues_of_each_line(&asked))
+        .filter(|(_, issues)| !issues.is_empty())
+        .map(|((code, ..), issues)| format!("{code}: {issues:?}"))
+        .collect();
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
