@@ -11298,3 +11298,49 @@ class Held
 
     Ok(())
 }
+
+/// PHP's `foreach` writes its key and its value into a variable a reference holds, which every holder then sees.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_foreach_writes_the_variables_a_reference_holds() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Walk
+{
+    private static function mark(mixed &$held): void
+    {
+        $held .= '!';
+    }
+
+    private static function fill(array $from): void
+    {
+        $k = 'none';
+        $v = 'none';
+        $seen = function () use (&$k, &$v) {
+            echo $k, '=', $v, ';';
+        };
+        foreach ($from as $k => $v) {
+            self::mark($k);
+            self::mark($v);
+            $seen();
+        }
+        echo PHP_EOL, $k, $v, ' ', $from['a'], PHP_EOL;
+    }
+
+    public static function start(int $none): int
+    {
+        self::fill(['a' => 1, 'b' => 2]);
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walk.php", source)], b"Walk", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a!=1!;b!=2!;\nb!2! 1\n0\n");
+
+    Ok(())
+}

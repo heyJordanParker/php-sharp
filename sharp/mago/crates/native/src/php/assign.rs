@@ -64,7 +64,9 @@ impl Front<'_> {
         first: &mut Vec<mir::Statement>,
     ) -> Result<mir::Local, Unsupported> {
         match target {
-            Expression::Variable(Variable::Direct(variable)) if !is_this(target) => {
+            Expression::Variable(Variable::Direct(variable))
+                if !is_this(target) && !body.shared.contains_key(variable.name) =>
+            {
                 self.store(body, target, variable.name, (Type::Mixed, None))
             }
             _ => {
