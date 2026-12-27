@@ -11766,9 +11766,12 @@ impl Fallback {
 
                 json
             }
-            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) | Fallback::Static(..) | Fallback::Made(..) => {
-                "null".to_owned()
-            }
+            Fallback::Null
+            | Fallback::Float(_)
+            | Fallback::EmptyList
+            | Fallback::Case(..)
+            | Fallback::Static(..)
+            | Fallback::Made(..) => "null".to_owned(),
         }
     }
 
