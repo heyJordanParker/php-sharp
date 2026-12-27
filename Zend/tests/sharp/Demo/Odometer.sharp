@@ -1,31 +1,31 @@
 namespace Demo;
 
 // A property a lone program overflows. Its writes stand here, since a `set` reaches its own namespace.
-public class Meter
+public class Odometer
 {
-    public Meter(
+    public Odometer(
         public int value { get; set; },
     ) {}
 
-    public static int increment(Meter meter)
+    public static int increment(Odometer meter)
     {
         meter.value++;
         return meter.value;
     }
 
-    public static int decrement(Meter meter)
+    public static int decrement(Odometer meter)
     {
         --meter.value;
         return meter.value;
     }
 
-    public static int add(Meter meter)
+    public static int add(Odometer meter)
     {
         meter.value += 1;
         return meter.value;
     }
 
-    public static int power(Meter meter)
+    public static int power(Odometer meter)
     {
         meter.value **= 2;
         return meter.value;
