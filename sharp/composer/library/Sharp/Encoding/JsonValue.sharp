@@ -60,16 +60,16 @@ public struct JsonValue : JsonSerializable
         const exponent = parts.count() > 1 ? global.intval(parts[1]) : 0;
         const all = global.str_replace(".", "", mantissa);
         const leading = global.strlen(all) - global.strlen(global.ltrim(all, "0"));
-        const digits = global.trim(all, "0");
+        const digits = global.rtrim(global.ltrim(all, "0"), "0");
         const count = global.strlen(digits);
-        const point = (global.strpos(mantissa, ".") as int ?? global.strlen(mantissa)) - leading + exponent;
+        const point = global.strlen(global.explode(".", mantissa, 2)[0]) - leading + exponent;
         const written =
             count <= point && point <= 21
-                ? digits + global.str_repeat("0", global.max(0, point - count))
+                ? digits + global.str_repeat("0", point > count ? point - count : 0)
                 : 0 < point && point <= 21
                     ? global.substr(digits, 0, point) + "." + global.substr(digits, point)
                     : -6 < point && point <= 0
-                        ? "0." + global.str_repeat("0", global.max(0, -point)) + digits
+                        ? "0." + global.str_repeat("0", point < 0 ? -point : 0) + digits
                         : (count == 1 ? digits : global.substr(digits, 0, 1) + "." + global.substr(digits, 1))
                             + (point > 0 ? `e+${point - 1}` : `e${point - 1}`);
 
