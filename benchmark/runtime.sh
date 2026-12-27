@@ -113,10 +113,15 @@ if [ "${1:-}" = --built ]; then
         taskset -c 0 valgrind --tool=callgrind --fair-sched=yes --separate-callers=12 --callgrind-out-file="$work/callgrind.out" \
             "$install/bin/php-http" "$work/$front" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
-        until taskset -c 1 "$oha" --no-tui -n 1 "$url" 2>"$work/oha.err" | grep -q '\[200\]'; do
-            if ! kill -0 "$server" 2>/dev/null; then
-                echo "php-http under valgrind ended before it answered 200:" >&2
-                cat "$work/php-http.log" "$work/oha.err" >&2
+        # Waits only while nothing listens. A server that answers anything but 200, as one whose sharp was built for
+        # another engine answers 500, never will, so it ends the count with the server's own words.
+        until answer=$(taskset -c 1 "$oha" --no-tui -n 1 "$url" 2>"$work/oha.err") && grep -q '\[200\]' <<< "$answer"; do
+            if grep -qE '\[[0-9]{3}\]' <<< "$answer" || ! kill -0 "$server" 2>/dev/null; then
+                echo "php-http under valgrind didn't answer 200:" >&2
+                grep -v '^==' "$work/php-http.log" >&2 || true
+                printf '%s\n' "$answer" >&2
+                cat "$work/oha.err" >&2
+                kill -KILL "$server" 2>/dev/null || true
                 exit 1
             fi
         done
