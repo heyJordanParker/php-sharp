@@ -27,6 +27,9 @@ static const struct {
 	void (*mime_name)(void);
 	void (*mime_data)(void);
 	void (*mime_free)(void);
+	void (*mime_data_from)(void);
+	void (*mime_filename)(void);
+	void (*mime_type)(void);
 	void (*multi_init)(void);
 	void (*multi_cleanup)(void);
 	void (*multi_add)(void);
@@ -65,6 +68,9 @@ static const struct {
 	FUNCTION(curl_mime_name),
 	FUNCTION(curl_mime_data),
 	FUNCTION(curl_mime_free),
+	FUNCTION(curl_mime_data_cb),
+	FUNCTION(curl_mime_filename),
+	FUNCTION(curl_mime_type),
 	FUNCTION(curl_multi_init),
 	FUNCTION(curl_multi_cleanup),
 	FUNCTION(curl_multi_add_handle),

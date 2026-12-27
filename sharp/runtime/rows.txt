@@ -474,6 +474,7 @@ hash_hkdf 0 0
 sha1 0 0
 sha1_file 0 0
 md5_file 0 0
+curl_file_create 0 0
 curl_init 0 0
 curl_setopt 0 0
 curl_setopt_array 0 0
