@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 /* The engine's own header, from the source tree, which build.rs adds: make installs no header of ext/sharp. */
 #include "php_sharp.h"
@@ -139,6 +140,7 @@ extern void http_connection_finish(int status, const char *headers, size_t heade
 extern uint64_t http_rate_limit(const unsigned char *key, size_t key_length, uint64_t permits, uint64_t permit_count,
                                 uint64_t window_ms);
 extern void http_rate_limit_reset(const unsigned char *key, size_t key_length);
+extern void http_record_steps(const unsigned char *steps, size_t length);
 /* Whether the request flushed, so its response started before it ended. */
 static __thread bool response_flushed;
 /* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
@@ -289,6 +291,38 @@ static ZEND_FUNCTION(rateLimitReset) {
   RETURN_NULL();
 }
 
+/* Whether this process is `php-http run`, which http_program_init sets. */
+static bool running_program;
+
+/* Sharp\Internal\servedWork, which Sharp.Diagnostics calls: the nanoseconds the processors worked for this thread,
+ * or null in `php-http run`, whose one program counts the whole process. A server's other threads run other requests. */
+static ZEND_FUNCTION(servedWork) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  struct timespec worked;
+  if (running_program || clock_gettime(CLOCK_THREAD_CPUTIME_ID, &worked) != 0) {
+    RETURN_NULL();
+  }
+  RETURN_LONG((zend_long)worked.tv_sec * 1000000000 + worked.tv_nsec);
+}
+
+/* Sharp\Internal\recordSteps, which Sharp.Diagnostics calls as a request's outermost step ends: adds the request's
+ * steps to those of the server, which prints them when it stops. */
+static ZEND_FUNCTION(recordSteps) {
+  zend_string *steps;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_STR(steps)
+  ZEND_PARSE_PARAMETERS_END();
+  http_record_steps((const unsigned char *)ZSTR_VAL(steps), ZSTR_LEN(steps));
+  RETURN_NULL();
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_servedWork, 0, 0, IS_LONG, 1)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_recordSteps, 0, 1, IS_VOID, 0)
+ZEND_ARG_TYPE_INFO(0, steps, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_rateLimitReset, 0, 1, IS_VOID, 0)
 ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
 ZEND_END_ARG_INFO()
@@ -305,7 +339,9 @@ static const zend_function_entry http_functions[] = {
     ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
         ZEND_NS_FE("Sharp\\Internal", writeResponse, arginfo_writeResponse)
             ZEND_NS_FE("Sharp\\Internal", rateLimit, arginfo_rateLimit)
-                ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset) ZEND_FE_END};
+                ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset)
+                    ZEND_NS_FE("Sharp\\Internal", servedWork, arginfo_servedWork)
+                        ZEND_NS_FE("Sharp\\Internal", recordSteps, arginfo_recordSteps) ZEND_FE_END};
 
 /* A user opcode handler on each ZEND_FETCH_* opcode: a fetch of an auto global by its name builds it first while it is
  * armed, as zend_is_auto_global does when it compiles code that names it, since code compiled once runs every
@@ -1311,6 +1347,7 @@ static void program_register_variables(zval *track_vars_array) {
 /* The SAPI of `php-http run`: the module of the web host beside the engine's, so every function the host registers
  * exists in a program too, with the output going to standard output. */
 void http_program_init(const char *compiled) {
+  running_program = true;
   compiled_folder = compiled ? strdup(compiled) : NULL;
   php_embed_module.startup = http_startup;
   php_embed_module.ub_write = program_ub_write;
