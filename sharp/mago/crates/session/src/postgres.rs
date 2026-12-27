@@ -26,21 +26,25 @@ const SETTINGS: &str = "-c max_connections=200 -c max_locks_per_transaction=256 
 /// PostgreSQL has from this major version on.
 const SYNCHRONOUS_IO: (u32, &str) = (18, "-c io_method=sync ");
 
-/// Gives each of `users` a login with `password` on the server at `port`.
+/// Gives [`APP`] and each of `users` a login with `password` on the server at `port`.
 ///
-/// It connects by the `psql` of `programs` as [`OWNER`], with the same password. A user no migration made is made, and
-/// reads and writes every table, where row security still applies to it. None is a superuser.
+/// It connects by the `psql` of `programs` as [`OWNER`], with the same password. A login no migration made is made,
+/// and reads and writes every table, where row security still applies to it. [`APP`] also owns the database, so an app
+/// with no migrations creates its own tables. None is a superuser.
 ///
 /// # Errors
 ///
 /// When the server refuses a statement, with what it said.
 pub fn give_logins(programs: &Path, port: u16, password: &str, users: &[String]) -> io::Result<()> {
     let text = |value: &str| format!("'{}'", value.replace('\'', "''"));
-    for user in users.iter().filter(|user| *user != OWNER) {
+    let logins =
+        std::iter::once(APP).chain(users.iter().map(String::as_str).filter(|user| ![OWNER, APP].contains(user)));
+    for user in logins {
         let name = format!("\"{}\"", user.replace('"', "\"\""));
+        let owns = if user == APP { format!("ALTER DATABASE postgres OWNER TO {name}; ") } else { String::new() };
         let script = format!(
             "DO $sharp$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {}) THEN CREATE ROLE {name}; \
-             GRANT pg_read_all_data, pg_write_all_data TO {name}; END IF; END $sharp$; \
+             GRANT pg_read_all_data, pg_write_all_data TO {name}; END IF; END $sharp$; {owns}\
              ALTER ROLE {name} LOGIN NOSUPERUSER PASSWORD {};",
             text(user),
             text(password)
@@ -60,10 +64,13 @@ pub fn give_logins(programs: &Path, port: u16, password: &str, users: &[String])
     Ok(())
 }
 
-/// The user that owns the server's databases, which runs the migrations.
+/// The server's one superuser, which runs the migrations.
 pub const OWNER: &str = "sharp";
 
-/// One PostgreSQL, whose owner is [`OWNER`].
+/// The user the app connects as where its code names none. No project writes its name, so a migration never creates it.
+pub const APP: &str = "sharp_app";
+
+/// One PostgreSQL, whose superuser is [`OWNER`].
 pub struct Postgres {
     programs: PathBuf,
     data: PathBuf,

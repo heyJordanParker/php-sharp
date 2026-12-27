@@ -16,6 +16,7 @@ use mago_database::workspace::Scope;
 use mago_packages::lock::Lock;
 use mago_session::folder;
 use mago_session::folder::Wanted;
+use mago_session::postgres::APP;
 use mago_session::postgres::OWNER;
 use mago_sharp_bridge::unit;
 
@@ -44,8 +45,8 @@ pub struct Database {
     pub password: String,
     /// The users the code connects as.
     pub users: Vec<String>,
-    /// The variables that hold its address.
-    pub addresses: Vec<String>,
+    /// The variables that hold its address, with the address of its owner, which the migrations connect to.
+    pub owner: Vec<(String, String)>,
 }
 
 /// The variables the project at `root` needs a server for and nobody gave, each with the address of one that is
@@ -82,20 +83,20 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         return Err("error: the session of this folder gave no port.".to_owned());
     };
     let password = connected.password;
-    let address = format!("host=127.0.0.1;port={port};dbname=postgres;user={OWNER};password={password}");
+    let address = |user| format!("host=127.0.0.1;port={port};dbname=postgres;user={user};password={password}");
     let users: BTreeSet<String> = unset.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
     let passwords: BTreeSet<String> = unset
         .iter()
         .flat_map(|(_, reached)| reached.passwords.iter().cloned())
         .filter(|name| set(name).is_none())
         .collect();
-    let addresses: Vec<String> = unset.into_iter().map(|(name, _)| name).collect();
-    let variables = addresses
-        .iter()
-        .map(|name| (name.clone(), address.clone()))
+    let owner = unset.iter().map(|(name, _)| (name.clone(), format!("{};sharp_owner=1", address(OWNER)))).collect();
+    let variables = unset
+        .into_iter()
+        .map(|(name, _)| (name, address(APP)))
         .chain(passwords.into_iter().map(|name| (name, password.clone())))
         .collect();
-    let database = Database { programs, port, password, users: users.into_iter().collect(), addresses };
+    let database = Database { programs, port, password, users: users.into_iter().collect(), owner };
 
     Ok(Supplied { variables, database: Some(database) })
 }

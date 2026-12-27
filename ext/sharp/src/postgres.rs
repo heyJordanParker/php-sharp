@@ -132,14 +132,21 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let mut config = String::new();
+    let settings = settings(&dsn);
     // `sharp run` writes `sharp_owner` into the address it gives the migrations, whose own user creates the roles
-    // whatever user the app passes.
-    let mut owner = false;
-    for (key, value) in settings(&dsn) {
-        if key == "sharp_owner" {
-            owner = true;
-            continue;
-        }
+    // whatever user the app passes. Only the database it starts takes it.
+    let owner = settings.iter().any(|(key, _)| key == "sharp_owner");
+    let local = settings.iter().all(|(key, value)| match key.as_str() {
+        "host" => value == "127.0.0.1",
+        "hostaddr" => false,
+        _ => true,
+    });
+    if owner && !(local && settings.iter().any(|(key, _)| key == "host")) {
+        return Err(Failure::from(
+            "sharp_owner is only for the database `sharp run` starts at 127.0.0.1: take it out of the address.".to_owned(),
+        ));
+    }
+    for (key, value) in settings.into_iter().filter(|(key, _)| key != "sharp_owner") {
         let _ = write!(config, "{key}={} ", quoted(&value));
     }
     for (key, value) in [("user", &user), ("password", &password)] {
