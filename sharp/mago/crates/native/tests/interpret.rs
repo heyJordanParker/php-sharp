@@ -9218,3 +9218,54 @@ class Listed
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_object_that_a_closure_shares_is_read_and_written() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Kept
+{
+    public $strict = false;
+    private $count = 1;
+
+    public function add(int $more): int
+    {
+        return $this->count += $more;
+    }
+
+    public static function run(): string
+    {
+        $held = new static();
+        $before = $held->strict;
+        $held->strict = true;
+        $change = function () use (&$held) {
+            return $held->add(2);
+        };
+        $seen = ($before ? 'y' : 'n') . ';' . $change() . ';';
+        $held->strict = $before;
+        $seen .= ($held->strict ? 'y' : 'n') . ';' . $held->add(1);
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", source)], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "n;3;n;4\n");
+
+    Ok(())
+}

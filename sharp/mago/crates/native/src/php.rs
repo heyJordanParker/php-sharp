@@ -4471,7 +4471,7 @@ impl<'program> Front<'program> {
         if !self.script && name == b"extract" {
             return self.extract_variables(body, expression, &arguments);
         }
-        if !self.script && name == b"compact" {
+        if !self.script && !self.scoped && name == b"compact" {
             return self.compact_variables(body, expression, &arguments);
         }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {

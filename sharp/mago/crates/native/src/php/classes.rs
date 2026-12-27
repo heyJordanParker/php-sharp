@@ -459,7 +459,9 @@ impl Front<'_> {
         match expression {
             Expression::Variable(Variable::Direct(variable)) => {
                 let held = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
-                variable.name != b"$this" && (self.dynamic() || held == Some(&Type::Mixed))
+                // A variable a closure or a reference shares holds no one class, whatever it was last given.
+                let shared = body.shared.contains_key(variable.name);
+                variable.name != b"$this" && (self.dynamic() || shared || held == Some(&Type::Mixed))
             }
             Expression::Access(Access::Property(access)) => self.loose(body, access.object),
             Expression::Call(Call::Method(call)) => self.loose(body, call.object),
