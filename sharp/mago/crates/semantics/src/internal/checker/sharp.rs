@@ -3498,14 +3498,14 @@ fn check_abstract_access(method: &Method, context: &mut Context<'_, '_, '_>) {
     );
 }
 
-/// The place of a method's parts, refusing an `extern` method that is not `static`, in a static or `effect` class,
-/// with no body. An `effect` class's native body is the one part of an effect that plain PHP cannot reach, as
+/// The place of a method's parts, refusing an `extern` method that is not `static`, in a static class or a class with
+/// a parent, with no body. The native body of a class behind an effect is the one part of an effect that plain PHP cannot reach, as
 /// `Environment` reads the command line. The refusal is at its name, so its other parts, a body written by mistake
 /// among them, stay checked. Only the standard library declares native bodies, but the engine compiles the library's
 /// files from `vendor/` as any other, so the analyzer, which knows a file's package, refuses one anywhere else.
 fn check_extern(method: &Method, context: &mut Context<'_, '_, '_>) -> Option<Place> {
     if !is_extern(method)
-        || (enclosing_class(context.program, method.span()).is_some_and(|class| class.is_static || class.is_effect)
+        || (enclosing_class(context.program, method.span()).is_some_and(|class| class.is_static || class.has_parent)
             && method.is_static()
             && matches!(method.body, MethodBody::Abstract(_)))
     {
@@ -3513,7 +3513,7 @@ fn check_extern(method: &Method, context: &mut Context<'_, '_, '_>) -> Option<Pl
     }
 
     report_refusal(
-        Issue::error("An `extern` method is `static`, in a static or `effect` class, with no body.")
+        Issue::error("An `extern` method is `static`, in a static class or a class behind an effect, with no body.")
             .with_annotation(Annotation::primary(method.name.span).with_message("Declared `extern` here.")),
         method.span(),
         Place::Method,
@@ -7428,7 +7428,7 @@ struct ClassLike<'ast, 'arena> {
     type_parameters: Option<&'ast TypeParameterList<'arena>>,
     members: &'ast Sequence<'arena, ClassLikeMember<'arena>>,
     is_static: bool,
-    is_effect: bool,
+    has_parent: bool,
     /// Whether no class can extend it: a `final` class, spec section 22, a struct, which is never inherited, spec
     /// section 10, or an enum.
     is_final: bool,
@@ -7442,7 +7442,7 @@ impl<'ast, 'arena> ClassLike<'ast, 'arena> {
             type_parameters: class.type_parameters.as_ref(),
             members: &class.members,
             is_static: class.modifiers.contains_static(),
-            is_effect: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Effect(_))),
+            has_parent: class.extends.is_some() || class.inheritance.is_some(),
             is_final: class.modifiers.contains_final(),
         }
     }
@@ -7454,7 +7454,7 @@ impl<'ast, 'arena> ClassLike<'ast, 'arena> {
             type_parameters: r#struct.type_parameters.as_ref(),
             members: &r#struct.members,
             is_static: false,
-            is_effect: false,
+            has_parent: false,
             is_final: true,
         }
     }
@@ -7489,7 +7489,7 @@ impl<'ast, 'arena> Declarations<'ast, 'arena> {
                     type_parameters: None,
                     members: &r#enum.members,
                     is_static: false,
-                    is_effect: false,
+                    has_parent: false,
                     is_final: true,
                 });
             }
