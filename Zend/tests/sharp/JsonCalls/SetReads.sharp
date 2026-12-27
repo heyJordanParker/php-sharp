@@ -26,7 +26,7 @@ public class SetReads
     internal static string byLevel(Any? value)
     {
         const map = typeof(Map<ParseLevel, int>).parse(value).unwrap();
-        return `${map.count()} ${map[ParseLevel.High]}`;
+        return `${map.count()} ${map[ParseLevel.High] ?? 0}`;
     }
 
     internal static string maybe(Any? value) => Json.encode(typeof(List<int?>).parse(value).unwrap());
