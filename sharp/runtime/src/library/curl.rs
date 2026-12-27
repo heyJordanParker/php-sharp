@@ -4,6 +4,7 @@ mod basedir;
 mod callbacks;
 mod multi;
 mod options;
+pub(crate) mod post;
 mod share;
 
 use std::cell::Cell;
@@ -130,6 +131,8 @@ struct Held {
     mime: Cell<*mut c_void>,
     returned: RefCell<Vec<u8>>,
     sent: RefCell<Option<Vec<u8>>>,
+    /// The fields the parts were built of, which a copy of the handle builds its own from.
+    posted: RefCell<Option<Mixed>>,
     /// What a callback threw, which ends the transfer.
     threw: Cell<bool>,
     /// The transfer that runs now, or null. The read callback finds it here, since libcurl keeps the context it was
@@ -240,6 +243,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         mime: Cell::new(std::ptr::null_mut()),
         returned: RefCell::new(Vec::new()),
         sent: RefCell::new(None),
+        posted: RefCell::new(None),
         threw: Cell::new(false),
         running: Cell::new(std::ptr::null()),
         calling: Cell::new(false),
@@ -297,6 +301,10 @@ fn copy(held: &Held) -> Option<Mixed> {
     {
         copied.set_pointer(SET_ERROR_BUFFER, copied.error.as_ptr().cast());
         copied.set_read_context();
+        if let Some(fields) = held.posted.borrow().clone() {
+            // What refused the fields refused them as the original took them.
+            drop(post::post(copied, &fields, "curl_copy_handle"));
+        }
         if let Some(shared) = held.share.borrow().clone() {
             copied.use_share(shared);
         }
@@ -558,7 +566,7 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
                 held.set_long(SET_VERBOSE, 0)
             }
         }
-        POSTFIELDS => return post(held, value),
+        POSTFIELDS => return post::post(held, value, function),
         POSTREDIR => held.set_long(option as c_int, (int(value) & 7) as c_long),
         URL => {
             if bounded {
@@ -647,51 +655,6 @@ fn list(held: &Held, option: i64, value: &Mixed) -> Result<bool, Refused> {
     if !list.is_null() {
         lists.push((option, list));
     }
-    held.code.set(code);
-
-    Ok(code == 0)
-}
-
-fn post(held: &Held, value: &Mixed) -> Result<bool, Refused> {
-    let code = match value {
-        Mixed::Array(fields) if !fields.is_empty() => {
-            // SAFETY: the handle is open.
-            let mime = unsafe { (held.curl.mime_new)(held.easy) };
-            for (key, value) in fields.iter() {
-                if matches!(value, Mixed::Object(_) | Mixed::Array(_)) {
-                    // SAFETY: the parts are this call's own.
-                    unsafe { (held.curl.mime_free)(mime) };
-                    let why = "curl_setopt() of a file or a nested field of CURLOPT_POSTFIELDS is not answered yet";
-
-                    return Err((b"Error", why.to_owned()));
-                }
-                let name = match key {
-                    Key::Word(word) => word.to_string().into_bytes(),
-                    Key::Text(text) => text.to_vec(),
-                };
-                let name = CString::new(name).unwrap_or_default();
-                let data = bytes(&value);
-                // SAFETY: `mime` is this call's own.
-                let part = unsafe { (held.curl.mime_part)(mime) };
-                // SAFETY: the part belongs to `mime`, and libcurl copies the name.
-                unsafe { (held.curl.mime_name)(part, name.as_ptr()) };
-                // SAFETY: as above, with the data's length.
-                unsafe { (held.curl.mime_data)(part, data.as_ptr().cast(), data.len()) };
-            }
-            let code = held.set_pointer(SET_MIME, mime);
-            let old = held.mime.replace(mime);
-            if !old.is_null() {
-                // SAFETY: the handle reads the new parts.
-                unsafe { (held.curl.mime_free)(old) };
-            }
-            code
-        }
-        value => {
-            let data = if matches!(value, Mixed::Array(_)) { Vec::new() } else { bytes(value) };
-            held.set_long(SET_POSTFIELD_SIZE, data.len() as c_long);
-            held.set_pointer(SET_COPY_POSTFIELDS, data.as_ptr().cast())
-        }
-    };
     held.code.set(code);
 
     Ok(code == 0)
@@ -849,6 +812,11 @@ pub(crate) use share::property as share_property;
 pub(crate) use share::set_property as set_share_property;
 
 pub(super) const CURL: &[(&str, Function)] = &[
+    ("curl_file_create(string $filename, ?string $mime_type=, ?string $posted_filename=)", |a| {
+        let passed = (0..3).map(|place| given(a, place).cloned().unwrap_or(Mixed::Null)).collect();
+
+        Ok(names::invoke_new(b"CURLFile", passed))
+    }),
     ("curl_init(?string $url=)", |a| {
         let curl = library("curl_init")?;
         // SAFETY: libcurl started.
@@ -922,6 +890,7 @@ pub(super) const CURL: &[(&str, Function)] = &[
         // SAFETY: the handle is open.
         unsafe { (held.curl.reset)(held.easy) };
         *held.settings.borrow_mut() = Settings::default();
+        held.posted.borrow_mut().take();
         held.defaults();
 
         Ok(Mixed::Null)
