@@ -1119,6 +1119,8 @@ function entityMapping(string $class): mixed {}
  */
 function entityRow(string $class, array $values): mixed {}
 
+function entityRowAt(string $class, string $answer, int $row): mixed {}
+
 /**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
@@ -1192,10 +1194,11 @@ function databaseAffected(int $call): int {}
  */
 function databaseRows(int $call): array {}
 
-/**
- * @return list<list<mixed>>
- */
-function databaseValues(int $call): array {}
+function databaseAnswer(int $call): string {}
+
+function databaseCount(string $answer): int {}
+
+function databaseColumn(string $answer, int $row, int $at): mixed {}
 
 /**
  * @return ?array<string, mixed>

@@ -29,7 +29,9 @@ impl Front<'_, '_> {
             b"databaseOpened" => ("sharp_database_opened", Type::Int, &[Type::Int]),
             b"databaseAffected" => ("sharp_database_affected", Type::Int, &[Type::Int]),
             b"databaseRows" => ("sharp_database_rows", Type::List(Element::Counted), &[Type::Int]),
-            b"databaseValues" => ("sharp_database_values", Type::List(Element::Counted), &[Type::Int]),
+            b"databaseAnswer" => ("sharp_database_answer", Type::Text, &[Type::Int]),
+            b"databaseCount" => ("sharp_database_count", Type::Int, &[Type::Text]),
+            b"databaseColumn" => ("sharp_database_column", Type::Mixed, &[Type::Text, Type::Int, Type::Int]),
             b"databaseFirst" => {
                 ("sharp_database_first", Type::Table { text: true, values: Element::Mixed }, &[Type::Int])
             }
