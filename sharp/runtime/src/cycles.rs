@@ -93,18 +93,22 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
+    // SAFETY: the caller's contract above.
+    let header = unsafe { object.as_ref() };
+    // Most objects that lose a holder lose another one before a collection runs.
+    if header.buffered() {
+        return;
+    }
     // A thread that ends lets go of its arrays after its roots are gone.
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
         roots.insert(object);
-        // SAFETY: the caller's contract above.
-        let table = unsafe { &object.as_ref().table };
-        // Other threads read the object while a `parallel()` runs, so nothing is written to it then. Both this and
-        // the collection ask whether one runs only once there is something to do, so a root costs no more for it.
-        if let Some(recorded) = value::recorded(table.get())
-            && !parallel::running()
-        {
-            table.set(recorded);
+        // Other threads read the object while a `parallel()` runs, so nothing is written to it then.
+        if !parallel::running() {
+            header.buffer(true);
+            if let Some(recorded) = value::recorded(header.table.get()) {
+                header.table.set(recorded);
+            }
         }
         roots.len()
     }) else {
@@ -262,9 +266,10 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
         // SAFETY: each root is live.
-        let table = unsafe { &root.as_ref().table };
-        if let Some(seen) = value::unrecorded(table.get()) {
-            table.set(seen);
+        let header = unsafe { root.as_ref() };
+        header.buffer(false);
+        if let Some(seen) = value::unrecorded(header.table.get()) {
+            header.table.set(seen);
         }
         if colors.insert(root, Color::Gray).is_none() {
             pending.push(root);
@@ -287,7 +292,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
             continue;
         }
         // SAFETY: no object is freed yet.
-        if unsafe { object.as_ref() }.holders.get() > 0 {
+        if unsafe { object.as_ref() }.holders() > 0 {
             // SAFETY: as above.
             unsafe { hold_again(object, &mut colors) };
         } else {
@@ -556,6 +561,21 @@ mod tests {
         drop(object);
 
         assert_eq!((gc_collect_cycles(), CLOSED.get()), (1, 1));
+    }
+
+    #[test]
+    fn a_cycle_let_go_after_a_collection_kept_it_is_freed() {
+        LIVE.set(1);
+        let parent = Reference::new(Parent { children: Array::new() });
+        // SAFETY: the object is a `Parent`, which nothing reads now.
+        let object = unsafe { NonNull::new_unchecked(parent.object().cast_mut().cast()) };
+        // SAFETY: as above.
+        unsafe { value::body_of::<Parent>(object) }.children.push(Mixed::Object(parent.clone()));
+        drop(parent.clone());
+        assert_eq!((gc_collect_cycles(), parent.holders()), (0, 2));
+        drop(parent);
+        // The object and the array that holds it.
+        assert_eq!((gc_collect_cycles(), LIVE.get()), (2, 0));
     }
 
     #[test]
