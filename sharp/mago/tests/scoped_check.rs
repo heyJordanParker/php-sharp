@@ -130,6 +130,24 @@ fn a_named_check_reports_every_issue_of_its_file_that_the_whole_check_reports() 
     assert!(!scoped_output.status.success(), "the duplicate route fails the check");
 }
 
+/// A project whose host checks it keeps the analysis the first check of a pending text makes, so the next one rechecks
+/// only what the text changes, and neither prints the errors the saved files hold.
+#[test]
+fn a_pending_text_in_a_new_clone_keeps_the_analysis_of_a_project_with_checks_of_its_own() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = workspace(repository);
+    let third = "<?php\n\nfunction third(): int { return 'text'; }\n";
+
+    for check in ["first", "second"] {
+        let found = issues(&analyze_stdin(directory.path(), &["--stdin-input", "src/Third.php"], third));
+
+        let files: Vec<_> = found.iter().filter_map(primary_file).collect();
+        assert!(!files.is_empty() && files.iter().all(|file| *file == "src/Third.php"), "{check}: {found:#?}");
+        assert!(directory.path().join(".sharp/check/analysis").is_file(), "the {check} check keeps no analysis");
+    }
+}
+
 #[test]
 fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));

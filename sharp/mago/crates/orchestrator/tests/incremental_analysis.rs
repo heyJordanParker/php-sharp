@@ -330,7 +330,7 @@ fn a_restored_service_rechecks_only_what_changed_and_matches_a_full_analysis() {
         first.analyze().expect("the first analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let root = first.persist(b"key", 0, &objects).expect("the state is stored");
 
         db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
         let mut restored = make_service(&db);
@@ -357,7 +357,7 @@ fn state_under_another_key_or_cut_short_restores_nothing() {
     first.analyze().expect("the first analysis runs");
     let store = tempfile::tempdir().unwrap();
     let objects = Objects::at(store.path());
-    let root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+    let root = first.persist(b"key", 0, &objects).expect("the state is stored");
 
     let mut restored = make_service(&db);
 
@@ -399,7 +399,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
     first.analyze().expect("the first analysis runs");
     let store = tempfile::tempdir().unwrap();
     let objects = Objects::at(store.path());
-    let mut root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+    let mut root = first.persist(b"key", 0, &objects).expect("the state is stored");
     let parent = "<?php\nclass ParentThing { public function name(): string { return 'p'; } public function size(): int { return 1; } }\n";
     let edits: [(&str, Option<&str>, &[&str]); 5] = [
         ("src/a.php", Some("<?php\nclass Value { public function get(): int { return 43; } }\n"), &["src/a.php"]),
@@ -438,7 +438,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
         );
         service.analyze_incremental(None).expect("the recheck runs");
 
-        root = service.persist(b"key", 0, &objects).expect("the state is stored").unwrap();
+        root = service.persist(b"key", 0, &objects).expect("the state is stored");
 
         let files = ["src/parent.php", "src/child.php", "src/a.php", "src/b.php", "src/new.php", package];
         let mut parts: Vec<&str> = files
@@ -494,12 +494,11 @@ fn a_restored_service_stores_the_tree_it_was_restored_from() {
     service.analyze().expect("the analysis runs");
     let store = tempfile::tempdir().unwrap();
     let objects = Objects::at(store.path());
-    let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+    let root = service.persist(b"key", 0, &objects).expect("the state is stored");
 
     let mut restored = make_service(&db);
     assert!(restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"));
-    let again =
-        restored.persist(b"key", 0, &objects).expect("the state is stored again").expect("the service holds state");
+    let again = restored.persist(b"key", 0, &objects).expect("the state is stored again");
 
     assert_eq!(again, root);
 }
