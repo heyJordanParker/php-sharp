@@ -199,7 +199,7 @@ impl<'program> Front<'program, '_> {
                 let mut test = mir::Expression::Parsed(shape, value.clone(), read, problems);
                 // A list, the empty one included, is no `Map` of `string` keys, spec section 12.
                 if matches!(&found, Concrete::Map(key, _) if key.kind() == Type::Text) {
-                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*value]);
+                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![(*value).clone()]);
                     let list = Box::new(mir::Expression::Int(3));
                     let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
                     let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
@@ -207,7 +207,7 @@ impl<'program> Front<'program, '_> {
                 }
                 // Neither is a `Map`, or an array keyed as one, a `Set`.
                 if matches!(found, Concrete::Set(_)) {
-                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*value]);
+                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![(*value).clone()]);
                     let keyed = Box::new(mir::Expression::Int(1));
                     let other = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(asked), keyed);
                     test = mir::Expression::And(Box::new(other), Box::new(test));
