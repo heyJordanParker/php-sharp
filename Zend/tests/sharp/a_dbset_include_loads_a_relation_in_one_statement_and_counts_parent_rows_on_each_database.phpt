@@ -96,6 +96,9 @@ foreach ($connections as $driver => $connect) {
     $lines[] = 'count: ' . BlockOn::run($queries->count());
     $lines[] = 'a user with no posts: ' . $shape(BlockOn::run($queries->childless()));
     $lines[] = 'authors: ' . implode(', ', array_map(fn ($post) => "$post->title by {$post->author->email}", BlockOn::run($queries->postsWithAuthors())));
+    $database->log = [];
+    BlockOn::run((new App\Data\Queries(new App\Data\AppData($database)))->withoutPosts());
+    $lines[] = 'selects without include: ' . count(array_filter($database->log, fn ($sql) => str_starts_with($sql, 'SELECT')));
     try {
         BlockOn::run((new App\Data\Queries(new App\Data\AppData($database)))->withoutPosts())[0]->posts;
     } catch (Throwable $e) {
@@ -121,4 +124,5 @@ first: a@x.com has 3 posts: a1,a2,a3
 count: 4
 a user with no posts: lone@x.com has 0 posts: 
 authors: a1 by a@x.com, a2 by a@x.com, a3 by a@x.com, b1 by b@x.com
+selects without include: 1
 unloaded posts throw Sharp\InvalidOperationException
