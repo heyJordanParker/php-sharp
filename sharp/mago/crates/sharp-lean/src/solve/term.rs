@@ -453,10 +453,14 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
 }
 
 /// Each `(seq.contains keys (seq.unit key))` of `term`, a map asked whether it has a key, as its keys and the key.
-fn asked_keys(term: &Term, out: &mut Vec<(Term, Term)>) {
+fn asked_keys(term: &Term, seen: &mut HashSet<Term>, out: &mut Vec<(Term, Term)>) {
+    // An inlined claim shares its parts, so each is read once.
     let Some(items) = term.items() else {
         return;
     };
+    if !seen.insert(term.clone()) {
+        return;
+    }
     if let [head, keys, unit] = items
         && *head == Term::atom("seq.contains")
         && keys.head() == Some("Map.keys")
@@ -466,7 +470,7 @@ fn asked_keys(term: &Term, out: &mut Vec<(Term, Term)>) {
         out.push((keys.clone(), key.clone()));
     }
     for item in items {
-        asked_keys(item, out);
+        asked_keys(item, seen, out);
     }
 }
 
@@ -684,7 +688,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
     }
 
     let is_recursive = |name: &str| recursive.contains_key(name);
-    let mut asked = Vec::new();
+    let (mut asked, mut read) = (Vec::new(), HashSet::new());
     let named: Vec<Vec<Term>> = commands
         .iter()
         .map(|command| {
@@ -693,7 +697,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 && assert.name() == Some("assert")
             {
                 let claim = inline(claim, &HashMap::new(), &defines);
-                asked_keys(&claim, &mut asked);
+                asked_keys(&claim, &mut read, &mut asked);
                 calls(&claim, &is_recursive, &mut found, &mut HashSet::new());
             }
             found
