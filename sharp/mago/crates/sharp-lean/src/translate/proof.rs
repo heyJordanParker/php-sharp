@@ -87,6 +87,11 @@ pub(crate) struct Proof {
     /// order of the case's index, as written: `pay(cents)`. The trace search reports as the case after them. Empty for
     /// any other law.
     pub(crate) after: Vec<String>,
+    /// For a machine's invariant, the questions for a run of entry points and moves that breaks it, one for each length,
+    /// shortest first.
+    pub(crate) traces: Vec<String>,
+    /// Each entry point and move a run takes, by the number a trace picks it by, with its parameters' names.
+    pub(crate) steps: Vec<(String, Vec<String>)>,
 }
 
 impl Proof {
