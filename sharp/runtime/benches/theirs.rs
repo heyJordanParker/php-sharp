@@ -238,6 +238,24 @@ fn json_cases() {
     }
 }
 
+fn zone_cases() {
+    let at = jiff::Timestamp::from_second(1_798_113_600).unwrap_or_default();
+    for (size, name) in [("short", "UTC"), ("long", "America/Argentina/Buenos_Aires")] {
+        answered!("timezone_offset_get", size, |v| text(i64::from(v)), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .map(|zone| zone.to_offset(black_box(at)).seconds())
+                .unwrap_or_default()
+        });
+        answered!("timezone_transitions_get", size, |v| flag(v).to_vec(), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .is_ok_and(|zone| zone.following(jiff::Timestamp::MIN).next().is_some())
+        });
+    }
+    answered!("timezone_identifiers_list", "short", |v| joined(&v), {
+        jiff::tz::db().available().map(|name| name.as_str().as_bytes().to_vec()).collect::<Vec<_>>()
+    });
+}
+
 fn date_cases() {
     let long = "%a, %d %b %Y %H:%M:%S|".repeat(20);
     for (size, format) in [("short", "%a, %d %b %Y %H:%M:%S GMT"), ("long", long.as_str())] {
@@ -485,6 +503,7 @@ fn main() {
     file_cases();
     text_cases();
     date_cases();
+    zone_cases();
     json_cases();
     converters();
     named_cases();
@@ -645,6 +664,12 @@ fn main() {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
         answered!("ltrim", size, |v| v.to_vec(), black_box(data).trim_ascii_start());
         answered!("str_repeat", size, |v| v, black_box(data).repeat(4));
+        let (padded, length) = if size == "short" { (&b"7"[..], 9) } else { (data, data.len() + 4096) };
+        answered!("str_pad", size, |v| v, {
+            let mut text = black_box(padded).to_vec();
+            text.resize(black_box(length), b'0');
+            text
+        });
         answered!("strcasecmp", size, |v| text(v as i8), {
             let lowered = |data: &[u8]| black_box(data).to_ascii_lowercase();
             lowered(data).cmp(&lowered(data))

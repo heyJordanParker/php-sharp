@@ -298,31 +298,39 @@ timelib_time *sharp_date_zone_new(const char *name)
 	return zone;
 }
 
-/* DateTimeZone's getOffset at a time, and whether its getTransitions lists a change: 1 for a zone of the database,
- * 0 for an offset or an abbreviation, which have no rules, and -1 where the name says no zone. */
-int sharp_date_zone_at(const char *name, long long timestamp, long long *offset, int *changes)
+/* What a DateTimeZone of a name is: 1 for a zone of the database, with its rules and whether its getTransitions lists a
+ * change, 0 for an offset or an abbreviation, with its offset, and -1 where the name says no zone. */
+int sharp_date_zone_read(const char *name, timelib_tzinfo **rules, long long *offset, int *changes)
 {
 	timelib_time *zone = sharp_date_zone_new(name);
-	int rules;
+	int found;
 
 	if (!zone) {
 		return -1;
 	}
-	rules = zone->zone_type == TIMELIB_ZONETYPE_ID;
-	if (rules) {
-		timelib_time_offset *found = timelib_get_time_zone_info(timestamp, zone->tz_info);
-
-		*offset = found->offset;
+	found = zone->zone_type == TIMELIB_ZONETYPE_ID;
+	if (found) {
+		*rules = zone->tz_info;
 		*changes = zone->tz_info->bit64.timecnt > 0;
-		timelib_time_offset_dtor(found);
 	} else {
 		/* Only an abbreviation says whether it is summer time. */
 		*offset = zone->z + (zone->zone_type == TIMELIB_ZONETYPE_ABBR ? zone->dst * 3600 : 0);
-		*changes = 0;
 	}
 	timelib_time_dtor(zone);
 
-	return rules;
+	return found;
+}
+
+/* The offset from UTC a zone of the database has at a time. */
+long long sharp_date_zone_offset(timelib_tzinfo *rules, long long timestamp)
+{
+	timelib_sll since;
+	unsigned int dst;
+	int32_t offset = 0;
+
+	timelib_get_time_zone_offset_info(timestamp, rules, &offset, &since, &dst);
+
+	return offset;
 }
 
 /* php_date_initialize: the time the text says in the zone given, or else its own, or else the default one, read by

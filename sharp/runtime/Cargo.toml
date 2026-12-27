@@ -67,6 +67,7 @@ email_address = "0.2"
 getrandom = "0.4"
 hex = "0.4"
 indexmap = { workspace = true }
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 pcre2 = "0.2"
 percent-encoding = "2.3"
 regex = { workspace = true }

@@ -291,6 +291,17 @@ run('proc_open', 'short', 'proc_close(proc_open(["true"], [["pipe", "r"], ["pipe
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('str_repeat', $size, 'str_repeat($data, 4)', ['data' => $data], $same);
 }
+foreach (['short' => ['7', 9], 'long' => [$long, strlen($long) + 4096]] as $size => [$data, $length]) {
+    run('str_pad', $size, "str_pad(\$data, \$length, '0')", ['data' => $data, 'length' => $length], $same);
+}
+// What `Sharp.Time.TimeZone` asks of a zone.
+foreach (['short' => 'UTC', 'long' => 'America/Argentina/Buenos_Aires'] as $size => $zone) {
+    run('timezone_offset_get', $size, '(new DateTimeZone($zone))->getOffset(new DateTimeImmutable("@1798113600"))',
+        ['zone' => $zone], $same);
+    run('timezone_transitions_get', $size, 'count((new DateTimeZone($zone))->getTransitions()) > 1',
+        ['zone' => $zone], $flag);
+}
+run('timezone_identifiers_list', 'short', 'timezone_identifiers_list()', [], $joined);
 foreach (['short' => 1, 'long' => 200] as $size => $count) {
     $text = str_repeat('Héllo, PHP# wörld! 世界 ', $count);
     $given = ['text' => $text, 'spaced' => "  \t$text \n ", 'width' => 24 * $count];

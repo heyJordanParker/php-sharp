@@ -142,6 +142,31 @@ fn date_cases() {
     }
 }
 
+/// What `Sharp.Time.TimeZone` asks of a zone, one of the shortest name and one of a long one, and every name.
+fn zone_cases() {
+    for (size, zone) in [("short", &b"UTC"[..]), ("long", &b"America/Argentina/Buenos_Aires"[..])] {
+        answered!(
+            "timezone_offset_get",
+            size,
+            |v| text(v.unwrap().offset),
+            date::zone_of(black_box(zone), black_box(1_798_113_600))
+        );
+        answered!(
+            "timezone_transitions_get",
+            size,
+            |v| flag(v.unwrap().changes).to_vec(),
+            date::zone_of(black_box(zone), black_box(1_798_113_600))
+        );
+    }
+    let names = || date::timezone_identifiers_list(black_box(false));
+    answered!(
+        "timezone_identifiers_list",
+        "short",
+        |v| joined(&v.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>()),
+        names()
+    );
+}
+
 /// A short and a long record and path.
 fn text_cases() {
     let record = "name,\"Hello, PHP#\",42".to_owned();
@@ -193,6 +218,7 @@ fn main() {
     file_cases();
     text_cases();
     date_cases();
+    zone_cases();
     json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
@@ -308,6 +334,8 @@ fn main() {
     for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
         answered!("ltrim", size, |v| v.to_vec(), string::ltrim(black_box(data), None, &mut |_| {}));
         answered!("str_repeat", size, |v| v.unwrap(), string::str_repeat(black_box(data), 4));
+        let (padded, length) = if size == "short" { (&b"7"[..], 9) } else { (data, data.len() as i64 + 4096) };
+        answered!("str_pad", size, |v| v.unwrap(), string::str_pad(black_box(padded), length, b"0", 1));
         answered!("strcasecmp", size, |v| text(v), string::strcasecmp(black_box(data), black_box(data)));
         answered!("strncmp", size, |v| text(v.unwrap()), string::strncmp(black_box(data), black_box(data), 1 << 20));
         answered!("strspn", size, |v| text(v), string::strspn(black_box(data), b"Hello, PHP# wrd!", 0, None));
