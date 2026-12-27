@@ -8939,6 +8939,71 @@ kept 0 kept 19999
 OUTPUT
 }
 
+# `Json.schema` of a class and a struct with initial values, and whether each property has one.
+schema_reads() {
+cd "$project"
+"$sharp" new console schema-app
+cd schema-app
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal struct Line
+{
+    public Line(string name, int count = 1, string? note = null) {}
+}
+SHARP
+cat > app/Draft.sharp <<'SHARP'
+namespace App;
+
+internal class Draft
+{
+    internal string title { get; set; } = "new";
+    internal int size { get; set; } = 3;
+    internal bool open { get; set; }
+    internal string kind { get; } = "draft";
+    internal List<int> counts { get; set; } = [1, 2];
+    internal List<string> tags { get; set; } = [];
+
+    public Draft()
+    {
+        this.open = false;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(Json.schema<Draft>()));
+        this.console.writeLine(Json.encode(Json.schema<Line>()));
+        for (const property of typeof(Draft).properties()) {
+            this.console.writeLine(`${property.name} ${property.hasDefaultValue}`);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/schema" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/schema" > schema.out
+diff - schema.out <<'OUTPUT'
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"title":{"type":"string"},"size":{"type":"integer"},"open":{"type":"boolean"},"kind":{"type":"string"},"counts":{"type":"array","items":{"type":"integer"}},"tags":{"type":"array","items":{"type":"string"}}},"required":["open"]}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"count":{"type":"integer"},"note":{"type":["string","null"]}},"required":["name"]}
+title true
+size true
+open false
+kind true
+counts true
+tags true
+OUTPUT
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -8950,7 +9015,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
