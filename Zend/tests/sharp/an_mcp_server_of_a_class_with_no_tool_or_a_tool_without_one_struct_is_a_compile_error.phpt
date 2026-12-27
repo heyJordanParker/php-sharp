@@ -124,7 +124,7 @@ foreach ($cases as $name => $tools) {
         ]);
         echo "compiled\n";
     } catch (RuntimeException $e) {
-        foreach (preg_grep('/error - /', explode("\n", $e->getMessage())) as $line) {
+        foreach (preg_grep('/error - invalid/', explode("\n", $e->getMessage())) as $line) {
             echo preg_replace('~^\S+?:\d+:\d+:~', '', $line), "\n";
         }
     }
@@ -132,3 +132,19 @@ foreach ($cases as $name => $tools) {
 }
 ?>
 --EXPECT--
+mcp-unmarked
+error - invalid-argument: `.tool` takes a method marked `[McpTool]`, which names the tool an agent calls.
+mcp-unheld
+error - invalid-attribute-target: `Tools.get` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it.
+mcp-two-parameters
+error - invalid-attribute-target: `add` is marked `[McpTool]`, and a tool takes one struct, which a `tools/call`'s arguments fill.
+error - invalid-attribute-target: `Tools.add` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it.
+mcp-name
+error - invalid-attribute-target: `Tools.get` names its tool `swipe get`. A tool's name has 1 to 128 of the characters A-Z, a-z, 0-9, `_`, `-` and `.`.
+mcp-same-name
+error - invalid-attribute-target: `Tools.get` and `Tools.read` are both the tool `swipe.get`. Give one another name.
+mcp-value-argument
+error - invalid-attribute-target: `Tools.get` takes `SwipeId`, which JSON writes as a number, and an MCP call sends an object. Take a struct with a `SwipeId` field.
+error - invalid-attribute-target: `Tools.get` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it.
+mcp-below-route
+error - invalid-argument: `Web.main` writes `.mcp` below a route or a group. Write it first.
