@@ -1393,7 +1393,21 @@ impl Translator<'_, '_> {
         let receiver = body.class_type(variable.span, full);
         let r#type = body.declared_type(property.hint(), variable.span);
         self.translation.receivers.push((key.clone(), true));
-        let text = format!("(declare-fun {key} ({receiver}) {type})");
+        // A property gives a value and never throws, so an int out of range or a list that holds one stands for the empty one.
+        let empty = match property.hint() {
+            Some(Hint::Integer(_)) => Some("0".to_owned()),
+            Some(Hint::Generic(_)) if r#type.starts_with("(Seq ") => Some(format!("(as seq.empty {type})")),
+            _ => None,
+        };
+        let text = match empty.and_then(|empty| Some((empty, body.valid(property.hint(), "given")?))) {
+            Some((empty, valid)) => {
+                let raw = names::member(&key, b"$given");
+                format!(
+                    "(declare-fun {raw} ({receiver}) {type})\n(define-fun {key} ((this {receiver})) {type} (let ((given ({raw} this))) (ite {valid} given {empty})))"
+                )
+            }
+            None => format!("(declare-fun {key} ({receiver}) {type})"),
+        };
         self.declare(body, key, variable.span, text, Role::Definition);
     }
 
@@ -1474,7 +1488,26 @@ impl Translator<'_, '_> {
             MethodBody::Abstract(_)
                 if self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface =>
             {
-                let text = format!("(declare-fun {key} ({}) (Res {returns}))", sorts_of(&parameters));
+                // Spec section 28: an int an implementation gives is an int, so what it gives keeps its type's checks, and
+                // any other value stands for a call that throws.
+                let hint = method.return_type_hint.as_ref().map(|hint| &hint.hint);
+                let text = match body.valid(hint, "(got given)") {
+                    Some(valid) => {
+                        let raw = names::member(&key, b"$given");
+                        let names: Vec<&str> = parameters
+                            .iter()
+                            .filter_map(|binder| binder.strip_prefix('(')?.split_once(' ').map(|(name, _)| name))
+                            .collect();
+                        let call =
+                            if names.is_empty() { raw.clone() } else { format!("({raw} {})", names.join(" ")) };
+                        format!(
+                            "(declare-fun {raw} ({}) (Res {returns}))\n(define-fun {key} ({}) (Res {returns}) (let ((given {call})) (ite (=> ((_ is ok) given) {valid}) given (as thrown (Res {returns})))))",
+                            sorts_of(&parameters),
+                            parameters.join(" ")
+                        )
+                    }
+                    None => format!("(declare-fun {key} ({}) (Res {returns}))", sorts_of(&parameters)),
+                };
                 self.declare(body, key, method.name.span, text, Role::Definition);
                 return;
             }
