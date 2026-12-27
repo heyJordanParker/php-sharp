@@ -403,6 +403,7 @@ pub(super) fn boxed_default(default: &Fallback) -> Option<mir::Expression> {
         Fallback::Null => return Some(mir::Expression::Null(Type::Mixed)),
         // A case is an object of the program, which this default does not build.
         Fallback::Case(..) | Fallback::Static(..) | Fallback::Made(..) => return None,
+        Fallback::Caller(_, declared) => return boxed_default(declared),
         Fallback::Bool(value) => (Type::Bool, mir::Expression::Bool(*value)),
         Fallback::Int(value) => (Type::Int, mir::Expression::Int(*value)),
         Fallback::Float(value) => (Type::Float, mir::Expression::Float(*value)),
