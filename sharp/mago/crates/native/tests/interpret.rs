@@ -11388,3 +11388,46 @@ class Walk
 
     Ok(())
 }
+
+/// PHP counts an object of an abstract `Countable` class by the `count` of the class that extends it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_count_of_an_abstract_countable_class_asks_the_object_s_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+abstract class Node implements Countable
+{
+}
+
+class Leaf extends Node
+{
+    public function count(): int
+    {
+        return 3;
+    }
+}
+
+class Tree
+{
+    private static function size(Node $node): int
+    {
+        return count($node) - 1;
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::size(new Leaf()), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Tree.php", source)], b"Tree", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "2\n0\n");
+
+    Ok(())
+}

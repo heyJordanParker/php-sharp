@@ -1659,8 +1659,13 @@ impl<'program> Front<'program> {
         let Some(class) = class.filter(countable) else {
             return self.refuse(node, "A count of an object that is not `Countable`");
         };
+        // An abstract class may declare no `count`, which each class that extends it then does.
         let Some((held, method)) = self.method_of(class, b"count") else {
-            return self.refuse(node, "A call of a method the class does not declare");
+            self.named.insert(b"count".to_vec());
+            let name = Box::new(mir::Expression::Text(b"count".to_vec()));
+            let call = mir::Expression::Named(name, vec![boxed(Type::Object, object)]);
+
+            return Ok(mir::Expression::Cast(Type::Int, Box::new(self.located(node, call))));
         };
         let Some((returns, _)) = self.signature(held, method)?.1 else {
             return self.refuse(node, "A `count` method that returns nothing");
