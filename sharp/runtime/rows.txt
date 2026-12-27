@@ -272,6 +272,7 @@ mt_srand 0 0
 mt_rand 0 0
 random_bytes 0 0
 random_int 0 0
+uniqid 0 0
 hrtime 0 0
 number_format 0 0
 wordwrap 0 0

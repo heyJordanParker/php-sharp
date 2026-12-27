@@ -1,7 +1,9 @@
 //! ext/random's `random_bytes` and `random_int`, from the `rand` crate's secure generator, which each thread seeds
 //! from the system's secure source.
 
+use std::cell::Cell;
 use std::sync::Once;
+use std::time::SystemTime;
 
 use rand::rngs::ThreadRng;
 use rand::{Rng, RngCore};
@@ -45,6 +47,31 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, ValueError> {
         (Ok(min), Ok(max)) => i64::from(generator.random_range(min..=max)),
         _ => generator.random_range(min..=max),
     })
+}
+
+/// PHP's `uniqid`: the prefix up to its first zero byte, the seconds and microseconds of the clock in hex, and with
+/// `more_entropy` a number below 10. No call of a thread sees the time of the one before it.
+#[must_use]
+pub fn uniqid(prefix: &[u8], more_entropy: bool) -> Vec<u8> {
+    thread_local! {
+        static LAST: Cell<u128> = const { Cell::new(0) };
+    }
+    let now = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_micros();
+    let mut micros = now();
+    while micros == LAST.get() {
+        micros = now();
+    }
+    LAST.set(micros);
+    let mut id = prefix.split(|&byte| byte == 0).next().unwrap_or_default().to_vec();
+    let seconds = (micros / 1_000_000) as u32;
+    let rest = (micros % 1_000_000) as u32 % 0x10_0000;
+    id.extend_from_slice(format!("{seconds:08x}{rest:05x}").as_bytes());
+    if more_entropy {
+        let seed = f64::from(generator().next_u32()) / f64::from(u32::MAX) * 10.0;
+        id.extend_from_slice(format!("{seed:.8}").as_bytes());
+    }
+
+    id
 }
 
 /// This thread's generator, which a process that forks seeds anew before its child goes on, so the two never draw the
