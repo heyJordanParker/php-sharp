@@ -4864,18 +4864,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let err = self.data_case(body, operand, b"sharp\\result", b"Err");
         let found = self.checked.types().inferred_type_arguments(expression).unwrap_or_default();
         let types: Option<Vec<Concrete>> = found.iter().map(|found| self.concrete(found, body.arguments)).collect();
-        let returned = body.tables.templates.get(b"sharp\\result\\err".as_slice());
-        let (Some((ok, _)), Some((err, template)), Some(types), Some(returned)) = (ok, err, types, returned) else {
+        let (Some((ok, _)), Some((err, template)), Some(types)) = (ok, err, types) else {
             return self.refuse(expression, REFUSED);
         };
         let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
             return self.refuse(expression, REFUSED);
         };
         let tag = *tag;
-        let instance = Instance {
-            class: b"sharp\\result\\err".to_vec(),
-            arguments: returned.type_parameters.iter().cloned().zip(types).collect(),
-        };
+        let instance = Instance { class: b"sharp\\result\\err".to_vec(), arguments: types };
         let thrown = self.info(body.tables, &instance);
         let made = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new());
         let value = ok.fields.get(b"value".as_slice()).copied();
