@@ -1077,6 +1077,15 @@ impl Builder {
         let Some(data) = self.data.get(&sort) else {
             return Ok(());
         };
+        // An item of a list, too, is a value of its type and never its base case.
+        if let Some((_, held)) = data.constructors.iter().find(|(made, _)| made.ends_with(".none")) {
+            let is = self.app(held.tester, &[term])?;
+            // SAFETY: a claim of this context.
+            unsafe { Z3_solver_assert(self.c, self.solver, Z3_mk_not(self.c, is)) };
+        }
+        let Some(data) = self.data.get(&sort) else {
+            return Ok(());
+        };
         let mut fields: Vec<(&String, &Vec<Ptr>)> = data.fields.iter().collect();
         fields.sort_by_key(|(name, _)| *name);
         for accessor in fields.into_iter().flat_map(|(_, accessors)| accessors.clone()).collect::<Vec<_>>() {
