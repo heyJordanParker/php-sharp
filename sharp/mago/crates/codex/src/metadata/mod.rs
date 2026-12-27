@@ -556,6 +556,8 @@ impl CodebaseParts<'_> {
             externs: _,
             extern_signatures,
             modules: _,
+            library_calls_out,
+            calls_out,
             extern_namespaces: _,
             namespace_imports: _,
             import_cycles,
@@ -581,6 +583,8 @@ impl CodebaseParts<'_> {
         let unowned = |file: &FileId| !self.files.contains_key(file);
         let mut rest = CodebaseMetadata {
             infer_types_from_usage: *infer_types_from_usage,
+            library_calls_out: library_calls_out.clone(),
+            calls_out: calls_out.clone(),
             short_names: short_names.clone(),
             interop_names: interop_names.clone(),
             methods_by_attribute: methods_by_attribute.clone(),
@@ -3829,6 +3833,8 @@ impl CodebaseMetadata {
                 externs,
                 extern_signatures: _,
                 modules,
+                library_calls_out,
+                calls_out,
                 extern_namespaces,
                 namespace_imports,
                 import_cycles: _,
@@ -3860,6 +3866,8 @@ impl CodebaseMetadata {
                 self.externs.entry(target).or_default().extend(declarations);
             }
             self.modules.extend(modules);
+            self.library_calls_out.extend(library_calls_out);
+            self.calls_out.extend(calls_out);
             self.extern_namespaces.extend(extern_namespaces);
             self.namespace_imports.extend(namespace_imports);
             for (name, members) in extensions {
