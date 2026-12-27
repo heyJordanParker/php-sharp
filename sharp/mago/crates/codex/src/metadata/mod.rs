@@ -138,6 +138,8 @@ pub struct ClassLikeRow {
     pub has_laws: bool,
     /// Whether the class-like is a PHP# machine, as [`ClassLikeMetadata::machine`] holds it.
     pub is_machine: bool,
+    /// Whether the class-like has a parent class, as [`ClassLikeMetadata::all_parent_classes`] holds them.
+    pub has_parent_class: bool,
     /// What only a PHP# family, machine, variant or class with initial values has, which most class-likes have none of.
     sharp: Option<Box<SharpRow>>,
 }
@@ -174,6 +176,19 @@ impl ClassLikeRow {
         self.sharp.as_ref().is_some_and(|sharp| sharp.declares_mcp_tool)
     }
 
+    /// Whether `method`, by its key, is a named constructor the class-like declares, spec section 7.
+    #[must_use]
+    pub fn declares_named_constructor(&self, method: Word) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.named_constructors.contains(&method))
+    }
+
+    /// Whether the class-like has a `parse` its source states, spanning less than the class-like, as the one the
+    /// bridge writes does not.
+    #[must_use]
+    pub fn states_parse(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.states_parse)
+    }
+
     /// The properties of a PHP# class-like that declare an initial value, by name.
     #[must_use]
     pub fn initial_values(&self) -> &[Word] {
@@ -199,6 +214,8 @@ struct SharpRow {
     declares_program_entry: bool,
     declares_test: bool,
     declares_mcp_tool: bool,
+    named_constructors: Box<[Word]>,
+    states_parse: bool,
 }
 
 /// The attribute that marks a test method, spec section 32.
@@ -1013,6 +1030,17 @@ impl CodebaseMetadata {
                 && class_like.methods.contains(&word(mago_names::PROGRAM_ENTRY)),
             declares_test: declares(TEST_ATTRIBUTE),
             declares_mcp_tool: declares(MCP_TOOL_ATTRIBUTE),
+            states_parse: self
+                .get_method(class_like.name, word("parse"))
+                .is_some_and(|parse| parse.span != class_like.span),
+            named_constructors: class_like
+                .methods
+                .iter()
+                .copied()
+                .filter(|method| {
+                    self.get_method(class_like.name, *method).is_some_and(|method| method.flags.is_named_constructor())
+                })
+                .collect(),
         };
 
         ClassLikeRow {
@@ -1027,6 +1055,7 @@ impl CodebaseMetadata {
             exact_names: class_like.exact_names,
             has_laws: !class_like.laws.is_empty(),
             is_machine: class_like.machine.is_some(),
+            has_parent_class: !class_like.all_parent_classes.is_empty(),
             sharp: (sharp_row != SharpRow::default()).then(|| Box::new(sharp_row)),
         }
     }

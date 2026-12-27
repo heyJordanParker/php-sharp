@@ -2777,13 +2777,7 @@ impl IncrementalAnalysisService {
 
         let mut bodies: HashMap<FileId, HashSet<FileId>> = HashMap::default();
         // The methods whose return comes from their body are the ones the service declared returns for.
-        let from_body = self.declared_returns.keys().filter(|key| {
-            self.codebase
-                .function_likes
-                .get(key)
-                .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
-        });
-        let from_body: HashSet<_> = from_body.copied().collect();
+        let from_body: HashSet<_> = self.declared_returns.keys().copied().collect();
         let read = self
             .native_symbol_references
             .member_reads_of(&from_body)
@@ -2839,8 +2833,8 @@ impl IncrementalAnalysisService {
             self.codebase.get_function(name).map(|function| function.span.file_id)
         } else {
             self.codebase
-                .get_class_like(name)
-                .map(|class| class.span.file_id)
+                .class_like_row(name)
+                .map(|class| class.file_id)
                 .or_else(|| self.codebase.get_constant(name).map(|constant| constant.span.file_id))
         }
     }
@@ -2884,8 +2878,8 @@ impl IncrementalAnalysisService {
         let metadata = &self.library.as_ref()?.metadata;
         let (name, member) = symbol;
         let class_like = metadata
-            .get_class_like(name)
-            .map(|class| class.span.file_id)
+            .class_like_row(name)
+            .map(|class| class.file_id)
             .or_else(|| metadata.get_constant(name).map(|constant| constant.span.file_id));
         let function = metadata.get_function(name).map(|function| function.span.file_id);
         let mut found: Vec<(FileId, u64)> = Vec::with_capacity(2);

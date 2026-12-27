@@ -493,7 +493,8 @@ pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) 
         .impure_bodies()
         .filter(|(body, ..)| {
             matches!(body, Body::Method(class, method)
-                if codebase.get_class_like(*class).is_some_and(|class| class.laws.contains_key(method)))
+                if codebase.class_like_row(*class).is_some_and(|row| row.has_laws)
+                    && codebase.get_class_like(*class).is_some_and(|class| class.laws.contains_key(method)))
         })
         .map(|(body, member, imports, scope, impurity)| {
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
@@ -821,19 +822,24 @@ pub(crate) fn building(codebase: &CodebaseMetadata, body: Body) -> Option<(Word,
 /// signature, never by its name alone, so an instance `parse`, or a static one of another signature, is an ordinary
 /// method with its effects.
 pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> bool {
-    let Some(metadata) = codebase.get_class_like(class) else {
+    // The class's row answers a constructor and a named constructor, so a body of any other method decodes no class.
+    let Some(row) = codebase.class_like_row(class) else {
+        return false;
+    };
+    let is = |name: &str| method == if row.exact_names { word(name) } else { ascii_lowercase_word(name.as_bytes()) };
+    if is("__construct") || row.declares_named_constructor(method) {
+        return true;
+    }
+    let Some(metadata) = (is("parse") && row.states_parse()).then(|| codebase.get_class_like(class)).flatten() else {
         return false;
     };
 
-    method == metadata.method_key(word("__construct"))
-        || (method == metadata.method_key(word("parse"))
-            && codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
-            && codebase.get_method(class, word("parse")).is_some_and(|parse| {
-                parse.span != metadata.span
-                    && !parse.flags.is_extension_method()
-                    && is_a_types_parse(codebase, metadata, parse)
-            }))
-        || codebase.get_method(class, method).is_some_and(|method| method.flags.is_named_constructor())
+    codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
+        && codebase.get_method(class, word("parse")).is_some_and(|parse| {
+            parse.span != metadata.span
+                && !parse.flags.is_extension_method()
+                && is_a_types_parse(codebase, metadata, parse)
+        })
 }
 
 /// Whether `parse`, a method of `class`, is `static Result<Self, ParseError> parse(Any? value)`, the `parse` spec

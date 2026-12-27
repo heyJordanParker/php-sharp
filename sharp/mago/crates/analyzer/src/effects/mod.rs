@@ -31,6 +31,7 @@ use mago_reporting::IssueCollection;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordMap;
+use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
 
@@ -382,18 +383,25 @@ fn class_parse_builds(
 /// Whether `body` builds an object of a class that PHP# declares, as each class it extends is: its constructor, a named
 /// constructor, a declared `parse`, a default of one of them, or an initial value, spec section 29.
 fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
+    // The class's row answers all of this but its parents, so only a class with a parent is decoded.
     let generated_parse = |class: Word, method: Word| {
-        codebase.get_class_like(class).is_some_and(|metadata| method == metadata.method_key(word("parse")))
+        codebase
+            .class_like_row(class)
+            .is_some_and(|row| method == if row.exact_names { word("parse") } else { ascii_lowercase_word(b"parse") })
     };
     let class = match (check::building(codebase, body), body) {
         (Some((class, _)), _) => class,
         (None, Body::Method(class, method)) if generated_parse(class, method) => class,
         _ => return false,
     };
-    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+    let is_sharp = |class: Word| codebase.class_like_row(class).is_some_and(|row| row.flags.is_sharp());
 
-    codebase.get_class_like(class).is_some_and(|metadata| {
-        is_sharp(class) && metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+    codebase.class_like_row(class).is_some_and(|row| {
+        is_sharp(class)
+            && (!row.has_parent_class
+                || codebase.get_class_like(class).is_some_and(|metadata| {
+                    metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+                }))
     })
 }
 
@@ -960,7 +968,8 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
     let (Body::Method(class, method) | Body::Default(class, method, _)) = body else {
         return Vec::new();
     };
-    if method.as_bytes() == b"__construct" {
+    // The class's row says it has no parent to override, so the class isn't decoded to find none.
+    if method.as_bytes() == b"__construct" || codebase.class_like_row(class).is_none_or(|row| !row.has_parent_class) {
         return Vec::new();
     }
     let place = |parameter: Word| {
@@ -1302,9 +1311,9 @@ impl Effects {
                     | Body::Accessor(class, _, _)
                     | Body::InitialValue(class, _)
                     | Body::Default(class, _, _)
-                    | Body::Constant(class, _) => codebase
-                        .get_class_like(class)
-                        .is_some_and(|metadata| codebase.is_standard_library_file(metadata.span.file_id)),
+                    | Body::Constant(class, _) => {
+                        codebase.class_like_row(class).is_some_and(|row| codebase.is_standard_library_file(row.file_id))
+                    }
                     Body::Lambda(_) | Body::Binding(_) => false,
                 })
                 .collect(),
@@ -1360,13 +1369,13 @@ impl Effects {
     /// method's file, and an accessor and an initial value in its class's.
     #[must_use]
     pub fn callee_files(&self, codebase: &CodebaseMetadata) -> HashMap<FileId, HashSet<FileId>> {
+        // A solved body is one its class declares, so the class's row gives its file and no method is decoded.
         let file_of = |body: Body| match body {
-            Body::Method(class, method) | Body::Condition(class, method) | Body::Default(class, method, _) => {
-                codebase.get_method(class, method).map(|method| method.span.file_id)
-            }
-            Body::Accessor(class, _, _) | Body::InitialValue(class, _) => {
-                codebase.get_class_like(class).map(|class| class.span.file_id)
-            }
+            Body::Method(class, _)
+            | Body::Condition(class, _)
+            | Body::Default(class, _, _)
+            | Body::Accessor(class, _, _)
+            | Body::InitialValue(class, _) => codebase.class_like_row(class).map(|row| row.file_id),
             Body::Lambda(_) | Body::Binding(_) | Body::Constant(..) => {
                 unreachable!("a call reaches a method, an accessor, an initial value or a default")
             }
@@ -1749,14 +1758,18 @@ impl Effects {
                 let (Body::Method(class, method) | Body::Default(class, method, _)) = *body else {
                     return None;
                 };
+                // A body that solved to nothing has no effect an ancestor's `uses` could leave out.
+                if self.solved[position].is_empty() {
+                    return None;
+                }
                 let metadata = codebase.get_class_like(class)?;
 
                 metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces).find_map(|ancestor| {
                     let declaration = holding_declaration(codebase, *ancestor, method)?;
                     let boundary = codebase
-                        .get_class_like(*ancestor)
-                        .filter(|ancestor| ancestor.flags.is_abstract_effect())
-                        .map(|ancestor| ancestor.original_name);
+                        .class_like_row(*ancestor)
+                        .filter(|row| row.flags.is_abstract_effect())
+                        .map(|row| row.original_name);
                     if boundary.is_some() && metadata.flags.is_effect_class() {
                         return None;
                     }
@@ -1857,6 +1870,12 @@ pub(crate) fn holding_declaration(
     ancestor: Word,
     method: Word,
 ) -> Option<&FunctionLikeMetadata> {
+    // Only an interface, a trait or an abstract class holds a method without a body, so the row of another class says
+    // there is none and no method is decoded.
+    let row = codebase.class_like_row(ancestor)?;
+    if !(row.kind.is_interface() || row.kind.is_trait() || row.flags.is_abstract()) {
+        return None;
+    }
     codebase.get_method(ancestor, method).filter(|declaration| {
         declaration.flags.is_sharp()
             && declaration.method_metadata.as_ref().is_some_and(|method| method.is_abstract)

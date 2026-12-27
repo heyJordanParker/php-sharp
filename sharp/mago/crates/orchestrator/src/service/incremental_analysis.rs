@@ -358,14 +358,12 @@ fn asked_methods(
         return None;
     };
     // A class another file declares too is checked against that file's declaration, and runs whole.
-    let metadata = codebase.get_class_like(class.name).filter(|metadata| metadata.span.file_id == file_id)?;
+    // The class's row and the descendants of each changed symbol answer this, so no class is decoded for it.
+    codebase.class_like_row(class.name).filter(|row| row.file_id == file_id)?;
     let own = codebase.class_key(class.name);
     let inherited = |symbol: Word| {
         let key = codebase.class_key(symbol);
-        key == own
-            || metadata.all_parent_classes.contains(&key)
-            || metadata.all_parent_interfaces.contains(&key)
-            || metadata.used_traits.contains(&key)
+        key == own || codebase.all_class_like_descendants.get(&key).is_some_and(|below| below.contains(&own))
     };
     if readers.contains(&ReferenceOrigin::File(name)) || changed.iter().any(|(symbol, _)| inherited(*symbol)) {
         return None;
