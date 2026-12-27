@@ -136,6 +136,16 @@ function resolve(string $host): array {}
 
 function processorCount(): int {}
 
+function timeInLine(): int {}
+
+function serversUsed(bool $switchOn): string {}
+
+function activity(): int {}
+
+function setActivity(int $activity): void {}
+
+function watchActivities(callable $check): void {}
+
 function directoryEntries(string $directory): ?array {}
 
 function compare(mixed $left, mixed $right): int {}

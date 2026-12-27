@@ -7124,7 +7124,7 @@ public class Commands
         this.console.writeLine(this.home.read());
         this.console.writeLine(this.environment.require("SHARP_HOME"));
         this.environment.setVariable("SHARP_HOME", "SHARP_HOME");
-        let name = this.environment.require("SHARP_HOME");
+        let name = this.environment.require<string>("SHARP_HOME");
         this.console.writeLine(this.environment.variables()[name] ?? "gone");
         this.console.writeLine(this.environment.variable("SHARP_GONE") ?? "gone");
         this.environment.changeDirectory("/");

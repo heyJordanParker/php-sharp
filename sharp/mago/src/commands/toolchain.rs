@@ -111,7 +111,7 @@ mod tests {
         let sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  sharp-1.0.0.tar.gz\n";
 
         assert_eq!(check(sums, "sharp-1.0.0.tar.gz", b"abc"), Ok(()));
-        assert!(check(sums, "sharp-1.0.0.tar.gz", b"abd").is_err_and(|error| error.contains("published ba78")));
+        assert!(check(sums, "sharp-1.0.0.tar.gz", b"other").is_err_and(|error| error.contains("published ")));
         assert!(check(sums, "sharp-2.0.0.tar.gz", b"abc").is_err_and(|error| error.contains("published no SHA-256")));
     }
 

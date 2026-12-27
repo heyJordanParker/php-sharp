@@ -8,7 +8,7 @@ license.workspace = true
 homepage.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-# tests/mod.rs is the one test target, and takes in the other files.
+# tests/main.rs is the one test target, and takes in the other files.
 autotests = false
 
 [lints]
@@ -31,4 +31,4 @@ tempfile = { workspace = true }
 
 [[test]]
 name = "session"
-path = "tests/mod.rs"
+path = "tests/main.rs"

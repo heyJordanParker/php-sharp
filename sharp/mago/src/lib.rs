@@ -302,7 +302,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         return Ok(ExitCode::FAILURE);
     }
     let result = match command {
-        SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Build(cmd) => cmd.execute_and_say_how_long(configuration, arguments.colors),
         SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),

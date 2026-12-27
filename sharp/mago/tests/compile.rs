@@ -60,6 +60,7 @@ use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::sharp_settings;
 use crate::common::compiling::source_lean_files;
+use crate::common::compiling::without_build_table;
 use crate::common::compiling::write;
 
 /// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
@@ -6027,7 +6028,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
             .env("MAGO_REPORTING_FORMAT", "rich")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root);
-        process::output(&mut command).unwrap()
+        without_build_table(process::output(&mut command).unwrap())
     };
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
@@ -8569,8 +8570,8 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
     );
     assert!(!moved.path().join("mago.toml").exists());
 
-    let from_toml = build(toml.path());
-    let from_composer = build(moved.path());
+    let from_toml = without_build_table(build(toml.path()));
+    let from_composer = without_build_table(build(moved.path()));
 
     let printed_in = |output: &Output, root: &Path| printed(output).replace(&root.display().to_string(), "<root>");
     assert_eq!(printed_in(&from_toml, toml.path()), printed_in(&from_composer, moved.path()));

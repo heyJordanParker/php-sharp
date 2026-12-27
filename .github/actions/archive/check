@@ -58,7 +58,7 @@ for file in composer.json composer.lock; do
   grep -q '"psr/log"' "$file" || { echo "::error::sharp add package psr/log wrote no psr/log to $file."; exit 1; }
 done
 
-# A project whose lock pins another release is refused with the release to install, and the exit code is 1.
+# A project whose lock pins a release nobody published exits 1 with what it could not install.
 pinned="$(mktemp -d)"
 cp mago.toml "$pinned/"
 mkdir "$pinned/app"
@@ -68,8 +68,8 @@ JSON
 status=0
 output="$(cd "$pinned" && "$install/bin/sharp" build 2>&1)" || status=$?
 echo "$output"
-if ((status != 1)) || [[ $output != *"error: this project pins PHP# 0.0.1, and this sharp is "*". Install sharp 0.0.1."* ]]; then
-  echo "::error::A project pinned to 0.0.1 exited $status, not 1 with the refusal."
+if ((status != 1)) || [[ $output != *"error: sharp 0.0.1, which this project pins, can't be installed: "* ]]; then
+  echo "::error::A project pinned to 0.0.1 exited $status, not 1 with why it could not install it."
   exit 1
 fi
 

@@ -2,6 +2,8 @@ namespace Sharp;
 
 import Sharp.Data.NoSeeding;
 import Sharp.Data.Seeding;
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Diagnostics.SystemActivitySource;
 import Sharp.IO.Console;
 import Sharp.IO.Files;
 import Sharp.IO.SystemConsole;
@@ -29,6 +31,7 @@ module
 {
     singleton Environment = SystemEnvironment;
     singleton Clock = SystemClock;
+    singleton ActivitySource = SystemActivitySource;
     singleton Random = SystemRandom;
     singleton Console = SystemConsole;
     singleton Process = SystemProcess;

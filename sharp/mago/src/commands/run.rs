@@ -496,6 +496,10 @@ impl RunCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // The first line of the table of the program's steps names the command that runs it.
+        app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
+        // Lets a database server that keeps its times only once switched on be switched on.
+        app.environment.push(("SHARP_STARTED".to_owned(), "1".to_owned()));
         if !self.no_build {
             // The last build names the servers, so they start while this one checks the code.
             let (folder, given) = (app.root.clone(), app.environment.clone());

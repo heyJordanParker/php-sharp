@@ -2059,7 +2059,10 @@ fn read_output(path: &Path) -> Option<Vec<u8>> {
 ///
 /// Returns the error of serializing the settings.
 fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
-    let mut bytes = serde_json::to_vec_pretty(&configuration.server)?;
+    let mut settings = serde_json::to_value(&configuration.server)?;
+    // The table of a program's steps names the project where the server runs it on its own.
+    settings["name"] = configuration.project_name.clone().into();
+    let mut bytes = serde_json::to_vec_pretty(&settings)?;
     bytes.push(b'\n');
 
     Ok(bytes)

@@ -14,6 +14,7 @@ use mysql_async::Value;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::OnceCell;
 
 use crate::driver::Failure;
 use crate::driver::Pool;
@@ -24,10 +25,113 @@ use crate::driver::owner_mark;
 use crate::driver::serialized_float;
 use crate::driver::serialized_string;
 use crate::driver::settings;
+use crate::servers::Meter;
+use crate::servers::Spent;
 
-static CONNECTIONS: Pool<AsyncMutex<Conn>> = Pool::new();
+static CONNECTIONS: Pool<Connection> = Pool::new();
 
-impl Pooled for AsyncMutex<Conn> {
+/// Reads what the server of each borrowed connection has done.
+pub async fn count() {
+    CONNECTIONS.count().await;
+}
+
+struct Connection {
+    held: AsyncMutex<Conn>,
+    meter: Meter,
+    /// Whether its server keeps its numbers for this login, found on the first reading.
+    tells: OnceCell<bool>,
+}
+
+impl std::ops::Deref for Connection {
+    type Target = AsyncMutex<Conn>;
+
+    fn deref(&self) -> &AsyncMutex<Conn> {
+        &self.held
+    }
+}
+
+/// A connection's own thread in `performance_schema`, in picoseconds: its statements, their processor time, and its
+/// waits, but for the wait for the next statement.
+const SPENT: &str = "SELECT \
+    (SELECT CAST(COALESCE(SUM(SUM_TIMER_WAIT), 0) AS UNSIGNED) \
+        FROM performance_schema.events_statements_summary_by_thread_by_event_name WHERE THREAD_ID = PS_CURRENT_THREAD_ID()), \
+    (SELECT CAST(COALESCE(SUM(SUM_CPU_TIME), 0) AS UNSIGNED) \
+        FROM performance_schema.events_statements_summary_by_thread_by_event_name WHERE THREAD_ID = PS_CURRENT_THREAD_ID()), \
+    (SELECT CAST(COALESCE(SUM(SUM_TIMER_WAIT), 0) AS UNSIGNED) \
+        FROM performance_schema.events_waits_summary_by_thread_by_event_name \
+        WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND EVENT_NAME <> 'idle')";
+
+/// What a server keeps only once it is switched on.
+const SWITCH: [&str; 2] = [
+    "UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' \
+        WHERE NAME IN ('global_instrumentation', 'thread_instrumentation', 'events_statements_cpu')",
+    "UPDATE performance_schema.setup_instruments SET ENABLED = 'YES', TIMED = 'YES' \
+        WHERE NAME LIKE 'wait/%' OR NAME LIKE 'statement/%'",
+];
+
+/// How many of the consumers and instruments the numbers need are still off.
+const OFF: &str = "SELECT \
+    (SELECT COUNT(*) FROM performance_schema.setup_consumers \
+        WHERE NAME IN ('global_instrumentation', 'thread_instrumentation', 'events_statements_cpu') AND ENABLED = 'NO') \
+    + (SELECT COUNT(*) FROM performance_schema.setup_instruments \
+        WHERE NAME = 'wait/synch/cond/sql/Item_func_sleep::cond' AND ENABLED = 'NO')";
+
+impl Connection {
+    /// Whether the server keeps the numbers for this login, switching them on where `sharp` started the program.
+    async fn tells(&self, connection: &mut Conn) -> bool {
+        let found = async {
+            if crate::servers::switching_on() {
+                for statement in SWITCH {
+                    // A login with no `UPDATE` there can't, and the check below says what is off.
+                    let _ = connection.query_drop(statement).await;
+                }
+            }
+            match connection.query_first::<u64, _>(OFF).await {
+                Ok(Some(0)) => true,
+                Ok(_) => {
+                    let statements = SWITCH.join("; ");
+                    crate::servers::unseen(format!(
+                        "MySQL doesn't keep its times. Switch them on with: {statements}"
+                    ));
+                    false
+                }
+                Err(_) => {
+                    crate::servers::unseen(
+                        "MySQL doesn't tell its times to this login. Grant them with: \
+                            GRANT SELECT, UPDATE ON performance_schema.* TO <the login>"
+                            .to_owned(),
+                    );
+                    false
+                }
+            }
+        };
+
+        *self.tells.get_or_init(|| found).await
+    }
+}
+
+impl Pooled for Connection {
+    fn forget(&self) {
+        self.meter.forget();
+    }
+
+    async fn count(&self) {
+        let mut connection = self.lock().await;
+        if !self.tells(&mut connection).await {
+            return;
+        }
+        if let Ok(Some((statements, work, waits))) =
+            connection.query_first::<(u64, u64, u64), _>(SPENT).await
+        {
+            // What the server names neither as work nor as a wait, it spent in line for a processor.
+            let in_line = statements.saturating_sub(work).saturating_sub(waits);
+            self.meter.read(Spent {
+                work: work / 1000,
+                in_line: in_line / 1000,
+            });
+        }
+    }
+
     async fn reusable(&self) -> bool {
         self.lock().await.ping().await.is_ok()
     }
@@ -102,7 +206,7 @@ async fn open(rest: &[u8]) -> Result<Vec<u8>, Failure> {
     Ok(id.to_string().into_bytes())
 }
 
-async fn connect(mut rest: &[u8]) -> Result<AsyncMutex<Conn>, Failure> {
+async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let dsn = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
@@ -138,7 +242,11 @@ async fn connect(mut rest: &[u8]) -> Result<AsyncMutex<Conn>, Failure> {
             _ => options,
         };
     }
-    Ok(AsyncMutex::new(Conn::new(options).await?))
+    Ok(Connection {
+        held: AsyncMutex::new(Conn::new(options).await?),
+        meter: Meter::default(),
+        tells: OnceCell::new(),
+    })
 }
 
 /// `batch`: statements with no parameters, as `START TRANSACTION`.

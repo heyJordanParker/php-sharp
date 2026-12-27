@@ -5,6 +5,8 @@
 #include <arpa/inet.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <mach/mach_time.h>
+#include <libproc.h>
 #endif
 #include <limits.h>
 #include <dirent.h>
@@ -64,6 +66,9 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_build_id.h"
 #include "sharp_native.h"
 #include "sharp_version.h"
+
+/* The I/O thread's, which reads each borrowed database connection. */
+extern sharp_native_str sharp_servers_used(bool switch_on);
 
 zend_class_entry *sharp_exception_class(const char *name, size_t length, zend_class_entry *host)
 {
@@ -236,6 +241,7 @@ typedef struct {
 	HashTable building;
 	zend_stack effect_calls;
 	struct sharp_task *running_task;
+	zend_long activity;
 } sharp_fiber_scopes;
 
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
@@ -13050,6 +13056,72 @@ ZEND_FUNCTION(Sharp_Internal_processorCount)
 	RETURN_LONG(online > 0 ? online : 1);
 }
 
+/* Sharp.Diagnostics reads and sets the step its call chain is in. */
+ZEND_FUNCTION(Sharp_Internal_activity)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	RETURN_LONG(sharp_activity_current());
+}
+
+ZEND_FUNCTION(Sharp_Internal_setActivity)
+{
+	zend_long activity;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(activity)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_activity_set_current(activity);
+}
+
+/* `Sharp\Internal\serversUsed(bool $switchOn): string`: what the database servers did for this process, their work and
+ * their time in line in nanoseconds, then a line for each server that doesn't tell them. Each borrowed connection is
+ * asked first. `$switchOn` lets a server that keeps its times only once switched on be switched on. */
+ZEND_FUNCTION(Sharp_Internal_serversUsed)
+{
+	bool switch_on;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_BOOL(switch_on)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_native_str used = sharp_servers_used(switch_on);
+	zend_string *text = zend_string_init(used.ptr, used.len, false);
+	sharp_native_str_free(used);
+	RETURN_NEW_STR(text);
+}
+
+/* The nanoseconds this thread has stood in line for a processor, as `sharp test` counts a test's time without them:
+ * Linux's run delay of the thread, and macOS's runnable time of the process less the time it ran, which the runnable
+ * time counts too. The process's tests run on one thread. 0 where the system cannot say. */
+ZEND_FUNCTION(Sharp_Internal_timeInLine)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	uint64_t in_line = 0;
+#ifdef __APPLE__
+	struct rusage_info_v4 usage;
+	mach_timebase_info_data_t base;
+	if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *) &usage) == 0
+			&& mach_timebase_info(&base) == KERN_SUCCESS) {
+		uint64_t ran = usage.ri_user_time + usage.ri_system_time;
+		uint64_t waited = usage.ri_runnable_time > ran ? usage.ri_runnable_time - ran : 0;
+		in_line = waited * base.numer / base.denom;
+	}
+#else
+	FILE *stat = fopen("/proc/thread-self/schedstat", "r");
+	if (stat != NULL) {
+		unsigned long long worked, waited;
+		if (fscanf(stat, "%llu %llu", &worked, &waited) == 2) {
+			in_line = waited;
+		}
+		fclose(stat);
+	}
+#endif
+	RETURN_LONG((zend_long) in_line);
+}
+
 /* An entry of a folder Sharp_Internal_directoryEntries reads: its name, and whether it is a folder that is not a link. */
 typedef struct {
 	zend_string *name;
@@ -15665,6 +15737,136 @@ void sharp_scope_set_current(sharp_scope *scope)
 	sharp_running_fiber_scopes()->current = scope;
 }
 
+zend_long sharp_activity_current(void)
+{
+	return sharp_running_fiber_scopes()->activity;
+}
+
+void sharp_activity_set_current(zend_long activity)
+{
+	sharp_running_fiber_scopes()->activity = activity;
+}
+
+/* A step's limit, spec section 34: a thread of its own interrupts the request's code 40 times a second while a step of
+ * the request has a limit, and the interrupt calls the check Sharp.Diagnostics gave, which counts the steps and throws
+ * once a step is past its limit. So the code stops at its next loop turn or call. */
+typedef struct {
+	pthread_t thread;
+	zend_atomic_bool *interrupt;
+	zend_atomic_bool due;
+	zend_atomic_bool stop;
+	bool running;
+	bool checking;
+	zval check;
+} sharp_ticker;
+
+ZEND_TLS sharp_ticker sharp_activity_ticker;
+
+static void (*sharp_previous_interrupt)(zend_execute_data *execute_data);
+
+static void *sharp_ticker_run(void *argument)
+{
+	sharp_ticker *ticker = argument;
+	const struct timespec pause = {.tv_sec = 0, .tv_nsec = 25 * 1000 * 1000};
+	while (!zend_atomic_bool_load_ex(&ticker->stop)) {
+		nanosleep(&pause, NULL);
+		zend_atomic_bool_store_ex(&ticker->due, true);
+		zend_atomic_bool_store_ex(ticker->interrupt, true);
+	}
+
+	return NULL;
+}
+
+static void sharp_activity_check(void)
+{
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (ticker->checking || EG(exception)) {
+		return;
+	}
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	ticker->checking = true;
+	call_user_function(NULL, NULL, &ticker->check, &returned, 0, NULL);
+	ticker->checking = false;
+	zval_ptr_dtor(&returned);
+}
+
+static void sharp_activity_interrupt(zend_execute_data *execute_data)
+{
+	if (sharp_activity_ticker.running && zend_atomic_bool_load_ex(&sharp_activity_ticker.due)) {
+		zend_atomic_bool_store_ex(&sharp_activity_ticker.due, false);
+		sharp_activity_check();
+	}
+	if (sharp_previous_interrupt != NULL) {
+		sharp_previous_interrupt(execute_data);
+	}
+}
+
+bool sharp_activities_watched(void)
+{
+	return sharp_activity_ticker.running;
+}
+
+zend_object *sharp_activity_expired(zend_long activity)
+{
+	if (!sharp_activity_ticker.running) {
+		return NULL;
+	}
+	zend_long running = sharp_activity_current();
+	sharp_activity_set_current(activity);
+	sharp_activity_check();
+	sharp_activity_set_current(running);
+	zend_object *thrown = EG(exception);
+	if (thrown != NULL) {
+		GC_ADDREF(thrown);
+		zend_clear_exception();
+	}
+
+	return thrown;
+}
+
+static void sharp_activity_ticker_end(void)
+{
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (!ticker->running) {
+		return;
+	}
+	zend_atomic_bool_store_ex(&ticker->stop, true);
+	pthread_join(ticker->thread, NULL);
+	ticker->running = false;
+	zval_ptr_dtor(&ticker->check);
+}
+
+ZEND_FUNCTION(Sharp_Internal_watchActivities)
+{
+	zval *check;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_ZVAL(check)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (ticker->running) {
+		return;
+	}
+	ticker->interrupt = &EG(vm_interrupt);
+	ZEND_ATOMIC_BOOL_INIT(&ticker->due, false);
+	ZEND_ATOMIC_BOOL_INIT(&ticker->stop, false);
+	ticker->checking = false;
+	/* The thread takes no signal, so each one still reaches the request's thread. */
+	sigset_t all, kept;
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, &kept);
+	int failed = pthread_create(&ticker->thread, NULL, sharp_ticker_run, ticker);
+	pthread_sigmask(SIG_SETMASK, &kept, NULL);
+	if (failed != 0) {
+		zend_throw_error(NULL, "A step's limit needs a thread, and the system gave none: %s", strerror(failed));
+		RETURN_THROWS();
+	}
+	ZVAL_COPY(&ticker->check, check);
+	ticker->running = true;
+}
+
 struct sharp_task *sharp_task_running(void)
 {
 	return sharp_running_fiber_scopes()->running_task;
@@ -15696,6 +15898,7 @@ static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *st
 {
 	scopes->started_in = scopes->current = started_in;
 	scopes->running_task = NULL;
+	scopes->activity = 0;
 	zend_hash_init(&scopes->building, 8, NULL, NULL, false);
 	zend_stack_init(&scopes->effect_calls, sizeof(struct sharp_effect_run *));
 }
@@ -15716,6 +15919,7 @@ static void sharp_fiber_started(zend_fiber_context *context)
 
 	started_in->references++;
 	sharp_fiber_scopes_start(scopes, started_in);
+	scopes->activity = sharp_activity_current();
 	context->reserved[sharp_fiber_slot] = scopes;
 }
 
@@ -23618,6 +23822,8 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 static PHP_MINIT_FUNCTION(sharp)
 {
 	sharp_pool_startup();
+	sharp_previous_interrupt = zend_interrupt_function;
+	zend_interrupt_function = sharp_activity_interrupt;
 	REGISTER_INI_ENTRIES();
 	sharp_find_executable_library_code();
 	sharp_resolve_library_folder();
@@ -23824,6 +24030,7 @@ static PHP_RINIT_FUNCTION(sharp)
 /* Runs after the request's destructors and before its objects are freed. */
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
+	sharp_activity_ticker_end();
 	sharp_scopes_end();
 	/* A route a call recorded outside a program's run, as a script that calls Internal.endpoint does, ends with the
 	 * request. */

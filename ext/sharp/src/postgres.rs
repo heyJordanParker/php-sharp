@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::OnceCell;
 use tokio::sync::mpsc;
 use tokio_postgres::AsyncMessage;
 use tokio_postgres::Client;
@@ -33,18 +34,158 @@ use crate::driver::owner_mark;
 use crate::driver::serialized_float;
 use crate::driver::serialized_string;
 use crate::driver::settings;
+use crate::servers::Meter;
+use crate::servers::Spent;
 
 struct Connection {
     client: Client,
     notifications: AsyncMutex<mpsc::UnboundedReceiver<(String, String, i32)>>,
+    /// Whether the server is named as one on this computer.
+    local: bool,
+    meter: Meter,
+    /// Where its server's numbers are read, found on the first reading.
+    source: OnceCell<Source>,
+}
+
+enum Source {
+    /// The server reads its own, as Linux counts them.
+    Itself,
+    /// This computer counts the process that answers the connection, as a server installed here.
+    Here(i32),
+    Nowhere,
+}
+
+const SCHEDSTAT: &str = "SELECT pg_read_file('/proc/self/schedstat', 0, 100, true)";
+
+/// Whether the login may read it, and the process that answers the connection.
+const MAY: &str = "SELECT has_function_privilege('pg_read_file(text,bigint,bigint,boolean)', 'execute') \
+    AND pg_has_role('pg_read_server_files', 'usage'), pg_backend_pid()";
+
+/// The work and the time in line `schedstat` holds, in nanoseconds.
+fn schedstat(text: &str) -> Option<Spent> {
+    let mut numbers = text.split_whitespace().map(str::parse);
+
+    Some(Spent {
+        work: numbers.next()?.ok()?,
+        in_line: numbers.next()?.ok()?,
+    })
+}
+
+/// What this computer counted for the process `pid`, where it is a PostgreSQL server's.
+#[cfg(target_os = "linux")]
+fn here(pid: i32) -> Option<Spent> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    if !name.starts_with("postgres") {
+        return None;
+    }
+
+    schedstat(&std::fs::read_to_string(format!("/proc/{pid}/schedstat")).ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn here(pid: i32) -> Option<Spent> {
+    let mut name = [0_u8; 64];
+    let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+    if !name
+        .get(..usize::try_from(length).ok()?)?
+        .starts_with(b"postgres")
+    {
+        return None;
+    }
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+    let read = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V4,
+            std::ptr::from_mut(&mut usage).cast(),
+        ) == 0
+            && libc::mach_timebase_info(&mut base) == 0
+    };
+    if !read || base.denom == 0 {
+        return None;
+    }
+    let ran = usage.ri_user_time + usage.ri_system_time;
+    let nanoseconds = |ticks: u64| ticks * u64::from(base.numer) / u64::from(base.denom);
+
+    Some(Spent {
+        work: nanoseconds(ran),
+        in_line: nanoseconds(usage.ri_runnable_time.saturating_sub(ran)),
+    })
+}
+
+impl Connection {
+    async fn value(&self, sql: &str) -> Option<String> {
+        self.client
+            .simple_query(sql)
+            .await
+            .ok()?
+            .iter()
+            .find_map(|answer| match answer {
+                SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                _ => None,
+            })
+    }
+
+    async fn source(&self) -> &Source {
+        self.source
+            .get_or_init(|| async {
+                let answers = self.client.simple_query(MAY).await.unwrap_or_default();
+                let found = answers.iter().find_map(|answer| match answer {
+                    SimpleQueryMessage::Row(row) => Some((row.get(0) == Some("t"), row.get(1)?.parse::<i32>().ok()?)),
+                    _ => None,
+                });
+                let Some((may, pid)) = found else {
+                    return Source::Nowhere;
+                };
+                if may && self.value(SCHEDSTAT).await.and_then(|text| schedstat(&text)).is_some() {
+                    return Source::Itself;
+                }
+                if self.local && here(pid).is_some() {
+                    return Source::Here(pid);
+                }
+                crate::servers::unseen(
+                    "PostgreSQL doesn't tell its times to this login. Grant them with: \
+                        GRANT pg_read_server_files TO <the login>; \
+                        GRANT EXECUTE ON FUNCTION pg_read_file(text, bigint, bigint, boolean) TO <the login>"
+                        .to_owned(),
+                );
+
+                Source::Nowhere
+            })
+            .await
+    }
 }
 
 static CONNECTIONS: Pool<Connection> = Pool::new();
+
+/// Reads what the server of each borrowed connection has done.
+pub async fn count() {
+    CONNECTIONS.count().await;
+}
 
 const RESET: &str = "SELECT now() = statement_timestamp(); CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; \
     UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD PLANS; DISCARD SEQUENCES; DISCARD TEMP";
 
 impl Pooled for Connection {
+    fn forget(&self) {
+        self.meter.forget();
+    }
+
+    async fn count(&self) {
+        let spent = match self.source().await {
+            Source::Itself => self
+                .value(SCHEDSTAT)
+                .await
+                .and_then(|text| schedstat(&text)),
+            Source::Here(pid) => here(*pid),
+            Source::Nowhere => None,
+        };
+        if let Some(spent) = spent {
+            self.meter.read(spent);
+        }
+    }
+
     async fn reusable(&self) -> bool {
         !self.client.is_closed()
     }
@@ -133,9 +274,9 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let mut config = String::new();
-    let mut settings = settings(&dsn);
-    let owner = owner_mark(&mut settings)?;
-    for (key, value) in settings {
+    let mut parts = settings(&dsn);
+    let owner = owner_mark(&mut parts)?;
+    for (key, value) in parts {
         let _ = write!(config, "{key}={} ", quoted(&value));
     }
     for (key, value) in [("user", &user), ("password", &password)] {
@@ -161,9 +302,19 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
         }
     });
 
+    let local = settings(&dsn)
+        .iter()
+        .find(|(key, _)| key == "host")
+        .is_none_or(|(_, host)| {
+            host.starts_with('/') || ["", "localhost", "127.0.0.1", "::1"].contains(&host.as_str())
+        });
+
     Ok(Connection {
         client,
         notifications: AsyncMutex::new(receiver),
+        local,
+        meter: Meter::default(),
+        source: OnceCell::new(),
     })
 }
 

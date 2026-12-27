@@ -430,6 +430,51 @@ function resolve(string $host): array {}
 function processorCount(): int {}
 
 /**
+ * The nanoseconds this thread has stood in line for a processor, or 0 where the system cannot say. The standard
+ * library's `Sharp.Diagnostics` reads it, so a step's waits leave that time out.
+ *
+ * @return non-negative-int
+ */
+function timeInLine(): int {}
+
+function serversUsed(bool $switchOn): string {}
+
+/**
+ * The step of `Sharp.Diagnostics` the running task is in, or 0 for none. A task starts in the step of the code that
+ * starts it.
+ *
+ * @return non-negative-int
+ */
+function activity(): int {}
+
+/**
+ * Puts the running task into the step `$activity`.
+ */
+function setActivity(int $activity): void {}
+
+/**
+ * Calls `$check` 40 times a second from now until the request ends, between two steps of the running code and while a
+ * task waits, so what it throws ends that code.
+ *
+ * @param callable(): void $check
+ */
+function watchActivities(callable $check): void {}
+
+/**
+ * The nanoseconds the processors worked for this thread in a server, or null in a program. php-http defines it, and
+ * `Sharp.Diagnostics` calls it.
+ *
+ * @return non-negative-int|null
+ */
+function servedWork(): ?int {}
+
+/**
+ * Adds a request's steps to those the server prints when it stops. php-http defines it, and `Sharp.Diagnostics` calls
+ * it.
+ */
+function recordSteps(string $steps): void {}
+
+/**
  * Writes `$text` to the response of the request php-http runs. php-http defines it, and the standard library's
  * `HttpResponseWriter.write` calls it.
  */

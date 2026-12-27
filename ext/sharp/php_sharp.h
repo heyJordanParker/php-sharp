@@ -552,6 +552,15 @@ typedef struct sharp_scope sharp_scope;
 sharp_scope *sharp_scope_current(void);
 void sharp_scope_set_current(sharp_scope *scope);
 
+/* The step of Sharp.Diagnostics the running call chain is in, 0 for none, which each call it starts begins in. */
+zend_long sharp_activity_current(void);
+void sharp_activity_set_current(zend_long activity);
+
+/* Whether a step of the request has a limit, which a wait then wakes for, and the exception a call chain in the step
+ * `activity` throws now, which the caller takes over, or NULL. */
+bool sharp_activities_watched(void);
+zend_object *sharp_activity_expired(zend_long activity);
+
 /* The task of a driver whose step the running fiber runs, and the setter that step swaps its own in with. Each fiber
  * keeps its own, since a fiber may suspend inside a step and another fiber's steps run before it resumes. */
 struct sharp_task *sharp_task_running(void);

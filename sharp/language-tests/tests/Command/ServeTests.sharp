@@ -67,6 +67,49 @@ public class ServeTests
         await project.remove();
     }
 
+    [Test]
+    public async void aWebAppPrintsOneTableOfItsStepsWhenTheServerStops()
+    {
+        const project =
+            await this.projects.create("run-web-steps", [
+                "app/Web.sharp": `namespace App;
+
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Net.HttpContext;
+import Sharp.Time.Duration;
+
+public class Web
+{
+    private ActivitySource activities;
+
+    public Web(ActivitySource activities)
+    {
+        this.activities = activities;
+    }
+
+    public void main(HttpContext context)
+    {
+        using step = this.activities.startActivity("reply");
+        step.addWork(Duration.ofSeconds(1), Duration.ofSeconds(1));
+        context.response.write("ok");
+    }
+}
+`,
+            ]);
+        const url = this.server.url(2);
+        const running = project.startStoppable(["run", "--urls", url]);
+
+        Expect.that(await this.server.body(`${url}/`, "ok") == "ok");
+        Expect.that(await this.server.body(`${url}/`, "ok") == "ok");
+        Expect.that(await project.stop(running) == 0);
+
+        const table = (await running.readError()).split("\n").filter(line => line.contains("  "));
+        Expect.that(table.count() == 3);
+        Expect.that(table[1].startsWith("sharp run, on 1 core ") && table[1].endsWith("2.0s"));
+        Expect.that(table[2].startsWith("  reply, 2 times ") && table[2].endsWith("2.0s"));
+        await project.remove();
+    }
+
     // A web front controller that answers each request with `reply`.
     private static string replying(string reply) =>
         `namespace App;

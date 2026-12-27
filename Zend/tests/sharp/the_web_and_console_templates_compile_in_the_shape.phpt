@@ -14,7 +14,7 @@ function template_files(string $kind): array
         if (in_array($name, ['public/favicon.ico'], true)) {
             continue;
         }
-        $files[$name] = str_replace(['{{name}}', '{{version}}'], ['shop', 'dev-master'], file_get_contents($file->getPathname()));
+        $files[$name] = str_replace(['{{name}}', '{{version}}', '{{sharp}}'], ['shop', 'dev-master', '*'], file_get_contents($file->getPathname()));
     }
 
     return $files;

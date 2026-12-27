@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5af794847289792b5b42fd02144bf871b4cbcf28 */
+ * Stub hash: 8d386f06faf1b239390c0cd0103a6cf3716c28e9 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -89,6 +89,22 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_resolve, 0, 1, IS
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_processorCount, 0, 0, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+#define arginfo_Sharp_Internal_timeInLine arginfo_Sharp_Internal_processorCount
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_serversUsed, 0, 1, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, switchOn, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+#define arginfo_Sharp_Internal_activity arginfo_Sharp_Internal_processorCount
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_setActivity, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, activity, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_watchActivities, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, check, IS_CALLABLE, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_directoryEntries, 0, 1, IS_ARRAY, 1)
@@ -758,6 +774,11 @@ ZEND_FUNCTION(Sharp_Internal_hashValue);
 ZEND_FUNCTION(Sharp_Internal_verifyHash);
 ZEND_FUNCTION(Sharp_Internal_resolve);
 ZEND_FUNCTION(Sharp_Internal_processorCount);
+ZEND_FUNCTION(Sharp_Internal_timeInLine);
+ZEND_FUNCTION(Sharp_Internal_serversUsed);
+ZEND_FUNCTION(Sharp_Internal_activity);
+ZEND_FUNCTION(Sharp_Internal_setActivity);
+ZEND_FUNCTION(Sharp_Internal_watchActivities);
 ZEND_FUNCTION(Sharp_Internal_directoryEntries);
 ZEND_FUNCTION(Sharp_Internal_compare);
 ZEND_FUNCTION(Sharp_Internal_readGlobal);
@@ -931,6 +952,11 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "verifyHash"), zif_Sharp_Internal_verifyHash, arginfo_Sharp_Internal_verifyHash, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "resolve"), zif_Sharp_Internal_resolve, arginfo_Sharp_Internal_resolve, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "processorCount"), zif_Sharp_Internal_processorCount, arginfo_Sharp_Internal_processorCount, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "timeInLine"), zif_Sharp_Internal_timeInLine, arginfo_Sharp_Internal_timeInLine, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "serversUsed"), zif_Sharp_Internal_serversUsed, arginfo_Sharp_Internal_serversUsed, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "activity"), zif_Sharp_Internal_activity, arginfo_Sharp_Internal_activity, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "setActivity"), zif_Sharp_Internal_setActivity, arginfo_Sharp_Internal_setActivity, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "watchActivities"), zif_Sharp_Internal_watchActivities, arginfo_Sharp_Internal_watchActivities, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "directoryEntries"), zif_Sharp_Internal_directoryEntries, arginfo_Sharp_Internal_directoryEntries, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "compare"), zif_Sharp_Internal_compare, arginfo_Sharp_Internal_compare, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "readGlobal"), zif_Sharp_Internal_readGlobal, arginfo_Sharp_Internal_readGlobal, 0, NULL, NULL)

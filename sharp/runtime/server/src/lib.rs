@@ -32,6 +32,9 @@
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
 mod replace;
+mod steps;
+
+pub use steps::record as record_steps;
 
 pub use replace::run_replaceable;
 pub use replace::supervise_successor;
@@ -81,6 +84,9 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:3000";
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Settings {
+    /// The project's name, its last part when it has a vendor, which the table of its steps names.
+    #[serde(default)]
+    pub name: String,
     /// The address the server listens on without `--listen`, none for 127.0.0.1:3000.
     pub listen: Option<String>,
     /// The largest request body, Kestrel's `MaxRequestBodySize`: past it, 413. It is the one limit on a body, as
@@ -2576,6 +2582,11 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     let code = finish_in_flight(stop, settings.shutdown_timeout);
     let left = settings.shutdown_timeout.saturating_sub(stop.elapsed()).min(Duration::from_secs(10));
     app().drain(left);
+    // The table of the steps the requests named is headed by the command that serves them, else by the project.
+    let name = std::env::var("SHARP_COMMAND").unwrap_or_else(|_| settings.name.clone());
+    if let Some(table) = steps::table(&name) {
+        eprint!("{table}");
+    }
     if code == 0 {
         drop(control);
         shut_down();

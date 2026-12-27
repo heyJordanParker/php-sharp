@@ -866,3 +866,14 @@ fn a_failed_build_ends_with_the_pages_of_its_errors() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(said.contains("To read how this works: sharp guide functions\n"), "{said}");
 }
+
+#[test]
+fn build_ends_with_how_long_it_takes_on_an_idle_computer() {
+    let directory = workspace(LAID);
+
+    let output = run(directory.path(), "build", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let (_, table) = stderr.split_once("all cores   slowest core   waits    time\n").expect(&stderr);
+    assert!(table.starts_with("sharp build, on 8 cores"), "{stderr}");
+}

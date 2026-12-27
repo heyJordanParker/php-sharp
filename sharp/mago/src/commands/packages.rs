@@ -98,6 +98,8 @@ pub fn restore_missing(workspace: &Path) -> Result<(), String> {
     };
     let root = match scope(workspace)? {
         Scope::Root(found) | Scope::Member(found, _) => found.root,
+        // A project that lists no package lacks none, and gets no vendor/.
+        Scope::Alone(_) if packages.dependencies.is_empty() && !workspace.join("vendor").is_dir() => return Ok(()),
         Scope::Alone(_) => workspace.to_path_buf(),
     };
     // What a restore was made from: the files that set the project, and the lock.

@@ -92,7 +92,8 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
-        // The temporary folder's own parents are open, so the home is the first that stops another user.
-        assert_eq!(closed_to_others(&data).unwrap(), Some(home), "the outermost closed folder");
+        // A parent of the temporary folder can be closed too, as `mktemp -d` leaves one, and it is then the outermost.
+        let outermost = closed_to_others(&top).unwrap().unwrap_or(home);
+        assert_eq!(closed_to_others(&data).unwrap(), Some(outermost), "the outermost closed folder");
     }
 }

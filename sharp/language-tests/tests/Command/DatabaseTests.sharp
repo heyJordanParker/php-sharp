@@ -328,7 +328,7 @@ module
         Expect.that(second.exitCode == 0);
         Expect.that(second.output == "");
         // The command leaves no file of its own in the project's tree.
-        Expect.that(await this.names(project.path("")) == ".sharp app app.sqlite sharp.toml");
+        Expect.that(await this.names(project.path("")) == ".data .sharp app app.sqlite sharp.toml");
         Expect.that(await this.names(project.path("app")) == "Migrations Module.sharp");
         Expect.that(await this.names(project.path("app/Migrations")) == "M20261213153000_CreateUsers.sharp");
 

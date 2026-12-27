@@ -1561,7 +1561,7 @@ run_project_tests() {
     status=$?
   printf '%s\n' "$output"
   if ((status != 0)) || [[ $output == *"Freeing 0x"* ]] ||
-    ! grep -qE 'Test run with [1-9][0-9,]* tests? passed' <<< "$output"; then
+    ! grep -qE '✔ [1-9][0-9,]* tests? passed' <<< "$output"; then
     failed+=("sharp test in $project")
   fi
 }
@@ -2011,8 +2011,9 @@ workers = ["jobs:work"]/' "$shop/sharp.toml" > "$scratch/sharp.toml"
   first="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
   second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
   (cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" task show) || true
-  if [[ $first != *"Installed redis-server"* || $first != *"visit 1"* || $second != *"visit 2"* ||
-    $second == *"Installed "* || ! -f $shop/prepared ]] || ! grep -q '^redis://:' "$shop/shown"; then
+  if [[ $first != *"visit 1"* || $second != *"visit 2"* ||
+    $second == *"Installed "* || ! -f $shop/prepared ]] || ! grep -q '^redis://:' "$shop/shown" ||
+    ! grep -q redis-server "$shop/sharp.lock"; then
     printf '%s\n' "$first" "$second" >&2
     cat "$shop/.data/session.log" "$shop/.data/services/cache/log" >&2 || true
     failed+=("sharp run starts a service of sharp.toml, with its tasks and workers")

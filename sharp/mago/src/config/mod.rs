@@ -285,6 +285,10 @@ pub struct Configuration {
     #[serde(default)]
     pub server: ServerConfiguration,
 
+    /// The project's name, its last part when it has a vendor, which `server.json` carries to php-http.
+    #[serde(skip)]
+    pub project_name: String,
+
     /// Editor URL template for OSC 8 terminal hyperlinks on file paths in diagnostics.
     ///
     /// When set, file paths in diagnostic output become clickable links in terminals
@@ -442,6 +446,9 @@ impl Configuration {
     /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
     /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
     fn read_composer_json(&mut self, workspace: &Path, manifest: &Value) -> Result<(), Error> {
+        if let Some(name) = manifest.get("name").and_then(Value::as_str) {
+            self.project_name = name.rsplit('/').next().unwrap_or(name).to_owned();
+        }
         if let Some(version) = manifest.pointer("/require/php").and_then(Value::as_str).and_then(lowest_php_version) {
             self.php_version = version;
         }
@@ -600,6 +607,7 @@ impl Configuration {
             is_standard_library: false,
             publishing: false,
             server: ServerConfiguration::default(),
+            project_name: String::new(),
             editor_url: None,
             cli_overrides: CliOverrides::default(),
             environment: Environment::new(),
