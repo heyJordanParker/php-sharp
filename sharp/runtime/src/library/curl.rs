@@ -4,6 +4,7 @@ mod basedir;
 mod callbacks;
 mod multi;
 mod options;
+mod share;
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -38,6 +39,7 @@ use crate::value::Table;
 use crate::value::Text;
 
 const URL: i64 = 10002;
+const SHARE: i64 = 10100;
 const INFILE: i64 = 10009;
 const POSTFIELDS: i64 = 10015;
 const BINARYTRANSFER: i64 = 19914;
@@ -121,6 +123,8 @@ struct Held {
     error: Box<[Cell<u8>; 256]>,
     code: Cell<c_int>,
     settings: RefCell<Settings>,
+    /// The share libcurl uses, which `curl_reset` keeps, and which goes after the handle.
+    share: RefCell<Option<Mixed>>,
     /// The lists and the parts libcurl reads until the handle goes.
     lists: RefCell<Vec<(i64, *mut c_void)>>,
     mime: Cell<*mut c_void>,
@@ -177,6 +181,14 @@ impl Held {
         unsafe { (self.curl.set)(self.easy, option, value) }
     }
 
+    /// Has libcurl use the share the value holds, and leaves any other value as PHP does.
+    fn use_share(&self, value: Mixed) {
+        if let Some(share) = share::shared(&value) {
+            self.set_pointer(SHARE as c_int, share);
+            *self.share.borrow_mut() = Some(value);
+        }
+    }
+
     /// Forgets what the last transfer gave.
     fn clear(&self) {
         self.returned.borrow_mut().clear();
@@ -214,6 +226,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         error: Box::new([const { Cell::new(0) }; 256]),
         code: Cell::new(0),
         settings: RefCell::new(settings),
+        share: RefCell::new(None),
         lists: RefCell::new(Vec::new()),
         mime: Cell::new(std::ptr::null_mut()),
         returned: RefCell::new(Vec::new()),
@@ -273,6 +286,9 @@ fn copy(held: &Held) -> Option<Mixed> {
         && let Some(copied) = object.held_by::<Held>(&TABLE)
     {
         copied.set_pointer(SET_ERROR_BUFFER, copied.error.as_ptr().cast());
+        if let Some(shared) = held.share.borrow().clone() {
+            copied.use_share(shared);
+        }
     }
 
     Some(copy)
@@ -518,6 +534,10 @@ fn set(held: &Held, option: i64, value: &Mixed, array: bool) -> Result<bool, Ref
             0
         }
         BINARYTRANSFER | DNS_USE_GLOBAL_CACHE => 0,
+        SHARE => {
+            held.use_share(value.clone());
+            0
+        }
         HEADER_OUT => {
             held.settings.borrow_mut().header_out = value.to_bool();
             if value.to_bool() {
@@ -811,6 +831,8 @@ fn escaped(a: &[Mixed], function: &str, unescape: bool) -> Given {
 pub(super) use multi::MULTI;
 pub(crate) use multi::MULTI_CLASS;
 pub(super) use multi::MULTI_WRITERS;
+pub(crate) use share::CLASS as SHARE_CLASS;
+pub(super) use share::SHARE_ROWS;
 
 pub(super) const CURL: &[(&str, Function)] = &[
     ("curl_init(?string $url=)", |a| {

@@ -353,6 +353,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&hash_context::CLASS);
     names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&curl::MULTI_CLASS);
+    names.declare_built_in(&curl::SHARE_CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
