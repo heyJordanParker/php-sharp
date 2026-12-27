@@ -9017,6 +9017,222 @@ tags true
 OUTPUT
 }
 
+# A static whose first value runs code is set up on the first use of its class's statics, as on the engine: the classes
+# above it first, and a throw leaves it and each after it unset.
+static_values() {
+cd "$project"
+"$sharp" new console statics-app
+cd statics-app
+mkdir app/Shelf
+cat > app/Shelf/Trace.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class Trace
+{
+    internal static List<string> lines { get; set; } = [];
+
+    internal static int note(string line)
+    {
+        Trace.lines.add(line);
+
+        return 5;
+    }
+}
+SHARP
+cat > app/Shelf/Feed.sharp <<'SHARP'
+namespace App.Shelf;
+
+import Sharp.InvalidOperationException;
+
+internal class Feed
+{
+    internal static int before { get; set; } = Trace.note("before");
+    internal static int broken { get; set; } = Feed.fail();
+    internal static int after { get; set; } = Trace.note("after");
+    internal static string name { get; set; } = "feed";
+    internal static List<string> names { get; set; } = [Feed.name];
+    internal static int limit { get; } = 9;
+
+    internal static int fail()
+    {
+        throw new InvalidOperationException("offline");
+    }
+}
+SHARP
+cat > app/Shelf/Lamp.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class Lamp
+{
+    internal static Lamp made { get; set; } = Lamp.zero();
+    internal static Lamp? spare { get; set; } = null;
+    internal static int count { get; set; } = Trace.note("count");
+
+    internal int watts { get; set; } = 3;
+
+    internal static Lamp zero()
+    {
+        Trace.note("zero");
+
+        return new Lamp();
+    }
+}
+SHARP
+cat > app/Shelf/Shared.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class Shared<T>
+{
+    internal static int broken { get; set; } = Feed.fail();
+    internal static int after { get; set; } = Trace.note("shared");
+}
+SHARP
+cat > app/Shelf/Base.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class Base
+{
+    internal static int low { get; set; } = Trace.note("low");
+}
+SHARP
+cat > app/Shelf/High.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class High : Base
+{
+    internal static int up { get; set; } = Trace.note("up");
+}
+SHARP
+cat > app/Shelf/Pool.sharp <<'SHARP'
+namespace App.Shelf;
+
+internal class Pool<T>
+{
+    internal static List<T> held { get; set; } = [];
+    internal static int size { get; set; } = Trace.note("pool");
+}
+SHARP
+cat > app/Shelf/Probe.sharp <<'SHARP'
+namespace App.Shelf;
+
+import App.Shelf.Feed;
+import App.Shelf.High;
+import App.Shelf.Lamp;
+import App.Shelf.Pool;
+import App.Shelf.Trace;
+import Sharp.InvalidOperationException;
+
+public class Probe
+{
+    public static string run()
+    {
+        string out = "";
+        out += "start" + "\n";
+        try {
+            out += `limit ${Feed.limit}` + "\n";
+        } catch (InvalidOperationException e) {
+            out += `first: ${e.getMessage()}` + "\n";
+        }
+        out += `limit ${Feed.limit} before ${Feed.before} name ${Feed.name}` + "\n";
+        try {
+            out += `broken ${Feed.broken}` + "\n";
+        } catch (InvalidOperationException e) {
+            out += `invalid: ${e.getMessage()}` + "\n";
+        } catch (Throwable e) {
+            out += `other: ${e.getMessage()}` + "\n";
+        }
+        try {
+            Feed.after += 1;
+        } catch (InvalidOperationException e) {
+            out += `invalid: ${e.getMessage()}` + "\n";
+        } catch (Throwable e) {
+            out += `other: ${e.getMessage()}` + "\n";
+        }
+        try {
+            Feed.after++;
+        } catch (InvalidOperationException e) {
+            out += `invalid: ${e.getMessage()}` + "\n";
+        } catch (Throwable e) {
+            out += `other: ${e.getMessage()}` + "\n";
+        }
+        try {
+            out += `names ${Feed.names.count()}` + "\n";
+        } catch (InvalidOperationException e) {
+            out += `invalid: ${e.getMessage()}` + "\n";
+        } catch (Throwable e) {
+            out += `other: ${e.getMessage()}` + "\n";
+        }
+        Feed.after = 20;
+        Feed.after += 2;
+        Feed.broken = 4;
+        out += `after ${Feed.after} broken ${Feed.broken}` + "\n";
+        out += `watts ${Lamp.made.watts} spare ${Lamp.spare == null} count ${Lamp.count}` + "\n";
+        out += `up ${High.up}` + "\n";
+        out += `low ${High.low}` + "\n";
+        Pool<string>.held.add("a");
+        out += `pool ${Pool<string>.size} ${Pool<string>.held.count()} ${Pool<int>.held.count()}` + "\n";
+        for (const use of [0, 1, 2]) {
+            try {
+                out += use == 2 ? `shared ${Shared<int>.broken}` : `shared ${Shared<int>.after}` + "\n";
+            } catch (InvalidOperationException e) {
+                out += `invalid: ${e.getMessage()}` + "\n";
+            } catch (Throwable e) {
+                out += `other: ${e.getMessage()}` + "\n";
+            }
+        }
+        for (const line of Trace.lines) {
+            out += line + "\n";
+        }
+
+        return out;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Shelf.Probe;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Probe.run());
+    }
+}
+SHARP
+"$sharp" debug native "$project/statics" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/statics" > statics.out
+diff - statics.out <<'OUTPUT'
+start
+first: offline
+limit 9 before 5 name feed
+other: Typed static property App\Shelf\Feed::$broken must not be accessed before initialization
+other: Typed static property App\Shelf\Feed::$after must not be accessed before initialization
+other: Typed static property App\Shelf\Feed::$after must not be accessed before initialization
+other: Typed static property App\Shelf\Feed::$names must not be accessed before initialization
+after 22 broken 4
+watts 3 spare true count 5
+up 5
+low 5
+pool 5 1 0
+invalid: offline
+invalid: Typed static property App\Shelf\Shared::$after must not be accessed before initialization
+invalid: Typed static property App\Shelf\Shared::$broken must not be accessed before initialization
+before
+zero
+count
+low
+up
+pool
+pool
+
+OUTPUT
+}
+
 # `defaultValue()` of each initial value that runs code gives what it gives on the engine, and a new object each time.
 initial_values() {
 cd "$project"
@@ -9139,7 +9355,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
