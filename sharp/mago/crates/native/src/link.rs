@@ -63,7 +63,7 @@ impl Library {
     fn archives(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Intl => ("libsharp_intl.a", &["libicui18n.a", "libicuuc.a", "libstdc++.a", "libgcc.a"]),
-            Self::Curl => ("libsharp_curl.a", &["libcurl.a", "libssl.a", "libcrypto.a", "libz.a"]),
+            Self::Curl => ("libsharp_curl.a", &["libcurl.a", "libnghttp2.a", "libssl.a", "libcrypto.a", "libz.a"]),
         }
     }
 }
