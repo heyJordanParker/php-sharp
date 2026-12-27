@@ -4249,10 +4249,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());
         };
-        let Unset { flag, exception, ref message, .. } = *found;
+        let Unset { flag, exception, message, .. } = found;
         let unset = match flag {
             Some(flag) => {
-                let slot = self.slot(object.into_pointer_value(), class, flag)?;
+                let slot = self.slot(object.into_pointer_value(), class, *flag)?;
                 let kind = self.context.bool_type();
                 let set = self.builder.build_load(kind, slot, "")?.into_int_value();
 
@@ -4264,7 +4264,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
         self.let_go(object, lent)?;
-        let exception = self.thrown(exception, self.literal(message.as_bytes()))?;
+        let exception = self.thrown(*exception, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 
