@@ -898,8 +898,6 @@ impl<'program> Front<'program> {
                         signatures: Vec::new(),
                     };
                 }
-                // A property that holds an object, or an array of any, may reach the object that has it.
-                let cyclic = fields.iter().copied().any(Type::may_hold_objects);
                 // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
                 let exception = self.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
 
@@ -952,6 +950,8 @@ impl<'program> Front<'program> {
                 // A text reads an enum's case by name, so its object holds what a program asks a function for.
                 let held = self.script.then(|| self.case_fields(used.declared)).flatten();
                 let (fields, cases, properties) = held.unwrap_or((fields, cases, properties));
+                // A property that holds an object, or an array of any, may reach the object that has it.
+                let cyclic = fields.iter().copied().any(Type::may_hold_objects);
 
                 let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
                 let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());

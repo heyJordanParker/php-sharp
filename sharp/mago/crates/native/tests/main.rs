@@ -5010,3 +5010,64 @@ final class Defaults
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code: a property no class declares is added, read, copied and removed, and an
+/// object that holds itself in one is freed.
+#[test]
+fn a_compiled_package_adds_a_property_no_class_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+#[\AllowDynamicProperties]
+class Open
+{
+    public int $known = 1;
+}
+
+class Plain {}
+
+final readonly class Fixed {}
+
+final class Adds
+{
+    public static function run(int $turns): string
+    {
+        $open = new Open();
+        $open->added = 2;
+        $copy = clone $open;
+        $copy->added = 3;
+        $seen = $open->added . ' ' . $copy->added . ' ' . json_encode($copy);
+        unset($open->added);
+        $seen .= ' ' . var_export(isset($open->added), true);
+        $plain = new Plain();
+        $plain->self = $plain;
+        unset($plain);
+        $seen .= ' ' . gc_collect_cycles();
+        try {
+            $fixed = new Fixed();
+            $fixed->c = 1;
+        } catch (\Error $e) {
+            $seen .= ' ' . $e->getMessage();
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Adds.php", &source[..])], b"App\\Adds", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    let printed = String::from_utf8(output.stdout)?;
+    assert_eq!(
+        printed.lines().last(),
+        Some(r#"2 3 {"known":1,"added":3} false 1 Cannot create dynamic property App\Fixed::$c"#)
+    );
+
+    Ok(())
+}
