@@ -21315,7 +21315,9 @@ fn effect_on_a_class_that_is_not_abstract_is_refused() {
 
     assert_eq!(
         worded(concrete, &[store]),
-        ["3:21 invalid-effect `RedisStore` is not abstract, so it can't be an effect."]
+        [
+            "3:21 invalid-effect `RedisStore` is not abstract, so it can't be an effect. | Write `public class RedisStore : Store`."
+        ]
     );
     assert_eq!(worded(store, &[]), Vec::<String>::new());
 }
@@ -24302,7 +24304,7 @@ fn a_member_of_an_effect_that_extends_another_has_the_root_s_effect() {
     assert_eq!(
         effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE, STORE_RUNNER, job]),
         [
-            "app/Cache/Job.sharp:14:9 incompatible-effects: `Job.quiet` calls `Cache.listen`, which has the effect `Store`, so the pure `Runner.quiet` cannot accept it."
+            "app/Cache/Job.sharp:14:9 incompatible-effects: `Job.quiet` calls `App.Cache.Cache.listen`, which has the effect `Store`, so the pure `Runner.quiet` cannot accept it."
         ]
     );
 }
@@ -24317,7 +24319,7 @@ fn a_real_effect_is_created_only_in_a_module_binding() {
     );
     let store = (
         "app/Cache/RedisStore.sharp",
-        "namespace App.Cache;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Store;\n\npublic class RedisStore : Store\n{\n    public RedisStore(private StripeClient client) { }\n\n    public override int size() => this.client.total();\n}\n",
+        "namespace App.Cache;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Store;\n\npublic class RedisStore : Store\n{\n    public RedisStore(private StripeClient client) { }\n\n    public override int size()\n    {\n        this.client.charges();\n\n        return 1;\n    }\n}\n",
     );
     let fake = (
         "app/Cache/FakeStore.sharp",
