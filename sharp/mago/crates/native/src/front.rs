@@ -9504,46 +9504,72 @@ impl<'program, 'check> Front<'program, 'check> {
                 mir::Expression::Binary(operator, kind, Box::new(mir::Expression::Local(held)), Box::new(value))
             }
             // `Enum.Case(…)` tests the case, then each field it carries.
-            Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable }) => {
-                let key = self.checked.names().get(name).to_ascii_lowercase();
-                let template = body.tables.templates.get(&key).filter(|template| template.kind == Kind::Union);
-                let case = template.and_then(|template| {
-                    let arguments = if template.type_parameters.is_empty() {
-                        Vec::new()
-                    } else {
-                        self.class_of(body, subject)?.arguments
-                    };
-
-                    Some((template, self.info(body.tables, &Instance { class: key, arguments })?))
-                });
-                let Some((template, class)) = case else {
-                    return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
-                };
-                let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
-                    return self.refuse(subject, "A pattern of a whole enum");
-                };
-                let mut test = is_case(held, class.id, *tag);
-                let patterns = fields.iter().flat_map(|fields| fields.fields.iter());
-                let data = 1 + usize::from(template.value.is_some());
-                for (index, (pattern, (_, written))) in (data..).zip(patterns.zip(template.fields.iter().skip(data))) {
-                    let Some(field) = written.with(&class.arguments) else {
-                        return self.refuse(subject, "A case's field of this type");
-                    };
-                    let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class.id, index);
-                    let matched = self.field_pattern(body, subject, read, &field, pattern)?;
-                    test = mir::Expression::And(Box::new(test), Box::new(matched));
-                }
-                if let Some(variable) = variable {
-                    let bound = body.declare(variable.value, kind);
-                    let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
-                    let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
-                    test = mir::Expression::And(Box::new(test), Box::new(bind));
-                }
-
-                test
+            Pattern::Type(tested @ TypePattern { hint: Hint::Identifier(_), properties: None, .. }) => {
+                self.data_pattern(body, held, subject, tested, None)?
             }
             _ => return self.refuse(subject, "This pattern"),
         })
+    }
+
+    /// Whether the object `held` holds is the case `tested` names, and its fields match. `of` is the enum's object
+    /// when it is a case's field, and is else what `subject` gives.
+    fn data_pattern(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        subject: &Expression<'_>,
+        tested: &TypePattern<'_>,
+        of: Option<&Instance>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Hint::Identifier(name) = &tested.hint else {
+            return self.refuse(subject, "This pattern");
+        };
+        let key = self.checked.names().get(name).to_ascii_lowercase();
+        let template = body.tables.templates.get(&key).filter(|template| template.kind == Kind::Union);
+        let case = template.and_then(|template| {
+            let arguments = match of {
+                _ if template.type_parameters.is_empty() => Vec::new(),
+                Some(of) => of.arguments.clone(),
+                None => self.class_of(body, subject)?.arguments,
+            };
+
+            Some((template, self.info(body.tables, &Instance { class: key, arguments })?))
+        });
+        let Some((template, class)) = case else {
+            return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
+        };
+        let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
+            return self.refuse(subject, "A pattern of a whole enum");
+        };
+        let mut test = is_case(held, class.id, *tag);
+        let patterns = tested.fields.iter().flat_map(|fields| fields.fields.iter());
+        let data = 1 + usize::from(template.value.is_some());
+        for (index, (pattern, (_, written))) in (data..).zip(patterns.zip(template.fields.iter().skip(data))) {
+            let Some(field) = written.with(&class.arguments) else {
+                return self.refuse(subject, "A case's field of this type");
+            };
+            let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class.id, index);
+            let matched = self.field_pattern(body, subject, read, &field, pattern)?;
+            test = mir::Expression::And(Box::new(test), Box::new(matched));
+        }
+        if let Some(variable) = &tested.variable {
+            let bound = body.declare(variable.value, body.locals[held.0]);
+            let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
+            let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
+            test = mir::Expression::And(Box::new(test), Box::new(bind));
+        }
+
+        Ok(test)
+    }
+
+    /// Whether `hint` names a case of the enum with data a field holds.
+    fn names_case_of(&self, hint: &Hint<'_>, field: &Concrete) -> bool {
+        let (Hint::Identifier(name), Concrete::Object(of)) = (hint, field) else {
+            return false;
+        };
+        let key = self.checked.names().get(name).to_ascii_lowercase();
+
+        key.strip_prefix(of.class.as_slice()).is_some_and(|case| case.starts_with(b"\\"))
     }
 
     /// Whether a case's field, which `read` gives, matches `pattern`.
@@ -9564,7 +9590,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 variable: None,
             }) if name.value() == b"_" => mir::Expression::Bool(true),
             // A field's own type takes every value of it, so it only names the value.
-            Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) => {
+            Pattern::Type(TypePattern { hint, fields: None, properties: None, variable })
+                if !self.names_case_of(hint, field) =>
+            {
                 let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
                 if self.written(hint, &scope)?.with(body.arguments).as_ref() != Some(field) {
                     return self.refuse(subject, "A type test of a case's field");
@@ -9592,6 +9620,16 @@ impl<'program, 'check> Front<'program, 'check> {
             Pattern::Value(value) => {
                 let value = self.compared(body, value, kind)?;
                 mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read), Box::new(value))
+            }
+            // A case that carries data tests the field's object, held once.
+            Pattern::Type(tested @ TypePattern { properties: None, .. }) if matches!(field, Concrete::Object(_)) => {
+                let Concrete::Object(of) = field else {
+                    return self.refuse(subject, "This pattern of a case's field");
+                };
+                let held = body.temporary(kind);
+                let test = self.data_pattern(body, held, subject, tested, Some(of))?;
+                let kept = mir::Expression::Assign(held, Box::new(read));
+                mir::Expression::Then(Box::new(kept), Box::new(test))
             }
             _ => return self.refuse(subject, "This pattern of a case's field"),
         })
