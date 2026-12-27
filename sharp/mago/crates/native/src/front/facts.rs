@@ -25,6 +25,7 @@ use super::enum_of;
 use super::inheritance::is_a;
 use super::members::classes;
 use super::members::thrown;
+use super::parse::variants;
 use super::reflect::by_text;
 use super::type_of::Declarations;
 use super::type_of::type_text;
@@ -36,6 +37,8 @@ const ENUM_CASES: &str = "enumCases";
 const TYPE_PARAMETERS: &str = "typeParameters";
 const GENERIC_TYPE: &str = "makeGenericType";
 const TUPLE_ELEMENTS: &str = "tupleElements";
+const VARIANTS: &str = "variants";
+const BACKING_TYPE: &str = "backingType";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -146,6 +149,58 @@ impl<'program> Front<'_, 'program> {
         arguments.extend(flag.map(|flag| mir::Expression::Int(flag.cast_signed())));
 
         Ok(Some(mir::Expression::Runtime(symbol, returns, arguments)))
+    }
+
+    /// What `Internal.variants(type)` gives, the class values of a family's variants in the order of their names, and
+    /// `Internal.backingType(type)`, the type a backed struct is stored as.
+    pub(super) fn shape_read(
+        &self,
+        body: &mut Body<'_>,
+        lists_variants: bool,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let what = if lists_variants { VARIANTS } else { BACKING_TYPE };
+        let function = match body.tables.reflection(what) {
+            Some(function) => function,
+            None if lists_variants => variants_function(body.tables),
+            None => self.backing_type_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    fn backing_type_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let mut arms = Vec::new();
+        for template in tables.templates.values().filter(|template| template.kind == Kind::Struct && template.backed) {
+            let instance = Instance { class: template.key.clone(), arguments: Vec::new() };
+            let Some(text) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance.clone()))
+            else {
+                continue;
+            };
+            // A struct with its own `parse` takes its stored value there, and any other in its constructor.
+            let takes: &[u8] = if template.methods.iter().any(|method| method.name == b"parse" && method.is_static) {
+                b"parse"
+            } else {
+                CONSTRUCTOR
+            };
+            let taken = self.method_of(tables, &instance, takes, Vec::new());
+            let stored = match taken.and_then(|taken| taken.parameters.first().copied()) {
+                Some(Type::Int) => "int",
+                Some(Type::Float) => "float",
+                Some(Type::Bool) => "bool",
+                Some(Type::Text) => "string",
+                _ => return self.refuse(object, "`backingType` of this backed struct"),
+            };
+            arms.push((text, mir::Expression::Text(stored.as_bytes().to_vec())));
+        }
+        let found = by_text(arms, mir::Local(0), &mir::Expression::Null(Type::Text));
+
+        Ok(tables.reflecting(BACKING_TYPE, 1, vec![Type::Text], Type::Text, found))
     }
 
     /// The type parameters the declaration of the class value `object` holds, each by its name and its bound.
@@ -400,6 +455,28 @@ impl<'program> Front<'_, 'program> {
 
         Ok(tables.reflecting(ENUM_CASES, 1, vec![Type::Text], Type::List(Element::Counted), found))
     }
+}
+
+/// The function that gives the class values of the variants of the family a class value names, and none for any other
+/// class.
+fn variants_function(tables: &Tables) -> mir::FunctionId {
+    let text = |key: &Vec<u8>| {
+        let instance = Instance { class: key.clone(), arguments: Vec::new() };
+
+        type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance))
+    };
+    let mut arms = Vec::new();
+    for family in tables.templates.keys() {
+        let listed: Vec<_> =
+            variants(tables, family).into_iter().filter_map(|(key, _)| text(key).map(mir::Expression::Text)).collect();
+        if let Some(family) = text(family).filter(|_| !listed.is_empty()) {
+            arms.push((family, mir::Expression::List(Element::Counted, listed)));
+        }
+    }
+    let none = mir::Expression::List(Element::Counted, Vec::new());
+    let found = by_text(arms, mir::Local(0), &none);
+
+    tables.reflecting(VARIANTS, 1, vec![Type::Text], Type::List(Element::Counted), found)
 }
 
 /// The record of each class value of `made`, and of each interface, in the order of their texts.

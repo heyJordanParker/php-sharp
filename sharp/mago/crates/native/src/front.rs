@@ -9348,6 +9348,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.default_value(body, declaring.value, method.value, position.value);
             }
             if self.names_internal(object)
+                && matches!(name.value, b"backingType" | b"variants")
+                && let [Argument::Positional(value)] = arguments.arguments.as_slice()
+            {
+                return self.shape_read(body, name.value == b"variants", value.value);
+            }
+            if self.names_internal(object)
                 && name.value == b"propertyType"
                 && let [Argument::Positional(read_on), Argument::Positional(property)] = arguments.arguments.as_slice()
             {
