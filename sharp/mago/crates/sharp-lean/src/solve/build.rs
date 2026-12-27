@@ -905,15 +905,24 @@ impl Builder {
         if !self.lemmas.contains_key(&proof) {
             let within = self.within.take();
             let mut proven = true;
+            // A step holds of every value, so a solver of its own asks it, without what the case asks.
+            // SAFETY: a solver of this context, released once the steps are asked.
+            let alone = unsafe {
+                let alone = Z3_mk_solver(self.c);
+                Z3_solver_inc_ref(self.c, alone);
+                alone
+            };
+            let asked = std::mem::replace(&mut self.solver, alone);
             for step in steps {
                 self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
                 step.items().unwrap_or_default().iter().try_for_each(|command| self.command(command))?;
                 self.limit(super::ask::BUILD_STEPS);
-                let answer = self.check();
-                eprintln!("LEMMA {}", match &answer { Answer::Proven => "yes".to_owned(), Answer::Broken(values) => format!("no {values}"), Answer::Unknown(why) => why.clone() });
-                proven &= matches!(answer, Answer::Proven);
+                proven &= matches!(self.check(), Answer::Proven);
                 self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
             }
+            self.solver = asked;
+            // SAFETY: the solver of the steps, not used again.
+            unsafe { Z3_solver_dec_ref(self.c, alone) };
             self.within = within;
             self.lemmas.insert(proof.clone(), proven);
         }
