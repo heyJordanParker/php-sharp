@@ -2,8 +2,6 @@ namespace Sharp.System;
 
 import Sharp.Internal;
 
-extern Internal.backingType uses none;
-
 // One option or argument of a command, or a struct of options the command takes whole.
 internal class CommandOption
 {
