@@ -21,21 +21,30 @@ pub mod clock;
 pub mod compiled;
 pub mod console;
 pub mod constants;
+pub mod context;
 pub mod csv;
 pub mod ctype;
+mod curl;
 pub mod cycles;
+pub mod database;
 pub mod date;
 pub mod defined;
+pub mod destructors;
 mod email;
 pub mod ending;
 pub mod file;
 pub mod filter;
 pub mod format;
 pub mod functions;
+pub mod grapheme;
 pub mod handlers;
 pub mod hash;
 pub mod html;
+pub mod iconv;
+pub mod icu;
+pub mod idn;
 pub mod ini;
+pub mod ini_file;
 pub mod json;
 pub mod layout;
 pub mod library;
@@ -52,18 +61,30 @@ pub mod offsets;
 pub mod pack;
 pub mod parallel;
 pub mod parse;
+pub mod password;
 pub mod pcre;
 pub mod process;
 pub mod random;
 pub mod record;
+/// The attributes a program declares, which reflection reads.
+pub mod reflection {
+    pub use crate::classes::reflection_attribute::declare_attribute;
+}
 pub mod resource;
+pub mod scan;
+pub mod secret;
 pub mod shared;
+pub mod signal;
+pub mod socket;
 pub mod sort;
+pub mod spread;
 pub mod statics;
 pub mod stream;
 pub mod string;
+pub mod syslog;
 pub mod tests;
 pub mod throw;
+pub mod trace;
 pub mod url;
 pub mod value;
 pub mod var;
@@ -110,6 +131,9 @@ pub enum Scalar<'value> {
     Float(f64),
     String(&'value [u8]),
 }
+
+/// What a message given to a `Warn` starts with where PHP raises it as a deprecation.
+pub(crate) const DEPRECATION: char = '\u{1}';
 
 /// Takes a warning PHP's function raises.
 pub type Warn<'sink> = dyn FnMut(&str) + 'sink;

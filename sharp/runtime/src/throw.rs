@@ -137,10 +137,50 @@ pub extern "C" fn sharp_thrown() -> *const std::ffi::c_void {
     THROWN.replace(std::ptr::null())
 }
 
+/// The tag of what ends a request, which no type has and no `catch` and no `finally` sees.
+pub const ENDING: i64 = -1;
+
+/// Sends what ends the request out of the code that called `exit`.
+pub fn raise_ending() {
+    thread_local! {
+        /// The one object a thread ends its requests with. Its holders are more than any request takes.
+        static OBJECT: *const Exception = Box::into_raw(Box::new(Exception {
+            count: i64::MAX / 2,
+            table: std::ptr::null(),
+            word: 0,
+            kind: ENDING,
+            name: Text { bytes: b"Exit".as_ptr(), length: 4 },
+            message: value::Text::new(Vec::new()),
+            file: Text { bytes: b"".as_ptr(), length: 0 },
+            line: 0,
+            previous: std::ptr::null(),
+        }));
+    }
+    OBJECT.with(|object| sharp_raise(object.cast()));
+}
+
 /// Whether an exception is on its way out of a call by name.
 #[must_use]
 pub fn throwing() -> bool {
     !THROWN.get().is_null()
+}
+
+/// What is on its way out of a call by name, which is out of the way until [`put_back`].
+pub(crate) fn taken_aside() -> *const std::ffi::c_void {
+    THROWN.replace(std::ptr::null())
+}
+
+/// Sets what [`taken_aside`] gave on its way again.
+pub(crate) fn put_back(exception: *const std::ffi::c_void) {
+    THROWN.set(exception);
+}
+
+/// Ends the program as for an exception no code catches, where one is on its way out of a call by name.
+pub(crate) fn end_on_a_throw() {
+    if throwing() {
+        // SAFETY: what is thrown is an exception object.
+        unsafe { sharp_uncaught(sharp_thrown().cast()) };
+    }
 }
 
 /// Reports `exception` as the one that left `main`, and ends the process.
@@ -157,6 +197,8 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     });
     // What the program's handler threw is the one no code catches then.
     let exception = if throwing() { sharp_thrown().cast() } else { exception };
+    // PHP runs no `__destruct` once an exception no code catches ends it.
+    crate::destructors::forget();
     // SAFETY: the caller's contract above, and what compiled code raised is an exception object.
     let exception = unsafe { &*exception };
     // A PHP class's exception keeps its file and line in properties.
@@ -169,7 +211,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     if exception.line == 0
         && let Some(fatal) = crate::names::fatal(name.as_ref(), &held)
     {
-        crate::console::write(|output| output.write_all(fatal.as_bytes()));
+        crate::console::log(|output| output.write_all(fatal.as_bytes()));
         crate::handlers::sharp_shutdown();
         #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
         std::process::exit(255);

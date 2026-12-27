@@ -14,8 +14,10 @@ use super::Front;
 use super::Kind;
 use super::UNTOLD;
 use super::Unit;
+use super::after;
 use super::builtin;
 use super::full_name;
+use super::reference;
 use super::scope;
 use super::told_argument;
 use super::told_return;
@@ -53,6 +55,7 @@ pub(super) fn find_functions<'program>(
         unit: unit.place,
         members: &[],
         implements: Vec::new(),
+        is_trait: false,
         class: None,
         anonymous: None,
         parent: None,
@@ -120,29 +123,76 @@ impl Front<'_> {
             return Ok(None);
         };
         let (kinds, returns) = self.function_signature(class, function)?;
-        let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
-        if arguments.len() > kinds.len() {
-            return self.refuse(expression, "A call with more arguments than parameters");
-        }
-        let given = arguments.len();
         let parameters = &function.parameter_list.parameters;
-        let mut passed = Vec::with_capacity(kinds.len());
-        for (position, (argument, parameter)) in arguments.into_iter().zip(parameters.iter()).enumerate() {
-            let told = told_argument(full, parameter, position);
-            passed.push(self.value_as(body, argument, kinds[position], &told)?);
+        let variadic = parameters.iter().last().filter(|last| last.ellipsis.is_some());
+        let fixed = kinds.len() - usize::from(variadic.is_some());
+        let written = call.argument_list.arguments.as_slice();
+        let counts = self.counts(full);
+        if counts && variadic.is_some() {
+            return self.refuse(expression, "A call of a function that reads its arguments, with a variadic parameter");
         }
-        for (parameter, kind) in parameters.iter().zip(&kinds).skip(given) {
+        let past = if counts { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        let written = &written[..written.len() - past.len()];
+        let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
+        if super::parameters::spreads(first) {
+            let list = &function.parameter_list;
+            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written)?;
+            let call = mir::Expression::Call(self.function_of(class, full), passed);
+
+            return Ok(Some((call, returns)));
+        }
+        let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
+        let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+        let mut passed = Vec::with_capacity(kinds.len());
+        let from = body.back.len();
+        for (position, (argument, parameter)) in arguments.into_iter().zip(parameters.iter()).enumerate() {
+            let kind = kinds[position];
+            if let Some(argument) = argument {
+                let told = told_argument(full, parameter, position);
+                passed.push(match parameter.ampersand {
+                    Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
+                    None => self.value_as(body, argument, kind, &told)?,
+                });
+                continue;
+            }
             let Some(default) = &parameter.default_value else {
                 return self.refuse(expression, "A call with fewer arguments than parameters");
             };
             // The default reads names as the function's own file does.
             let outer = self.enter((class, class));
-            let value = self.value_as(&mut Body::default(), default.value, *kind, UNTOLD);
+            let value = match parameter.ampersand {
+                Some(_) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
+                    let value = self.value_as(&mut Body::default(), default.value, element, UNTOLD)?;
+                    Ok(Self::referenced_default(value, element.0))
+                }),
+                None => self.value_as(&mut Body::default(), default.value, kind, UNTOLD),
+            };
             self.enter(outer);
             passed.push(value?);
         }
+        if let Some(last) = variadic {
+            // The parameter's type reads names as the function's own file does.
+            let outer = self.enter((class, class));
+            let rest = self.variadic(body, last, rest, |position| told_argument(full, last, fixed + position));
+            self.enter(outer);
+            passed.push(rest?);
+        }
 
-        Ok(Some((mir::Expression::Call(self.function_of(class, full), passed), returns)))
+        let told = if counts {
+            let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
+            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past)?)
+        } else {
+            None
+        };
+
+        let call = mir::Expression::Call(self.function_of(class, full), passed);
+
+        Ok(Some((after(told, Self::written_back(body, from, call)), returns)))
+    }
+
+    /// Whether a function of the name, in lower case, asks for its arguments by `asks`.
+    pub(super) fn free_asks(&self, name: &[u8], asks: impl Fn(&Function<'_>) -> bool) -> bool {
+        self.free.iter().any(|free| free.full.eq_ignore_ascii_case(name) && asks(free.function))
     }
 
     /// The parameter types and the return type of the function, none for `void`.
@@ -156,13 +206,7 @@ impl Front<'_> {
             .parameter_list
             .parameters
             .iter()
-            .map(|parameter| {
-                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
-                    return self.refuse(parameter, "A parameter by reference or variadic");
-                }
-
-                self.kind(parameter, parameter.hint.as_ref())
-            })
+            .map(|parameter| self.parameter_kind(parameter))
             .collect::<Result<Vec<_>, _>>();
         let returns = match function.return_type_hint.as_ref().map(|hint| &hint.hint) {
             Some(Hint::Void(_)) => Ok(None),
@@ -183,14 +227,19 @@ impl Front<'_> {
         let mut body = Body { returns, ..Body::default() };
         let mut statements = Vec::new();
         let parameters = function.parameter_list.parameters.iter().zip(&kinds);
+        let mut taken = Vec::new();
         for (position, (parameter, kind)) in parameters.enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
-            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+            Self::referenced_parameter(&mut body, parameter, local);
+            taken.push(local);
+            if let Some(mask) = self.parameter_check(parameter) {
                 let told = told_argument(full, parameter, position);
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
+            self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {
@@ -199,6 +248,10 @@ impl Front<'_> {
         self.scoped = scope::runs_text(Node::Function(function));
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
+        } else {
+            let block = function.body.statements.as_slice();
+            reference::declare_shared(&mut body, block, &mut statements);
+            reference::declare_superglobals(&mut body, block.iter().map(Node::Statement), &mut statements);
         }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
@@ -225,13 +278,14 @@ impl Front<'_> {
         for place in 0..self.free.len() {
             let Free { full, class, function } = self.free[place];
             let held =
-                self.called.iter().position(|(called, name)| *called == class && name.eq_ignore_ascii_case(full));
+                self.called.iter().position(|(called, name, _)| *called == class && name.eq_ignore_ascii_case(full));
             let Some(held) = held else {
                 continue;
             };
             let (kinds, _) = self.function_signature(class, function)?;
             let outer = self.enter((class, class));
-            let taken = self.taken_of(function.parameter_list.parameters.iter().zip(kinds));
+            let written = self.classes[class].full.to_vec();
+            let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
             signatures.push((mir::FunctionId(self.first + held), taken?));
         }
@@ -255,6 +309,7 @@ impl Front<'_> {
             inherited: Vec::new(),
             parent: Vec::new(),
             above: Vec::new(),
+            destructs: false,
             interface: true,
             restricted: Vec::new(),
             signatures,

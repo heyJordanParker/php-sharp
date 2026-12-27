@@ -66,7 +66,12 @@ impl Front<'_, '_> {
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
             (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
             (b"parallelFilter", [items, predicate]) => self.on_every_core(body, expression, items, predicate, true)?,
-            _ => return Ok(None),
+            _ => {
+                return match self.request_native(body, expression, name, &taken)? {
+                    Some(call) => Ok(Some(call)),
+                    None => self.database_native(body, expression, name, &taken),
+                };
+            }
         }))
     }
 

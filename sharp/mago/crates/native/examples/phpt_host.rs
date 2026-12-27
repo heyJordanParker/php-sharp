@@ -4,6 +4,7 @@
 use std::env;
 use std::path::PathBuf;
 
+use mago_native::link::Library;
 use mago_native::link::System;
 use mago_native::mir::Expression;
 use mago_native::mir::Function;
@@ -43,7 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     mago_native::llvm::write_object(&program, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
-    mago_native::link::link(&object, env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &written)?;
+    let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
+    // A test's file runs as text, so the program can't know which functions it names, and links each library there is.
+    let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
+    mago_native::link::link(&object, &archive, &libraries, &system, &written)?;
 
     Ok(())
 }

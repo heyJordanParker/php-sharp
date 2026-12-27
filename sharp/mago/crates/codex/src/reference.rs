@@ -1161,6 +1161,25 @@ impl SymbolReferences {
         }
     }
 
+    /// The uses the bodies of `members` make, which the unused checks read for the methods a recheck passes over.
+    #[must_use]
+    pub fn made_by(&self, members: &[SymbolIdentifier]) -> Self {
+        let mut made = Self::new();
+        for member in members {
+            if let Some(targets) = self.symbol_references_to_symbols.get(member) {
+                made.symbol_references_to_symbols.extend_from(*member, targets.iter().copied());
+            }
+            if let Some(properties) = self.property_write_references.get(member) {
+                made.property_write_references.insert(*member, properties.clone());
+            }
+            if let Some(properties) = self.property_read_references.get(member) {
+                made.property_read_references.insert(*member, properties.clone());
+            }
+        }
+
+        made
+    }
+
     /// Merges references from another `SymbolReferences` instance into this one.
     /// Existing references are extended, not replaced.
     #[inline]

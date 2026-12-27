@@ -20,9 +20,13 @@ const ARRAY_ITERATOR: &[u8] = include_bytes!("extended/array_iterator.php");
 const FIXED_ARRAY: &[u8] = include_bytes!("extended/fixed_array.php");
 const HEAPS: &[u8] = include_bytes!("extended/heap.php");
 const PRIORITY_QUEUE: &[u8] = include_bytes!("extended/priority_queue.php");
+const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
+const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
+const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
+const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 13] = [
+const NAMED: [&[u8]; 17] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
@@ -36,9 +40,13 @@ const NAMED: [&[u8]; 13] = [
     b"SharpArrayIterator",
     b"SharpRecursiveArrayIterator",
     b"SharpSplFixedArray",
+    b"SharpDateTime",
+    b"SharpDateTimeImmutable",
+    b"SharpDateTimeZone",
+    b"SharpDateInterval",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 8] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
@@ -47,19 +55,27 @@ const WRITTEN: [(&[&[u8]], &[u8]); 8] = [
     (&[b"SplPriorityQueue"], PRIORITY_QUEUE),
     (&[b"ArrayIterator", b"RecursiveArrayIterator"], ARRAY_ITERATOR),
     (&[b"SplFixedArray"], FIXED_ARRAY),
+    (&[b"DateTime", b"DateTimeImmutable"], DATE_TIME),
+    (&[b"DateTimeZone"], DATE_ZONE),
+    (&[b"DateInterval"], DATE_INTERVAL),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(wanted)
 }
 
-/// The file of each built-in class that one of these classes extends.
-pub(super) fn sources(classes: &[Declared<'_>]) -> Vec<&'static [u8]> {
+/// The file of each built-in class that one of these classes extends, and of `DatePeriod`, which is PHP code whole,
+/// where one of the program's files names it.
+pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Vec<&'static [u8]> {
     let extended = |names: &[&[u8]]| {
         names.iter().any(|name| classes.iter().any(|class| class.parent.is_some_and(|parent| is(parent, name))))
     };
 
-    WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source).collect()
+    let period =
+        written.iter().any(|(_, source)| source.windows(10).any(|word| word.eq_ignore_ascii_case(b"DatePeriod")));
+    let extended = WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source);
+
+    extended.chain(period.then_some(DATE_PERIOD)).collect()
 }
 
 /// Has each class that extends a built-in class extend the one written in its place, which is named `Sharp` before
@@ -81,6 +97,11 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
     let written = WRITTEN.iter().flat_map(|(names, _)| names.iter().copied());
 
     written.zip(NAMED).find(|(_, named)| class == *named).map(|(name, _)| name)
+}
+
+/// Whether the class is PHP code that stands for a built-in class, which a text declares where no program compiled it.
+pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
+    built_in_of(class).is_some() || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator")
 }
 
 impl Front<'_> {
@@ -117,19 +138,9 @@ impl Front<'_> {
     }
 
     /// Whether a `foreach` runs over an object whose class is PHP's `Iterator` or `IteratorAggregate`.
-    pub(super) fn iterated(&self, body: &Body, expression: &Expression<'_>) -> bool {
-        let Expression::Variable(Variable::Direct(variable)) = expression else {
-            return false;
-        };
-        let class = if variable.name == b"$this" {
-            Some(self.class)
-        } else {
-            body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten())
-        };
-
-        !self.script
-            && self.asks_entries()
-            && class.is_some_and(|class| {
+    pub(super) fn iterated(&mut self, body: &Body, object: &mir::Expression) -> bool {
+        self.asks_entries()
+            && self.class_of(body, object).is_some_and(|class| {
                 let above = self.above(class);
 
                 above.iter().any(|name| {

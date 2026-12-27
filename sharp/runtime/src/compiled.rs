@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
+use crate::classes::date_time;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
@@ -289,6 +290,77 @@ fn float(number: &Number) -> f64 {
 }
 
 /// PHP's `+`, `-`, `*`, `/` and `%`, in the order compiled code numbers them.
+/// PHP's `**`, which gives an `int` where both are and the result fits one.
+fn power(one: &Mixed, two: &Mixed) -> Mixed {
+    if refuses(one) || refuses(two) {
+        let why = format!("Unsupported operand types: {} ** {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
+    let (one, two) = (number(one), number(two));
+    if let (Number::Int(one), Number::Int(two)) = (&one, &two)
+        && let Some(value) = u32::try_from(*two).ok().and_then(|two| one.checked_pow(two))
+    {
+        return Mixed::Int(value);
+    }
+
+    Mixed::Float(float(&one).powf(float(&two)))
+}
+
+/// PHP's `&`, `|`, `^`, `<<`, `>>` and `~`, which the first three and `~` run byte by byte on `string`s.
+fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
+    let joined = |one: u8, two: u8| match operator {
+        13 => one & two,
+        14 => one | two,
+        _ => one ^ two,
+    };
+    match (operator, one, two) {
+        (18, Mixed::String(one), _) => {
+            return Mixed::String(Text::new(one.iter().map(|byte| !byte).collect()));
+        }
+        (13..=15, Mixed::String(one), Mixed::String(two)) => {
+            let (one, two): (&[u8], &[u8]) = (one, two);
+            let mut made: Vec<u8> = one.iter().zip(two).map(|(one, two)| joined(*one, *two)).collect();
+            // `|` keeps the rest of the longer one, and the others stop at the shorter.
+            if operator == 14 {
+                let longer = if one.len() > two.len() { one } else { two };
+                made.extend_from_slice(&longer[made.len()..]);
+            }
+
+            return Mixed::String(Text::new(made));
+        }
+        _ => {}
+    }
+    if refuses(one) || refuses(two) {
+        let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
+        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
+    let whole = |value: &Mixed| match number(value) {
+        Number::Int(value) => value,
+        Number::Float(value) => value as i64,
+    };
+    let (one, two) = (whole(one), whole(two));
+    if matches!(operator, 16 | 17) && two < 0 {
+        assert!(names::raise(b"ArithmeticError", "Bit shift by negative number"), "Bit shift by negative number");
+
+        return Mixed::Null;
+    }
+    let by = u32::try_from(two).unwrap_or(u32::MAX);
+
+    Mixed::Int(match operator {
+        13 => one & two,
+        14 => one | two,
+        15 => one ^ two,
+        16 => one.checked_shl(by).unwrap_or(0),
+        17 => one.checked_shr(by).unwrap_or(if one < 0 { -1 } else { 0 }),
+        _ => !one,
+    })
+}
+
 fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     if let (0, Mixed::Array(one), Mixed::Array(two)) = (operator, one, two) {
         let mut union = one.clone();
@@ -359,6 +431,7 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
+        (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => Some(order),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
@@ -411,6 +484,9 @@ pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
 pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     match operator {
         0..=4 => arithmetic(operator, one, two),
+        13..=18 => bitwise(operator, one, two),
+        19 => Mixed::Int(order(one, two).map_or(1, |order| order as i64)),
+        20 => power(one, two),
         5 => Mixed::Bool(one.equals(two)),
         6 => Mixed::Bool(!one.equals(two)),
         7 => Mixed::Bool(one.identical(two)),
@@ -593,14 +669,19 @@ pub(crate) fn mask(written: &str) -> u64 {
     })
 }
 
+/// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
+/// PHP deprecates it.
+pub(crate) fn reads_null(mask: u64) -> bool {
+    mask != self::mask("mixed") && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+}
+
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
     if mask == self::mask("mixed") {
         return Ok(value);
     }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+    if matches!(value, Mixed::Null) && reads_null(mask) {
         if mask & STRING != 0 {
             return Ok(Mixed::String(Text::new(Vec::new())));
         }
@@ -715,6 +796,14 @@ pub struct Words {
     tag: u64,
 }
 
+impl Words {
+    pub(crate) fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+
+        Self { word, tag }
+    }
+}
+
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
     static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
@@ -811,6 +900,22 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
     let held = HELD_EMITS.with_borrow_mut(|holds| holds.get_mut(usize::try_from(number).ok()?)?.take());
 
     held.is_some()
+}
+
+/// The scopes and holds of one call chain.
+#[derive(Default)]
+pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+
+/// Takes the running chain's scopes and holds off the thread.
+#[must_use]
+pub fn take_scopes() -> Scopes {
+    Scopes(SCOPES.take(), HELD_EMITS.take())
+}
+
+/// Gives the thread the scopes and holds of the chain that runs again.
+pub fn put_scopes(scopes: Scopes) {
+    SCOPES.set(scopes.0);
+    HELD_EMITS.set(scopes.1);
 }
 
 /// Ends every scope and hold, for a request that ended with no `finally` run.

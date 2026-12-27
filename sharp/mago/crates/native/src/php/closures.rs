@@ -159,6 +159,7 @@ impl Front<'_> {
             };
             let local = self.store(&mut inner, parameter, parameter.variable.name, kind)?;
             turn.push(mir::Statement::Set(local, value));
+            self.widen(&mut inner, parameter.variable.name, &mut turn);
         }
 
         let out = inner.temporary((Type::Array, None));

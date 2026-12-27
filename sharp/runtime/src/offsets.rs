@@ -1,15 +1,21 @@
 //! `$value[$key]` where the program knows no type of `$value`: an array's entry, or the method of an object that PHP's
 //! `ArrayAccess` and `Countable` name.
 
+use std::mem::ManuallyDrop;
+
 use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
+use crate::console;
+use crate::handlers;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
 use crate::value::Slot;
+use crate::value::Text;
 
 /// Calls the object's method, which takes another holder of the object and of each value, or throws PHP's `Error` for
 /// an object that has none.
@@ -63,6 +69,49 @@ pub extern "C" fn sharp_offset_isset(value: &Slot, key_slot: &Slot) -> bool {
         object @ Mixed::Object(_) => call(object, b"offsetExists", &[&at]).to_bool(),
         _ => false,
     }
+}
+
+/// One step of the chain `??` reads: the property of the name, where the code of `from` may read it, or the entry of the
+/// key, and null where there is none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_look_step(held: &Slot, property: bool, key: &Slot, from: ManuallyDrop<Text>) -> Words {
+    let step = [Mixed::Bool(property), (*borrowed(key)).clone()];
+
+    Words::new(names::look((*borrowed(held)).clone(), &step, &from))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_unhandled_match(value: &Slot) -> Words {
+    Words::new(names::unhandled_match(&borrowed(value)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_exit(status: &Slot) -> Words {
+    handlers::exit(&borrowed(status));
+
+    Words::default()
+}
+
+/// PHP's `echo`, which writes a text to standard output, or to the output buffer the program opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_echo(text: Text) -> bool {
+    console::write(|output| output.write_all(&text));
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_silence() -> Words {
+    Words::new(Mixed::Int(ini::silence()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_unsilence(was: &Slot) -> Words {
+    if let Mixed::Int(was) = *borrowed(was) {
+        ini::unsilence(was);
+    }
+
+    Words::new(Mixed::Null)
 }
 
 /// Changes what the slot holds by `change`, and puts it back.

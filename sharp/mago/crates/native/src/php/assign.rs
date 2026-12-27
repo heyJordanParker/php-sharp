@@ -3,6 +3,7 @@
 
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -12,12 +13,44 @@ use super::Body;
 use super::Front;
 use super::UNTOLD;
 use super::Value;
+use super::boxed;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
+/// Refuses a write of another type to a variable, which has its function written again with it of any type.
+pub(super) const CHANGES: &str = "A variable that changes its type";
+
 impl Front<'_> {
+    /// The function, written again for each variable it turns out to give more than one type.
+    pub(super) fn retyped(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        self.widened.clear();
+        loop {
+            let (called, lambdas, known) = (self.called.len(), self.lambdas.len(), self.widened.len());
+            let written = self.function(class, name);
+            if written.is_ok() || self.widened.len() == known {
+                return written;
+            }
+            self.called.truncate(called);
+            self.lambdas.truncate(lambdas);
+            self.closures.retain(|place, _| *place < called);
+        }
+    }
+
+    /// Moves a parameter the function gives another type into a local of any type, which its body reads and writes.
+    pub(super) fn widen(&self, body: &mut Body, name: &[u8], statements: &mut Vec<mir::Statement>) {
+        let Some(&taken) = body.names.get(name).filter(|_| self.widened.contains(name)) else {
+            return;
+        };
+        let Some(&kind) = body.locals.get(taken.0) else {
+            return;
+        };
+        let local = body.temporary((Type::Mixed, None));
+        statements.push(mir::Statement::Set(local, boxed(kind, mir::Expression::Local(taken))));
+        body.names.insert(name.to_vec(), local);
+    }
+
     /// The local a `foreach` writes for the target. A target that is no variable is written from a local of its own, by
     /// the statements this appends to `first`.
     pub(super) fn element(
@@ -57,7 +90,7 @@ impl Front<'_> {
         if let Some(value) = appended {
             held.push(self.hold(body, value, &mut ran)?);
         }
-        ran.push(self.effect(body, assignment)?);
+        ran.push(self.written_effect(body, assignment)?);
         let (value, kind) = self.value(body, appended.unwrap_or(target))?;
         for place in held {
             body.held.remove(&place);
@@ -67,7 +100,7 @@ impl Front<'_> {
     }
 
     /// Runs the expression into a local, which every read of it gives until its place is dropped.
-    fn hold(
+    pub(super) fn hold(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
@@ -83,7 +116,7 @@ impl Front<'_> {
     }
 
     /// Holds each key of the target that is not a literal, in PHP's order, so reading the target runs none twice.
-    fn hold_indexes(
+    pub(super) fn hold_indexes(
         &mut self,
         body: &mut Body,
         target: &Expression<'_>,
@@ -115,7 +148,16 @@ impl Front<'_> {
         }
         let mut ran = Vec::new();
         let held = self.hold_indexes(body, target, &mut ran)?;
+        let nested = |access: &ArrayAccess<'_>| matches!(access.array, Expression::ArrayAccess(_));
         let missing = match target {
+            // An array on the way may not be there, which a quiet read takes.
+            Expression::ArrayAccess(access) if nested(access) && !self.script => {
+                let Some(found) = self.quiet_read(body, target)? else {
+                    return self.refuse(target, "A `??=` to this");
+                };
+
+                mir::Expression::IsNull(Box::new(found))
+            }
             Expression::ArrayAccess(access) => {
                 let array = Box::new(self.value_of(body, access.array, Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
@@ -124,6 +166,10 @@ impl Front<'_> {
             }
             Expression::Variable(Variable::Direct(variable)) if !body.set.contains(variable.name) => {
                 mir::Expression::Bool(true)
+            }
+            // A property nothing was written to takes the value, where a read of it throws.
+            Expression::Access(access) if !self.script && !self.loose_property(body, target) => {
+                mir::Expression::IsNull(Box::new(self.field_quiet(body, access)?))
             }
             _ => mir::Expression::IsNull(Box::new(self.value_of(body, target, Type::Mixed)?)),
         };
@@ -168,10 +214,20 @@ impl Front<'_> {
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         let statement = match target {
+            Expression::Variable(Variable::Direct(variable)) if body.shared.contains_key(variable.name) => {
+                body.set.insert(variable.name.to_vec());
+                let holder = body.shared.get(variable.name).map(|holder| mir::Expression::Local(*holder));
+                let given = holder.into_iter().chain([value]).collect();
+
+                mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
+            }
             Expression::Variable(Variable::Direct(variable)) if !is_this(target) => {
                 mir::Statement::Set(self.store(body, target, variable.name, (Type::Mixed, None))?, value)
             }
             Expression::ArrayAccess(_) | Expression::ArrayAppend(_) => {
+                if self.written_nested(body, target, value.clone(), written)? {
+                    return Ok(());
+                }
                 let (place, key) = self.write_entry(body, target)?;
 
                 self.entry_written(body, place, key, value)
@@ -186,9 +242,9 @@ impl Front<'_> {
                         None => return self.refuse(target, "A value of another type than its place"),
                     },
                 };
-                let value = Box::new(self.checked(property.check, value, UNTOLD));
+                let value = self.checked(property.check, value, UNTOLD);
 
-                mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value))
+                self.property_written(object, class, index, &property, value)
             }
             Expression::List(list) => return self.taken_apart(body, target, list.elements.iter(), value, written),
             Expression::Array(array) => return self.taken_apart(body, target, array.elements.iter(), value, written),

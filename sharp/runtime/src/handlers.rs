@@ -6,13 +6,16 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 
 use crate::console;
+use crate::ending;
 use crate::ini;
+use crate::mixed;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::Kept;
 
 pub const E_WARNING: i64 = 2;
 pub const E_NOTICE: i64 = 8;
+pub const E_DEPRECATED: i64 = 8192;
 pub const E_USER_ERROR: i64 = 256;
 pub const E_USER_WARNING: i64 = 512;
 pub const E_USER_NOTICE: i64 = 1024;
@@ -23,14 +26,76 @@ thread_local! {
     static ERRORS: RefCell<Vec<(Mixed, i64)>> = const { RefCell::new(Vec::new()) };
     /// Each exception handler set, the one in use last.
     static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// Whether the functions `register_shutdown_function` was given are running.
+    static SHUTTING: Cell<bool> = const { Cell::new(false) };
     /// What `register_shutdown_function` was given that has yet to run, each with its arguments.
     static SHUTDOWN: RefCell<VecDeque<(Kept, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
     /// What `spl_autoload_register` was given, in the order PHP asks them.
     static LOADERS: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     /// The classes being loaded, none of which PHP loads again meanwhile.
     static LOADING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    /// What `error_get_last` tells of the last error no handler took.
+    static LAST: RefCell<Option<Reported>> = const { RefCell::new(None) };
     /// Whether an error handler runs, during which PHP has none.
     static HANDLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The handlers and shutdown functions one request has set. The autoloaders are the thread's, which every request
+/// loads by.
+#[derive(Default)]
+pub struct Handlers {
+    errors: Vec<(Mixed, i64)>,
+    exceptions: Vec<Mixed>,
+    shutting: bool,
+    shutdown: VecDeque<(Kept, Vec<Mixed>)>,
+    loading: Vec<Vec<u8>>,
+    last: Option<Reported>,
+    handling: bool,
+}
+
+/// Takes the running request's handlers off the thread.
+#[must_use]
+pub fn take() -> Handlers {
+    Handlers {
+        errors: ERRORS.take(),
+        exceptions: EXCEPTIONS.take(),
+        shutting: SHUTTING.take(),
+        shutdown: SHUTDOWN.take(),
+        loading: LOADING.take(),
+        last: LAST.take(),
+        handling: HANDLING.take(),
+    }
+}
+
+/// Gives the thread the handlers of the request that runs again.
+pub fn put(handlers: Handlers) {
+    ERRORS.set(handlers.errors);
+    EXCEPTIONS.set(handlers.exceptions);
+    SHUTTING.set(handlers.shutting);
+    SHUTDOWN.set(handlers.shutdown);
+    LOADING.set(handlers.loading);
+    LAST.set(handlers.last);
+    HANDLING.set(handlers.handling);
+}
+
+/// An error as PHP keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    pub level: i64,
+    pub message: Vec<u8>,
+    pub file: Vec<u8>,
+    pub line: i64,
+}
+
+/// PHP's `error_get_last`.
+#[must_use]
+pub fn error_get_last() -> Option<Reported> {
+    LAST.with_borrow(Clone::clone)
+}
+
+/// PHP's `error_clear_last`.
+pub fn error_clear_last() {
+    LAST.set(None);
 }
 
 /// PHP's `get_error_handler`.
@@ -96,15 +161,17 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
             }
         }
     }
+    let reported = Reported { level, message: message.as_bytes().to_vec(), file: file.to_vec(), line };
+    LAST.set(Some(reported));
     if ini::error_reporting(None) & level == 0 {
         return;
     }
     let kind = match level {
         E_NOTICE | E_USER_NOTICE => "Notice",
-        E_USER_DEPRECATED => "Deprecated",
+        E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Warning",
     };
-    console::write(|output| {
+    console::log(|output| {
         write!(output, "\n{kind}: {message} in ")?;
         output.write_all(file)?;
         writeln!(output, " on line {line}")
@@ -190,6 +257,35 @@ pub fn load_class(name: &[u8]) {
     LOADING.with_borrow_mut(Vec::pop);
 }
 
+/// PHP's `exit`: writes a text, or takes a number as the status.
+///
+/// It then ends the program, after its shutdown functions.
+/// A program that answers requests ends the request: it returns with what ends it on its way out, for the caller to
+/// leave with. Inside a shutdown function it ends the run of them.
+pub fn exit(status: &Mixed) {
+    let code = match status {
+        Mixed::String(_) | Mixed::Object(_) => {
+            let text = mixed::text_of(status, &mut |_| {});
+            console::write(|output| output.write_all(&text));
+            0
+        }
+        Mixed::Int(code) => *code,
+        Mixed::Bool(code) => i64::from(*code),
+        _ => 0,
+    };
+    if SHUTTING.get() {
+        SHUTDOWN.with_borrow_mut(VecDeque::clear);
+    }
+    if ending::serving() {
+        ending::set_exiting(true);
+        crate::throw::raise_ending();
+        return;
+    }
+    sharp_shutdown();
+    #[expect(clippy::exit, reason = "PHP's `exit` ends the program")]
+    std::process::exit(i32::try_from(code).unwrap_or_default());
+}
+
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
     SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
@@ -199,6 +295,7 @@ pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
 /// registers too, and then writes what the output buffers still hold.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shutdown() {
+    SHUTTING.set(true);
     while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
         drop(function.call(arguments));
         // One that throws ends the run of them, as an exception no code catches.
@@ -206,9 +303,11 @@ pub extern "C" fn sharp_shutdown() {
             break;
         }
     }
+    crate::destructors::end();
     while let Some(held) = console::ob_get_clean() {
         console::write(|output| output.write_all(&held));
     }
     // With standard output closed, there is nothing to tell it.
     let _ = std::io::stdout().flush();
+    SHUTTING.set(false);
 }

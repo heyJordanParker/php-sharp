@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicUsize;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::classes::date_time;
 use crate::cycles::Each;
 use crate::number;
 use crate::resource::Resource;
@@ -54,7 +55,7 @@ const NULL: u64 = 0;
 const BOOL: u64 = 1;
 const INT: u64 = 2;
 const FLOAT: u64 = 3;
-const STRING: u64 = COUNTED_TAG;
+pub(crate) const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
 pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
@@ -122,7 +123,8 @@ fn write(slot: &mut Slot, value: Mixed) {
 }
 
 /// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
-pub(crate) fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
+#[must_use]
+pub fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
     let [value, tag] = through(*slot);
     ManuallyDrop::new(match tag {
         // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
@@ -309,6 +311,7 @@ impl Mixed {
             (Mixed::Null | Mixed::Bool(_), _) | (_, Mixed::Null | Mixed::Bool(_)) => {
                 self.to_bool().cmp(&other.to_bool())
             }
+            (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => order,
             (Mixed::Object(_), _) | (_, Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing an object needs its class");
 
@@ -381,7 +384,10 @@ impl Mixed {
                 }
             }
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
-            (Mixed::Object(_), Mixed::Object(_)) => {
+            (Mixed::Object(one), Mixed::Object(two)) => {
+                if let Some(order) = date_time::compared(one, two) {
+                    return order == Ordering::Equal;
+                }
                 assert!(self.identical(other), "comparing two objects needs their classes' properties");
 
                 true
@@ -508,7 +514,7 @@ pub struct Array(Reference);
 /// reads which it is from the first byte, 0 for a list, and what it holds 8 bytes in.
 #[derive(Clone)]
 #[repr(C, u8)]
-enum Store {
+pub(crate) enum Store {
     List(Elements<Mixed>),
     Table(Keyed),
 }
@@ -525,11 +531,20 @@ impl Drop for Store {
     }
 }
 
-impl Body for Store {
+/// What an array's object holds. Compiled code reads the store, which comes first.
+#[derive(Clone)]
+#[repr(C)]
+struct Held {
+    store: Store,
+    /// Where PHP's internal pointer stands in a list. A table keeps its own.
+    cursor: usize,
+}
+
+impl Body for Held {
     const TABLES: Option<&'static Tables> = Some(&ARRAYS);
 }
 
-pub(crate) static ARRAYS: Tables = Tables::of::<Store>(visit_store);
+pub(crate) static ARRAYS: Tables = Tables::of::<Held>(visit_store);
 
 /// Whether a value of `values` is counted, which this asks without a branch a value.
 fn any_counted(values: &[Mixed]) -> bool {
@@ -585,7 +600,7 @@ pub(crate) fn can_cycle(value: &Mixed) -> bool {
 /// Visits each array and object a list holds, or the table that holds the entries.
 unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
-    match unsafe { value::body_of::<Store>(object) } {
+    match &mut unsafe { value::body_of::<Held>(object) }.store {
         Store::List(values) => {
             for slot in values.iter_mut().filter_map(counted_slot) {
                 // SAFETY: the slot is one of the list's own.
@@ -626,7 +641,7 @@ impl Array {
     /// The list of `values`, keyed from 0, which `cyclic` says hold an array or an object.
     #[inline]
     pub(crate) fn of_list(values: Vec<Mixed>, cyclic: bool) -> Self {
-        let array = Reference::new(Store::List(Elements::new(values)));
+        let array = Reference::new(Held { store: Store::List(Elements::new(values)), cursor: 0 });
         if cyclic {
             array.colour_as(&ARRAYS);
         }
@@ -670,18 +685,108 @@ impl Array {
         let mut table = Keyed::of_mixed();
         table.set_next_key(0);
 
-        Self(Reference::new(Store::Table(table)))
+        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
     }
 
-    fn store(&self) -> &Store {
-        // SAFETY: an `Array` refers to an object whose body is `Store`.
-        unsafe { self.0.body() }
+    pub(crate) fn store(&self) -> &Store {
+        &self.held().store
     }
 
     #[inline]
     fn own(&mut self) -> &mut Store {
-        // SAFETY: an `Array` refers to an object whose body is `Store`.
+        &mut self.held_mut().store
+    }
+
+    #[inline]
+    fn held(&self) -> &Held {
+        // SAFETY: an `Array` refers to an object whose body is `Held`.
+        unsafe { self.0.body() }
+    }
+
+    #[inline]
+    fn held_mut(&mut self) -> &mut Held {
+        // SAFETY: an `Array` refers to an object whose body is `Held`.
         unsafe { self.0.own() }
+    }
+
+    /// The place PHP's internal pointer stands at or before.
+    fn cursor(&self) -> usize {
+        let held = self.held();
+        match &held.store {
+            Store::List(_) => held.cursor,
+            Store::Table(table) => table.cursor(),
+        }
+    }
+
+    /// Moves the pointer, which copies an array with other holders only where it moves.
+    fn set_cursor(&mut self, cursor: usize) {
+        if cursor == self.cursor() {
+            return;
+        }
+        let held = self.held_mut();
+        match &mut held.store {
+            Store::List(_) => held.cursor = cursor,
+            Store::Table(table) => table.set_cursor(cursor),
+        }
+    }
+
+    /// The places entries lie in, those removed among them.
+    fn places(&self) -> usize {
+        match self.store() {
+            Store::List(values) => values.len(),
+            Store::Table(table) => table.listed().len(),
+        }
+    }
+
+    /// The first entry at or after `place`, and where it is.
+    fn entry_at(&self, place: usize) -> Option<(usize, Key, Mixed)> {
+        match self.store() {
+            Store::List(values) => values.get(place).map(|value| (place, Key::Word(place as i64), value.clone())),
+            Store::Table(table) => {
+                table.entry_from(place).map(|(found, key, slot)| (found, key.clone(), Mixed::of_slot(slot)))
+            }
+        }
+    }
+
+    /// The place of the last entry before `place`.
+    fn place_before(&self, place: usize) -> Option<usize> {
+        match self.store() {
+            Store::List(values) => place.min(values.len()).checked_sub(1),
+            Store::Table(table) => table.entry_before(place),
+        }
+    }
+
+    /// The entry PHP's internal pointer stands at, which `current` and `key` read.
+    #[must_use]
+    pub fn current(&self) -> Option<(Key, Mixed)> {
+        self.entry_at(self.cursor()).map(|(_, key, value)| (key, value))
+    }
+
+    /// PHP's `reset`.
+    pub fn rewind(&mut self) {
+        self.set_cursor(0);
+    }
+
+    /// PHP's `end`.
+    pub fn seek_last(&mut self) {
+        let last = self.place_before(self.places()).unwrap_or(0);
+        self.set_cursor(last);
+    }
+
+    /// PHP's `next`. A pointer past the last entry stays there, and stands at the next one added.
+    pub fn forward(&mut self) {
+        if let Some((at, ..)) = self.entry_at(self.cursor()) {
+            let next = self.entry_at(at + 1).map_or_else(|| self.places(), |(found, ..)| found);
+            self.set_cursor(next);
+        }
+    }
+
+    /// PHP's `prev`, which leaves the array from its first entry.
+    pub fn backward(&mut self) {
+        if let Some((at, ..)) = self.entry_at(self.cursor()) {
+            let previous = self.place_before(at).unwrap_or_else(|| self.places());
+            self.set_cursor(previous);
+        }
     }
 
     /// Says that the array took an array or an object, when `cyclic`.
@@ -734,7 +839,7 @@ impl Array {
     pub(crate) fn of_plain(values: Vec<Mixed>) -> Self {
         debug_assert!(!values.iter().any(can_cycle), "a list of arrays or objects is made by `Array::from`");
 
-        Self(Reference::new(Store::List(Elements::new(values))))
+        Self(Reference::new(Held { store: Store::List(Elements::new(values)), cursor: 0 }))
     }
 
     /// The values, when the keys count from 0 as they were added.
@@ -830,7 +935,7 @@ impl Array {
         let mut table = Keyed::of_mixed();
         table.fill(entries.map(|(key, value)| (key, value.into_slot())));
 
-        Self(Reference::new(Store::Table(table)))
+        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
     }
 
     /// The entries of a list of at most 64 values whose bit of `picked` is set, under their own keys.
@@ -848,7 +953,7 @@ impl Array {
             (Key::Word(at as i64), values[at].clone().into_slot())
         }));
 
-        Self(Reference::new(Store::Table(table)))
+        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
     }
 
     /// Whether an entry is under `key`, which reads no value.
@@ -871,13 +976,15 @@ impl Array {
 
     /// The array as a hash table, which it becomes when a key stops counting from 0.
     fn table(&mut self) -> &mut Keyed {
-        let store = self.own();
+        let held = self.held_mut();
+        let store = &mut held.store;
         if let Store::List(values) = store {
             let mut table = Keyed::of_mixed();
             table.reserve(values.capacity());
             for (at, value) in (0..).zip(values.change(std::mem::take)) {
                 table.put(Key::Word(at), value.into_slot());
             }
+            table.set_cursor(held.cursor);
             *store = Store::Table(table);
         }
         match store {
@@ -1101,6 +1208,8 @@ impl Array {
         if self.is_empty() {
             return None;
         }
+        // As PHP's does, which sets the pointer back.
+        self.rewind();
         match self.own() {
             Store::List(values) => {
                 let value = values.change(Vec::pop);
@@ -1194,6 +1303,11 @@ impl Array {
 
             (Key::clone(&key), Mixed::of_slot(slot), shared)
         })
+    }
+
+    /// Whether the keys are the values' positions.
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self.store(), Store::List(_))
     }
 
     /// The entries, in the order they were added.

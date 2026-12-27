@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 
+use super::reflection_attribute;
 use super::reflection_class;
 use super::reflection_class::passed;
 use super::reflection_class::refuse;
@@ -32,6 +33,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"isProtected", is_protected),
         (b"isPrivate", is_private),
         (b"isStatic", is_static),
+        (b"getAttributes", get_attributes),
         (b"getValue", get_value),
     ],
     statics: &[],
@@ -128,5 +130,12 @@ unsafe extern "C" fn get_value(_: *const c_void, arguments: *const Words, count:
         }
 
         Words::new(names::property_value(object, &held.name).unwrap_or(Mixed::Null))
+    })
+}
+
+unsafe extern "C" fn get_attributes(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        reflection_attribute::listed(&held.declared_by, b"property", &held.name, &values)
     })
 }

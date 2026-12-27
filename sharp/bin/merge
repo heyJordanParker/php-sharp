@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/merge <thread id> <title>: merges the thread's land branch into master with GitHub's merge call, as Google
+# tests a change, submits it to the trunk and tests the trunk again. The merge commit's subject is the title, which
+# sharp/bin/version reads, and the branch's commits stay under it as they were written. master's ruleset takes the call
+# only when every check of the branch's commit passed, so this asks for nobody's turn: master may hold other builders'
+# commits by now, and its own run checks the sum. A branch that conflicts with master is refused with the files' names.
+if (($# != 2)); then
+  echo "usage: sharp/bin/merge <thread id> <title>" >&2
+  exit 2
+fi
+thread=$1
+title=$2
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+heads=$(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread-*")
+if [[ -z $heads || $heads == *$'\n'* ]]; then
+  echo "origin holds $([[ -z $heads ]] && echo no || echo more than one) land branch of $thread. Run sharp/bin/land first." >&2
+  exit 1
+fi
+head=${heads%%$'\t'*}
+branch=${heads##*refs/heads/}
+if ! answer=$(sharp/bin/network gh api --method POST 'repos/{owner}/{repo}/merges' \
+  -f base=master -f "head=$head" -f "commit_message=$title"$'\n\n'"Thread: $thread"); then
+  sharp/bin/network git fetch --quiet --no-tags origin master "$head"
+  if ! conflicts=$(git merge-tree --write-tree --name-only --no-messages origin/master "$head"); then
+    conflicts=$(sed 1d <<< "$conflicts" | paste -sd ' ' -)
+    echo "$branch conflicts with master's $(git rev-parse --short origin/master) in $conflicts." >&2
+    echo "Rebase onto origin/master, and run sharp/bin/land again." >&2
+    exit 1
+  fi
+  unpassed=$(sharp/bin/network gh api --paginate "repos/{owner}/{repo}/commits/$head/check-runs?per_page=100" \
+    --jq '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped")
+      | "\(.name) \(.conclusion // "is still running")"')
+  echo "GitHub refused the merge of $branch: $(jq -r '.message // .' <<< "$answer")" >&2
+  [[ -z $unpassed ]] || echo "$unpassed" >&2
+  exit 1
+fi
+if [[ -z $answer ]]; then
+  echo "master already holds $branch." >&2
+  exit 1
+fi
+merged=$(jq -r .sha <<< "$answer")
+sharp/bin/network git fetch --quiet --no-tags origin master
+echo "master holds $branch as $(git rev-parse --short "$merged"), version $(sharp/bin/version "$merged")."
+sharp/bin/network git push --quiet origin --delete "$branch"

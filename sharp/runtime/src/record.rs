@@ -296,6 +296,12 @@ unsafe fn export_key(key: &Key, shape: &[u8], indent: usize, out: &mut Vec<u8>) 
         Key::Word(word) => std::ptr::from_ref(word).cast::<u8>(),
         Key::Text(text) => std::ptr::from_ref(text).cast(),
     };
+    // A key of either kind, `a`, is held as the one it is.
+    let shape = match key {
+        Key::Word(_) if shape == b"a" => b"i",
+        Key::Text(_) if shape == b"a" => b"s",
+        _ => shape,
+    };
     // SAFETY: the caller's contract above.
     unsafe { export(held, shape, indent, out) };
 }

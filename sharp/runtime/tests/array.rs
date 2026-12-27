@@ -1,5 +1,7 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::array::Compared;
 use sharp_runtime::array::Given;
+use sharp_runtime::array::Matched;
 use sharp_runtime::array::array_chunk;
 use sharp_runtime::array::array_combine;
 use sharp_runtime::array::array_count_values;
@@ -16,6 +18,8 @@ use sharp_runtime::array::array_keys;
 use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
 use sharp_runtime::array::array_pad;
+use sharp_runtime::array::array_product;
+use sharp_runtime::array::array_rand;
 use sharp_runtime::array::array_reduce;
 use sharp_runtime::array::array_replace;
 use sharp_runtime::array::array_reverse;
@@ -24,6 +28,9 @@ use sharp_runtime::array::array_shift;
 use sharp_runtime::array::array_slice;
 use sharp_runtime::array::array_splice;
 use sharp_runtime::array::array_sum;
+use sharp_runtime::array::array_udiff;
+use sharp_runtime::array::array_udiff_assoc;
+use sharp_runtime::array::array_uintersect;
 use sharp_runtime::array::array_unique;
 use sharp_runtime::array::array_unshift;
 use sharp_runtime::array::array_values;
@@ -343,4 +350,87 @@ fn arrays_nested_very_deep_compare_without_running_out_of_stack() {
     assert!(one.equals(&two));
     // Dropping them runs once per level, more than a test's thread holds.
     std::mem::forget((one, two));
+}
+
+#[test]
+fn array_product_multiplies_what_php_multiplies() {
+    let mut warnings = Vec::new();
+    let mut warn = |warning: &str| warnings.push(warning.to_owned());
+    let values = [Mixed::Int(3), Mixed::Bool(true), Mixed::text(b"2.5"), Mixed::Array(Array::new())];
+    assert!(matches!(array_product(&Array::list(values), &mut warn), Mixed::Float(product) if product == 7.5));
+    assert!(matches!(array_product(&Array::new(), &mut warn), Mixed::Int(1)));
+    assert!(matches!(array_product(&Array::list([Mixed::Int(i64::MAX), Mixed::Int(2)]), &mut warn), Mixed::Float(_)));
+    assert_eq!(warnings, ["array_product(): Multiplication is not supported on type array"]);
+}
+
+/// The callback PHP's `strcasecmp` is.
+fn caseless(given: &[Mixed]) -> Mixed {
+    let [Mixed::String(one), Mixed::String(two)] = given else {
+        return Mixed::Int(0);
+    };
+    Mixed::Int(sharp_runtime::string::strcasecmp(one, two))
+}
+
+fn texts(array: &Array) -> Vec<(Key, Vec<u8>)> {
+    array.iter().map(|(key, value)| (key, sharp_runtime::mixed::text_of(&value, &mut |_| {}))).collect()
+}
+
+fn words(held: &[&str]) -> Array {
+    Array::list(held.iter().map(|word| Mixed::text(word.as_bytes())))
+}
+
+#[test]
+fn a_callback_says_which_entries_two_arrays_share() {
+    let arrays = [words(&["b", "a", "c", "A"]), words(&["a", "d"])];
+    let mut warn = |_: &str| {};
+    let mut values = caseless;
+    let compared = Compared { values: Some(&mut values), keys: None, warn: &mut warn };
+    let left = array_udiff(Matched::Value, &arrays, compared);
+    assert_eq!(texts(&left), [(Key::Word(0), b"b".to_vec()), (Key::Word(2), b"c".to_vec())]);
+
+    let mut values = caseless;
+    let compared = Compared { values: Some(&mut values), keys: None, warn: &mut warn };
+    let shared = array_uintersect(Matched::Value, &arrays, compared);
+    assert_eq!(texts(&shared), [(Key::Word(1), b"a".to_vec()), (Key::Word(3), b"A".to_vec())]);
+}
+
+#[test]
+fn an_entry_is_shared_by_its_key_and_its_value() {
+    let arrays = [words(&["a", "b", "c"]), words(&["A", "x", "C"])];
+    let mut warn = |_: &str| {};
+    let mut values = caseless;
+    let compared = Compared { values: Some(&mut values), keys: None, warn: &mut warn };
+    assert_eq!(texts(&array_udiff(Matched::Entry, &arrays, compared)), [(Key::Word(1), b"b".to_vec())]);
+
+    let mut values = caseless;
+    let both = array_udiff_assoc(&arrays[0], &arrays[1..], &mut values, true);
+    assert_eq!(texts(&both), [(Key::Word(0), b"a".to_vec()), (Key::Word(2), b"c".to_vec())]);
+}
+
+#[test]
+fn array_rand_picks_keys_in_their_order() {
+    let array = words(&["a", "b", "c", "d", "e"]);
+    for wanted in 2..=5 {
+        let Ok(Mixed::Array(keys)) = array_rand(&array, wanted) else {
+            panic!("a list of keys");
+        };
+        let keys: Vec<i64> = keys
+            .iter()
+            .map(|(_, key)| match key {
+                Mixed::Int(key) => key,
+                _ => -1,
+            })
+            .collect();
+        assert_eq!(keys.len(), wanted as usize);
+        assert!(keys.is_sorted_by(|one, next| one < next));
+    }
+    assert!(matches!(array_rand(&array, 1), Ok(Mixed::Int(0..5))));
+    let mut keyed = words(&["a", "b", "c"]);
+    keyed.insert(Key::Word(9), Mixed::Int(1));
+    let Ok(Mixed::Array(every)) = array_rand(&keyed, 4) else {
+        panic!("every key");
+    };
+    assert_eq!(every.len(), 4);
+    assert!(matches!(every.last(), Some((_, Mixed::Int(9)))));
+    assert!(matches!(array_rand(&array, 6), Err(ValueError(message)) if message.contains("Argument #2")));
 }

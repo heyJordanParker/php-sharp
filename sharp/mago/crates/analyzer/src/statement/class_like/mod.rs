@@ -565,6 +565,8 @@ fn check_unused_template_parameters<'ctx>(
     'templates: for (template_name, template) in &class_like_metadata.template_types {
         if template_name.as_bytes().starts_with(b"_")
             || template.named_by_refused_bound
+            // A type argument of a struct with a backing type tells one such value from another, spec section 10.
+            || class_like_metadata.struct_backing_type.is_some()
             || named_in_members.contains(&template_name.as_bytes())
         {
             continue;

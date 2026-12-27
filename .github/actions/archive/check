@@ -71,6 +71,13 @@ if ((status != 1)) || [[ $output != *"error: this project pins PHP# 0.0.1, and t
   exit 1
 fi
 
+# A source of the library at another time than its compile recorded is read at every start of a server.
+moved="$(cd "$install/libexec/sharp/library/library" && TZ=UTC find . -type f -newermt '2000-01-01 00:00:00')"
+if [[ -n $moved ]]; then
+  echo "::error::These sources of the install's library are newer than the compile recorded them: $moved"
+  exit 1
+fi
+
 "$install/libexec/sharp/php-http" "$project/app/Web.sharp" --listen 127.0.0.1:18080 > "$project/php-http.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2> /dev/null || true' EXIT

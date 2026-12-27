@@ -79,15 +79,11 @@ impl Shared {
         Mixed::Object(self.0)
     }
 
-    /// The shared value a register keeps.
-    ///
-    /// # Safety
-    ///
-    /// `into_value` made the value.
+    /// The shared value a register keeps, or none where it holds another value.
     #[must_use]
-    pub unsafe fn of_value(value: &Mixed) -> Option<Self> {
+    pub fn of_value(value: &Mixed) -> Option<Self> {
         match value {
-            Mixed::Object(held) => Some(Self(held.clone())),
+            Mixed::Object(held) if held.has(&SHARED) => Some(Self(held.clone())),
             _ => None,
         }
     }
@@ -185,7 +181,7 @@ fn within<T>(slot: &mut Slot, write: impl FnOnce(&mut Array) -> T) -> T {
 /// # Safety
 ///
 /// `value` points at the words of a value.
-unsafe fn read(value: *const Words) -> Mixed {
+pub(crate) unsafe fn read(value: *const Words) -> Mixed {
     // SAFETY: the caller's contract above, and a slot is laid out as the words are.
     Mixed::of_slot(unsafe { &*value.cast::<Slot>() })
 }

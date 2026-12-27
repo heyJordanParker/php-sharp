@@ -6,6 +6,25 @@ type Held = (&'static [&'static [u8]], &'static [(&'static [u8], i64)]);
 
 pub(crate) const CLASS_CONSTANTS: &[Held] = &[
     (
+        &[b"DateTimeZone"],
+        &[
+            (b"AFRICA", 1),
+            (b"AMERICA", 2),
+            (b"ANTARCTICA", 4),
+            (b"ARCTIC", 8),
+            (b"ASIA", 16),
+            (b"ATLANTIC", 32),
+            (b"AUSTRALIA", 64),
+            (b"EUROPE", 128),
+            (b"INDIAN", 256),
+            (b"PACIFIC", 512),
+            (b"UTC", 1024),
+            (b"ALL", 2047),
+            (b"ALL_WITH_BC", 4095),
+            (b"PER_COUNTRY", 4096),
+        ],
+    ),
+    (
         &[b"ReflectionClass", b"ReflectionObject"],
         &[
             (b"IS_IMPLICIT_ABSTRACT", 16),
@@ -142,3 +161,26 @@ pub(crate) const CLASS_CONSTANTS: &[Held] = &[
         ],
     ),
 ];
+
+/// Classes, then the string constants each of them has.
+type TextHeld = (&'static [&'static [u8]], &'static [(&'static [u8], &'static str)]);
+
+pub(crate) const CLASS_TEXT_CONSTANTS: &[TextHeld] = &[(
+    &[b"DateTimeInterface", b"DateTime", b"DateTimeImmutable"],
+    &[
+        (b"ATOM", "Y-m-d\\TH:i:sP"),
+        (b"COOKIE", "l, d-M-Y H:i:s T"),
+        (b"ISO8601", "Y-m-d\\TH:i:sO"),
+        (b"ISO8601_EXPANDED", "X-m-d\\TH:i:sP"),
+        (b"RFC822", "D, d M y H:i:s O"),
+        (b"RFC850", "l, d-M-y H:i:s T"),
+        (b"RFC1036", "D, d M y H:i:s O"),
+        (b"RFC1123", "D, d M Y H:i:s O"),
+        (b"RFC7231", "D, d M Y H:i:s \\G\\M\\T"),
+        (b"RFC2822", "D, d M Y H:i:s O"),
+        (b"RFC3339", "Y-m-d\\TH:i:sP"),
+        (b"RFC3339_EXTENDED", "Y-m-d\\TH:i:s.vP"),
+        (b"RSS", "D, d M Y H:i:s O"),
+        (b"W3C", "Y-m-d\\TH:i:sP"),
+    ],
+)];

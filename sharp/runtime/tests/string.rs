@@ -4,6 +4,7 @@ use sharp_runtime::ctype::ctype_digit;
 use sharp_runtime::ctype::ctype_lower;
 use sharp_runtime::ctype::ctype_upper;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::string;
 use sharp_runtime::string::addcslashes;
 use sharp_runtime::string::basename;
 use sharp_runtime::string::bin2hex;
@@ -39,6 +40,7 @@ use sharp_runtime::string::substr_replace;
 use sharp_runtime::string::trim;
 use sharp_runtime::string::ucfirst;
 use sharp_runtime::string::ucwords;
+use sharp_runtime::value::Text;
 
 #[test]
 fn strlen_counts_bytes() {
@@ -306,4 +308,96 @@ fn compares_pads_wraps_and_measures_as_php_does() {
     assert_eq!(natural_order(b"a ", b"a", false), 1);
     assert_eq!(levenshtein(b"kitten", b"sitting", 1, 1, 1), 3);
     assert_eq!([levenshtein(b"abc", b"abd", 2, 3, 4), levenshtein(b"abc", b"", 2, 3, 4)], [3, 12]);
+}
+
+#[test]
+fn slashes_are_added_and_stripped_as_php_does() {
+    assert_eq!(string::addslashes(b"a'b\"c\\d\0"), b"a\\'b\\\"c\\\\d\\0");
+    assert_eq!(string::stripslashes(b"a\\'b\\\\c\\0d\\"), b"a'b\\c\0d");
+    assert_eq!(string::quotemeta(b"1+1=?"), b"1\\+1=\\?");
+}
+
+#[test]
+fn nl2br_breaks_once_at_each_line_end() {
+    assert_eq!(string::nl2br(b"a\r\nb\n\rc\n\nd", true), b"a<br />\r\nb<br />\n\rc<br />\n<br />\nd");
+    assert_eq!(string::nl2br(b"a\n", false), b"a<br>\n");
+}
+
+#[test]
+fn soundex_codes_the_first_letter_and_three_sounds() {
+    assert_eq!(&string::soundex(b"Tymczak"), b"T522");
+    assert_eq!(&string::soundex(b"Pfister"), b"P236");
+    assert_eq!(&string::soundex(b"12"), b"0000");
+}
+
+#[test]
+fn substr_compare_and_hex2bin_answer_as_php_does() {
+    assert_eq!(string::substr_compare(b"Hello", b"LLO", -3, None, true), Ok(0));
+    let past = string::substr_compare(b"Hello", b"o", 6, None, false);
+    assert!(matches!(past, Err(ValueError(message)) if message.starts_with("substr_compare(): Argument #3")));
+    assert_eq!(string::hex2bin(b"41zz"), Err(string::NotHex::Digit));
+    assert_eq!(string::hex2bin(b"414"), Err(string::NotHex::OddLength));
+    assert_eq!(string::hex2bin(b"4142"), Ok(b"AB".to_vec()));
+}
+
+#[test]
+fn a_backslash_is_added_past_the_first_block_of_a_long_text() {
+    let text = [b"a".repeat(40), b"^.[\\]$()*+?'\0".to_vec(), b"b".repeat(40)].concat();
+    let quoted = [b"a".repeat(40), b"\\^\\.\\[\\\\\\]\\$\\(\\)\\*\\+\\?'\0".to_vec(), b"b".repeat(40)].concat();
+    assert_eq!(string::quotemeta(&text), quoted);
+    assert_eq!(string::stripslashes(&string::addslashes(&text)), text);
+}
+
+#[test]
+fn quoted_printable_breaks_long_lines_and_reads_them_back() {
+    let text = [b"a".repeat(80), b"=\x01\r\n \r\n".to_vec()].concat();
+    let wanted = [b"a".repeat(75), b"=\r\naaaaa=3D=01\r\n=20\r\n".to_vec()].concat();
+    assert_eq!(string::quoted_printable_encode(&text), wanted);
+    assert_eq!(string::quoted_printable_decode(&wanted), text);
+    assert_eq!(string::quoted_printable_decode(b"a= \nb=4x=\0c"), b"ab=4x");
+}
+
+#[test]
+fn pathinfo_tells_the_parts_php_tells() {
+    let parts = string::pathinfo(b"/a/b.tar.gz", string::PATHINFO_ALL);
+    let wanted: [(&[u8], &[u8]); 4] =
+        [(b"dirname", b"/a"), (b"basename", b"b.tar.gz"), (b"extension", b"gz"), (b"filename", b"b.tar")];
+    assert_eq!(parts, wanted);
+    assert_eq!(string::pathinfo(b"", string::PATHINFO_ALL).len(), 2);
+}
+
+/// PHP 8.5 answers so for these words.
+#[test]
+fn metaphone_sounds_words_as_php_does() {
+    let words: [(&[u8], &[u8]); 8] = [
+        (b"Thompson", b"0MPSN"),
+        (b"knight", b"NFT"),
+        (b"Christopher", b"XRSTFR"),
+        (b"school", b"SXL"),
+        (b"box", b"BKS"),
+        (b"Schwartz", b"SXWRTS"),
+        (b"Ghislaine", b"FSLN"),
+        (b"  42", b""),
+    ];
+    for (word, sounds) in words {
+        assert_eq!(string::metaphone(word, 0), sounds, "{}", String::from_utf8_lossy(word));
+    }
+    assert_eq!(string::metaphone(b"Christopher", 3), b"XRS");
+}
+
+#[test]
+fn strtok_goes_on_where_its_last_token_ended() {
+    let next = |text: Option<&[u8]>| string::strtok(text.map(|text| Text::new(text.to_vec())), b" ,", &mut |_| {});
+
+    assert_eq!(next(Some(b" a,,b ")), Some(b"a".to_vec()));
+    assert_eq!(next(None), Some(b"b".to_vec()));
+    assert_eq!(next(None), None);
+}
+
+#[test]
+fn str_ireplace_matches_in_either_case_and_keeps_the_rest() {
+    let mut count = 0;
+    let replaced = string::str_ireplace_counting(&[b"ab"], &[b"x"], b"AB-cAbD", &mut count);
+
+    assert_eq!((replaced, count), (b"x-cxD".to_vec(), 2));
 }

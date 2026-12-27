@@ -140,6 +140,8 @@ struct Writer<'program> {
     lines: Vec<(u32, u32, u32)>,
     /// The registers that are globals, each with its name.
     globals: Vec<(usize, Register)>,
+    /// Whether an object may have a `__destruct`, so a statement lets go of what it held aside as it ends.
+    destructs: bool,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -169,6 +171,7 @@ fn code(
         texts,
         scopes,
         locals,
+        destructs: program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct")),
         instructions: Vec::new(),
         lines: Vec::new(),
         globals: Vec::new(),
@@ -385,12 +388,17 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
+                | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
+                | "sharp_exit"
+                | "sharp_arm"
+                | "sharp_silence"
+                | "sharp_unsilence"
                 | "sharp_call_value"
                 | "sharp_yield"
                 | "sharp_yield_from"
@@ -398,7 +406,10 @@ impl Writer<'_> {
                 ..,
             )
             | Expression::Named(..)
-            | Expression::Runtime("sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_get", ..)
+            | Expression::Runtime(
+                "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
+                ..,
+            )
             | Expression::Mutate("sharp_array_share" | "sharp_mixed_share", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
@@ -721,9 +732,27 @@ impl Writer<'_> {
     fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
         for statement in statements {
             let mark = self.next;
-            self.statement(statement)?;
+            if self.destructs && matches!(statement, Statement::Evaluate(_) | Statement::Set(..)) {
+                self.let_go_after(statement)?;
+            } else {
+                self.statement(statement)?;
+            }
             self.next = mark;
         }
+
+        Ok(())
+    }
+
+    /// Writes the statement, then empties each register it held a value aside in, so an object nothing else holds runs
+    /// its `__destruct` there.
+    fn let_go_after(&mut self, statement: &Statement) -> Result<(), String> {
+        let (values, mark, most) = (File::Value as usize, self.next[File::Value as usize], self.most);
+        self.most[values] = mark;
+        self.statement(statement)?;
+        for at in mark..self.most[values] {
+            self.write_to(&Expression::Null(Type::Mixed), Slot { file: File::Value, at })?;
+        }
+        self.most[values] = self.most[values].max(most[values]);
 
         Ok(())
     }
@@ -741,6 +770,7 @@ impl Writer<'_> {
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
             }
+            Statement::Instance | Statement::Frame(..) | Statement::Reframe(_) => {}
             Statement::Label(name) => {
                 if self.labels.iter().any(|label| label.0 == *name) {
                     return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
@@ -1193,6 +1223,9 @@ impl Writer<'_> {
                 self.statements(after)?;
                 self.copy(into, held.at);
             }
+            Expression::Throw(exception, _) => {
+                return self.statement(&Statement::Throw((**exception).clone()));
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
@@ -1301,6 +1334,13 @@ impl Writer<'_> {
                 let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
                 self.instructions.push(Instruction::Property { to, held, name, file, line });
             }
+            Expression::Runtime("sharp_library_row", _, passed) => {
+                let Some((Expression::Int(number), arguments)) = passed.split_first() else {
+                    return Err("A call of the library names no row".to_owned());
+                };
+                let number = Expression::Text(number.to_string().into_bytes());
+                self.call_named(std::iter::once(&number), By::Row, arguments, to)?;
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"
@@ -1318,6 +1358,7 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
+                | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
                 | "sharp_unpack"
@@ -1325,7 +1366,11 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
-                | "sharp_callable"),
+                | "sharp_callable"
+                | "sharp_exit"
+                | "sharp_arm"
+                | "sharp_silence"
+                | "sharp_unsilence"),
                 _,
                 passed,
             ) => {
@@ -1345,12 +1390,17 @@ impl Writer<'_> {
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
+                    "sharp_to_object" => By::ToObject,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_declare" => By::Declare,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
+                    "sharp_silence" => By::Silence,
+                    "sharp_exit" => By::Exit,
+                    "sharp_arm" => By::Arm,
+                    "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
@@ -1362,6 +1412,7 @@ impl Writer<'_> {
                     | By::Isset
                     | By::Remove
                     | By::ToArray
+                    | By::ToObject
                     | By::StdClass
                     | By::Declare
                     | By::Unpack
@@ -1369,6 +1420,10 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::Silence
+                    | By::Exit
+                    | By::Arm
+                    | By::Unsilence
                     | By::Callable
                     | By::Clone
                     | By::Computed
@@ -1403,6 +1458,10 @@ impl Writer<'_> {
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;
                 self.instructions.push(Instruction::SharedNew { to, from });
+            }
+            Expression::Runtime("sharp_shared_of", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedOf { to, from });
             }
             Expression::Runtime("sharp_shared_get", _, passed) => {
                 let from = self.shared_part(passed.first())?;
@@ -1453,6 +1512,13 @@ impl Writer<'_> {
                 let function = constructor.0 as u32;
                 self.call_out(Instruction::Call { function, words, values, to: unused })?;
                 self.copy(into, object);
+            }
+            Expression::IsWritten(object, class, at) => {
+                let held = self.take(File::Value)?;
+                let object = self.operand(object)?;
+                self.get_field(object, *class, *at, held)?;
+                self.instructions.push(Instruction::IsNull { to, from: held });
+                self.instructions.push(Instruction::Unary { operator: Unary::Not, to, from: to });
             }
             Expression::Field(object, class, at) => {
                 let object = self.operand(object)?;
@@ -1510,8 +1576,8 @@ impl Writer<'_> {
                     Type::Text => Instruction::CastText { to, from },
                     Type::Float => Instruction::CastFloat { to, from },
                     Type::Bool => Instruction::CastBool { to, from },
-                    // A checked value is an array already.
-                    Type::Array => Instruction::CopyValue { to, from },
+                    // A checked value is an array or an object already.
+                    Type::Array | Type::Object => Instruction::CopyValue { to, from },
                     _ => return Err("A cast to this type is not interpreted yet".to_owned()),
                 });
             }
@@ -1572,6 +1638,11 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::Count { to, array });
             }
             Expression::At(_, value) => self.write_to(value, into)?,
+            // The interpreter's calls are on no stack a trace is read from, so its exceptions keep none.
+            Expression::Runtime("sharp_trace", ..) => self.write_to(&Expression::ArrayOf(Vec::new()), into)?,
+            Expression::Runtime("sharp_trace_text", ..) => {
+                self.write_to(&Expression::Text(b"#0 {main}".to_vec()), into)?;
+            }
             _ => return Err(format!("This expression is not interpreted yet: {expression:?}")),
         }
         self.next = mark;

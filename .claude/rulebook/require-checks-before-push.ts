@@ -20,6 +20,13 @@ function git(folder: string, ...args: string[]): string {
   return run.exitCode === 0 ? run.stdout.toString() : ''
 }
 
+// A push that only deletes refs, by `--delete` or by `:<ref>`, sends no commit, so there is nothing to check.
+function onlyDeletes(args: string[]): boolean {
+  if (args.includes('--delete') || args.includes('-d')) return true
+  const refs = args.filter((arg) => !arg.startsWith('-')).slice(1)
+  return refs.length > 0 && refs.every((ref) => ref.startsWith(':'))
+}
+
 function passedInCi(sha: string): boolean {
   const run = Bun.spawnSync(
     ['gh', 'run', 'list', '--repo', 'heyJordanParker/php-sharp', '--workflow', 'PHP#', '--commit', sha, '--status', 'success', '--json', 'databaseId', '--jq', 'length'],
@@ -40,9 +47,10 @@ export default defineRule({
       Command(command) {
         const { name, args } = program(command)
         if (name !== 'git' || args[0] !== 'push') return
+        if (onlyDeletes(args.slice(1))) return
         const folder = command.folder ?? context.call?.cwd ?? ''
         if (!folder || !git(folder, 'remote', 'get-url', 'origin').includes('php-sharp')) return
-        const source = args.slice(1).find((arg) => arg.includes(':'))?.split(':')[0] || 'HEAD'
+        const source = args.slice(1).find((arg) => arg.indexOf(':') > 0)?.split(':')[0] || 'HEAD'
         const sha = git(folder, 'rev-parse', '--verify', `${source}^{commit}`).trim()
         if (!sha || passedInCi(sha)) return
         const changed = git(folder, 'diff', '--name-only', `origin/master...${sha}`)

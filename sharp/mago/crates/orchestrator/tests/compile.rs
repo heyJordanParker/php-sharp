@@ -1636,7 +1636,7 @@ fn wide_project_of(files: &[(&str, &str)]) -> Database<'static> {
             Cow::Owned(contents.as_bytes().to_vec()),
         );
         file.is_standard_library = name.starts_with("vendor/heyjordanparker/php-sharp-composer/");
-        file.is_project = !file.is_standard_library;
+        file.is_application = !file.is_standard_library;
         database.add(file);
     }
 
@@ -1746,7 +1746,7 @@ fn stored_of_other_packages(codebase: &CodebaseMetadata) -> Vec<(String, Shared<
     codebase
         .class_like_rows()
         .iter()
-        .filter(|(_, row)| !codebase.is_project_file(row.file_id))
+        .filter(|(_, row)| !codebase.is_application_file(row.file_id))
         .filter_map(|(key, row)| Some((row.original_name, codebase.class_likes.get(key)?)))
         .filter(|(_, class_like)| !class_like.is_decoded())
         .map(|(name, class_like)| (String::from_utf8_lossy(name.as_bytes()).into_owned(), Shared::clone(class_like)))
@@ -3214,6 +3214,26 @@ fn a_newline_in_a_module_rewrites_only_that_module_s_compiled_file() {
     }
 }
 
+/// Spec section 27: a blank line above `app/Module.sharp` moves the module and changes nothing it says, an expression it
+/// binds included, so the compile compiles the module again and keeps every other compiled file.
+#[test]
+fn a_blank_line_above_a_module_rewrites_only_that_module_s_compiled_file() {
+    let base = shop_with_module("    singleton Money = new Money();\n");
+    let mut moved = base.clone();
+    let module = moved.iter_mut().find(|(name, _)| *name == "app/Module.sharp").expect("the module");
+    module.1.insert(0, '\n');
+    let (_, after, read) = compiled_after_edit(&base, &moved);
+
+    assert!(matches!(after.get("app/Module.sharp"), Some(Compilation::Accepted(_))), "{after:?}");
+    let sharp: Vec<&String> =
+        after.keys().filter(|name| Path::new(name).extension().is_some_and(|extension| extension == "sharp")).collect();
+    assert!(sharp.len() > 5, "{sharp:?}");
+    for name in sharp.into_iter().filter(|name| *name != "app/Module.sharp") {
+        assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
+        assert!(!read.contains(name), "{name}: {read:?}");
+    }
+}
+
 /// Spec section 32: a module's `imports` line limits what each file of its namespace imports, so one added to
 /// `app/Module.sharp` gives each compiled file below it the module's new declarations, in the stamp of the module the
 /// generation lists, and writes none of them again.
@@ -3238,6 +3258,34 @@ fn an_import_added_to_a_module_gives_each_file_below_it_the_module_s_new_declara
             stamps_in(&rows, accepted(&before, name)).into_iter().find(|input| input.path == b"app/Module.sharp");
         assert_eq!(module.map(|input| input.declarations_hash), Some(declarations), "{name}");
     }
+}
+
+/// Spec section 32: a binding's new lifetime analyzes again only the files that ask for its service, and the compile
+/// after it writes what a clean compile writes.
+#[test]
+fn a_binding_s_new_lifetime_compiles_what_a_clean_compile_writes() {
+    let base = shop_project(&shop_with_module("    singleton Money = Money;\n"));
+    let edited = shop_project(&shop_with_module("    transient Money = Money;\n"));
+    let mut warm = analyzed(&base);
+    let (before, last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let (after, files, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
+    let clean = compile(&mut analyzed(&edited), database_stamp(&edited));
+
+    let rows = files.inputs();
+    let resolved: BTreeMap<String, Compilation> = after
+        .into_iter()
+        .map(|(name, compilation)| match compilation {
+            Compilation::Kept => {
+                let code = accepted(&before, &name);
+                (name, Compilation::Accepted(Made { code: code.to_vec(), inputs: stamps_in(&rows, code) }))
+            }
+            compilation => (name, compilation),
+        })
+        .collect();
+    assert_eq!(whole(&engine_view(&resolved)), whole(&engine_view(&clean)));
 }
 
 /// Each compiled file of `compiled` as the engine decides whether to run it: an input that names the hash of an

@@ -59,3 +59,42 @@ fn timezone_identifiers_list_names_the_zones_php_does() {
     assert_eq!((current.first(), current.last()), (Some(&"Africa/Abidjan"), Some(&"UTC")));
     assert!(every.contains(&"US/Eastern") && !current.contains(&"US/Eastern"));
 }
+
+#[test]
+fn a_zone_moves_the_time_and_names_itself() {
+    use sharp_runtime::date::date;
+    use sharp_runtime::date::mktime;
+    use sharp_runtime::date::set_default_zone;
+    use sharp_runtime::date::strtotime;
+
+    assert!(set_default_zone(b"Europe/Sofia"));
+    assert!(!set_default_zone(b"Nowhere/Town"));
+    assert_eq!(date(b"Y-m-d H:i:s T P e", 0), b"1970-01-01 02:00:00 EET +02:00 Europe/Sofia");
+    assert_eq!(strtotime(b"1970-01-02", 0), Ok(Some(79_200)));
+    assert_eq!(strtotime(b"+1 week", 0), Ok(Some(604_800)));
+    assert_eq!(strtotime(b"no time at all", 0), Ok(None));
+    assert_eq!(mktime([Some(2), Some(0), Some(0), Some(1), Some(1), Some(70)], false), Some(0));
+    assert!(set_default_zone(b"UTC"));
+}
+
+#[test]
+fn a_changed_setting_changes_the_default_zone() {
+    use sharp_runtime::date::default_zone;
+    use sharp_runtime::ini::ini_restore;
+    use sharp_runtime::ini::ini_set;
+
+    assert_eq!(&*default_zone(), b"UTC");
+    assert!(ini_set(b"date.timezone", b"Europe/Sofia").is_some());
+    assert_eq!(&*default_zone(), b"Europe/Sofia");
+    ini_restore(b"date.timezone");
+    assert_eq!(&*default_zone(), b"UTC");
+}
+
+#[test]
+fn a_parsed_date_holds_what_the_text_says() {
+    let parsed = sharp_runtime::date::parse(None, b"2026-03-04 05:06:07.5 +02:00 next week");
+    assert_eq!(parsed.len(), 16);
+    let relative = sharp_runtime::value::Key::Text(sharp_runtime::value::Text::new(b"relative".to_vec()));
+    assert!(parsed.get(&relative).is_some());
+    assert_eq!(sharp_runtime::date::parse(Some(b"Y"), b"x").len(), 12);
+}

@@ -1,4 +1,5 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
+ARG ALPINE_IMAGE=public.ecr.aws/docker/library/alpine:3.23
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
 # sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
@@ -50,6 +51,44 @@ RUN apt-get update \
 # The image the Linux test jobs run in: the base layer alone. It has no C++ compiler, no cmake, no library headers, no
 # Rust, no Go and no Lean, which only the build jobs run.
 FROM base AS test
+
+# What a native program that calls a function ICU answers links: ICU built for musl, which Debian has no package of,
+# with its data and the C++ library it needs. Its ICU is the release the engine links.
+FROM ${ALPINE_IMAGE} AS intl
+RUN apk add --no-cache g++ icu-data-full icu-static \
+ && mkdir /intl \
+ && cp /usr/lib/libicui18n.a /usr/lib/libicuuc.a /usr/share/icu/*/icudt*.dat /intl/ \
+ && cp "$(g++ -print-file-name=libstdc++.a)" "$(g++ -print-libgcc-file-name)" /intl/
+
+# What a native program that calls libcurl links: libcurl and OpenSSL built for musl from the releases and with the
+# options sharp/bin/build-mago builds the engine's from, so both answer alike, and Alpine's static zlib.
+FROM public.ecr.aws/docker/library/alpine:3.23 AS curl
+RUN apk add --no-cache build-base cmake linux-headers perl zlib-dev zlib-static
+RUN set -eux; \
+	fetch() { wget -q -O "$1" "$2" && echo "$3  $1" | sha256sum -c; }; \
+	fetch openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz \
+		a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98; \
+	fetch curl.tar.xz https://curl.se/download/curl-8.11.1.tar.xz \
+		c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56; \
+	mkdir openssl source; \
+	tar -xzf openssl.tar.gz -C openssl --strip-components 1; \
+	tar -xJf curl.tar.xz -C source --strip-components 1; \
+	cd openssl; \
+	./Configure --prefix=/curl --openssldir=/etc/ssl --libdir=lib no-shared no-tests no-docs; \
+	make -j"$(nproc)"; \
+	make install_sw; \
+	cd ../source; \
+	cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/curl -DCMAKE_INSTALL_LIBDIR=lib -DOPENSSL_ROOT_DIR=/curl \
+		-DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs \
+		-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_CURL_EXE=OFF \
+		-DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF \
+		-DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF \
+		-DUSE_OPENSSL_QUIC=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_LIBSSH2=OFF -DUSE_LIBRTMP=OFF \
+		-DCURL_USE_GSASL=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON; \
+	cmake --build build -j"$(nproc)"; \
+	cmake --install build; \
+	cp /usr/lib/libz.a /curl/lib/; \
+	rm -rf /curl/bin /curl/share
 
 # The image the build jobs run in.
 FROM base AS build
@@ -106,6 +145,8 @@ RUN apt-get update \
 ARG RUST_TOOLCHAIN=1.97.1
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
+COPY --from=intl /intl/ /opt/sharp-intl/
+COPY --from=curl /curl/ /opt/sharp-curl/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-unknown-linux-musl \

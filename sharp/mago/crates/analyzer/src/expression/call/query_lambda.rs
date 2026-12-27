@@ -87,6 +87,7 @@ const REGEX_CLASS: &str = "Sharp\\Text\\Regex";
 const TAG_CLASS: &str = "Sharp\\Tag";
 const DATA_KEY_CLASS: &str = "Sharp\\Key";
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
 
 const SQLITE: usize = 0;
@@ -552,6 +553,11 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         let Some(path) = self.path_of(test.value) else {
             return Err(self.cannot_run(whole));
         };
+        if let [name] = path.as_slice()
+            && let Some(Bound::Row { class: Some(row), alias }) = self.bound(name).cloned()
+        {
+            return self.is_row_class(whole, row, alias, identifier, pattern.variable, negated);
+        }
         let Member::Family { tag, prefix, alias } = self.read(&path, test.value.span())? else {
             return Err(self.cannot_run(whole));
         };
@@ -578,6 +584,41 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
                 (true, true) => format!("({column} <> {literal} OR {column} IS NULL)"),
             }
         }))
+    }
+
+    /// `row is Subclass` of a row of a table that a family of classes shares: the tag column holds the name of the
+    /// class or of one below it.
+    fn is_row_class(
+        &mut self,
+        whole: &'arena Expression<'arena>,
+        row: &'codebase ClassLikeMetadata,
+        alias: Option<String>,
+        identifier: &'arena mago_syntax::cst::Identifier<'arena>,
+        variable: Option<mago_syntax::cst::LocalIdentifier<'arena>>,
+        negated: bool,
+    ) -> Result<Sql, Problem> {
+        let codebase = self.codebase;
+        let case = codebase.get_class_like(word(self.names.get(identifier)));
+        let table = codebase.table_class(row);
+        let tag = table.and_then(|table| table.tag_key(codebase));
+        let (Some(case), Some(table), Some(tag)) = (case, table, tag) else {
+            return Err(self.cannot_run(whole));
+        };
+        if codebase.table_class(case).is_none_or(|other| other.name != table.name) {
+            return Err(self.cannot_run(whole));
+        }
+        let column = format!("{}{}", self.qualifier(alias.as_deref()), String::from_utf8_lossy(tag));
+        let names: Vec<String> = codebase
+            .row_classes(case)
+            .into_iter()
+            .map(|(name, _)| format!("'{}'", String::from_utf8_lossy(name).replace('\'', "''")))
+            .collect();
+        if let Some(variable) = variable {
+            self.scope.push((variable.value, Bound::Row { class: Some(case), alias }));
+        }
+        let word = if negated { "NOT IN" } else { "IN" };
+
+        Ok(Sql::same(&format!("{column} {word} ({})", names.join(", "))))
     }
 
     fn comparison(
@@ -660,8 +701,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     }
 
     /// A method that is a condition: a relation's `any`, `all` and `isEmpty`, a captured list's `any`, `all` and
-    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `startsWith`,
-    /// `endsWith` and `contains`.
+    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `isEmpty`,
+    /// `isNotEmpty`, `startsWith`, `endsWith` and `contains`.
     fn method_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -760,6 +801,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         column: &ColumnRead,
         arguments: &[&'arena Argument<'arena>],
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && arguments.is_empty() {
+            let operator = if name == "isEmpty" { "=" } else { "<>" };
+
+            return Ok(Sql::each(|index| {
+                let column_sql = &column.sql.0[index];
+                if column.nullable {
+                    // A null text is neither, so `!` of the call holds for it.
+                    format!("({column_sql} {operator} '' AND {column_sql} IS NOT NULL)")
+                } else {
+                    format!("{column_sql} {operator} ''")
+                }
+            }));
+        }
         let value = positional(arguments.first().copied());
         let (true, Some(value)) = (matches!(name, "startsWith" | "endsWith" | "contains"), value) else {
             return Err(self.cannot_run(expression));
@@ -815,7 +869,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         ]))
     }
 
-    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column.
+    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column, and `isEmpty()` and `isNotEmpty()` of a
+    /// text inside one.
     fn json_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -823,6 +878,12 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         json: &JsonRead<'codebase>,
         value: Option<&'arena Expression<'arena>>,
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && value.is_none() {
+            let text = self.json_column(json);
+            if text.scalar == Scalar::String {
+                return self.string_condition(expression, name, &text, &[]);
+            }
+        }
         let path = dollar_path(&json.path);
         let column = &json.column;
         let postgres = arrows(&column.0[2], &json.path, false);
@@ -1164,8 +1225,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
             });
         };
 
-        find_property(self.codebase, class, property)
-            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })
+        let metadata = find_property(self.codebase, class, property)
+            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })?;
+        if metadata.has_attribute(self.codebase, word(NOT_MAPPED)) {
+            return Err(Problem {
+                span,
+                message: format!(
+                    "`{}.{property}` is in no table, because it is [NotMapped], so a query can't read it.",
+                    short_name(class)
+                ),
+            });
+        }
+
+        Ok(metadata)
     }
 
     /// The member `name` of a row of `class` under `alias`.
@@ -1228,6 +1300,16 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
                     alias,
                 };
             }
+            if let Some(backing) = class.struct_backing_type.clone()
+                && ![INSTANT, DATE, DECIMAL_CLASS].iter().any(|held| same_class(codebase, class.name, held))
+            {
+                return Member::Column(ColumnRead {
+                    sql,
+                    property: name.to_owned(),
+                    nullable,
+                    scalar: self.scalar_of(&TUnion::from_atomic(backing)),
+                });
+            }
             if class.flags.is_struct()
                 && ![INSTANT, DATE, DECIMAL_CLASS].iter().any(|held| same_class(codebase, class.name, held))
             {
@@ -1255,7 +1337,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     ) -> Result<Member<'codebase>, Problem> {
         let unknown = || Problem { span, message: format!("`{name}` is no relation a query reads.") };
         let (class, is_list) = self.target_of(metadata).ok_or_else(unknown)?;
-        let table = self.class_attribute_text(class, ENTITY_TABLE).ok_or_else(unknown)?;
+        let table_class = self.codebase.table_class(class).ok_or_else(unknown)?;
+        let table = self.class_attribute_text(table_class, ENTITY_TABLE).ok_or_else(unknown)?;
         // The query's own row is read under the table's name inside the subquery.
         let outer = alias.map_or_else(|| ROOT.to_string(), |alias| format!("{alias}."));
         let inner = self.alias();
@@ -1293,8 +1376,9 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     /// The column of the entity's key, the first where `[PrimaryKey]` names several.
     fn key_column(&self, class: &'codebase ClassLikeMetadata) -> Option<String> {
         let codebase = self.codebase;
-        let name = self.class_attribute_text(class, ENTITY_PRIMARY_KEY).or_else(|| {
-            class
+        let table_class = codebase.table_class(class).unwrap_or(class);
+        let name = self.class_attribute_text(table_class, ENTITY_PRIMARY_KEY).or_else(|| {
+            table_class
                 .properties
                 .iter()
                 .find(|(_, property)| property.has_attribute(codebase, word(ENTITY_KEY)))
@@ -1406,12 +1490,14 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         };
         let class = self.codebase.get_class_like(named)?;
 
-        class.has_attribute(self.codebase, word(ENTITY_TABLE)).then_some((class, is_list))
+        self.codebase.table_class(class).map(|_| (class, is_list))
     }
 
     /// Whether a property is a relation: an entity, or a list of them, that no `[ToJson]` stores.
     fn is_relation(&self, property: &PropertyMetadata) -> bool {
-        !property.has_attribute(self.codebase, word(TO_JSON)) && self.target_of(property).is_some()
+        !property.has_attribute(self.codebase, word(TO_JSON))
+            && !property.has_attribute(self.codebase, word(NOT_MAPPED))
+            && self.target_of(property).is_some()
     }
 
     /// A relation of the entity, which a message gives as the example of what `include` takes.

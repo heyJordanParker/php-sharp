@@ -149,6 +149,7 @@ of_two_strings! {
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::mem::ManuallyDrop;
 
     use crate::Scalar;
@@ -159,14 +160,20 @@ mod text {
     use crate::format;
     use crate::hash;
     use crate::json;
+    use crate::json::JsonError;
     use crate::mbstring;
     use crate::mixed::Mixed;
+    use crate::names::Words;
     use crate::network;
     use crate::normalizer;
     use crate::number;
     use crate::pack;
     use crate::pcre;
+    use crate::secret;
+    use crate::secret::Refusal;
     use crate::string;
+    use crate::value::Key;
+    use crate::value::Keyed;
     use crate::value::List;
     use crate::value::Slot;
     use crate::value::Text;
@@ -174,8 +181,8 @@ mod text {
     type Taken = ManuallyDrop<Text>;
 
     thread_local! {
-        /// Why the last `sharp_json_encode` of the thread wrote nothing.
-        static JSON_FAILURE: Cell<&'static str> = const { Cell::new("") };
+        /// Why the last `sharp_json_encode` or `sharp_json_decode` of the thread gave nothing.
+        static JSON_FAILURE: Cell<Option<JsonError>> = const { Cell::new(None) };
     }
 
     /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
@@ -207,7 +214,7 @@ mod text {
         match json::json_written(&value, flags, usize::try_from(indent).unwrap_or_default()) {
             Ok(text) => Some(Text::new(text)),
             Err(error) => {
-                JSON_FAILURE.set(error.message());
+                JSON_FAILURE.set(Some(error));
 
                 None
             }
@@ -224,6 +231,17 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
         hash::password_verify(&stored, &hashed)
+    }
+
+    /// PHP's `json_encode` of `value`, or null where PHP gives `false`.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_value(value: *const Slot) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        json::json_encode(&Mixed::of_slot(unsafe { &*value }), 0, 512).ok().map(Text::new)
     }
 
     /// PHP's `json_encode` of `value` with `flags`, or null where PHP gives `false`.
@@ -251,6 +269,19 @@ mod text {
         let value = Mixed::of_slot(unsafe { &*value });
 
         json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
+    }
+
+    /// The text `JsonValue` compares and hashes a value by, spec section 24.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_text(value: *const Slot) -> Text {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+
+        Text::new(json::json_text(&value))
     }
 
     /// Whether two values of a union of built-in types are `==`.
@@ -281,15 +312,88 @@ mod text {
         Some(converted)
     }
 
-    /// Why `sharp_json_encode` gave none.
+    /// `Internal.jsonDecode`: what `Json.parse` reads of `json`, or null on text that is no JSON, which
+    /// [`sharp_json_failed`] then says.
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_json_error() -> Text {
-        Text::new(JSON_FAILURE.get().as_bytes().to_vec())
+    pub extern "C" fn sharp_json_decode(json: Taken) -> Words {
+        let read = json::json_read(&json);
+        JSON_FAILURE.set(read.as_ref().err().copied());
+
+        Words::new(read.unwrap_or(Mixed::Null))
     }
 
-    /// Runs `function`, and drops what it would warn of.
+    /// `Internal.storedValue`: the stored form of a value, or null on one JSON can't hold, which
+    /// [`sharp_json_error`] then says.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_stored_value(value: *const Slot) -> Words {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+        let stored = json::json_stored(&value);
+        JSON_FAILURE.set(stored.as_ref().err().copied());
+
+        Words::new(stored.unwrap_or(Mixed::Null))
+    }
+
+    /// Whether the thread's last `sharp_json_decode` read no JSON.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_failed() -> bool {
+        JSON_FAILURE.get().is_some()
+    }
+
+    /// Why `sharp_json_encode` gave none, `sharp_stored_value` stored none, or `sharp_json_decode` read no JSON.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_error() -> Text {
+        let message = match JSON_FAILURE.get() {
+            Some(JsonError::Secret(refusal)) => refusal.message(),
+            failure => failure.map_or("", JsonError::message).to_owned(),
+        };
+
+        Text::new(message.into_bytes())
+    }
+
+    /// Whether the thread's last failure is one the engine throws as an `InvalidOperationException`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_refused() -> bool {
+        matches!(JSON_FAILURE.get(), Some(JsonError::Secret(Refusal::Unset | Refusal::Outside)))
+    }
+
+    /// The value a `Secret`'s stored text holds in the field `field`, or null where no key decrypts it, which
+    /// [`sharp_json_failed`] then says.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_secret_open(stored: Taken, field: Taken) -> Words {
+        let opened = secret::decrypt(&stored, &field).map_err(JsonError::Secret);
+        let read = opened.and_then(|text| json::json_read(&text));
+        JSON_FAILURE.set(read.as_ref().err().copied());
+
+        Words::new(read.unwrap_or(Mixed::Null))
+    }
+
+    /// Whether the thread's last `sharp_secret_open` failed because no key decrypts the text for the field.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_secret_unreadable() -> bool {
+        !matches!(
+            JSON_FAILURE.get(),
+            Some(JsonError::Secret(Refusal::Unset | Refusal::Malformed(_) | Refusal::Outside))
+        )
+    }
+
+    thread_local! {
+        /// What the last call run by `quietly` that warned would have warned.
+        static SILENCED: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `function`, and keeps what it would warn of for `sharp_silenced_warning`.
     fn quietly<R>(function: impl FnOnce(&mut Warn<'_>) -> R) -> R {
-        function(&mut |_| {})
+        function(&mut |warning| SILENCED.set(Some(warning.to_owned())))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_silenced_warning() -> Option<Text> {
+        SILENCED.with_borrow(|warning| warning.as_ref().map(|warning| Text::new(warning.as_bytes().to_vec())))
     }
 
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
@@ -417,6 +521,18 @@ mod text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
     }
 
+    /// Where `needle` starts at or after `offset`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_at(text: Taken, needle: Taken, offset: i64) -> i64 {
+        string::strpos(&text, &needle, offset).ok().flatten().unwrap_or(-1)
+    }
+
+    /// PHP's `strcspn` from `offset` to the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strcspn(text: Taken, characters: Taken, offset: i64) -> i64 {
+        string::strcspn(&text, &characters, offset, None)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
         Text::new(string::str_repeat(&text, times).unwrap_or_default())
@@ -452,7 +568,7 @@ mod text {
     /// The bytes, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hex2bin(text: Taken) -> Option<Text> {
-        string::hex2bin(&text).map(Text::new)
+        string::hex2bin(&text).ok().map(Text::new)
     }
 
     /// The normalized text, or null where PHP gives `false`.
@@ -490,7 +606,7 @@ mod text {
         let valid = match filter {
             273 => filter::url(&text),
             274 => filter::email(&text),
-            275 => filter::ip(&text),
+            275 => filter::ip(&text, 0),
             _ => false,
         };
 
@@ -594,6 +710,65 @@ mod text {
         found.map_or(-1, i64::from)
     }
 
+    thread_local! {
+        /// What the thread's last `sharp_preg_match_groups` or `sharp_preg_match_sets` matched, until it is taken.
+        static GROUPS: Cell<Option<Keyed>> = const { Cell::new(None) };
+        static SETS: Cell<Option<List<Keyed>>> = const { Cell::new(None) };
+    }
+
+    /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
+    fn matched(found: &pcre::Matches<'_>) -> Keyed {
+        let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
+        let mut groups = Keyed::new(true);
+        for (number, group) in (0..).zip(&found.groups) {
+            let value = group.value.unwrap_or_default();
+            if let Some(name) = &group.name {
+                let name = Key::Text(Text::new(name.to_vec()));
+                // Where two groups share a name, an unmatched one leaves the name's earlier value.
+                if group.value.is_some() || groups.find(&name).is_none() {
+                    groups.put(name, text(value));
+                }
+            }
+            groups.put(Key::Word(number), text(value));
+        }
+        if let Some(mark) = &found.mark {
+            groups.put(Key::Text(Text::new(b"MARK".to_vec())), text(mark));
+        }
+
+        groups
+    }
+
+    /// `preg_match` with its `$matches`, which `sharp_preg_matched` gives: 1 or 0, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match_groups(pattern: Taken, subject: Taken) -> i64 {
+        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn));
+        let groups = found.as_ref().ok().and_then(Option::as_ref);
+        GROUPS.set(Some(groups.map_or_else(|| Keyed::new(true), matched)));
+
+        found.map_or(-1, |found| i64::from(found.is_some()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_matched() -> Keyed {
+        GROUPS.take().unwrap_or_else(|| Keyed::new(true))
+    }
+
+    /// `preg_match_all` with `PREG_SET_ORDER`, whose `$matches` `sharp_preg_sets` gives: how many, or -1 where PHP
+    /// gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match_sets(pattern: Taken, subject: Taken) -> i64 {
+        let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn));
+        let sets = found.as_ref().map(|found| found.iter().map(matched).collect::<Vec<_>>()).unwrap_or_default();
+        SETS.set(Some(List::new(sets)));
+
+        found.map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_sets() -> List<Keyed> {
+        SETS.take().unwrap_or_else(|| List::new(Vec::new()))
+    }
+
     /// The parts, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_split(pattern: Taken, subject: Taken) -> Option<List<Text>> {
@@ -605,6 +780,33 @@ mod text {
     thread_local! {
         /// How many matches the thread's last `sharp_preg_replace_counted` replaced.
         static REPLACED: Cell<i64> = const { Cell::new(0) };
+    }
+
+    /// The text with each match replaced, or null where PHP gives `null`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replace_texts(pattern: Taken, replacement: Taken, subject: Taken) -> Option<Text> {
+        quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, -1, warn))
+            .ok()
+            .map(|(text, _)| Text::new(text))
+    }
+
+    /// The texts the pattern matches, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_grep_texts(pattern: Taken, texts: ManuallyDrop<List<Text>>) -> Option<List<Text>> {
+        let subjects: Vec<&[u8]> = texts.iter().map(|text| &**text).collect();
+        let kept = quietly(|warn| pcre::preg_grep(&pattern, &subjects, warn)).ok();
+
+        kept.map(|(kept, _)| self::texts(kept))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_quote_texts(text: Taken, delimiter: Taken) -> Text {
+        Text::new(pcre::preg_quote(&text, Some(&delimiter)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_last_error_msg_texts() -> Text {
+        Text::new(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec())
     }
 
     /// The text with each match replaced, or null where PHP gives `null`.
@@ -689,6 +891,18 @@ pub extern "C" fn sharp_environment() -> Keyed {
     }
 
     variables
+}
+
+/// The entries of a folder by their names, each true for a folder that is not a link, or null where it can't be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Option<Keyed> {
+    let found = file::directory_entries(&directory)?;
+    let mut entries = Keyed::new(false);
+    for (name, folder) in found {
+        entries.put(Key::Text(Text::new(name)), Mixed::Bool(folder).into_slot());
+    }
+
+    Some(entries)
 }
 
 /// PHP's `putenv` of `NAME=value`, whose name the caller checks.

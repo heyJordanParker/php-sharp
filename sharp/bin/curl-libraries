@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Puts in the folder `curl` of the folder given what a musl program that links libcurl links beside the runtime:
+# libcurl's functions as one table, and the static libraries of curl, OpenSSL and zlib, which sharp/docker's build image
+# holds in /opt/sharp-curl. sharp/bin/native-program and sharp/bin/phpt call it.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+built=/opt/sharp-curl
+folder="$1/curl"
+mkdir -p "$folder"
+cp "$built"/lib/libcurl.a "$built"/lib/libssl.a "$built"/lib/libcrypto.a "$built"/lib/libz.a "$folder/"
+gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE -DCURL_STATICLIB "-I$built/include" \
+  -c "$root/sharp/runtime/curl/curl.c" -o "$folder/curl.o"
+ar rcs "$folder/libsharp_curl.a" "$folder/curl.o"
