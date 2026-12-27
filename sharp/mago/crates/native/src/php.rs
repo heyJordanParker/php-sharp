@@ -1272,7 +1272,9 @@ impl<'program> Front<'program> {
         }
         // PDO writes a row's columns before the constructor of the class a fetch names.
         let bare = [b"newinstancewithoutconstructor".as_slice(), b"getdefaultvalue", b"fetchobject", b"fetchall"];
-        if self.unserializes || bare.iter().any(|method| self.named.contains(*method)) {
+        // PDO makes a statement of the class `ATTR_STATEMENT_CLASS` names before its constructor runs.
+        let statements = self.classes.iter().any(|class| class.parent == Some(b"SharpPDOStatement".as_slice()));
+        if self.unserializes || statements || bare.iter().any(|method| self.named.contains(*method)) {
             for declared in 0..self.classes.len() {
                 let Some(node) = self.classes[declared].class.filter(|_| self.classes[declared].file != BUILT_IN)
                 else {

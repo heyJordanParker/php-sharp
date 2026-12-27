@@ -31,6 +31,7 @@ const PARAM_INT: i64 = 1;
 const PARAM_STR: i64 = 2;
 const PARAM_LOB: i64 = 3;
 
+const ATTR_STATEMENT_CLASS: i64 = 13;
 const FETCH_DEFAULT: i64 = 0;
 const FETCH_LAZY: i64 = 1;
 const FETCH_ASSOC: i64 = 2;
@@ -105,6 +106,8 @@ struct Database {
     connection: Rc<Connection>,
     settings: Cell<Settings>,
     said: RefCell<Said>,
+    /// The class `ATTR_STATEMENT_CLASS` names, with what its constructor takes, or none for `PDOStatement`.
+    statement_class: RefCell<Option<(Vec<u8>, Option<Array>)>>,
 }
 
 /// What a fetch mode reads beside the row.
@@ -464,7 +467,9 @@ fn opened(values: &[Mixed]) -> Mixed {
     };
     connection.busy_timeout(60_000);
     let settings = Settings { errors: ERRMODE_EXCEPTION, fetch: FETCH_BOTH, case: 0, nulls: 0, stringify: false };
-    let database = Rc::new(Database { connection, settings: Cell::new(settings), said: RefCell::default() });
+    let said = RefCell::default();
+    let statement_class = RefCell::default();
+    let database = Rc::new(Database { connection, settings: Cell::new(settings), said, statement_class });
     for (key, value) in options.iter() {
         if let Key::Word(attribute) = key {
             set(&database, attribute, &value);
@@ -472,6 +477,64 @@ fn opened(values: &[Mixed]) -> Mixed {
     }
 
     Mixed::Object(Reference::built_in(&DATABASE, database))
+}
+
+/// The class a value of `ATTR_STATEMENT_CLASS` names, or PHP's error for a value that names none.
+fn statement_class(value: &Mixed) -> Option<Option<(Vec<u8>, Option<Array>)>> {
+    let refused = |why: &str| {
+        let why = format!("PDO::setAttribute(): {why}");
+        assert!(names::raise(b"typeerror", &why), "{why}");
+        None
+    };
+    let Mixed::Array(held) = value else {
+        return refused("Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS value must be of type array");
+    };
+    let Some(Mixed::String(class)) = held.get(&Key::Word(0)) else {
+        return refused("Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS class must be a valid class");
+    };
+    let arguments = match held.get(&Key::Word(1)) {
+        None => None,
+        Some(Mixed::Array(arguments)) => Some(arguments),
+        Some(_) => return refused("Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS constructor_args must be of type ?array"),
+    };
+    if class.eq_ignore_ascii_case(b"PDOStatement") {
+        return Some(None);
+    }
+    if !names::knows(&class) {
+        return refused("Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS class must be a valid class");
+    }
+    if !names::extends(&class, b"SharpPDOStatement", false) {
+        return refused("Argument #2 ($value) PDO::ATTR_STATEMENT_CLASS class must be derived from PDOStatement");
+    }
+
+    Some(Some((class.to_vec(), arguments)))
+}
+
+/// The statement as the class `ATTR_STATEMENT_CLASS` names, which holds it, or itself where it names none.
+fn classed(database: &Database, query: Query) -> Mixed {
+    let text = query.text.clone();
+    let statement = object(query);
+    let Some((class, arguments)) = database.statement_class.borrow().clone() else {
+        return statement;
+    };
+    let Some(made) = names::bare(&class) else {
+        return statement;
+    };
+    if let Mixed::Object(held) = &made {
+        // The properties are those of the class written for `PDOStatement`, which the program's class extends.
+        for (name, value) in [(b"sharpHeld".as_slice(), statement), (b"queryString", Mixed::text(&text))] {
+            if let Some(value) = names::write_field(held, name, value, b"SharpPDOStatement") {
+                std_class::set_property(&made, &Text::new(name.to_vec()), value);
+            }
+        }
+    }
+    if names::has_method(&class, b"__construct") {
+        let arguments = arguments.map(|held| held.iter().map(|(_, value)| value).collect::<Vec<_>>());
+        let passed = std::iter::once(made.clone()).chain(arguments.unwrap_or_default()).collect();
+        drop(names::invoke_method(b"__construct", passed, &class));
+    }
+
+    made
 }
 
 fn set(database: &Database, attribute: i64, value: &Mixed) -> bool {
@@ -493,6 +556,10 @@ fn set(database: &Database, attribute: i64, value: &Mixed) -> bool {
         ATTR_STRINGIFY_FETCHES => settings.stringify = value.to_bool(),
         ATTR_TIMEOUT => database.connection.busy_timeout(number.saturating_mul(1000)),
         ATTR_OPEN_FLAGS => {}
+        ATTR_STATEMENT_CLASS => match statement_class(value) {
+            Some(class) => *database.statement_class.borrow_mut() = class,
+            None => return false,
+        },
         _ => return false,
     }
     database.settings.set(settings);
@@ -512,6 +579,13 @@ on_database!(get_attribute, |database: &Rc<Database>, _, rest| {
         ATTR_CASE => Mixed::Int(settings.case),
         ATTR_ORACLE_NULLS => Mixed::Int(settings.nulls),
         ATTR_STRINGIFY_FETCHES => Mixed::Bool(settings.stringify),
+        ATTR_STATEMENT_CLASS => {
+            let held = database.statement_class.borrow().clone();
+            let (class, arguments) = held.unwrap_or_else(|| (b"PDOStatement".to_vec(), None));
+            let class = std::iter::once(Mixed::text(&class));
+
+            Mixed::Array(Array::list(class.chain(arguments.map(Mixed::Array))))
+        }
         ATTR_PERSISTENT => Mixed::Bool(false),
         ATTR_DRIVER_NAME => Mixed::text(b"sqlite"),
         ATTR_SERVER_VERSION | ATTR_CLIENT_VERSION => Mixed::text(&sqlite::version().unwrap_or_default()),
@@ -632,7 +706,22 @@ fn object(query: Query) -> Mixed {
 }
 
 on_database!(prepare, |database: &Rc<Database>, _, rest| {
-    prepared(database, string(rest.first()), "PDO::prepare").map_or(Mixed::Bool(false), object)
+    let kept = database.statement_class.borrow().clone();
+    let options = match rest.get(1) {
+        Some(Mixed::Array(options)) => options.get(&Key::Word(ATTR_STATEMENT_CLASS)),
+        _ => None,
+    };
+    if let Some(value) = options {
+        let Some(class) = statement_class(&value) else {
+            return Mixed::Bool(false);
+        };
+        *database.statement_class.borrow_mut() = class;
+    }
+    let query = prepared(database, string(rest.first()), "PDO::prepare");
+    let statement = query.map_or(Mixed::Bool(false), |query| classed(database, query));
+    *database.statement_class.borrow_mut() = kept;
+
+    statement
 });
 
 on_database!(query, |database: &Rc<Database>, _, rest| {
@@ -646,7 +735,7 @@ on_database!(query, |database: &Rc<Database>, _, rest| {
         return Mixed::Bool(false);
     }
 
-    object(query)
+    classed(database, query)
 });
 
 unsafe extern "C" fn unmade(_: *const c_void, _: *const Words, _: usize) -> Words {
