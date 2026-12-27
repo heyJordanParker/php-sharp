@@ -1392,6 +1392,13 @@ impl Writer<'_> {
                 let number = Expression::Text(number.to_string().into_bytes());
                 self.call_named(std::iter::once(&number), By::Row, arguments, to)?;
             }
+            Expression::Runtime("sharp_library_row_from", _, passed) => {
+                let [Expression::Int(number), class, called, arguments @ ..] = passed.as_slice() else {
+                    return Err("A call of the library names no row and caller".to_owned());
+                };
+                let number = Expression::Text(number.to_string().into_bytes());
+                self.call_named([&number, class, called].into_iter(), By::RowFrom, arguments, to)?;
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"

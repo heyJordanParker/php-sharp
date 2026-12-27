@@ -10765,3 +10765,78 @@ final class Walku
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line, beside its deprecation notices.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_function_that_asks_who_calls_it_answers_compiled_code_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Base
+{
+    private int $hidden = 1;
+    protected int $shared = 2;
+    public int $open = 3;
+
+    private function own(): void {}
+
+    protected function family(): void {}
+
+    private static function made(): void {}
+
+    public function asks(object $other): array
+    {
+        return [
+            is_callable([$this, "own"]),
+            is_callable([$other, "family"]),
+            is_callable("self::made"),
+            is_callable("static::extra"),
+            get_object_vars($other),
+            get_parent_class($other),
+        ];
+    }
+}
+
+class Child extends Base
+{
+    protected static function extra(): void {}
+}
+
+class Outside
+{
+    public static function ask(): array
+    {
+        $child = new Child();
+
+        return [
+            $child->asks($child),
+            is_callable([$child, "own"]),
+            is_callable([$child, "family"]),
+            get_object_vars($child),
+        ];
+    }
+
+    public static function counted(): array
+    {
+        return self::ask();
+    }
+
+    public static function start(int $none): int
+    {
+        echo json_encode(Outside::counted()), "\n";
+
+        return $none;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Base.php", source)], b"Outside", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected =
+        concat!(r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#, "\n0\n",);
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
