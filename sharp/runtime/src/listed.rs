@@ -28,6 +28,8 @@ pub extern "C" fn sharp_held(mut held: Array, name: Text, word: u64, tag: u64) -
     if words.is_written() {
         // SAFETY: the words are the one holder passed to this call.
         held.insert(key_of(&name), unsafe { words.take() });
+    } else {
+        held.remove(&key_of(&name));
     }
 
     held
@@ -87,6 +89,34 @@ pub extern "C" fn sharp_extract(
     }
 
     written
+}
+
+/// The name a variable variable names, as text.
+fn name_of(name: &Mixed) -> Text {
+    Text::new(crate::mixed::text_of(name, &mut |_| {}))
+}
+
+/// What writing a variable variable writes: the value under the name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_named(name_word: u64, name_tag: u64, word: u64, tag: u64) -> Array {
+    let name = name_of(&Mixed::of_slot(&[name_word, name_tag]));
+    let mut written = Array::new();
+    written.insert(key_of(&name), Mixed::of_slot(&[word, tag]));
+
+    written
+}
+
+/// A read of a variable variable among those that hold something, with PHP's warning where none has the name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_named_variable(held: Array, word: u64, tag: u64, file: Text, line: i64) -> Words {
+    let name = name_of(&Mixed::of_slot(&[word, tag]));
+    if let Some(value) = held.get(&key_of(&name)) {
+        return Words::new(value);
+    }
+    let message = format!("Undefined variable ${}", String::from_utf8_lossy(&name));
+    names::calling_at(&file, line, b"", b"", || names::warn(&message));
+
+    Words::new(Mixed::Null)
 }
 
 /// What the variable holds after an `extract` that writes `written`: its value there, or what it held.

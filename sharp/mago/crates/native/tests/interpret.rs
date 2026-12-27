@@ -9459,3 +9459,67 @@ class Rethrown
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_variable_variable_reads_and_writes_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Named
+{
+    private static function read(int $days = 9, int $hours = 2): string
+    {
+        $seen = '';
+        foreach (['days', 'hours'] as $unit) {
+            $seen .= $$unit . ',' . ${'ho' . 'urs'} . ';';
+        }
+        $key = 'days';
+        if ($$key === 9) {
+            $$key = 'changed';
+        }
+        $seen .= \"$days;\";
+        $new = 'later';
+        $$new = 'made';
+        extract(['extra' => 'x']);
+        foreach (['later', 'extra', 'nothing'] as $name) {
+            $seen .= ($$name ?: 'none') . ';';
+        }
+        $result = 9;
+        $result /= 2;
+        $seen .= $result . ';';
+        $result /= 9;
+
+        return $seen . var_export($result, true);
+    }
+
+    public static function run(): string
+    {
+        set_error_handler(function (int $level, string $message) {
+            echo \"$message;\";
+
+            return true;
+        });
+
+        return self::read();
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Named.php", source)], b"Named", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "Undefined variable $nothing;9,2;2,2;changed;made;x;none;4.5;0.5\n");
+
+    Ok(())
+}
