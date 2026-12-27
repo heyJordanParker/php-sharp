@@ -504,9 +504,10 @@ public class DbContext
                     for (let position = 0; position < names.count(); position++) {
                         if (!held.contains(names[position])) {
                             const bound = writer.values().count();
-                            const unheld = writer.dialect == Dialect.Sqlite
-                                ? DbContext.keptInCase(name, writer.mark(cells[0]), names[position])
-                                : "DEFAULT";
+                            const unheld =
+                                writer.dialect == Dialect.Sqlite
+                                    ? DbContext.keptInCase(name, writer.mark(cells[0]), names[position])
+                                    : "DEFAULT";
                             assignments.set(names[position], new Clause(unheld, writer.values().slice(bound)));
 
                             continue;
@@ -668,9 +669,8 @@ public class DbContext
                 }
             }
             for (const [tag, name] of unheld) {
-                const value = writer.dialect == Dialect.Sqlite
-                    ? DbContext.keptInCase(tag, `excluded.${tag}`, name)
-                    : "DEFAULT";
+                const value =
+                    writer.dialect == Dialect.Sqlite ? DbContext.keptInCase(tag, `excluded.${tag}`, name) : "DEFAULT";
                 assignments.set(name, new Clause(value));
             }
         }
