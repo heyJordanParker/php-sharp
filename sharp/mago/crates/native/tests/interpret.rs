@@ -494,18 +494,18 @@ fn a_program_that_links_curl_fetches_from_a_server() -> Result<(), Box<dyn std::
     let server = std::thread::spawn(move || -> std::io::Result<()> {
         let (mut stream, _) = listener.accept()?;
         let mut request = Vec::new();
-        let mut part = [0; 1024];
+        let mut chunk = [0; 1024];
         while !request.ends_with(b"\r\n\r\n") {
-            let read = stream.read(&mut part)?;
+            let read = stream.read(&mut chunk)?;
             if read == 0 {
                 break;
             }
-            request.extend_from_slice(&part[..read]);
+            request.extend_from_slice(&chunk[..read]);
         }
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
     });
     let source = format!(
-        r"<?php
+        "<?php
 
 class Fetch
 {{
@@ -2171,7 +2171,6 @@ fn a_compiled_web_program_calls_a_method_by_name() -> Result<(), Box<dyn std::er
     use std::process::Command;
     use std::process::Stdio;
 
-    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source = b"<?php
@@ -7883,7 +7882,6 @@ fn a_compiled_web_program_ends_only_the_request_that_calls_exit() -> Result<(), 
     use std::process::Command;
     use std::process::Stdio;
 
-    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source = b"<?php
