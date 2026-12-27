@@ -16,7 +16,7 @@ A web app asked on 12-26: its 142 test files each bind the same ten services, an
 >
 > I need proper root cause analysis done & a FAR FAR more sensible proposal. This lacks a ton of context.
 
-- The Cause goes back to the design of 11-19, and Ways compares the fix with a design from scratch.
+- The Cause goes back to the design of 11-19. The Solution is the design from scratch, and it says which part of 11-19 it keeps.
 
 > Also we use SYSTEM precedent. Make sure you're not half assing this.
 >
@@ -26,9 +26,9 @@ A web app asked on 12-26: its 142 test files each bind the same ten services, an
 
 ## Related requests
 
-- **11-19:** "then it's fine, approved", on effects as abstract classes with a real class and a fake. That stays, and gains the third kind of class.
+- **12-26:** "why are we typing stuff taht can easily be taken from the code". The word on a class behind an effect goes.
 - **12-23:** "Stop the build, and name the line to write", on a test that reaches a real effect it doesn't name. That stays: each test file names each real thing it reaches.
-- "make the CORRECT way the ONLY way". The word `effect` on a class is right in one case only, and the build refuses it in every other.
+- **11-19:** "then it's fine, approved", on effects as abstract classes, with a real class and a fake. The abstract class and the fakes stay. The word `effect` on the real class goes, so this ruling changes.
 
 ## Problem
 
@@ -46,8 +46,8 @@ So the developer writes four lines, in each of 142 files, that say nothing about
 3. `RedisCache` has to say it. Without the word, the build refuses a class that extends an effect and calls another one.
 4. The design of 11-19 knew two kinds of class behind an effect: a real one, with the word, and a fake, without it, which may reach nothing. A class built on another effect is neither. Nobody asked where it belongs, because the library had none yet.
 
-**Root cause:** the design of 11-19 sorts every class behind an effect into real or fake, by a word its author writes.
-**Also causes:** the word is never checked. It stands on `SilentResponse`, which does nothing, and it can be missing on a class that writes the disk through an `[Import]` method, because the build forgets that method's `uses`.
+**Root cause:** the design of 11-19 has a class's author write down whether the class is real, when its code already says so.
+**Also causes:** the written word can be wrong. It stands on `SilentResponse`, which does nothing, and it can be missing on a class that writes the disk through an `[Import]` method, because the build forgets that method's `uses`.
 **Proof:** the runs of 0.24.227 in [ways.md](ways.md). With the word taken off an empty class, the same test builds. With it taken off a class that calls another effect, the build refuses the class.
 **Decided by:** the PHP# orchestrator.
 
@@ -57,7 +57,7 @@ Each line of a test module then says one true thing: this test touches that real
 
 ## Goal
 
-"make the CORRECT way the ONLY way"
+"make the CORRECT way the ONLY way". Nobody writes a wrong word where there is none.
 
 ## Current state
 
@@ -65,33 +65,26 @@ An effect is what a method does beyond computing its result, such as a file, the
 
 ## Solution
 
-A class behind an effect is one of three kinds:
+A class behind an effect is real when its own code calls out of PHP#. The build reads that from the code, and nobody writes it. `effect` stays on the abstract class alone, where it says that this is a thing a test can swap.
 
-- **Real:** its own code reaches the outside. It says `effect class`, and a test names it.
-- **Built on other effects:** it reaches the outside only through what it is given. It is a plain class, and a test names what it is built on.
-- **Fake:** it reaches nothing. It is a plain class too.
+- `SystemClock` calls PHP for the time, so it is real, and a test names it.
+- `RedisCache` only calls the connection it is given. A test names the connection.
+- `SilentResponse` and `FakeCache` call nothing. A test names neither.
 
-The build works out which one a class is, and refuses a word that doesn't fit. `RedisConnection` becomes an effect, because it is what reaches the server. An `[Import]` method has the effects its `uses` states, as the spec says.
+`RedisConnection` becomes an effect, because it is what reaches the server. An `[Import]` method has the effects its `uses` states, as the spec says.
 
 ## Ways
 
-[ways.md](ways.md) compares four, and answers the five questions. A design from scratch comes out as this one, plus a ban on calling a PHP package from a plain class, which would take away what the app of this Problem does for every row it stores. So the design of 11-19 stands, and one rule of it changes.
+[ways.md](ways.md) compares five, and answers the five questions. Two agents who worked from the facts alone both came to the chosen one. It keeps most of 11-19: the abstract class, the module that picks the real one, and the fakes. How the build knows what is real is new.
 
 ## User's perspective
 
-- **They can** write a class that builds on other effects without a word for it.
-- **They no longer** bind such a class in a test. The web app's ten lines become seven: `SilentResponse` goes, and the three Redis classes become one line for the connection.
-- **Stays:** every fake, and the error for a real effect that a test doesn't name.
-- **They change** `new RedisConnection(url)` to `new SystemRedisConnection(url)`, `SystemLocks` to `DatabaseLocks`, and take the word `effect` off each class the build names. A method that calls an `[Import]` method with a `uses` now states that effect, as it does for every other call.
+- **They can** write any class behind an effect as a plain class.
+- **They no longer** bind a class that reaches nothing by itself. The web app's ten lines become seven: `SilentResponse` goes, and the three Redis classes become one line for the connection.
+- **Stays:** every fake, the module that picks the real one, and the error for a real thing that a test doesn't name.
+- **They change** `effect class` to `class`, which `sharp build --fix` writes, `new RedisConnection(url)` to `new SystemRedisConnection(url)`, and `SystemLocks` to `DatabaseLocks`. A method that calls an `[Import]` method with a `uses` now states that effect, as it does for every other call.
 
 ## UX
-
-The developer builds the app, and the word is wrong on one class:
-
-```text
-error[invalid-effect]: `SilentResponse` reaches nothing outside the program, so it is no effect class.
-   = Help: Remove `effect`: `public class SilentResponse : HttpResponseFeature`.
-```
 
 A test that reaches the cache and names nothing is refused. The help offers the fake of what the test's code asked for, and then the real thing:
 
@@ -113,9 +106,14 @@ So the test names three things less, and the one real thing that had no line:
   }
 ```
 
-A class that calls PHP itself and lacks the word is refused too, with the line to write. [rules.md](rules.md) shows it.
+The old word is a compile error with a fix:
 
-The three texts are new, of the kind he asked for: "name the line to write". UX.md: none.
+```text
+error[invalid-effect]: `SystemClock` is not abstract, so it can't be an effect.
+   = Help: Write `public class SystemClock : Clock`.
+```
+
+Both texts name the line to write, as he asked on 12-23. UX.md: none.
 
 ## Architecture
 
@@ -129,11 +127,12 @@ From nothing, four facts:
 The design of 11-19 has the first three. The fourth is what it missed.
 
 ```diff
-  a class that extends an `effect abstract` class
--   with `effect`: may do anything, and a test has to bind it
-+   with `effect`: calls plain PHP that has an effect, itself. A test has to bind it
--   without `effect`: a fake, which may have no other effect
-+   without `effect`: calls no such PHP. It may call the effects it is given
+  effect abstract class Clock      what a test can swap
+- effect class SystemClock         real, because the word says so
++ class SystemClock                real, because its code calls PHP
+- effect class RedisCache          real too, and it isn't
++ class RedisCache                 ordinary code, and its connection is real
+  class FakeClock                  calls nothing
 ```
 
 [rules.md](rules.md) says what counts as reaching the outside, and where the check runs.
@@ -255,7 +254,7 @@ No line changes:
 
 ```diff
 + - Effects: Effect, the TypeScript library. An `effect abstract class` is its service. A class behind it is its layer, and what the class takes is what the layer needs. A test on `RedisCache` with a fake `RedisConnection` is its `layerWithoutDependencies` with a test layer.
-+   - Deviation: `effect class` marks a layer that itself reaches the outside <- the build can then refuse a test that reaches something real by accident. Effect can't tell a real layer from a fake one.
++   - Deviation: the build reads from a layer's code whether it reaches the outside <- a test that reaches something real by accident is refused. Effect leaves that to the name, `CacheLive`.
 +   - Deviation: a test starts from the app's module, and names only what is real <- in Effect each test provides every layer by hand.
 - - A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
 ```
@@ -306,7 +305,7 @@ No line changes:
 
 ### Precedent
 
-Entity Framework Core 10, and for `Cache` ASP.NET Core's `HybridCache`.
+None changes.
 
 ### API
 
@@ -320,7 +319,7 @@ These change:
 + public effect abstract class RedisConnection
 +     Any? command(List<string> command)
 +     List<Any?> transaction(List<List<string>> commands)
-+ public effect class SystemRedisConnection : RedisConnection
++ public class SystemRedisConnection : RedisConnection
 +     SystemRedisConnection(string url, Duration syncTimeout, Duration connectTimeout)
 - public effect class RedisCache : Cache
 + public class RedisCache : Cache
@@ -338,26 +337,28 @@ None changes.
 
 Decisions: none.
 Designs: [tests on the real thing](../tests-on-the-real-thing/design.md) made each test file name the real effects it reaches. It still does, with fewer false ones.
-Other projects: the web app takes the word off its two wrong classes, renames its Redis connection, and takes four lines out of each test file for one it adds.
+Other projects: the web app takes the word off its classes, renames its Redis connection, and takes four lines out of each test file for one it adds.
 
 ## Overlaps
 
-- A page that calls a PHP library itself still reaches a real database unnamed. No word on a class changes that, so it has a design of its own.
+- A page that calls a PHP library itself still reaches a real database unnamed. That has a design of its own.
 
 ## Verification
 
-`sharp test` runs each case in [verification.md](verification.md), and `sharp build` of the library passes, so the word is right on each of its classes.
+`sharp test` runs each case in [verification.md](verification.md).
 
 ## Done when
 
-- `sharp test` refuses the word on an empty class, and the same test passes once the word is gone.
+- A test that reaches an empty class behind an effect builds with no line for it.
+- A test that reaches a class whose code writes the disk is refused until it names that class.
 - A test over the three Redis classes builds with one line, for the connection.
 - The web app's test files build with seven lines where they have ten.
 
 ## Revisions
 
+7. The word `effect` goes from every class that isn't abstract. Kept and checked, it held one fact twice.
 6. The Cause goes back to the design of 11-19, which knew two kinds of class where there are three. The Precedent is Effect for the whole system, in place of Koka for one rule.
 5. An `[Import]` method's `uses` counts, and `SystemLocks` becomes `DatabaseLocks`.
-4. The build checks the word. The shared test module goes, because it hid a real service from the file that reaches it.
+4. The build checks the word, and the shared test module goes.
 
 1 to 3: a test module that many files share.
