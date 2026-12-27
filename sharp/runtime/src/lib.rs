@@ -79,6 +79,7 @@ pub mod sort;
 pub mod spread;
 pub mod statics;
 pub mod stream;
+pub mod stream_filters;
 pub mod string;
 pub mod syslog;
 pub mod tests;

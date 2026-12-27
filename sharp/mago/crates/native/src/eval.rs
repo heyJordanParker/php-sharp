@@ -107,7 +107,11 @@ pub(crate) fn run_from_text(
         if matches!(runs, Runs::Require) {
             return Err(format!("require: no file at {path}").into());
         }
-        names::warn(&format!("include({path}): Failed to open stream: No such file or directory"));
+        if path.starts_with("php://filter/") {
+            names::warn(&format!("include(): Failed opening '{path}' for inclusion (include_path='.:')"));
+        } else {
+            names::warn(&format!("include({path}): Failed to open stream: No such file or directory"));
+        }
 
         Ok(Mixed::Bool(false))
     });
@@ -377,6 +381,16 @@ fn included(
     once: bool,
     run: impl FnOnce(&Prepared) -> Result<Mixed, String>,
 ) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
+    // A file read through stream filters is run as they give it, and kept for no later include.
+    let url = path.as_os_str().as_encoded_bytes();
+    if url.starts_with(b"php://filter/") {
+        let Some(source) = sharp_runtime::stream_filters::read_url(url, "include") else {
+            return Ok(None);
+        };
+        let prepared = prepare(lowered_file(&path.to_string_lossy(), &source)?)?;
+
+        return Ok(Some(run(&prepared)?));
+    }
     let (Ok(full), Ok(changed)) = (path.canonicalize(), path.metadata().and_then(|file| file.modified())) else {
         return Ok(None);
     };

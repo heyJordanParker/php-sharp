@@ -44,6 +44,8 @@ pub struct Stream {
     entries: std::vec::IntoIter<Vec<u8>>,
     listed: Vec<Vec<u8>>,
     opened: Opened,
+    /// The filters each write passes through, in turn.
+    pub(crate) filters: Vec<Mixed>,
 }
 
 /// How a stream was opened, which `stream_get_meta_data` tells.
@@ -260,6 +262,7 @@ impl Stream {
             entries,
             listed,
             opened,
+            filters: Vec::new(),
         }
     }
 
@@ -522,6 +525,11 @@ impl Stream {
         self.ended = read.is_ok();
 
         rest
+    }
+
+    /// Whether the mode it was opened with reads it.
+    pub(crate) fn reads(&self) -> bool {
+        self.opened.mode.contains(&b'r') || self.opened.mode.contains(&b'+')
     }
 
     /// PHP's `fwrite`: the bytes written, or `None` where it returns false.

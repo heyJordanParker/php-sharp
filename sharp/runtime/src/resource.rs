@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use crate::child::Process;
 use crate::context::Context;
@@ -30,6 +31,10 @@ enum Holding {
     /// The program, and the pipes `proc_close` closes before it waits.
     Process(Process, Vec<Resource>),
     Context(Context),
+    /// The buckets a stream filter takes from and gives to.
+    Brigade(VecDeque<Mixed>),
+    /// A filter a stream passes its bytes through.
+    Filter(Resource, Mixed),
 }
 
 impl Body for Held {}
@@ -50,6 +55,34 @@ impl Resource {
     #[must_use]
     pub fn context(context: Context) -> Self {
         Self::holding(Holding::Context(context))
+    }
+
+    #[must_use]
+    pub fn brigade(buckets: VecDeque<Mixed>) -> Self {
+        Self::holding(Holding::Brigade(buckets))
+    }
+
+    /// The resource `stream_filter_append` gives.
+    #[must_use]
+    pub fn filter(stream: Self, filter: Mixed) -> Self {
+        Self::holding(Holding::Filter(stream, filter))
+    }
+
+    /// Runs `used` on the buckets, and gives `None` where it holds none.
+    pub fn with_brigade<R>(&self, used: impl FnOnce(&mut VecDeque<Mixed>) -> R) -> Option<R> {
+        match self.held().holding.borrow_mut().as_mut() {
+            Some(Holding::Brigade(buckets)) => Some(used(buckets)),
+            _ => None,
+        }
+    }
+
+    /// The stream and the filter of a filter's resource.
+    #[must_use]
+    pub fn filtering(&self) -> Option<(Self, Mixed)> {
+        match self.held().holding.borrow().as_ref() {
+            Some(Holding::Filter(stream, filter)) => Some((stream.clone(), filter.clone())),
+            _ => None,
+        }
     }
 
     /// Runs `used` on the context, and gives `None` where it holds none.
@@ -118,6 +151,8 @@ impl Resource {
             Some(Holding::Stream(_)) => "stream",
             Some(Holding::Process(..)) => "process",
             Some(Holding::Context(_)) => "stream-context",
+            Some(Holding::Brigade(_)) => "userfilter.bucket brigade",
+            Some(Holding::Filter(..)) => "stream filter",
             None => "Unknown",
         }
     }

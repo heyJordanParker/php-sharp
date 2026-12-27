@@ -580,6 +580,14 @@ mktime 0 0
 gmmktime 0 0
 date_default_timezone_get 0 0
 date_default_timezone_set 0 0
+stream_filter_register 0 0
+stream_filter_append 0 0
+stream_filter_prepend 0 0
+stream_filter_remove 0 0
+stream_bucket_new 0 0
+stream_bucket_make_writeable 0 0
+stream_bucket_append 0 0
+stream_bucket_prepend 0 0
 reset 1 1
 end 1 1
 next 1 1

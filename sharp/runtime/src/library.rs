@@ -11,6 +11,7 @@ mod multibyte;
 mod program;
 mod signals;
 mod standard;
+mod stream_filters;
 mod system;
 mod traces;
 mod writers;
@@ -596,8 +597,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
     ("fclose($stream)", |a| {
-        streamed(a, "fclose", |_| ())?;
+        let filters = streamed(a, "fclose", |open| open.filters.clone())?;
         if let Mixed::Resource(open) = at(a, 0) {
+            // What the filters hold back comes out before the stream is gone.
+            if let Some(last) = crate::stream_filters::through(&filters, Vec::new(), true, "fclose")
+                && !last.is_empty()
+            {
+                open.with(|stream| stream.write_all(&last));
+            }
+            crate::stream_filters::closed(&filters);
             open.close();
         }
 
@@ -1512,6 +1520,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(contexts::CONTEXTS)
         .chain(traces::TRACES)
         .chain(dates::DATES)
+        .chain(stream_filters::STREAM_FILTERS)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
@@ -2010,7 +2019,20 @@ fn write_to(arguments: &[Mixed], function: &str) -> Given {
     if let Some(length) = given(arguments, 2) {
         data.truncate(usize::try_from(int(length)).unwrap_or(0));
     }
-    Ok(match streamed(arguments, function, |open| open.write(&data))? {
+    // A filter is the program's own code, which may use the stream, so none of it runs while the stream is held.
+    let filters = streamed(arguments, function, |open| open.filters.clone())?;
+    let written = if filters.is_empty() {
+        streamed(arguments, function, |open| open.write(&data))?
+    } else {
+        let given = data.len();
+        let Some(passed) = crate::stream_filters::through(&filters, data.clone(), false, function) else {
+            return Ok(Mixed::Bool(false));
+        };
+        streamed(arguments, function, |open| open.write_all(&passed))?;
+
+        Ok(i64::try_from(given).unwrap_or(i64::MAX))
+    };
+    Ok(match written {
         Ok(count) => Mixed::Int(count),
         Err(error) => {
             let (size, number) = (data.len(), error.raw_os_error().unwrap_or(0));
