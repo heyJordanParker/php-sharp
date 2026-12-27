@@ -6018,6 +6018,21 @@ Circle circle = this.next();
 if (circle is Square) { … }            // compile error: This pattern never matches the value it tests.
 ```
 
+**A check knows a value from three facts alone:** its declared type, a literal written in the expression, and the narrowing of this section. A named constant, a local and a computed value read as their declared or widened type, so `var n = 5;` then `if (n > 3)` compiles, as `Billing.TRIAL_DAYS > 7 ? 3 : 1` does, and `if (true)` is a compile error. A law may state what always holds, since its proof judges it, so only a test that can never match is an error there.
+
+<!-- example decided-tests: members
+public const int TRIAL_DAYS = 14;
+-->
+```csharp
+public int grace()
+{
+    var days = 5;
+    if (days > 3) { return TRIAL_DAYS > 7 ? 3 : 1; }   // compiles: a local and a constant are read by their type
+    if (true) { return 0; }                            // compile error: a written literal decides the test
+    return days;
+}
+```
+
 ### Testing function and generic types
 
 Test a generic or a function type with `is`, `as` or `match`, type arguments included.
@@ -9910,7 +9925,7 @@ Run `sharp build`. It checks the whole project, and no `.sharp` file runs until 
 sharp build
 ```
 
-**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. **PHP# has no warnings.** Every check of PHP# code is a compile error. A check that says a test always has one result is not raised for a test of a named constant, which is a setting somebody can change, nor inside a law, whose proof judges what it claims, apart from a type test that can never hold, which stays an error. A check an extension adds keeps the level the extension gives it, and a plain PHP file's issues keep theirs. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a plain PHP file's warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
+**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. **PHP# has no warnings.** Every check of PHP# code is a compile error. It errs only on what this page defines, so a newer compiler refuses code that built only when this page changes (section 21). A check an extension adds keeps the level the extension gives it, and a plain PHP file's issues keep theirs. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a plain PHP file's warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
 
 <!-- example a-comment-hides-no-error: members -->
 ```csharp

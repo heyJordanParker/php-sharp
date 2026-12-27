@@ -99,7 +99,10 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) local_changes: HashSet<Span>,
     /// Each PHP# expression of the type `Async<T>`, by its span, which an error there explains as the missing `await`.
     pub(crate) async_reads: HashMap<Span, crate::async_call::AsyncRead>,
-    pub(crate) constant_reads: Vec<Span>,
+    /// Each PHP# read of a named constant, or of a local whose value an assignment made known, spec section 21.
+    pub(crate) unstated_reads: Vec<Span>,
+    /// The PHP# locals of the method being analyzed that an assignment gave a type narrower than their declared one.
+    pub(crate) assigned_locals: WordSet,
     pub(crate) async_list_reads: HashMap<Span, crate::async_call::AsyncListRead>,
     pub(crate) async_arm_reads: HashMap<Span, Vec<crate::async_call::AsyncRead>>,
     /// Each PHP# local that holds the `Async<T>` a call made.
@@ -163,7 +166,8 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             pattern_tests: HashMap::default(),
             local_changes: HashSet::default(),
             async_reads: HashMap::default(),
-            constant_reads: Vec::new(),
+            unstated_reads: Vec::new(),
+            assigned_locals: WordSet::default(),
             async_list_reads: HashMap::default(),
             async_arm_reads: HashMap::default(),
             async_stored: Vec::new(),
@@ -351,7 +355,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
         );
         let issues = explain_unnarrowed_reads(issues, &self.unnarrowed_reads, &self.unnarrowed_branches);
         analysis_result.issues.extend(if self.dialect.is_sharp() {
-            crate::decided_tests::drop_allowed_decided_tests(issues, program, &self.constant_reads)
+            crate::decided_tests::drop_allowed_decided_tests(issues, program, &self.unstated_reads)
         } else {
             issues
         });

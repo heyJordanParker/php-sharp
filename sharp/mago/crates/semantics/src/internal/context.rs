@@ -11,6 +11,7 @@ use mago_names::short_name;
 use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Position;
 use mago_span::Span;
@@ -118,7 +119,12 @@ impl<'ctx, 'ast, 'arena> Context<'ctx, 'ast, 'arena> {
     /// # Arguments
     ///
     /// `issue`: The `Issue` to report, which contains details about the semantic violation.
-    pub fn report(&mut self, issue: Issue) {
+    ///
+    /// On a PHP# file every issue is an error, since the language has no warnings, so no check can warn there.
+    pub fn report(&mut self, mut issue: Issue) {
+        if self.program.dialect.is_sharp() {
+            issue.level = Level::Error;
+        }
         self.issues.push(if issue.code.is_some() { issue } else { issue.with_code(SEMANTICS_ISSUE_CODE) });
     }
 

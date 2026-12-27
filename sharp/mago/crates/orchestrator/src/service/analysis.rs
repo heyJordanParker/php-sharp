@@ -28,6 +28,7 @@ use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_semantics::SemanticsChecker;
@@ -270,6 +271,6 @@ impl AnalysisService {
         }
 
         let is_sharp = Dialect::of(&file).is_sharp();
-        Ok(refuse_sharp_issues(issues, |id| is_sharp && id == file.id))
+        Ok(refuse_sharp_issues(issues, |id| is_sharp && id == file.id, is_gone_from_sharp))
     }
 }

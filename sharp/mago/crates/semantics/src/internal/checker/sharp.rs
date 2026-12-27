@@ -1473,7 +1473,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
         (Node::Hint(Hint::Readonly(readonly)), Place::Pattern) => {
             let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
             context.report(
-                Issue::warning(format!("`is` keeps a value readonly: write `is {written}`."))
+                Issue::error(format!("`is` keeps a value readonly: write `is {written}`."))
                     .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here.")),
             );
 
@@ -1539,7 +1539,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 && let Some(message) = needless_readonly_marker(method, place) =>
         {
             context.report(
-                Issue::warning(message)
+                Issue::error(message)
                     .with_annotation(Annotation::primary(readonly.span).with_message("Written here.")),
             );
 
@@ -1994,7 +1994,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             Hint::Readonly(readonly) => {
                 let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
                 context.report(
-                    Issue::warning(format!("`as` keeps a value readonly: write `as {written}`."))
+                    Issue::error(format!("`as` keeps a value readonly: write `as {written}`."))
                         .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here.")),
                 );
 
@@ -5454,7 +5454,7 @@ fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut C
             check_capitalized(name, parameter.name.span, context);
         } else if !matches!(name, [b'T'] | [b'T', b'A'..=b'Z', ..]) {
             context.report(
-                Issue::warning(format!(
+                Issue::error(format!(
                     "Type parameter name `{}` should be `T`, or `T` and a capital letter, as in `TItem`.",
                     BytesDisplay(name)
                 ))
@@ -6391,7 +6391,7 @@ fn check_declared_name(name: &[u8], span: Span, kind: &str, case: NameCase, cont
     }
 
     context.report(
-        Issue::warning(format!("{kind} name `{}` should be in {written}.", BytesDisplay(name)))
+        Issue::error(format!("{kind} name `{}` should be in {written}.", BytesDisplay(name)))
             .with_annotation(Annotation::primary(span).with_message("Named here."))
             .with_help(format!("Rename it `{}`.", BytesDisplay(&fixed))),
     );
@@ -6973,7 +6973,7 @@ pub fn check_interface_name(name: &LocalIdentifier, context: &mut Context<'_, '_
     };
 
     context.report(
-        Issue::warning(format!(
+        Issue::error(format!(
             "Interface name `{}` should have no `I` prefix and no `Interface` suffix.",
             BytesDisplay(name.value)
         ))
@@ -8115,7 +8115,7 @@ fn check_readonly_type(readonly: &ReadonlyHint<'_>, context: &mut Context<'_, '_
             let written = String::from_utf8_lossy(context.get_code_snippet(readonly.hint)).into_owned();
             let article = if matches!(value, Hint::Integer(_)) { "An" } else { "A" };
 
-            Issue::warning(format!(
+            Issue::error(format!(
                 "{article} `{written}` never changes, so `readonly` changes nothing: write `{written}`."
             ))
             .with_annotation(Annotation::primary(readonly.readonly.span).with_message("Written here."))

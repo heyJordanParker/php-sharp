@@ -9606,8 +9606,9 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
     }
 }
 
-/// Spec section 27: PHP# has no warnings, so each check of its code fails the build, and a use of deprecated code
-/// shows the package's `@deprecated` text.
+/// Spec section 27: PHP# has no warnings, so each check of its code fails the build. A check knows a value from its
+/// declared type, a written literal and the narrowing of section 21, so a test of a named constant or of an assigned
+/// local is none of its mistakes, and a deprecated call compiles.
 #[test]
 fn every_check_of_php_sharp_code_is_an_error() {
     let directory = lawful_project(&[
@@ -9621,7 +9622,7 @@ fn every_check_of_php_sharp_code_is_an_error() {
         ),
         (
             "app/Program.sharp",
-            "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
+            "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n        var n = 5;\n        if (n > 3) {\n            Total.days(n);\n        }\n        var on = true;\n        if (on && n != 0) {\n            Total.days(n);\n        }\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
         ),
     ]);
 
@@ -9629,12 +9630,30 @@ fn every_check_of_php_sharp_code_is_an_error() {
 
     let text = printed(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    for code in ["method-name-case", "redundant-nullsafe-operator", "redundant-null-coalesce", "deprecated-method"] {
+    for code in ["method-name-case", "redundant-nullsafe-operator", "redundant-null-coalesce"] {
         assert!(text.contains(&format!("error[{code}]")), "{code}: {text}");
     }
     assert!(!text.contains("warning["), "{text}");
-    assert!(!text.contains("redundant-comparison") && !text.contains("redundant-condition"), "{text}");
-    assert!(text.contains("Call `of` instead."), "{text}");
+    for code in ["redundant-comparison", "redundant-condition", "redundant-logical-operation", "deprecated-method"] {
+        assert!(!text.contains(code), "{code}: {text}");
+    }
+}
+
+/// A literal written in a test decides it, so the test is an error.
+#[test]
+fn a_test_of_a_written_literal_is_an_error() {
+    let directory = lawful_project(&[(
+        "app/Program.sharp",
+        "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        if (true) {\n            this.main();\n        }\n        if (1 > 2) {\n            this.main();\n        }\n    }\n}\n",
+    )]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    for code in ["redundant-condition", "redundant-comparison"] {
+        assert!(text.contains(&format!("error[{code}]")), "{code}: {text}");
+    }
 }
 
 /// PHP# keeps no `avoid-catching-error` check, so a catch of a PHP engine `Error` compiles as one of an exception does.

@@ -106,6 +106,7 @@ use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
 use mago_semantics::refuse_sharp_issues;
@@ -2824,7 +2825,9 @@ impl IncrementalAnalysisService {
     }
 
     fn refused_in_sharp(&self, issues: IssueCollection) -> IssueCollection {
-        refuse_sharp_issues(issues, |id| self.database.get(&id).is_ok_and(|file| Dialect::of(&file).is_sharp()))
+        let is_sharp = |id| self.database.get(&id).is_ok_and(|file| Dialect::of(&file).is_sharp());
+
+        refuse_sharp_issues(issues, is_sharp, is_gone_from_sharp)
     }
 
     /// Caches each analyzed file's effect summaries, writing each only where their blob's ID changed, after a pass

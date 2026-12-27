@@ -90,6 +90,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Method<'arena> {
         artifacts: &mut AnalysisArtifacts,
     ) -> Result<(), AnalysisError> {
         let method = MethodParts::of_method(self);
+        context.assigned_locals.clear();
         check_method_name(self, context, block_context);
 
         let class = analyze_method(

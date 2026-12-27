@@ -225,8 +225,6 @@ pub struct FunctionLikeMetadata {
 
     pub flags: MetadataFlags,
 
-    pub deprecation: Option<Word>,
-
     /// PHP version range in which this function-like is available, derived
     /// from `Mago\AvailableSince` / `Mago\AvailableUntil` attributes during
     /// scanning.
@@ -278,7 +276,6 @@ impl FunctionLikeMetadata {
             kind,
             span,
             flags,
-            deprecation: None,
             name,
             original_name,
             name_span: None,

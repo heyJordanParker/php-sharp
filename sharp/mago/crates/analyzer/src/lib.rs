@@ -45,6 +45,7 @@ pub mod external;
 pub mod plugin;
 pub mod reach;
 pub mod settings;
+pub mod sharp_calls;
 pub mod smaller;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry;
