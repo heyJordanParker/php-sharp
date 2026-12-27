@@ -12,7 +12,6 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
-use crate::trace::Level;
 use crate::value::Reference;
 use crate::value::Table;
 
@@ -123,8 +122,8 @@ pub(crate) fn resumers(running: &mut Vec<Running>) {
         return;
     };
     let (name, arguments) = this.called.borrow().clone();
-    let level = Level { name, file: b"", line: 0, instance: true };
-    running.push((level, Some((Mixed::Object(object.clone()), arguments))));
+    let kept = Some((Mixed::Object(object.clone()), arguments));
+    running.push(Running { name: name.into(), file: b"".into(), line: 0, instance: true, kept });
     running.extend(seen);
 }
 

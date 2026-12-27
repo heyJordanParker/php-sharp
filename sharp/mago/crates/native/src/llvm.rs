@@ -2912,6 +2912,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(exception)?;
                 message
             }
+            // Only a text holds these, and the interpreter runs every text.
+            Expression::Gave(_, expression) => return self.expression(expression),
             Expression::Called(site, expression) => {
                 let outer = self.called_at.replace(site);
                 let value = self.expression(expression);

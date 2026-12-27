@@ -15,6 +15,10 @@ mod system;
 pub(crate) mod traces;
 mod writers;
 
+pub use traces::Interpreted;
+pub use traces::Running;
+pub use traces::interpreting;
+
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;

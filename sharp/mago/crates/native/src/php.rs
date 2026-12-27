@@ -2550,6 +2550,16 @@ impl<'program> Front<'program> {
                 statements.push(mir::Statement::Evaluate(value));
             }
         }
+        // One made by a call of its class's name keeps the calls it is made in too, and takes its place as it is thrown.
+        if site.is_some_and(|site| !site.contains(&b' '))
+            && let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == b"trace")
+            && self.thrown_class(class)
+        {
+            let calls = mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new());
+            let object = Box::new(mir::Expression::Local(this));
+            let value = mir::Expression::SetField(object, id, index, Box::new(calls));
+            statements.push(mir::Statement::Evaluate(value));
+        }
         if let Some((held, _)) = constructor.filter(|_| site.is_some()) {
             let call = mir::Expression::Call(self.function_bound(held, CONSTRUCTOR, class), arguments);
             statements.push(mir::Statement::Evaluate(call));

@@ -10392,3 +10392,130 @@ final class Walkf
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code, less its frame of the call of `run`, which no line of a file makes here.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_trace_of_a_text_s_calls_is_php_s() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+final class Walkb
+{
+    public static function run(): string
+    {
+        eval('function innerb($a, $b = 2) { echo (new Exception(\"x\"))->getTraceAsString(), \"\\n\"; debug_print_backtrace(); }
+function outerb() {
+    $f = new Fiber(function () { Fiber::suspend(); innerb(1); });
+    $f->start();
+    $f->resume();
+}
+outerb();');
+        return '';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Walkb.php", source)], b"Walkb", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "#0 Walkb.php(6) : eval()'d code(3): innerb(1)\n#1 [internal function]: {closure:outerb():3}()\n#2 Walkb.php(6) : eval()'d code(5): Fiber->resume()\n#3 Walkb.php(6) : eval()'d code(7): outerb()\n#4 Walkb.php(6): eval()\n#5 {main}\n#0 Walkb.php(6) : eval()'d code(3): innerb(1)\n#1 [internal function]: {closure:outerb():3}()\n#2 Walkb.php(6) : eval()'d code(5): Fiber->resume()\n#3 Walkb.php(6) : eval()'d code(7): outerb()\n#4 Walkb.php(6): eval()\n\n"
+    );
+
+    Ok(())
+}
+
+/// The bytes PHP 8.5 prints for the same code, less its frame of the call of `run`, which no line of a file makes here.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_trace_lists_compiled_and_interpreted_calls_together() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+final class Walkc
+{
+    public static function inner(): void { eval('(new Kc)->m(1, [2]);'); }
+    public static function outer(): void
+    {
+        $f = new Fiber(function () { Fiber::suspend(); self::inner(); });
+        $f->start();
+        $f->resume();
+    }
+    public static function thrown(int $n, string $s): void { echo (new Exception(\"x\"))->getTraceAsString(), \"\\n\"; debug_print_backtrace(); }
+    public static function run(): string
+    {
+        eval('class Kc { function m(int $a, array $b) { $f = function ($s) { Walkc::thrown(5, $s); }; $f(\"y\"); $this->n(); } function n() { try { throw new LogicException(\"in\"); } catch (LogicException $e) { echo $e->getTraceAsString(), \"\\n\"; } foreach (debug_backtrace() as $held) { echo $held[\"function\"], \":\", $held[\"line\"] ?? \"-\", \":\", $held[\"class\"] ?? \"\", \";\"; } echo \"\\n\"; } }');
+        self::outer();
+        return '';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Walkc.php", source)], b"Walkc", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "#0 Walkc.php(14) : eval()'d code(1): Walkc::thrown(5, 'y')\n#1 Walkc.php(14) : eval()'d code(1): Kc->{closure:Kc::m():1}('y')\n#2 Walkc.php(4) : eval()'d code(1): Kc->m(1, Array)\n#3 Walkc.php(4): eval()\n#4 Walkc.php(7): Walkc::inner()\n#5 [internal function]: Walkc::{closure:Walkc::outer():7}()\n#6 Walkc.php(9): Fiber->resume()\n#7 Walkc.php(15): Walkc::outer()\n#8 {main}\n#0 Walkc.php(14) : eval()'d code(1): Walkc::thrown(5, 'y')\n#1 Walkc.php(14) : eval()'d code(1): Kc->{closure:Kc::m():1}('y')\n#2 Walkc.php(4) : eval()'d code(1): Kc->m(1, Array)\n#3 Walkc.php(4): eval()\n#4 Walkc.php(7): Walkc::inner()\n#5 [internal function]: Walkc::{closure:Walkc::outer():7}()\n#6 Walkc.php(9): Fiber->resume()\n#7 Walkc.php(15): Walkc::outer()\n#0 Walkc.php(14) : eval()'d code(1): Kc->n()\n#1 Walkc.php(4) : eval()'d code(1): Kc->m(1, Array)\n#2 Walkc.php(4): eval()\n#3 Walkc.php(7): Walkc::inner()\n#4 [internal function]: Walkc::{closure:Walkc::outer():7}()\n#5 Walkc.php(9): Fiber->resume()\n#6 Walkc.php(15): Walkc::outer()\n#7 {main}\nn:1:Kc;m:1:Kc;eval:4:;inner:7:Walkc;{closure:Walkc::outer():7}:-:Walkc;resume:9:Fiber;outer:15:Walkc;\n\n"
+    );
+
+    Ok(())
+}
+
+/// The bytes PHP 8.5 prints for the same code, less its frame of the call of `run`, which no line of a file makes here.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_uncaught_error_lists_the_calls_of_compiled_and_interpreted_code() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+final class Walku
+{
+    public static function post(string $why): void { if ($why === '') { echo (new Exception())->getTraceAsString(); } eval('function boomu($why) { throw new RuntimeException($why); } boomu($why);'); }
+    public static function run(): string
+    {
+        self::post(\"boom\");
+        return '';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Walku.php", source)], b"Walku", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "exit status: 255: \nFatal error: Uncaught RuntimeException: boom in Walku.php(4) : eval()'d code:1\nStack trace:\n#0 Walku.php(4) : eval()'d code(1): boomu('boom')\n#1 Walku.php(4): eval()\n#2 Walku.php(7): Walku::post('boom')\n#3 {main}\n  thrown in Walku.php(4) : eval()'d code on line 1\n"
+    );
+
+    Ok(())
+}

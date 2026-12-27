@@ -2398,8 +2398,18 @@ pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
     let (file, line, message) = (read("file"), read("line"), read("message"));
     let said = if message.is_empty() { class.to_owned() } else { format!("{class}: {message}") };
 
+    // The calls it keeps are private to the one of PHP's two classes it is of.
+    let trace = ["Exception", "Error"].into_iter().find_map(|owner| {
+        match held.get(&Key::Text(Text::new(format!("\0{owner}\0trace").into_bytes()))) {
+            Some(Mixed::Array(trace)) => Some(trace),
+            _ => None,
+        }
+    });
+    let trace = crate::library::traces::told(&trace.unwrap_or_default());
+    let trace = String::from_utf8_lossy(&trace);
+
     Some(format!(
-        "\nFatal error: Uncaught {said} in {file}:{line}\nStack trace:\n#0 {{main}}\n  thrown in {file} on line {line}\n"
+        "\nFatal error: Uncaught {said} in {file}:{line}\nStack trace:\n{trace}\n  thrown in {file} on line {line}\n"
     ))
 }
 

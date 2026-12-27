@@ -690,6 +690,9 @@ pub enum Expression {
     /// The expression, which calls by name from PHP's code at the site. What it throws with no line of its own, as
     /// an `Error` the runtime raises has none, gets the site's.
     Called(Site, Box<Expression>),
+    /// A text's call of its own function that leaves defaults to it, with how many arguments the source gives, which
+    /// is what a trace lists.
+    Gave(usize, Box<Expression>),
     IntToFloat(Box<Expression>),
     /// A PHP array of the values, each of any type.
     ArrayOf(Vec<Item>),

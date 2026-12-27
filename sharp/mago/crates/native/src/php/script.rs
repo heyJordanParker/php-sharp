@@ -865,7 +865,12 @@ impl<'program> Front<'program> {
         };
         let id = self.function_of(top, function.name.value);
 
-        Ok(Some((Self::written_back(body, from, mir::Expression::Call(id, passed)), mir::Type::Mixed)))
+        let mut call = mir::Expression::Call(id, passed);
+        if arguments.len() < parameters.len() {
+            call = mir::Expression::Gave(arguments.len(), Box::new(call));
+        }
+
+        Ok(Some((Self::written_back(body, from, call), mir::Type::Mixed)))
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
@@ -1305,6 +1310,8 @@ impl<'program> Front<'program> {
         };
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
+        let written = [name, b"()".as_slice()].concat();
+        self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written };
         self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
         let mut written = function.body.statements.iter();
