@@ -490,6 +490,15 @@ class Forms
 fn a_program_that_links_curl_fetches_from_a_server() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
     use std::io::Write;
+    use std::path::PathBuf;
+
+    // Without libcurl beside the archive, the program links with no `curl_init`.
+    let curl = mago_native::link::Library::Curl.folder(&PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?));
+    if !curl.join("libcurl.a").is_file() {
+        let beside = curl.parent().unwrap_or(&curl).display();
+
+        return Err(format!("No libcurl in {}. Run sharp/bin/curl-libraries {beside}", curl.display()).into());
+    }
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
