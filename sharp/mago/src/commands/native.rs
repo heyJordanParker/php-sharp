@@ -490,6 +490,31 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     // A library class the program compiles brings the classes it makes, reads, calls and names after `:`.
     let mut read = BTreeSet::new();
     let mut binds = false;
+    // The library's files a native program compiles its own version of.
+    let replaced: [(&[u8], &[u8]); 3] = [
+        (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
+        (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
+        (b"/sharp/net/httpheaders.sharp", front::HTTP_HEADERS),
+    ];
+    let own: Vec<_> = database
+        .files()
+        .filter(|file| file.is_standard_library)
+        .filter_map(|file| {
+            let name = file.name.to_ascii_lowercase();
+            let (_, contents) = replaced.iter().find(|(path, _)| name.ends_with(path))?;
+
+            Some((file.id, *contents))
+        })
+        .collect();
+    for (id, contents) in own {
+        database.update(id, Cow::Borrowed(contents));
+    }
+    if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
+        // The start of each request calls the first, which no code of the app writes. The app reads the body it made
+        // without naming `Bytes`, and the response's cookies read a `Duration`.
+        let requested: [&[u8]; 3] = [mago_native::web::FEATURE.as_bytes(), b"sharp\\bytes", b"sharp\\time\\duration"];
+        named.called.extend(requested.map(<[u8]>::to_vec));
+    }
     loop {
         let taken = named.taken.len();
         if let Some(module) = &module {
@@ -523,11 +548,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     }
     for mut file in named.files(database).into_iter().chain(module.filter(|_| binds)) {
         file.file_type = FileType::Host;
-        let driver = file.name.to_ascii_lowercase().ends_with(b"/sharp/data/driverconnection.sharp");
-        let id = database.add(file);
-        if driver {
-            database.update(id, Cow::Borrowed(front::DRIVER_CONNECTION));
-        }
+        database.add(file);
     }
 }
 

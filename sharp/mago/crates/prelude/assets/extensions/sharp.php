@@ -1121,6 +1121,32 @@ function readProperty(object $receiver, string $class, string $property): mixed 
 function readField(?object $receiver, string $class, string $field): mixed {}
 
 /**
+ * The calls a native web program's `SystemHttpResponseFeature` makes, which only sharp/runtime/web answers.
+ * `requestHeaders` gives each header as `name:value` and a line break.
+ */
+function requestMethod(): string {}
+
+function requestUrl(): string {}
+
+function requestHeaders(): string {}
+
+function requestBody(): string {}
+
+function requestRemoteAddress(): string {}
+
+function requestHost(): string {}
+
+function responseStatus(int $code): void {}
+
+function responseHeader(string $name, string $value): void {}
+
+function responseBytes(string $data): void {}
+
+function responseFlush(): void {}
+
+function responseFinish(): void {}
+
+/**
  * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
  * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
  * answer.

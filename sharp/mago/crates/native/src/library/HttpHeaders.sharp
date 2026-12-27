@@ -1,0 +1,40 @@
+namespace Sharp.Net;
+
+public class HttpHeaders : Iterable<[string, string]>
+{
+    private Map<string, string> names = [:];
+    private Map<string, string> values = [:];
+
+    public HttpHeaders(Map<string, string> values)
+    {
+        for (const [name, value] of values) {
+            if (global.strpbrk(name, "\r\n") is string) {
+                throw new ArgumentException("HttpRequest: a header name holds a line break");
+            }
+            if (global.strpbrk(value, "\r\n") is string) {
+                throw new ArgumentException(`HttpRequest: the value of the header "${name}" holds a line break`);
+            }
+            const lower = global.strtolower(name);
+            if ((this.names[lower] ?? null) is string first) {
+                throw new ArgumentException(`HttpRequest: the headers \`${first}\` and \`${name}\` differ only in case`);
+            }
+            this.names[lower] = name;
+            this.values[lower] = value;
+        }
+    }
+
+    public string? this[string name]
+    {
+        get => this.values[global.strtolower(name)] ?? null;
+    }
+
+    public Iterable<[string, string]> elements()
+    {
+        List<[string, string]> entries = [];
+        for (const [lower, name] of this.names) {
+            entries.add([name, this.values[lower] ?? ""]);
+        }
+
+        return entries;
+    }
+}
