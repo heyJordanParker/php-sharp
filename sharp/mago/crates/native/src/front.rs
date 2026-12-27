@@ -840,7 +840,7 @@ fn unset_fields(
     templates: &HashMap<Vec<u8>, Declared>,
     template: &Declared,
     fields: &[mir::Type],
-) -> Result<Vec<(usize, String)>, String> {
+) -> Result<Vec<(usize, Option<usize>, String)>, String> {
     let mut late = Vec::new();
     let mut declared = Some(template);
     while let Some(class) = declared {
