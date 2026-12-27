@@ -488,6 +488,8 @@ pub(crate) fn check<'translation>(
     // The job with the most cases starts first, so none is left to run alone at the end.
     jobs.sort_by_key(|job| std::cmp::Reverse(job.cases));
     let asking = jobs.iter().map(|job| job.laws.len()).sum::<usize>();
+    let total = asked.iter().map(|(_, laws)| laws.len()).sum::<usize>();
+    tracing::debug!("{} laws keep the outcome of their proof, and {asking} laws are proved.", total - asking);
     let serial = wall.elapsed().as_secs_f64();
 
     let next = AtomicUsize::new(0);
