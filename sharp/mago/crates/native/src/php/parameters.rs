@@ -1,8 +1,8 @@
 //! Parameters that take more than one argument.
 
 use mago_syntax::cst::Access;
-use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
