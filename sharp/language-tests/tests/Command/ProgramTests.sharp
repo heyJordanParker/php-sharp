@@ -193,6 +193,42 @@ public class Commands
 }
 `;
 
+    // Starts itself from inside a step, and the program it starts names a step of its own.
+    private const string HANDS_BACK = `namespace App;
+
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    private ActivitySource activities;
+    private Environment environment;
+    private Process process;
+
+    public Commands(ActivitySource activities, Environment environment, Process process)
+    {
+        this.activities = activities;
+        this.environment = environment;
+        this.process = process;
+    }
+
+    public async void main()
+    {
+        if (this.environment.arguments().count() > 1) {
+            using step = this.activities.startActivity("fetch");
+            step.addWork(Duration.ofSeconds(1), Duration.ofSeconds(1));
+            return;
+        }
+        const sharp = this.environment.require("SHARP_UNDER_TEST");
+        using step = this.activities.startActivity("restore");
+        await this.process.run(sharp, ["run", "--no-build", "app/Commands.sharp", "child"]);
+        await this.process.start(sharp, ["run", "--no-build", "app/Commands.sharp", "child"]).wait();
+    }
+}
+`;
+
     public ProgramTests(
         private Projects projects,
         private Files files,
@@ -250,6 +286,22 @@ public class Commands
         Expect.that(result.errorOutput.contains(
             "TimeoutException: The step \"restore\" was ended at its limit of 1.0s.",
         ));
+        await project.remove();
+    }
+
+    [Test]
+    public async void theStepsOfAStartedPhpSharpProgramStandUnderTheStepThatStartedIt()
+    {
+        const project = await this.projects.create("run-handed-steps", ["app/Commands.sharp": ProgramTests.HANDS_BACK]);
+
+        const result = await project.sharp(["run"]);
+
+        const table = result.errorOutput.split("\n").filter(line => line.contains("  "));
+        Expect.that(result.exitCode == 0);
+        Expect.that(table.filter(line => line.contains("all cores")).count() == 1);
+        // The step holds the second each program added, and the little its own programs took to start.
+        Expect.that(table[2].startsWith("  restore ") && table[2].contains(" 2."));
+        Expect.that(table[3].startsWith("    fetch, 2 times ") && table[3].endsWith("2.0s    0.0s    2.0s"));
         await project.remove();
     }
 
