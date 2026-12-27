@@ -1,5 +1,7 @@
-//! The memory a web program holds, counted against its `heap-hard-limit`: every allocation Rust makes, through
-//! [`Counted`], and every object compiled code makes, through [`sharp_budget_calloc`] and [`sharp_budget_free`].
+//! The memory a web program holds, counted against its `heap-hard-limit`.
+//!
+//! Rust's allocations count through [`Counted`], and compiled code's objects through [`sharp_budget_calloc`] and
+//! [`sharp_budget_free`].
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
@@ -44,7 +46,9 @@ pub fn share() -> usize {
         return bytes / 4 * 3;
     }
     // SAFETY: `sysconf` reads a setting of the system.
-    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+    // SAFETY: as above.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
 
     usize::try_from(pages).unwrap_or(0).saturating_mul(usize::try_from(size).unwrap_or(0)) / 4 * 3
 }
