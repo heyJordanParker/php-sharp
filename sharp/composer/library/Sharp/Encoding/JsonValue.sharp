@@ -7,7 +7,6 @@ extern Internal.jsonProblem uses none;
 public struct JsonValue : JsonSerializable
 {
     public Any? value { get; }
-    public string text => this.canonical;
     private string canonical;
 
     public JsonValue(Any? value)

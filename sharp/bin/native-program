@@ -8939,7 +8939,8 @@ kept 0 kept 19999
 OUTPUT
 }
 
-# `Json.schema` of a class and a struct with initial values, and whether each property has one.
+# `Json.schema` of a class and a struct with initial values, and whether each property has one. A float hashes by the
+# text RFC 8785 writes.
 schema_reads() {
 cd "$project"
 "$sharp" new console schema-app
@@ -8973,6 +8974,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Encoding.JsonValue;
 import Sharp.Encoding.Json;
 import Sharp.IO.Console;
 
@@ -8982,6 +8984,10 @@ public class Commands
 
     public void main()
     {
+        List<float> numbers = [0.000001, 0.0000001, 1.5e-7, 1.0e21, -9.5e18, 123.456e-3, 5.0e-324];
+        for (const number of numbers) {
+            this.console.writeLine(`${new JsonValue(number).hash()}`);
+        }
         this.console.writeLine(Json.encode(Json.schema<Draft>()));
         this.console.writeLine(Json.encode(Json.schema<Line>()));
         for (const property of typeof(Draft).properties()) {
@@ -8993,6 +8999,13 @@ SHARP
 "$sharp" debug native "$project/schema" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/schema" > schema.out
 diff - schema.out <<'OUTPUT'
+2163104262
+3210262259
+292231798
+3727531088
+2829783953
+3353197591
+202785646
 {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"title":{"type":"string"},"size":{"type":"integer"},"open":{"type":"boolean"},"kind":{"type":"string"},"counts":{"type":"array","items":{"type":"integer"}},"tags":{"type":"array","items":{"type":"string"}}},"required":["open"]}
 {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"count":{"type":"integer"},"note":{"type":["string","null"]}},"required":["name"]}
 title true
