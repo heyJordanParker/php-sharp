@@ -1647,6 +1647,7 @@ impl Tables {
             };
             let found = Concrete::Object(instance.clone());
             let late = unset_fields(&templates, template, &fields)?;
+            let properties = named_fields(template, &fields);
             let mut layout = mir::Class {
                 late,
                 json: None,
@@ -1660,7 +1661,7 @@ impl Tables {
                 cyclic: false,
                 destructs: false,
                 numbered: false,
-                properties: Vec::new(),
+                properties,
                 inherited: Vec::new(),
                 parent: Vec::new(),
                 above: Vec::new(),
@@ -1940,6 +1941,15 @@ impl Tables {
             let layout = &mut layouts[info.id.0];
             layout.json = json;
             layout.writes = writes;
+            // A call by name finds each method under the class's full name, which its function's name leaves out.
+            let named = template.methods.iter().filter(|method| {
+                !method.computed && method.type_parameters.is_empty() && method.name != CONSTRUCTOR
+            });
+            for method in named.filter(|method| !method.name.contains(&b'#')) {
+                if let Some(held) = inheritance::implementation(&templates, &signatures, instance, &method.name) {
+                    layout.inherited.push((method.name.clone(), held.id));
+                }
+            }
         }
         let mut kept = (entry == web::ENTRY).then(|| Kept {
             class: mir::ClassId(layouts.len() + statics_layouts.len()),
@@ -10334,7 +10344,21 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(mut builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
-            // `intval` of a `float` cuts it toward zero, where the built-in reads a text.
+            // A built-in of a `string` takes no `List` or `Map` in its place, as `str_replace` may be given: the
+            // runtime's table answers that call.
+            if names_global(object) {
+                for (argument, parameter) in arguments.arguments.iter().zip(builtin.parameters) {
+                    if let Argument::Positional(argument) = argument
+                        && *parameter == Type::Text
+                        && matches!(self.type_of(body, argument.value)?, Type::List(_) | Type::Table { .. })
+                    {
+                        return match self.table_call(body, expression, name.value, arguments)? {
+                            Some(call) => Ok(call),
+                            None => self.refuse(expression, "A call of this PHP function or native"),
+                        };
+                    }
+                }
+            }
             if name.value == b"intval"
                 && names_global(object)
                 && let [Argument::Positional(first)] = arguments.arguments.as_slice()
@@ -11305,9 +11329,11 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(source) = values.first().copied() else {
             return self.refuse(expression, "This call of a PHP function");
         };
-        // `array_values` of the `List` that `array_unique` gives is that `List`.
+        // `array_values` of a `List`, as `array_unique` gives, is that `List`. Of a `Map`, the runtime's table answers.
         if name == b"array_values" {
-            return self.expression(body, source).map(Some);
+            let listed = matches!(self.type_of(body, source)?, Type::List(_));
+
+            return if listed { self.expression(body, source).map(Some) } else { Ok(None) };
         }
         let element = self.element_of(body, source)?;
         let list = self.expression(body, source)?;
@@ -12671,6 +12697,43 @@ fn hook_body<'program>(hook: &'program PropertyHook<'program>) -> Option<&'progr
         PropertyHookBody::Concrete(body) => Some(body),
         PropertyHookBody::Abstract(_) => None,
     }
+}
+
+/// Each field of a PHP# class under the name PHP reads it by, in the order of the fields. A field the compiler adds
+/// has no name, so no call reads it by one.
+fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> {
+    let named = template.fields.iter().zip(kinds).map(|((field, _), kind)| {
+        let member = template
+            .members
+            .iter()
+            .find(|member| !member.is_static && (member.name == *field || storage(&member.name, true) == *field));
+        let visibility = match member.map(|member| member.visibility) {
+            Some(b"Protected") => 1,
+            Some(b"Private") | None => 2,
+            Some(_) => 0,
+        };
+        // A write by name checks no object's class, so nothing writes a field that holds one.
+        let writers = match member.and_then(|member| member.writer) {
+            _ if *kind == mir::Type::Object => 3,
+            Some(b"Protected") => 1,
+            Some(b"Private") => 2,
+            Some(_) => 0,
+            None => 3,
+        };
+
+        mir::Property {
+            name: member.map_or_else(Vec::new, |member| member.name.clone()),
+            visibility,
+            declared_by: template.name.clone(),
+            written: Vec::new(),
+            word: None,
+            takes: Vec::new(),
+            state: 0,
+            writers,
+        }
+    });
+
+    named.collect()
 }
 
 /// The field that holds the value of the property `name`. One whose `get` has a body is read through it, so its field

@@ -21,6 +21,7 @@ use crate::mir::Element;
 use crate::mir::Type;
 
 const CREATE: &str = "createInstance";
+const NAMED: &str = "valueName";
 
 impl<'program> Front<'program, '_> {
     /// What `Internal.createInstance` gives for the class value of `object` and the values of `arguments`.
@@ -214,6 +215,20 @@ impl<'program> Front<'program, '_> {
     /// The name a message gives the value of any type `value`: a built-in type's, `true`, `false`, `null`, or an
     /// object's class.
     pub(super) fn value_name(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
+        // One function names every value: it compares with each class, so inlined it grows with every message.
+        let function = match tables.reflection(NAMED) {
+            Some(function) => function,
+            None => {
+                let name = self.name_of_value(tables, &mir::Expression::Local(mir::Local(0)));
+
+                tables.reflecting(NAMED, 1, vec![Type::Mixed], Type::Text, name)
+            }
+        };
+
+        mir::Expression::Call(function, vec![value.clone()])
+    }
+
+    fn name_of_value(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
         let held = || Box::new(value.clone());
         let said = |words: &[u8]| Box::new(mir::Expression::Text(words.to_vec()));
         let named: Vec<(mir::ClassId, Vec<u8>)> = classes(tables)

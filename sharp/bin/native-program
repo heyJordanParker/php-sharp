@@ -1791,6 +1791,7 @@ import Sharp.Data.Database;
 import PDOException;
 import Sharp.InvalidOperationException;
 import Sharp.IO.Console;
+import Sharp.Text.Regex;
 
 public class Commands
 {
@@ -1837,6 +1838,10 @@ public class Commands
         for (const sale of await shop.sales.filter(s => s.cents > least).toList()) {
             this.console.writeLine(`${sale.id} ${sale.customer} ${sale.cents} sold`);
         }
+        const named = Regex.parse("/^B$/i").unwrap();
+        for (const order of await shop.orders.filter(o => named.matches(o.customer)).toList()) {
+            this.console.writeLine(`${order.id} ${order.customer} matched`);
+        }
         try {
             this.console.writeLine(`${new Order().id}`);
         } catch (InvalidOperationException unset) {
@@ -1867,6 +1872,7 @@ true
 SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 2 b 2
 2 b 2 sold
+2 b matched
 App.Order.id is read before its first write.
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."

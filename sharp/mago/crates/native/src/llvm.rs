@@ -574,7 +574,7 @@ fn emit<'context>(
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
-                let Some(property) = class.properties.get(*at) else {
+                let Some(property) = class.properties.get(*at).filter(|property| !property.name.is_empty()) else {
                     continue;
                 };
                 let mut read = declared::read(context, module, written(reader, false)?, counting.retain)?;
