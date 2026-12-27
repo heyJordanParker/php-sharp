@@ -310,11 +310,11 @@ fn joined(join: &Term) -> Option<Term> {
     Some(call("assert", vec![call("ite", vec![empty, alone, call("and", vec![heads, tails])])]))
 }
 
-/// That the sum `call` makes over a join of two lists is the sum of its sums over each, as a `lemma` command: the
-/// equality, then the steps of its proof, each the commands of one check. The sum is a method that calls itself on the
-/// next place of its list, `(f list at captured)`, giving 0 past the end. The steps are the induction a solver does not
-/// find itself, so a method they do not hold for gets no equality. Also returns the two calls the equality names.
-fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [Term; 2])> {
+/// A fact of a method that calls itself on the next place of its list, `(f list at captured)`, which a solver finds
+/// only by an induction it does not do: as a `lemma` command, the fact and then the steps of its proof, each the commands
+/// of one check, so a method the steps do not hold for gets no fact. A sum over a join of two lists is the sum of its
+/// sums over each, and a list built an item for each place is as long as the list. Also returns the calls the fact names.
+fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, Vec<Term>)> {
     let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
     let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
     let [list, at, ..] = params.as_slice() else {
@@ -322,29 +322,41 @@ fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [
     };
     let past = call_of(">=", vec![Term::Atom(at.clone()), call_of("seq.len", vec![Term::Atom(list.clone())])]);
     let zero = || Term::atom("0");
-    let ends = matches!(body.items()?, [_, test, then, _] if *test == past && *then == zero());
-    if *sort != Term::atom("Int") || body.head() != Some("ite") || !ends || items.get(2) != Some(&zero()) {
+    let [_, test, then, rest] = body.items()? else {
+        return None;
+    };
+    if body.head() != Some("ite") || *test != past || items.get(2) != Some(&zero()) {
         return None;
     }
-    let join = items.get(1)?;
-    let [_, left, right @ ..] = join.items()? else {
+    let walked = items.get(1)?;
+    let joined = match walked.items() {
+        Some([_, left, right @ ..])
+            if *sort == Term::atom("Int") && *then == zero() && walked.head() == Some("seq.++") =>
+        {
+            match right {
+                [] => None,
+                [only] => Some((left.clone(), only.clone())),
+                more => Some((left.clone(), call_of("seq.++", more.to_vec()))),
+            }
+        }
+        _ => None,
+    };
+    // `(let ((item …)) (seq.++ (seq.unit …) (f …)))`, one item kept for each place.
+    let kept = rest.head() == Some("let")
+        && rest.items()?.last()?.items().is_some_and(|parts| {
+            matches!(parts, [join, unit, next] if *join == Term::atom("seq.++")
+                && unit.head() == Some("seq.unit")
+                && next.head() == Some(head))
+        });
+    if joined.is_none() && !(sort.head() == Some("Seq") && kept) {
         return None;
-    };
-    let right = match right {
-        [] => return None,
-        _ if join.head() != Some("seq.++") => return None,
-        [only] => only.clone(),
-        more => call_of("seq.++", more.to_vec()),
-    };
-    let over = |list: &Term| call_of(head, [vec![list.clone(), zero()], items[3..].to_vec()].concat());
-    let parts = [over(left), over(&right)];
-    let equality = call_of("=", vec![call.clone(), call_of("+", parts.to_vec())]);
+    }
 
-    // The proof holds for every two lists and every value captured, so it names none of the call's.
+    // The proof holds for every list and every value captured, so it names none of the call's.
     let sorts: Vec<Term> = rows.items()?.iter().filter_map(|row| row.items()?.get(1).cloned()).collect();
-    let (x, y, i) = (Term::atom("sum!x"), Term::atom("sum!y"), Term::atom("sum!i"));
-    let captured: Vec<Term> = (2..sorts.len()).map(|place| Term::atom(&format!("sum!c{place}"))).collect();
-    let function = format!("{head}!sum");
+    let (x, y, i) = (Term::atom("walk!x"), Term::atom("walk!y"), Term::atom("walk!i"));
+    let captured: Vec<Term> = (2..sorts.len()).map(|place| Term::atom(&format!("walk!c{place}"))).collect();
+    let function = format!("{head}!walk");
     let constant = |name: &Term, sort: &Term| call_of("declare-const", vec![name.clone(), sort.clone()]);
     let mut declared = vec![constant(&x, &sorts[0]), constant(&y, &sorts[0]), constant(&i, &sorts[1])];
     declared.extend(captured.iter().zip(&sorts[2..]).map(|(name, sort)| constant(name, sort)));
@@ -367,28 +379,51 @@ fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [
     let plus = |left: &Term, right: Term| call_of("+", vec![left.clone(), right]);
     let length = |list: &Term| call_of("seq.len", vec![list.clone()]);
     let within = |list: &Term| {
-        holds(call_of("and", vec![call_of("<=", vec![zero(), i.clone()]), call_of("<", vec![i.clone(), length(list)])]))
+        let from = call_of("<=", vec![zero(), i.clone()]);
+        holds(call_of("and", vec![from, call_of("<", vec![i.clone(), length(list)])]))
     };
-    let both = call_of("seq.++", vec![x.clone(), y.clone()]);
-    let (start, ahead) = (plus(&length(&x), i.clone()), plus(&i, Term::atom("1")));
-    let end = plus(&length(&x), length(&y));
-    let whole = |at: &Term| same(of(&both, at), plus(&of(&x, at), of(&y, &zero())));
-    let steps = [
-        // Past the left list, the join is the right one: by induction from the right list's end.
-        vec![
-            within(&y),
-            written(&both, &start),
-            written(&y, &i),
-            holds(same(of(&both, &plus(&length(&x), ahead.clone())), of(&y, &ahead))),
-            fails(same(of(&both, &start), of(&y, &i))),
-        ],
-        vec![written(&both, &end), written(&y, &length(&y)), fails(same(of(&both, &end), of(&y, &length(&y))))],
-        // Within the left list: by induction from its end, where the step above gives the right list.
-        vec![within(&x), written(&both, &i), written(&x, &i), holds(whole(&ahead)), fails(whole(&i))],
-        vec![holds(same(of(&both, &length(&x)), of(&y, &zero()))), written(&x, &length(&x)), fails(whole(&length(&x)))],
-    ];
+    let ahead = plus(&i, Term::atom("1"));
+    let over = |list: &Term| call_of(head, [vec![list.clone(), zero()], items[3..].to_vec()].concat());
+
+    let (fact, parts, steps) = if let Some((left, right)) = joined {
+        let both = call_of("seq.++", vec![x.clone(), y.clone()]);
+        let start = plus(&length(&x), i.clone());
+        let end = plus(&length(&x), length(&y));
+        let whole = |at: &Term| same(of(&both, at), plus(&of(&x, at), of(&y, &zero())));
+        let parts = vec![over(&left), over(&right)];
+        let steps = vec![
+            // Past the left list, the join is the right one: by induction from the right list's end.
+            vec![
+                within(&y),
+                written(&both, &start),
+                written(&y, &i),
+                holds(same(of(&both, &plus(&length(&x), ahead.clone())), of(&y, &ahead))),
+                fails(same(of(&both, &start), of(&y, &i))),
+            ],
+            vec![written(&both, &end), written(&y, &length(&y)), fails(same(of(&both, &end), of(&y, &length(&y))))],
+            // Within the left list: by induction from its end, where the step above gives the right list.
+            vec![within(&x), written(&both, &i), written(&x, &i), holds(whole(&ahead)), fails(whole(&i))],
+            vec![
+                holds(same(of(&both, &length(&x)), of(&y, &zero()))),
+                written(&x, &length(&x)),
+                fails(whole(&length(&x))),
+            ],
+        ];
+
+        (same(call.clone(), call_of("+", parts.clone())), parts, steps)
+    } else {
+        let rest_of = |at: &Term| same(length(&of(&x, at)), call_of("-", vec![length(&x), at.clone()]));
+        let end = length(&x);
+        let steps = vec![
+            // By induction from the list's end.
+            vec![written(&x, &end), fails(rest_of(&end))],
+            vec![within(&x), written(&x, &i), holds(rest_of(&ahead)), fails(rest_of(&i))],
+        ];
+
+        (same(length(call), length(walked)), Vec::new(), steps)
+    };
     let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
-    let lemma = call_of("lemma", [vec![equality], checks.collect()].concat());
+    let lemma = call_of("lemma", [vec![fact], checks.collect()].concat());
 
     Some((lemma, parts))
 }
@@ -513,7 +548,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 out.push(Term::list(vec![Term::atom("assert"), equal]));
                 out.extend(items[1..].iter().filter(|argument| argument.head() == Some("seq.++")).filter_map(joined));
                 if let Some((rows, sort, body)) = written.get(head)
-                    && let Some((lemma, parts)) = summed(call, rows, sort, body)
+                    && let Some((lemma, parts)) = induced(call, rows, sort, body)
                 {
                     out.push(lemma);
                     pending.extend(parts);
