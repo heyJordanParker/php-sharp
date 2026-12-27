@@ -8281,3 +8281,79 @@ fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: a `global` in a block of a method reads and writes the script's variable.
+#[test]
+fn a_method_reads_and_writes_a_global_a_block_of_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        br#"<?php
+$said = '';
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_array_keeps_a_variable_it_appends_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private array $arrays = [];
+
+    public function add(array &$array): void
+    {
+        $this->arrays[] = &$array;
+        $array[] = "marked";
+    }
+
+    public static function counted(): array
+    {
+        $held = new Held();
+        $one = [1];
+        $held->add($one);
+        $one[] = 2;
+
+        return [$one, $held->arrays];
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_reference_a_call_keeps_stays_the_caller_s_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Keeper
+{
+    public function keep(array &$values): void;
+}
+
+#[test]
+fn a_property_passed_to_a_call_that_keeps_its_reference_is_refused() {
+    let source = b"<?php
+
+class Held
+{
+    private array $list = [];
+    private array $arrays = [];
+
+    public function keep(array &$values): void
+    {
+        $this->arrays[] = &$values;
+    }
+
+    public static function counted(): void
+    {
+        $held = new Held();
+        $held->keep($held->list);
+    }
+}

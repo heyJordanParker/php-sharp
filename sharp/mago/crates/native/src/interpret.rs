@@ -638,6 +638,8 @@ enum Instruction {
     Throw {
         from: Register,
     },
+    /// Throws what a `__destruct` threw as the statement before let its object go.
+    Pending,
     /// Opens a `try`: what is thrown until its end is held in `exception`, and goes on at `to`.
     Try {
         exception: Register,
@@ -672,7 +674,7 @@ enum Instruction {
     },
     BindEntry {
         array: Register,
-        key: Register,
+        key: Option<Register>,
         shared: Register,
     },
     SharedNew {
@@ -1748,6 +1750,11 @@ fn turns(
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
                 Instruction::Throw { from } => throw!(value!(from).clone()),
+                Instruction::Pending => {
+                    if let Some(raised) = sharp_runtime::cycles::sharp_pending_take() {
+                        throw!(Mixed::Object(raised));
+                    }
+                }
                 Instruction::Try { exception, to } => {
                     tries.push(Handler { depth: frames.len(), at: to as usize, exception });
                 }
@@ -1776,9 +1783,13 @@ fn turns(
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
-                    let key = compiled::key(&value!(key));
-                    let held = Shared::of_value(&value!(shared));
-                    array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
+                    let key = key.map(|key| compiled::key(&value!(key)));
+                    let held = Shared::of_value(&value!(shared)).ok_or(Fault::Form)?;
+                    let array = array_mut(&mut value!(array))?;
+                    match key {
+                        Some(key) => array.bind(key, held),
+                        None => array.bind_next(held),
+                    }
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();

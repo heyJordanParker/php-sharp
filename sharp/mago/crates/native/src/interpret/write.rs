@@ -469,6 +469,12 @@ impl Writer<'_> {
     }
 
     /// Gives the globals back before the function returns the value `kept`, which stays in its register.
+    fn leave_globals_for_now(&mut self) {
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Publish { kept: NONE, leaving: false });
+        }
+    }
+
     fn leave_globals(&mut self, kept: Option<Register>) {
         if !self.globals.is_empty() {
             self.instructions.push(Instruction::Publish { kept: kept.unwrap_or(NONE), leaving: true });
@@ -737,6 +743,9 @@ impl Writer<'_> {
             } else {
                 self.statement(statement)?;
             }
+            if self.destructs {
+                self.instructions.push(Instruction::Pending);
+            }
             self.next = mark;
         }
 
@@ -744,13 +753,25 @@ impl Writer<'_> {
     }
 
     /// Writes the statement, then empties each register it held a value aside in, so an object nothing else holds runs
-    /// its `__destruct` there.
+    /// its `__destruct` there. The method finds each global in its table, so the value a global had before is let go
+    /// once the frame has given its globals back.
     fn let_go_after(&mut self, statement: &Statement) -> Result<(), String> {
         let (values, mark, most) = (File::Value as usize, self.next[File::Value as usize], self.most);
         self.most[values] = mark;
+        if let Statement::Set(local, _) = statement {
+            let written = self.local(*local)?;
+            if written.file == File::Value && self.globals.iter().any(|(_, register)| *register == written.at) {
+                let held = self.take(File::Value)?;
+                self.instructions.push(Instruction::CopyValue { to: held, from: written.at });
+            }
+        }
         self.statement(statement)?;
+        self.leave_globals_for_now();
         for at in mark..self.most[values] {
             self.write_to(&Expression::Null(Type::Mixed), Slot { file: File::Value, at })?;
+        }
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Load);
         }
         self.most[values] = self.most[values].max(most[values]);
 
@@ -1453,7 +1474,15 @@ impl Writer<'_> {
                 let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
                 let shared = self.shared_part(passed.get(1))?;
-                self.instructions.push(Instruction::BindEntry { array, key, shared });
+                self.instructions.push(Instruction::BindEntry { array, key: Some(key), shared });
+            }
+            Expression::Mutate("sharp_array_bind_next" | "sharp_mixed_bind_next", place, passed, _) => {
+                let Place::Local(array) = &**place else {
+                    return Err("A reference into a property's array is not interpreted yet".to_owned());
+                };
+                let array = self.local(*array)?.at;
+                let shared = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::BindEntry { array, key: None, shared });
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;

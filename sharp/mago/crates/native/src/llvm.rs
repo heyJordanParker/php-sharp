@@ -400,8 +400,10 @@ fn emit<'context>(
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
     let exception = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
-    // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
-    let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    // Only a paused body's `finally` and a `__destruct` run as an object is released, so only a program with one looks
+    // for what it threw.
+    let closes = program.classes.iter().any(|class| class.destructs)
+        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
@@ -2500,6 +2502,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Place::Local(local) => (None, self.locals[local.0]),
             Place::Field(object, class, index) => {
                 let (object, lent, slot, _) = self.field(object, *class, *index)?;
+                let classes = self.classes;
+                if let Some(Unset { flag: Some(flag), exception, by_reference: Some(message), .. }) =
+                    classes[class.0].late.iter().find(|unset| unset.field == *index)
+                {
+                    let unset = self.flag_is_clear(object, *class, *flag)?;
+                    self.throw_unset(unset, object, lent, *exception, message)?;
+                }
                 // What changes the place releases the object, so it holds a lent one itself.
                 if lent {
                     self.retain(object)?;
@@ -4527,24 +4536,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let Unset { flag, exception, message, .. } = found;
         let unset = match (flag, value) {
-            (Some(flag), _) => {
-                let slot = self.slot(object.into_pointer_value(), class, *flag)?;
-                let kind = self.context.bool_type();
-                let set = self.builder.build_load(kind, slot, "")?.into_int_value();
-
-                self.builder.build_not(set, "")?
-            }
+            (Some(flag), _) => self.flag_is_clear(object, class, *flag)?,
             (None, BasicValueEnum::PointerValue(pointer)) => self.builder.build_is_null(pointer, "")?,
             (None, _) => {
                 let flag = self.written_flag(object, class, index)?;
                 self.builder.build_not(flag, "")?
             }
         };
+        self.throw_unset(unset, object, lent, *exception, message)
+    }
+
+    /// Whether the `Bool` field `flag` of `object` is false.
+    fn flag_is_clear(
+        &self,
+        object: BasicValueEnum<'context>,
+        class: ClassId,
+        flag: usize,
+    ) -> Result<IntValue<'context>, Failure> {
+        let slot = self.slot(object.into_pointer_value(), class, flag)?;
+        let set = self.builder.build_load(self.context.bool_type(), slot, "")?.into_int_value();
+
+        Ok(self.builder.build_not(set, "")?)
+    }
+
+    /// Lets `object` go and throws `exception` with `message` when `unset` holds.
+    fn throw_unset(
+        &self,
+        unset: IntValue<'context>,
+        object: BasicValueEnum<'context>,
+        lent: bool,
+        exception: Exception,
+        message: &str,
+    ) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
         self.let_go(object, lent)?;
-        let exception = self.thrown(*exception, self.literal(message.as_bytes()))?;
+        let exception = self.thrown(exception, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 

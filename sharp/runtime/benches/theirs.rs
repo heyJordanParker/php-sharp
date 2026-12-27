@@ -34,6 +34,8 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use bigdecimal::BigDecimal;
+use bigdecimal::RoundingMode as Rounding;
 use email_address::EmailAddress;
 use indexmap::IndexMap;
 use percent_encoding::AsciiSet;
@@ -234,6 +236,43 @@ fn json_cases() {
             serde_json::from_str::<IgnoredAny>(black_box(&text)).is_ok()
         });
     }
+}
+
+fn process_cases() {
+    let folder = format!("/tmp{}", "/../tmp".repeat(30));
+    for (size, folder, value) in [("short", "/tmp".to_owned(), "a".to_owned()), ("long", folder, "a".repeat(100))] {
+        answered!("chdir", size, |v| flag(v).to_vec(), std::env::set_current_dir(black_box(&folder)).is_ok());
+        case("putenv", size, Some(flag(true)), || {
+            // SAFETY: a benchmark runs one thread.
+            unsafe { std::env::set_var("BENCH_SET", black_box(&value)) }
+        });
+    }
+    case("gethostname", "short", None, || {
+        let mut name = [0u8; 256];
+        // SAFETY: the call writes at most the buffer's length.
+        let got = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+        let length = name.iter().position(|&byte| byte == 0).unwrap_or_default();
+
+        (got == 0).then(|| name[..length].to_vec())
+    });
+}
+
+fn zone_cases() {
+    let at = jiff::Timestamp::from_second(1_798_113_600).unwrap_or_default();
+    for (size, name) in [("short", "UTC"), ("long", "America/Argentina/Buenos_Aires")] {
+        answered!("timezone_offset_get", size, |v| text(i64::from(v)), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .map(|zone| zone.to_offset(black_box(at)).seconds())
+                .unwrap_or_default()
+        });
+        answered!("timezone_transitions_get", size, |v| flag(v).to_vec(), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .is_ok_and(|zone| zone.following(jiff::Timestamp::MIN).next().is_some())
+        });
+    }
+    answered!("timezone_identifiers_list", "short", |v| joined(&v), {
+        jiff::tz::db().available().map(|name| name.as_str().as_bytes().to_vec()).collect::<Vec<_>>()
+    });
 }
 
 fn date_cases() {
@@ -483,6 +522,8 @@ fn main() {
     file_cases();
     text_cases();
     date_cases();
+    zone_cases();
+    process_cases();
     json_cases();
     converters();
     named_cases();
@@ -643,6 +684,12 @@ fn main() {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
         answered!("ltrim", size, |v| v.to_vec(), black_box(data).trim_ascii_start());
         answered!("str_repeat", size, |v| v, black_box(data).repeat(4));
+        let (padded, length) = if size == "short" { (&b"7"[..], 9) } else { (data, data.len() + 4096) };
+        answered!("str_pad", size, |v| v, {
+            let mut text = black_box(padded).to_vec();
+            text.resize(black_box(length), b'0');
+            text
+        });
         answered!("strcasecmp", size, |v| text(v as i8), {
             let lowered = |data: &[u8]| black_box(data).to_ascii_lowercase();
             lowered(data).cmp(&lowered(data))
@@ -840,6 +887,17 @@ fn main() {
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v as i8), bccomp(black_box(one), black_box(two)));
     }
+    for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
+        let read = |number: &str| BigDecimal::from_str(black_box(number)).expect("the input is a number");
+        case("numberNew", size, None, || read(one).to_plain_string());
+        case("numberAdd", size, None, || (read(one) + read(two)).to_plain_string());
+        case("numberSub", size, None, || (read(one) - read(two)).to_plain_string());
+        case("numberMul", size, None, || (read(one) * read(two)).to_plain_string());
+        case("numberDiv", size, None, || (read(one) / read(two)).with_scale(10).to_plain_string());
+        case("numberMod", size, None, || (read(one) % read(two)).to_plain_string());
+        case("numberPow", size, None, || (0..4).fold(read(one), |power, _| power * read(one)).to_plain_string());
+        case("numberRound", size, None, || read(one).with_scale_round(0, Rounding::HalfEven).to_plain_string());
+    }
     let start = Instant::now();
     for size in ["short", "long"] {
         case("time", size, None, || SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()));
@@ -892,6 +950,9 @@ fn main() {
     });
     for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || black_box(value).sqrt());
+        case("atan2", size, None, || black_box(value).atan2(black_box(3.5)));
+        case("ceil", size, None, || black_box(value).ceil());
+        answered!("is_nan", size, |v| flag(v).to_vec(), black_box(value).is_nan());
         case("sin", size, None, || black_box(value).sin());
         for (name, function) in [
             ("acos", f64::acos as fn(f64) -> f64),

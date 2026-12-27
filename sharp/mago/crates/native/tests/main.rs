@@ -4706,11 +4706,10 @@ enum Status: string
     case Sent = 'sent';
 }
 
-enum Side { case Left; case Right; }
-
-class Held
+enum Side
 {
-    public static function any(mixed $held): mixed { return $held; }
+    case Left;
+    case Right;
 }
 final class Cases
 {
@@ -5071,3 +5070,9 @@ final class Adds
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code, and the exception it reports for the object alive at the end.
+#[test]
+fn a_compiled_package_catches_what_a_destructor_throws() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;

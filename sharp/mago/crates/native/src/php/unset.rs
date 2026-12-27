@@ -141,7 +141,13 @@ impl<'program> Front<'program> {
 
                 let message = format!("Typed property {name} must not be accessed before initialization");
 
-                mir::Unset { field: index, flag: None, exception: mir::Exception::InvalidOperation, message }
+                mir::Unset {
+                    field: index,
+                    flag: None,
+                    exception: mir::Exception::InvalidOperation,
+                    message,
+                    by_reference: None,
+                }
             })
             .collect()
     }
