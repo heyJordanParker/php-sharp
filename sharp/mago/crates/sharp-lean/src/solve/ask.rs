@@ -119,6 +119,8 @@ pub(crate) const LAST_STEPS: u32 = 1_800_000;
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 /// The steps of each check over short lists, and of one that confirms values.
 const SHORT_STEPS: u32 = 1_500_000;
+/// The steps of the second check of a proven case, which asks whether its facts contradict each other.
+const SECOND_STEPS: u32 = 25_000;
 /// The steps of the whole search for smaller values, so that a false law ends within a processor second on a save.
 const SMALLER_STEPS: u64 = 400_000;
 
@@ -201,6 +203,26 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], firsts: &[u32]) -> Result<
                     answer = builder.check();
                     checked("full", builder.used(), spent() - again);
                     took.full = spent() - clock;
+                }
+            }
+            if matches!(answer, build::Answer::Proven) {
+                let (asking, end) =
+                    if took.full > 0.0 { (&last, asked[answers.len()]) } else { (&commands, at) };
+                let open = open_at(&asking[..end]);
+                // Only a fact, or a method that calls itself and so states one for each call, can contradict another.
+                let stated = open.len().checked_sub(1).is_some_and(|goal| {
+                    open[..goal]
+                        .iter()
+                        .any(|command| matches!(command.head(), Some("assert" | "define-fun-rec" | "declare-fun-rec")))
+                });
+                if stated {
+                    let start = asking[..end].iter().rposition(|command| command.head() == Some("push"));
+                    let case = &asking[start.map_or(0, |start| start + 1)..end];
+                    let clock = spent();
+                    if builder.contradicts(case, SECOND_STEPS)? {
+                        answer = build::Answer::Unknown("the facts of its question contradict each other".to_owned());
+                    }
+                    checked("second", builder.used(), spent() - clock);
                 }
             }
             parts.solve += spent() - before;
