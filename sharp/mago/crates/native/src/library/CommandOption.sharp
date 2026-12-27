@@ -46,32 +46,30 @@ internal class CommandOption
             const key = `${under}${parameter.name}`;
             const arguments = parameter.attributes<Argument>();
             const declared = parameter.attributes<Option>();
-            const description = arguments.count() > 0
-                ? arguments[0].description
-                : declared.count() > 0 ? declared[0].description : "";
+            const description =
+                arguments.count() > 0 ? arguments[0].description : declared.count() > 0 ? declared[0].description : "";
             const short = declared.count() > 0 ? declared[0].short : null;
             const nested = held.isStruct() && Internal.backingType(held) == null;
             const isFlag = held == typeof(bool);
             const isList = held.name().startsWith("List<");
             const omitted = parameter.isOptional || parameter.type.isNullable();
             // Only a default a word writes is shown.
-            const written = parameter.hasConstantDefault && !isFlag && !isList && !nested && !parameter.type.isNullable();
-            options.add(
-                new CommandOption(
-                    name: parameter.name,
-                    key: key,
-                    description: description,
-                    short: short,
-                    isPositional: arguments.count() > 0,
-                    isFlag: isFlag,
-                    isList: isList,
-                    isRequired: !omitted && !isFlag && !isList && !nested,
-                    hasDefault: parameter.isOptional,
-                    preset: written ? CommandOption.text(parameter.defaultValue()) : null,
-                    choices: CommandOption.cases(isList ? held.typeArguments()[0] : held),
-                    children: nested ? CommandOption.of(held, `${key}.`) : [],
-                ),
-            );
+            const written =
+                parameter.hasConstantDefault && !isFlag && !isList && !nested && !parameter.type.isNullable();
+            options.add(new CommandOption(
+                name: parameter.name,
+                key: key,
+                description: description,
+                short: short,
+                isPositional: arguments.count() > 0,
+                isFlag: isFlag,
+                isList: isList,
+                isRequired: !omitted && !isFlag && !isList && !nested,
+                hasDefault: parameter.isOptional,
+                preset: written ? CommandOption.text(parameter.defaultValue()) : null,
+                choices: CommandOption.cases(isList ? held.typeArguments()[0] : held),
+                children: nested ? CommandOption.of(held, `${key}.`) : [],
+            ));
         }
 
         return options;
@@ -83,9 +81,9 @@ internal class CommandOption
             return [];
         }
 
-        return type.enumCases().map(
-            (EnumCase held) => held.backingValue == null ? held.name : CommandOption.text(held.backingValue),
-        );
+        return type.enumCases().map((EnumCase held) => held.backingValue == null
+            ? held.name
+            : CommandOption.text(held.backingValue));
     }
 
     private static string kebab(string name)
@@ -102,7 +100,5 @@ internal class CommandOption
     private static string text(Any? value) =>
         value is string text
             ? text
-            : value is bool flag
-                ? `${flag}`
-                : value is int number ? `${number}` : value is float real ? `${real}` : "";
+            : value is bool flag ? `${flag}` : value is int number ? `${number}` : value is float real ? `${real}` : "";
 }

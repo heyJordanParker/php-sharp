@@ -10,8 +10,11 @@ internal static class CommandCompletions
             return CommandCompletions.bash(program, names, commands);
         }
         if (shell == "zsh".trim()) {
-            return "#compdef " + program + "\n" + "autoload -U +X bashcompinit && bashcompinit\n"
-                + CommandCompletions.bash(program, names, commands);
+            return "#compdef "
+            + program
+            + "\n"
+            + "autoload -U +X bashcompinit && bashcompinit\n"
+            + CommandCompletions.bash(program, names, commands);
         }
         if (shell == "fish".trim()) {
             return CommandCompletions.fish(program, commands);
@@ -32,10 +35,10 @@ internal static class CommandCompletions
         const top = names.map((string name) => name.split(" ")[0]).join(" ") + " completions --help --version";
 
         return `${function}() {\n    local line="\${COMP_WORDS[*]:1:COMP_CWORD-1}" words\n    case "$line" in\n`
-            + cases
-            + `        *) words="${top}" ;;\n    esac\n`
-            + `    COMPREPLY=($(compgen -W "$words" -- "\${COMP_WORDS[COMP_CWORD]}"))\n}\n`
-            + `complete -F ${function} ${program}\n`;
+        + cases
+        + `        *) words="${top}" ;;\n    esac\n`
+        + `    COMPREPLY=($(compgen -W "$words" -- "\${COMP_WORDS[COMP_CWORD]}"))\n}\n`
+        + `complete -F ${function} ${program}\n`;
     }
 
     private static string fish(string program, List<Command> commands)
@@ -59,9 +62,10 @@ internal static class CommandCompletions
 
     private static string flags(Command command)
     {
-        let flags = CommandWords.flat(command.options).filter((CommandOption option) => !option.isPositional).map(
-            (CommandOption option) => `--${option.long}`,
-        );
+        let flags =
+            CommandWords.flat(command.options).filter((CommandOption option) => !option.isPositional).map(
+                (CommandOption option) => `--${option.long}`,
+            );
         flags.add("--help");
 
         return flags.join(" ");

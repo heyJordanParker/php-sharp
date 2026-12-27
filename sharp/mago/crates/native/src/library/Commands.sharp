@@ -192,11 +192,12 @@ public final class Commands
             let shared = true;
             let takes = false;
             for (const command of commands) {
-                const found = CommandWords.flat(command.options).filter(
-                    (CommandOption option) => !option.isPositional
+                const found =
+                    CommandWords.flat(command.options).filter(
+                        (CommandOption option) => !option.isPositional
                         && (written == `--${option.long}`
                             || (option.short is string letter && written == `-${letter}`)),
-                );
+                    );
                 if (found.isEmpty()) {
                     shared = false;
                 } else {
@@ -235,7 +236,7 @@ public final class Commands
         const lines = commands.map((Command command) => [command.words.slice(1).join(" "), command.description]);
 
         return `Usage: ${program} ${name} <COMMAND>\n\nCommands:\n${Command.columns(lines)}\n\n`
-            + "Options:\n  -h, --help  Print help";
+        + "Options:\n  -h, --help  Print help";
     }
 
     private ExitCode refuse(string problem, string usage)
@@ -263,10 +264,11 @@ public final class Commands
         if (longer.length() != shorter.length()) {
             return longer.substring(start + 1) == shorter.substring(start);
         }
-        const swapped = start + 1 < shorter.length()
-            && shorter.substring(start, start + 1) == longer.substring(start + 1, start + 2)
-            && shorter.substring(start + 1, start + 2) == longer.substring(start, start + 1)
-            && shorter.substring(start + 2) == longer.substring(start + 2);
+        const swapped =
+            start + 1 < shorter.length()
+                && shorter.substring(start, start + 1) == longer.substring(start + 1, start + 2)
+                && shorter.substring(start + 1, start + 2) == longer.substring(start, start + 1)
+                && shorter.substring(start + 2) == longer.substring(start + 2);
 
         return swapped || shorter.substring(start + 1) == longer.substring(start + 1);
     }

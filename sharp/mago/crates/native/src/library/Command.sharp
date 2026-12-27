@@ -42,9 +42,10 @@ internal class Command
 
     // Each option, with what the help says of it.
     internal List<List<string>> listed() =>
-        CommandWords.flat(this.options).filter((CommandOption option) => !option.isPositional).map(
-            (CommandOption option) => [Command.named(option), Command.about(option)],
-        );
+        CommandWords.flat(this.options).filter((CommandOption option) => !option.isPositional).map((CommandOption option) => [
+            Command.named(option),
+            Command.about(option),
+        ]);
 
     // Two columns, the second lined up.
     internal static string columns(List<List<string>> lines)

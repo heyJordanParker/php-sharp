@@ -150,9 +150,10 @@ internal class CommandWords
 
     private string? missing()
     {
-        const absent = CommandWords.flat(this.options).filter(
-            (CommandOption option) => option.isRequired && !this.values.has(option.key),
-        );
+        const absent =
+            CommandWords.flat(this.options).filter(
+                (CommandOption option) => option.isRequired && !this.values.has(option.key),
+            );
         if (absent.isEmpty()) {
             return null;
         }
