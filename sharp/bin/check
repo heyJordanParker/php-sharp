@@ -408,13 +408,14 @@ lint_workflows() {
   (cd "$root" && actionlint -ignore 'unexpected key "queue" for "concurrency" section')
 }
 # sharp/bin/can-merge passes a land run whose commit can still merge, and refuses one with a failed job or a conflict with
-# master, each in one line. The fixture's gh answers from two files, and its origin is the fixture's own repository.
+# master, each in one line. It refuses a run of master only with a failed job and a newer commit on master. The fixture's
+# gh answers from three files, and its origin is the fixture's own repository.
 land_run_that_cannot_merge_gives_up_the_mac() {
-  local folder="$TMPDIR/can-merge" base clean conflict case status printed name sha failed expected says
+  local folder="$TMPDIR/can-merge" base clean conflict head case status printed name ref sha failed expected says
   rm -rf "$folder"
   mkdir -p "$folder/repo/sharp/bin" "$folder/tools"
   cp "$root/sharp/bin/can-merge" "$root/sharp/bin/network" "$folder/repo/sharp/bin/"
-  printf '#!/bin/sh\ncase "$*" in *jobs*) cat "$FAKE/failed" ;; *compare*) cat "$FAKE/compare" ;; esac\n' > "$folder/tools/gh"
+  printf '#!/bin/sh\ncase "$*" in *jobs*) cat "$FAKE/failed" ;; *compare*) cat "$FAKE/compare" ;; *commits/master*) cat "$FAKE/head" ;; esac\n' > "$folder/tools/gh"
   chmod +x "$folder/tools/gh"
   commit() {
     echo "$1" > "$folder/repo/$2"
@@ -430,15 +431,20 @@ land_run_that_cannot_merge_gives_up_the_mac() {
   git -C "$folder/repo" switch -q -c clash "$base"
   conflict="$(commit theirs file)"
   git -C "$folder/repo" switch -q master
-  printf '%s\t%s\n' "$base" "$(commit ours file)" > "$folder/compare"
-  for case in "clean|$clean||0|" \
-    "failed|$clean|LINUX (1/2)|1|LINUX (1/2) failed" \
-    "conflict|$conflict||1|conflicts with master"; do
-    IFS='|' read -r name sha failed expected says <<< "$case"
+  head="$(commit ours file)"
+  printf '%s\t%s\n' "$base" "$head" > "$folder/compare"
+  echo "$head" > "$folder/head"
+  for case in "clean|land/x|$clean||0|" \
+    "failed|land/x|$clean|LINUX (1/2)|1|LINUX (1/2) failed" \
+    "conflict|land/x|$conflict||1|conflicts with master" \
+    "older master|master|$base||0|" \
+    "older failed master|master|$base|LINUX (1/2)|1|master has a newer commit" \
+    "newest failed master|master|$head|LINUX (1/2)|0|"; do
+    IFS='|' read -r name ref sha failed expected says <<< "$case"
     printf '%s' "$failed" > "$folder/failed"
     status=0
     printed="$(PATH="$folder/tools:$PATH" FAKE="$folder" GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 \
-      GITHUB_SHA="$sha" "$folder/repo/sharp/bin/can-merge" 2>&1)" || status=$?
+      GITHUB_SHA="$sha" GITHUB_REF="refs/heads/$ref" "$folder/repo/sharp/bin/can-merge" 2>&1)" || status=$?
     if [[ $status -ne $expected || $printed != *"$says"* || $(grep -c . <<< "$printed") -gt 1 ]]; then
       echo "land_run_that_cannot_merge_gives_up_the_mac: the $name run exited $status, not $expected with '$says', and printed: $printed" >&2
       return 1

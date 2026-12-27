@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Exits 0 when the commit of this land run can still merge into master, and 1, saying why in one line, when it can't:
-# another job of the run failed, or the commit conflicts with master. sharp.yml's MAC_TESTS asks as its turn on the one
-# Mac comes, so a run that can't merge gives the turn up in seconds. The checkout holds one commit, so it fetches
-# master's head and their merge base alone, which GitHub's compare call names.
+# Exits 0 when this run is worth its turn on a Mac, and 1, saying why in one line, when it isn't. A land run is when its
+# commit can still merge into master: no job of the run failed, and the commit doesn't conflict with master. A run of
+# master is unless one of its jobs failed and master has a newer commit, whose run tests this code too. sharp.yml's
+# MAC_TESTS asks as its turn comes, so a run that isn't worth it gives the turn up in seconds. The checkout holds one
+# commit, so it fetches master's head and their merge base alone, which GitHub's compare call names.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 
 failed="$(sharp/bin/network gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
   --jq '.jobs[] | select(.conclusion == "failure") | .name' | paste -sd , -)"
+if [[ $GITHUB_REF == refs/heads/master ]]; then
+  if [[ -z $failed ]]; then
+    exit 0
+  fi
+  newest="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+  if [[ $newest == "$GITHUB_SHA" ]]; then
+    exit 0
+  fi
+  echo "::error::This run gives up its turn on the Mac: ${failed//,/, } failed, and master has a newer commit, ${newest:0:11}."
+  exit 1
+fi
 if [[ -n $failed ]]; then
   echo "::error::This run gives up its turn on the Mac, since its commit can't merge: ${failed//,/, } failed."
   exit 1
