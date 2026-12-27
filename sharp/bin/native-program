@@ -9725,9 +9725,11 @@ public class Commands
         await full.closeInput();
         const last = await this.clock.timeout(
             Duration.ofSeconds(10),
-            Async.parallel(this.shown(full, "done"), this.release("typing")),
+            Async.parallel(this.typedAll(full), this.release("typing")),
         );
-        this.console.writeLine(last is Result.Ok(const both) && both[0].contains("04") ? "typed to the end" : "stuck");
+        if (last is Result.Err(_)) {
+            this.console.writeLine("stuck");
+        }
         await full.kill();
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
@@ -9742,17 +9744,16 @@ public class Commands
         await this.process.run("sh", ["-c", `echo > ${path}`]);
     }
 
-    private async string shown(TerminalProcess shell, string text)
+    private async void typedAll(TerminalProcess shell)
     {
         let read = "";
         while (await shell.readOutputChunk() is Bytes chunk) {
             read += chunk.toText();
-            if (read.contains(text)) {
+            if (read.contains("done")) {
                 break;
             }
         }
-
-        return read;
+        this.console.writeLine(read.contains("04") ? "typed to the end" : "no end of input");
     }
 
     private async void until(TerminalProcess shell, string text)
