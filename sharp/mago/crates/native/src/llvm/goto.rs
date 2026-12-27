@@ -1,12 +1,6 @@
 //! A compiled function's `goto`: the block of each label, and how many of the loops and `try`s around each `goto` are
 //! around its label too. A `goto` leaves the others, which runs their `finally`s.
 
-<<<<<<< HEAD
-use mago_hash::HashMap;
-use mago_hash::HashSet;
-
-=======
->>>>>>> origin/th_ika7yk3twbiz-native
 use inkwell::basic_block::BasicBlock;
 use mago_hash::HashMap;
 use mago_hash::HashSet;

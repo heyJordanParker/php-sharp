@@ -624,7 +624,12 @@ impl Front<'_> {
     }
 
     /// The read, with the file and line PHP's warning names where nothing holds the name.
-    pub(super) fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
+    pub(super) fn property_read(
+        &self,
+        object: mir::Expression,
+        name: mir::Expression,
+        access: &Access<'_>,
+    ) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
 
