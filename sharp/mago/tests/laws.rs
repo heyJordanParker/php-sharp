@@ -222,23 +222,20 @@ fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
     assert!(printed(&output).contains(counted), "{}", printed(&output));
 }
 
-/// A law the solver gave up on is recorded nowhere, so the next compile, with nothing changed, checks it again and
-/// proves it.
-#[cfg(unix)]
+/// A law the solver gave up on is recorded nowhere, so the next compile, with nothing changed, checks it again. No
+/// two cubes of positive ints add up to a third, which the solver can't finish.
 #[test]
 fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_changed() {
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
+    let cubes = "namespace App.Shared;\n\npublic class Cubes\n{\n    law noTwoCubesMakeACube(int a, int b, int c)\n        when a > 0 && b > 0 && c > 0\n        => a * a * a + b * b * b != c * c * c;\n}\n";
+    let directory = lawful_project(&[("app/Shared/Cubes.sharp", cubes)]);
     let root = directory.path();
-    let limits = ["SHARP_Z3_EVERY_FIRST", "SHARP_Z3_SHORT", "SHARP_Z3_RLIMIT"];
-    let mut limited = command(root, "never");
-    limited.envs(limits.map(|limit| (limit, "1")));
 
-    let refused = process::output(&mut limited).unwrap();
+    let refused = compile(root);
     assert!(printed(&refused).contains("is not proven"), "{}", printed(&refused));
-    let output = compile(root);
+    let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
 
-    assert!(output.status.success(), "the law was not checked again: {}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
+    let counted = "0 laws keep the outcome of their proof, and 1 laws are proved.";
+    assert!(printed(&output).contains(counted), "{}", printed(&output));
 }
 
 #[cfg(unix)]
@@ -4800,11 +4797,11 @@ fn refunding_machine(variants: usize) -> [(String, String); 2] {
 fn refund_law_steps(variants: usize) -> u64 {
     let files = refunding_machine(variants);
     let directory = lawful_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);
-    let output = process::output(command(directory.path(), "never").env("SHARP_Z3_CHECKS", "1")).unwrap();
+    let output = process::output(command(directory.path(), "never").env("MAGO_LOG", "debug")).unwrap();
     assert!(output.status.success(), "{variants} variants: {}", printed(&output));
     let steps = printed(&output)
         .lines()
-        .filter_map(|line| line.strip_prefix("Z3 check ")?.split(' ').nth(1)?.parse::<u64>().ok())
+        .filter_map(|line| line.split_once("Z3 check ")?.1.split(' ').nth(1)?.parse::<u64>().ok())
         .sum();
     assert!(steps > 0, "{variants} variants: {}", printed(&output));
 

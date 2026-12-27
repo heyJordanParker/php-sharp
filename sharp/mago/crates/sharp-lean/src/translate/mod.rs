@@ -333,7 +333,6 @@ pub(crate) struct Unmodeled {
 #[must_use]
 pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &CodebaseMetadata) -> Translation {
     let file = checked.file();
-    let started = smt::processor_nanoseconds();
     let mut translator = Translator {
         checked,
         reach,
@@ -357,7 +356,6 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
     });
     translator.translation.asked = asked;
     smt::write(&translator.translation);
-    smt::record_processor_time(started);
 
     translator.translation
 }

@@ -35,7 +35,6 @@ use ask::Parts;
 use ask::SAVE_STEPS;
 use ask::Solved;
 use ask::Took;
-use ask::setting;
 use ask::spent;
 use term::Term;
 
@@ -192,12 +191,6 @@ fn made_by<'command>(datatype: &'command Term, made: &mut HashSet<&'command str>
 /// each law's cases.
 fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, String> {
     let cases: String = job.questions.iter().map(|(_, text)| text.as_str()).collect();
-    // A job whose text the reader refuses is written too, as it was before it was read.
-    if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
-        let texts: Vec<&str> = job.order.iter().map(|key| declarations.made[key].text.as_str()).collect();
-        let name = format!("{:03}-{:03}.text", job.file, job.laws.first().copied().unwrap_or_default());
-        let _ = std::fs::write(Path::new(&folder).join(name), format!("{}\n{cases}", texts.join("\n")));
-    }
     let mut commands = term::parse(smt::prelude())?;
     let mut declared = Vec::new();
     for key in &job.order {
@@ -380,43 +373,16 @@ fn broken_by(declarations: &Declarations<'_>, traces: Option<&Job>, law: &Law) -
     Ok((!taken.is_empty()).then(|| taken.join(", ")))
 }
 
+/// How many cases the laws of one job have at most.
+const JOB_CASES: usize = 16;
+
 /// Asks a job's laws, each with its cases, of one solver of `context`.
-fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
+fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
     let started = spent();
     let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
-    if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
-        let name = format!("{:03}-{:03}.smt2", job.file, job.laws.first().copied().unwrap_or_default());
-        let list = |of: &[String]| of.join(",");
-        let mut text = format!(
-            "; {} {}\n",
-            list(&counts.iter().map(ToString::to_string).collect::<Vec<_>>()),
-            list(&job.firsts.iter().map(ToString::to_string).collect::<Vec<_>>())
-        );
-        for command in &written {
-            text.push_str(&format!("{command}\n"));
-        }
-        std::fs::write(std::path::Path::new(&folder).join(name), text).map_err(|why| why.to_string())?;
-    }
     let assembled = spent() - started;
-    // Writes the case of each law proven both as written and with its claim turned false, for a run whose harness a
-    // turned claim would stop.
-    let both = std::env::var_os("SHARP_Z3_BOTH");
-    let turned = both.as_ref().map(|_| written.clone());
-    let mut solved = ask::ask(written, &counts, &job.firsts, shared)?;
-    if let (Some(names), Some(mut turned)) = (both, turned) {
-        ask::turn(&mut turned);
-        let other = ask::ask(turned, &counts, &job.firsts, None)?;
-        for ((written, turned), (_, question)) in solved.laws.iter().zip(&other.laws).zip(&job.questions) {
-            let file = std::fs::OpenOptions::new().create(true).append(true).open(&names);
-            let mut file = file.map_err(|why| why.to_string())?;
-            let line = match (written, turned) {
-                (ask::Ended::Proven, ask::Ended::Proven) => format!("both {}", question.replace('\n', " ")),
-                _ => "one".to_owned(),
-            };
-            io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).map_err(|why| why.to_string())?;
-        }
-    }
+    let mut solved = ask::ask(&written, &counts, &job.firsts)?;
     solved.parts.assemble += assembled;
     solved.processor += assembled;
 
@@ -463,14 +429,12 @@ pub(crate) fn check<'translation>(
     }
     let keying = wall.elapsed().as_secs_f64();
     // A first build finds no record, and nearly all its laws are true, so each starts with the long first check.
-    let save = setting("SHARP_Z3_FIRST", SAVE_STEPS);
     let started = |statement: &str| match held.get(statement) {
-        Some((_, false)) => save,
-        None if !held.is_empty() => save,
+        Some((_, false)) => SAVE_STEPS,
+        None if !held.is_empty() => SAVE_STEPS,
         _ => BUILD_STEPS,
     };
 
-    let most = setting("SHARP_Z3_CHUNK", 16) as usize;
     let mut proofs = BTreeMap::new();
     let mut jobs: Vec<Job> = Vec::new();
     let mut keys = keys.into_iter();
@@ -494,7 +458,7 @@ pub(crate) fn check<'translation>(
             // A job unfolds each recursive method its laws call on a value they do not know, which changes how a law
             // that calls one with literals is proved, so such a law has a solver of its own.
             let alone = declarations.recurses(&question);
-            if job.as_ref().is_some_and(|job| alone || job.cases + cases > most) {
+            if job.as_ref().is_some_and(|job| alone || job.cases + cases > JOB_CASES) {
                 jobs.extend(job.take());
             }
             let job = job.get_or_insert_with(|| Job {
@@ -511,7 +475,7 @@ pub(crate) fn check<'translation>(
             job.cases += cases;
             job.firsts.push(started(&law.statement));
             if alone {
-                job.cases = most;
+                job.cases = JOB_CASES;
             }
         }
         jobs.extend(job);
@@ -546,14 +510,12 @@ pub(crate) fn check<'translation>(
         })
         .collect();
     let declarations = &declarations;
-    let shared = setting("SHARP_Z3_SHARED", 0) == 1;
     let workers = threads.max(1).min(jobs.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                let context = shared.then(build::Context::new);
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let outcome = solve(declarations, job, context.as_ref());
+                    let outcome = solve(declarations, job);
                     let ended = solving.elapsed().as_secs_f64();
                     if let Ok(mut solved) = solved.lock() {
                         solved.push((job, ended, outcome));
@@ -606,13 +568,6 @@ pub(crate) fn check<'translation>(
                 Ended::Proven => {
                     proven += 1;
                     tests.extend(law.test.as_ref());
-                    // A law proven both as written and with its claim turned false is proven from facts that contradict
-                    // each other, or has a `when` nothing meets, so a run names each to compare.
-                    if let Some(names) = std::env::var_os("SHARP_Z3_NAMES") {
-                        let digest = digests.get(&law.statement).map_or("", String::as_str);
-                        let mut names = std::fs::OpenOptions::new().create(true).append(true).open(names)?;
-                        io::Write::write_all(&mut names, format!("{digest} {}\n", law.statement).as_bytes())?;
-                    }
                     if let Some(digest) = digests.remove(&law.statement) {
                         proofs.insert(law.statement.clone(), (digest, long));
                     }
