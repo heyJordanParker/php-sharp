@@ -557,6 +557,10 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         for file in &found {
             // `Json.schema` reflects on the app's classes, so what its file calls is made as the app's own calls are.
             named.read(file, file.name.ends_with(b"/JsonSchema.sharp"), &app);
+            // `Process.run` reads the `Duration` of its timeout, also in an app that sets none and so never names it.
+            if file.name.ends_with(b"/SystemProcess.sharp") {
+                named.called.insert(b"sharp\\time\\duration".to_vec());
+            }
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
