@@ -43,7 +43,7 @@ pub fn run_replaceable(app: &'static dyn App, settings: Settings, serving: Servi
         let announce = std::env::var_os(OLDER).is_none();
         return run_on(app, settings, serving, Inherited { listener: inherited, ready: Some(ready), announce });
     }
-    let address = serving.listen.unwrap_or_else(|| settings.listen.clone());
+    let address = serving.listen.or_else(|| settings.listen.clone()).unwrap_or_else(|| crate::DEFAULT_LISTEN.to_owned());
     let listener = match inherited.map_or_else(|| bind(&address), Ok) {
         Ok(listener) => listener,
         Err(error) => {

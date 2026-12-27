@@ -101,7 +101,7 @@ Sees: the error the build would give, with its file and line, then "No file chan
 Goes to: stays.
 
 ## Run a project
-Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
+Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:3000", or the next free port when 3000 is taken, and "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
 Goes to: the program, until it ends.
 
 ## Run a lone file

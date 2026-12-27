@@ -12,8 +12,9 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ServerConfiguration {
-    /// The address php-http listens on, which its `--listen` flag overrides.
-    pub listen: String,
+    /// The address php-http listens on, which its `--listen` flag overrides. With neither, port 3000 of 127.0.0.1, and
+    /// `sharp run` and `sharp watch` take the next free port when 3000 is taken.
+    pub listen: Option<String>,
 
     /// The largest request body, in bytes: past it, 413.
     pub max_request_body_size: u64,
@@ -81,7 +82,7 @@ pub struct CertificateConfiguration {
 impl Default for ServerConfiguration {
     fn default() -> Self {
         Self {
-            listen: "127.0.0.1:8080".to_owned(),
+            listen: None,
             max_request_body_size: 30_000_000,
             max_request_headers_total_size: 32 * 1024,
             max_request_header_count: 100,
