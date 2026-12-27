@@ -11129,3 +11129,60 @@ class Held
 
     Ok(())
 }
+
+/// `$value(...)` makes a closure of whatever a call of the value would call, with the visibility of where it is written.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_of_a_value_calls_what_a_call_of_the_value_would() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Twice
+{
+    public function __invoke(string $said): string
+    {
+        return $said . $said;
+    }
+}
+
+class Held
+{
+    private function quietly(string $said): string
+    {
+        return strtolower($said);
+    }
+
+    private static function closed(mixed $value): Closure
+    {
+        return $value(...);
+    }
+
+    public function all(): void
+    {
+        $loudly = fn(string $said): string => $said . '!';
+        foreach ([$loudly, [$this, 'quietly'], new Twice(), 'Held::said'] as $value) {
+            echo self::closed($value)('Ada'), PHP_EOL;
+        }
+    }
+
+    public static function said(string $said): string
+    {
+        return $said . '?';
+    }
+
+    public static function start(int $none): int
+    {
+        (new Held())->all();
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "Ada!\nada\nAdaAda\nAda?\n0\n");
+
+    Ok(())
+}
