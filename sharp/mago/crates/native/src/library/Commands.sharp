@@ -155,7 +155,7 @@ public final class Commands
             Internal.endpoint(handler, value);
             this.problem = null;
         } else {
-            this.problem = options is Result.Err(ParseError error) ? error.message : "";
+            this.problem = options is Result.Err(ParseError error) ? reader.refusal(error) : "";
         }
     }
 

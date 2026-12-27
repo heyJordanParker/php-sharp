@@ -1,5 +1,7 @@
 namespace Sharp.System;
 
+import Sharp.ParseError;
+
 // Reads the words of a line by the options of the command they name, as clap does.
 internal class CommandWords
 {
@@ -28,6 +30,37 @@ internal class CommandWords
         get;
         private set;
     } = null;
+
+    // What the line says of the first value its option can't read, as clap words it.
+    internal string refusal(ParseError error)
+    {
+        for (const [path, problem] of error.fields) {
+            for (const option of CommandWords.flat(this.options)) {
+                if (path == option.key || path.startsWith(`${option.key}.`)) {
+                    const got = problem.indexOf(", got ");
+                    let why = got is null ? problem : problem.substring(0, got);
+                    if (why.endsWith("?")) {
+                        why = why.substring(0, why.length() - 1);
+                    }
+
+                    return `invalid value '${this.typed(option, path)}' for '${option.shown()}': ${why}`;
+                }
+            }
+        }
+
+        return error.message;
+    }
+
+    // The word the line gave at `path`, which ends in a place for a `List`.
+    private string typed(CommandOption option, string path)
+    {
+        if (!option.isList) {
+            return this.values.get(option.key) ?? "";
+        }
+        const place = Int.parse(path.substring(option.key.length() + 1)).ok() ?? 0;
+
+        return this.lists.get(option.key)?.at(place) ?? "";
+    }
 
     // Every option and argument, with those of each struct of options in place of the struct.
     internal static List<CommandOption> flat(List<CommandOption> options)
