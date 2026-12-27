@@ -57,6 +57,24 @@ impl Errors {
         mir::Place::Field(local(holder), self.class, self.fields)
     }
 
+    fn fields_of(self, error: mir::Expression) -> mir::Expression {
+        mir::Expression::Field(Box::new(error), self.class, self.fields)
+    }
+
+    /// Adds each problem a `parse` found under a path of its own to the holder, below `path`.
+    fn under(self, holder: mir::Local, found: mir::Expression, path: mir::Expression) -> mir::Statement {
+        let under = mir::Expression::Mutate("sharp_parse_under", Box::new(self.place(holder)), vec![found, path], None);
+
+        mir::Statement::Evaluate(under)
+    }
+
+    /// Adds the problem a `parse` found with its whole value to the holder, at `path`.
+    fn here(self, holder: mir::Local, found: mir::Expression, path: mir::Expression) -> mir::Statement {
+        let here = mir::Expression::Mutate("sharp_parse_here", Box::new(self.place(holder)), vec![found, path], None);
+
+        mir::Statement::Evaluate(here)
+    }
+
     /// Records `problem` at `path` in the holder.
     fn note(self, holder: mir::Local, path: mir::Expression, problem: mir::Expression) -> mir::Statement {
         let put =
@@ -558,10 +576,17 @@ impl Front<'_, '_> {
         if instance.class.starts_with(b"sharp\\security\\") {
             return self.read_sealed(tables, errors, instance, sealed, written);
         }
+        let variants = variants(tables, &instance.class);
+        // A struct or a class that declares its own `parse` reads through it, with no reader of its fields.
+        let declares = |template: &Declared| {
+            template.kind != Kind::Enum && template.methods.iter().any(|method| method.name == b"parse" && method.is_static)
+        };
+        if variants.is_empty() && tables.templates.get(&instance.class).is_some_and(declares) {
+            return self.read_declared(tables, errors, instance, expected, written);
+        }
         if !instance.arguments.is_empty() {
             return Err("A `parse` of a generic class");
         }
-        let variants = variants(tables, &instance.class);
         if !variants.is_empty() {
             return self.read_family(tables, errors, &variants, sealed, expected, written);
         }
@@ -836,8 +861,60 @@ impl Front<'_, '_> {
         Ok(function)
     }
 
-    /// Reads a backed struct: through its own `parse`, or from its value through its constructor, whose exception is
-    /// the problem.
+    /// Reads a value through the `parse` the type declares, whose problems stand under the path of the value.
+    fn read_declared(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        instance: &Instance,
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of a type that declares its own";
+
+        let info = self.info(tables, instance).ok_or(UNREAD)?;
+        let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
+        let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
+        written.body.push(when(already, vec![give(same)]));
+        let parse = self.method_of(tables, instance, b"parse", Vec::new()).ok_or(UNREAD)?;
+        let kind = *parse.parameters.first().ok_or(UNREAD)?;
+        let error = Instance { class: b"sharp\\parseerror".to_vec(), arguments: Vec::new() };
+        let case = |name: &[u8], field: &[u8]| {
+            let arguments = vec![Concrete::Object(instance.clone()), Concrete::Object(error.clone())];
+            let class = [b"sharp\\result\\".as_slice(), name].concat();
+            let info = self.info(tables, &Instance { class, arguments })?;
+            let slot = info.fields.get(field)?.0;
+
+            Some((info.id, slot))
+        };
+        let ((ok, value), (err, held)) = (case(b"ok", b"value").ok_or(UNREAD)?, case(b"err", b"error").ok_or(UNREAD)?);
+        let given = if kind == Type::Mixed {
+            local(INPUT)
+        } else {
+            let mut refused = Written { locals: Vec::new(), body: Vec::new() };
+            refused.refuse(errors, expected, mir::Expression::Null(Type::Object));
+            let is = mir::Expression::IsKind(kind, Box::new(local(INPUT)));
+            written.body.push(mir::Statement::If { condition: is, then: Vec::new(), otherwise: refused.body });
+
+            mir::Expression::Unboxed(kind, Box::new(local(INPUT)))
+        };
+        let result = written.local(Type::Object);
+        written.body.push(mir::Statement::Set(result, mir::Expression::Call(parse.id, vec![given])));
+        let boxed = mir::Expression::Boxed(Type::Object, Box::new(local(result)));
+        let fits = mir::Expression::IsOf(vec![ok], Box::new(boxed));
+        let read = mir::Expression::Field(Box::new(local(result)), ok, value);
+        written.body.push(when(fits, vec![give(read)]));
+        let failure = mir::Expression::Field(Box::new(local(result)), err, held);
+        let found = || errors.fields_of(failure.clone());
+        written.body.push(errors.under(PROBLEMS, found(), local(PATH)));
+        written.body.push(errors.here(WALK, found(), local(PATH)));
+        written.body.push(give(mir::Expression::Null(Type::Object)));
+
+        Ok(())
+    }
+
+    /// Reads a backed struct that declares no `parse` of its value, through its constructor, whose exception is the
+    /// problem.
     fn read_backed(
         &self,
         tables: &Tables,
@@ -854,34 +931,6 @@ impl Front<'_, '_> {
         let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
         written.body.push(when(already, vec![give(same)]));
         let none = || give(mir::Expression::Null(Type::Object));
-        if template.methods.iter().any(|method| method.name == b"parse" && method.is_static) {
-            let parse = self.method_of(tables, instance, b"parse", Vec::new()).ok_or(UNREAD)?;
-            let error = Instance { class: b"sharp\\parseerror".to_vec(), arguments: Vec::new() };
-            let case = |name: &[u8], field: &[u8]| {
-                let arguments = vec![Concrete::Object(instance.clone()), Concrete::Object(error.clone())];
-                let class = [b"sharp\\result\\".as_slice(), name].concat();
-                let info = self.info(tables, &Instance { class, arguments })?;
-                let slot = info.fields.get(field)?.0;
-
-                Some((info.id, slot))
-            };
-            let ((ok, value), (err, held)) =
-                (case(b"ok", b"value").ok_or(UNREAD)?, case(b"err", b"error").ok_or(UNREAD)?);
-            let message = self.method_of(tables, &error, b"message", Vec::new()).ok_or(UNREAD)?;
-            let result = written.local(Type::Object);
-            let call = mir::Expression::Call(parse.id, vec![local(INPUT)]);
-            written.body.push(mir::Statement::Set(result, call));
-            let boxed = mir::Expression::Boxed(Type::Object, Box::new(local(result)));
-            let fits = mir::Expression::IsOf(vec![ok], Box::new(boxed));
-            let read = mir::Expression::Field(Box::new(local(result)), ok, value);
-            written.body.push(when(fits, vec![give(read)]));
-            let failure = mir::Expression::Field(Box::new(local(result)), err, held);
-            let problem = mir::Expression::Call(message.id, vec![failure]);
-            written.body.push(errors.note(WALK, local(PATH), problem));
-            written.body.push(none());
-
-            return Ok(());
-        }
         let taken = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
         let kind = *taken.parameters.first().ok_or(UNREAD)?;
         let mut refused = Written { locals: Vec::new(), body: Vec::new() };

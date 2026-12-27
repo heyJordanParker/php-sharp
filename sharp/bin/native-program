@@ -315,6 +315,8 @@ namespace App;
 
 import Sharp.IO.Console;
 import Sharp.ByteOrder;
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
 import Sharp.Time.TimeZone;
 
 public class Commands
@@ -585,6 +587,8 @@ public class Commands
         let big = Int.fromBytes(number.toBytes());
         let little = Int.fromBytes(number.toBytes(ByteOrder.Little), ByteOrder.Little);
         this.console.writeLine(`${(string) big} ${little}`);
+        let read = Json.parse<JsonValue>("[1, 2]").unwrap();
+        this.console.writeLine(Json.encode(read));
     }
 
     private void zones(string region)
@@ -1092,6 +1096,7 @@ Cannot access uninitialized non-nullable property App\Lazy::$prices by reference
 7
 180 -1 true
 -2 -2
+[1,2]
 paid tx-1 40
 large tx-2 4000
 card expired
