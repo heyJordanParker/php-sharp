@@ -173,6 +173,8 @@ const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
 /// The struct a `main` gives its exit code in.
 const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
+/// The cases of `Sharp.Result`, which a `main` may give.
+const RESULT_CASES: [&[u8]; 2] = [b"sharp\\result\\ok", b"sharp\\result\\err"];
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
 const DISPOSABLE: &[u8] = b"sharp\\disposable";
 
@@ -1494,13 +1496,14 @@ impl Tables {
             .map(|template| Instance { class: template.key.clone(), arguments: Vec::new() })
             .collect();
         // What ends a program may read the `Result` its `main` gives, which no code need name.
-        instances.extend(templates.values().flat_map(|template| &template.methods).filter_map(|method| {
-            let returns = (method.name == PROGRAM_ENTRY.as_bytes()).then_some(method.returns.as_ref())?;
-            match result_of(returns)?.with(&[])? {
-                Concrete::Object(result) => Some(result),
-                _ => None,
+        for method in templates.values().flat_map(|template| &template.methods) {
+            if method.name == PROGRAM_ENTRY.as_bytes()
+                && let Some(Concrete::Object(result)) =
+                    result_of(method.returns.as_ref()).and_then(|returns| returns.with(&[]))
+            {
+                instances.extend(RESULT_CASES.map(|case| Instance { class: case.to_vec(), ..result.clone() }));
             }
-        }));
+        }
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
             Use::Named(_) | Use::MakesGeneric | Use::Class(_) | Use::Method(..) => None,
@@ -1967,21 +1970,26 @@ impl Tables {
                             let Some(Concrete::Object(result)) = written.with(&[]) else {
                                 return Err(unheld());
                             };
-                            let id = classes.get(&result).map(|info| info.id).ok_or_else(unheld)?;
+                            // Each case is a class of the enum's, which holds its value after the tag.
+                            let case = |case: &[u8]| {
+                                let instance = Instance { class: case.to_vec(), ..result.clone() };
+                                classes.get(&instance).map(|info| info.id).ok_or_else(unheld)
+                            };
+                            let [ok, err] = RESULT_CASES;
                             let tag = templates
-                                .get(b"sharp\\result\\ok".as_slice())
+                                .get(ok)
                                 .and_then(|ok| match ok.cases.first() {
                                     Some((_, Some(mir::CaseValue::Int(tag)))) => Some(*tag),
                                     _ => None,
                                 })
                                 .ok_or_else(unheld)?;
+                            let (ok, err) = (case(ok)?, case(err)?);
                             let error = Instance { class: b"sharp\\error".to_vec(), arguments: Vec::new() };
                             let message = slots.get(&(error, b"message".to_vec())).ok_or_else(unheld)?.index;
                             let held = mir::Local(container.locals.len());
                             container.locals.push(Type::Object);
-                            // Each case holds its value in the one field after the tag.
-                            let data = || mir::Expression::Field(Box::new(mir::Expression::Local(held)), id, 1);
-                            let why = mir::Expression::Invoke(message, Some(Type::Text), vec![data()]);
+                            let data = |case| mir::Expression::Field(Box::new(mir::Expression::Local(held)), case, 1);
+                            let why = mir::Expression::Invoke(message, Some(Type::Text), vec![data(err)]);
                             let line = mir::Expression::Join(vec![
                                 mir::Expression::Text(b"Error: ".to_vec()),
                                 why,
@@ -1990,8 +1998,8 @@ impl Tables {
                             let said = mir::Expression::Runtime("sharp_console_write_error", Type::Bool, vec![line]);
                             let failed = mir::Expression::Then(Box::new(said), Box::new(mir::Expression::Int(1)));
                             let chosen = mir::Expression::Conditional(
-                                Box::new(is_case(held, id, tag)),
-                                Box::new(code_of(data())),
+                                Box::new(is_case(held, ok, tag)),
+                                Box::new(code_of(data(ok))),
                                 Box::new(failed),
                             );
 
