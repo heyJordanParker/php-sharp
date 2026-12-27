@@ -13,9 +13,9 @@ gettype 0 0
 get_debug_type 0 0
 get_class 0 0
 function_exists 0 0
-call_user_func 0 0
-call_user_func_array 0 0
-array_map 0 0
+call_user_func 0 0 caller
+call_user_func_array 0 0 caller
+array_map 0 0 caller
 is_null 0 0
 is_bool 0 0
 is_int 0 0
@@ -116,30 +116,30 @@ intdiv 0 0
 fdiv 0 0
 pow 0 0
 addcslashes 0 0
-array_all 0 0
-array_any 0 0
+array_all 0 0 caller
+array_any 0 0 caller
 array_chunk 0 0
 array_count_values 0 0
 array_diff 0 0
-array_udiff 0 0
-array_diff_ukey 0 0
-array_diff_uassoc 0 0
-array_udiff_uassoc 0 0
-array_uintersect 0 0
-array_intersect_ukey 0 0
-array_intersect_uassoc 0 0
-array_uintersect_uassoc 0 0
-array_udiff_assoc 0 0
-array_uintersect_assoc 0 0
+array_udiff 0 0 caller
+array_diff_ukey 0 0 caller
+array_diff_uassoc 0 0 caller
+array_udiff_uassoc 0 0 caller
+array_uintersect 0 0 caller
+array_intersect_ukey 0 0 caller
+array_intersect_uassoc 0 0 caller
+array_uintersect_uassoc 0 0 caller
+array_udiff_assoc 0 0 caller
+array_uintersect_assoc 0 0 caller
 array_change_key_case 0 0
 array_diff_key 0 0
-array_filter 0 0
+array_filter 0 0 caller
 array_intersect 0 0
 array_intersect_key 0 0
 array_key_last 0 0
 array_merge_recursive 0 0
 array_pad 0 0
-array_reduce 0 0
+array_reduce 0 0 caller
 array_replace 0 0
 array_replace_recursive 0 0
 basename 0 0
@@ -200,7 +200,7 @@ unserialize 0 0
 strrev 0 0
 ob_start 0 0
 assert 0 0
-spl_autoload_register 0 0
+spl_autoload_register 0 0 caller
 spl_autoload_unregister 0 0
 spl_autoload_functions 0 0
 spl_autoload_call 0 0
@@ -208,7 +208,7 @@ class_exists 0 0
 interface_exists 0 0
 trait_exists 0 0
 enum_exists 0 0
-register_shutdown_function 0 0
+register_shutdown_function 0 0 caller
 fopen 0 0
 __stdin 0 0
 __stdout 0 0
@@ -241,8 +241,8 @@ rewind 0 0
 fflush 0 0
 stream_get_contents 0 0
 define 0 0
-defined 0 0
-constant 0 0
+defined 0 0 caller
+constant 0 0 caller
 class_alias 0 0
 getmypid 0 0
 sys_get_temp_dir 0 0
@@ -279,14 +279,14 @@ levenshtein 0 0
 preg_quote 0 0
 gethostname 0 0
 array_column 0 0
-get_object_vars 0 0
+get_object_vars 0 0 caller
 get_mangled_object_vars 0 0
-get_class_methods 0 0
-property_exists 0 0
-get_called_class 0 0
-get_parent_class 0 0
+get_class_methods 0 0 caller
+property_exists 0 0 caller
+get_called_class 0 0 caller
+get_parent_class 0 0 caller
 method_exists 0 0
-is_callable 0 0
+is_callable 0 0 caller
 ob_clean 0 0
 ob_flush 0 0
 ob_get_flush 0 0
@@ -477,7 +477,7 @@ md5_file 0 0
 curl_init 0 0
 curl_setopt 0 0
 curl_setopt_array 0 0
-curl_exec 0 0
+curl_exec 0 0 caller
 curl_getinfo 0 0
 curl_errno 0 0
 curl_error 0 0
@@ -552,7 +552,7 @@ get_resource_type 0 0
 get_resource_id 0 0
 error_log 0 0
 pcntl_alarm 0 0
-pcntl_signal 0 0
+pcntl_signal 0 0 caller
 pcntl_signal_get_handler 0 0
 pcntl_signal_dispatch 0 0
 pcntl_get_last_error 0 0

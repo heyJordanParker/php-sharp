@@ -3381,7 +3381,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
-            Expression::Runtime("sharp_library_row", _, arguments) => self.row_called(arguments)?,
+            Expression::Runtime(symbol @ ("sharp_library_row" | "sharp_library_row_from"), _, arguments) => {
+                self.row_called(symbol, arguments)?
+            }
             Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
@@ -3766,25 +3768,40 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(result)
     }
 
-    /// Calls the function of the library's row the first value numbers, which takes the holder of each other one.
-    fn row_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    /// Calls the function of the library's row the first value numbers, which takes the holder of each other one. The
+    /// symbol that says its caller takes the two classes of it first.
+    fn row_called(
+        &mut self,
+        symbol: &str,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let Some((Expression::Int(number), arguments)) = arguments.split_first() else {
             return Err(Failure::new("a call of the library names no row"));
+        };
+        let callers = if symbol == "sharp_library_row_from" { 2 } else { 0 };
+        let Some((callers, arguments)) = arguments.split_at_checked(callers) else {
+            return Err(Failure::new("a call of the library names no caller"));
         };
         let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
         let (held, count) = self.held(values)?;
+        // The classes are texts of the program, which nothing releases.
+        let callers = self.values(callers)?;
+        self.kept.truncate(mark);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let row = self.context.i32_type();
         let integer = self.context.i64_type();
-        let function = self.module.get_function("sharp_library_row").unwrap_or_else(|| {
-            let taken = [row.into(), pointer.into(), integer.into()];
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> =
+            vec![row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
+        passed.extend(callers.iter().map(|class| BasicMetadataValueEnum::from(*class)));
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![row.into(), pointer.into(), integer.into()];
+            taken.extend(callers.iter().map(|class| BasicMetadataTypeEnum::from(class.get_type())));
             let signature = value_type(self.context, Type::Mixed).fn_type(&taken, false);
-            self.module.add_function("sharp_library_row", signature, None)
+            self.module.add_function(symbol, signature, None)
         });
-        let passed = [row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
         let result = self.called(function, &passed)?;
         self.crossed()?;
 

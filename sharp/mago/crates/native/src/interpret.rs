@@ -789,6 +789,8 @@ const FRAME: usize = 1 << 16;
 enum By {
     /// The function of a row of the library.
     Row,
+    /// The same, for one that reads which class calls it.
+    RowFrom,
     /// The closure of what `(...)` follows.
     Callable,
     /// The property a value of any type holds under a name.
@@ -1650,12 +1652,17 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
-                        (By::Row, [number, ..]) => {
+                        (By::Row | By::RowFrom, [number, rest @ ..]) => {
                             let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
                             let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            let number = number.ok_or(Fault::Form)?;
                             // SAFETY: the words hold one holder of each argument, which the call takes.
-                            let answered = unsafe {
-                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            let called_row =
+                                || unsafe { library::sharp_library_row(number, words.as_ptr(), words.len()) };
+                            let answered = match (by, rest) {
+                                (By::RowFrom, [class, called, ..]) => names::calling_from(class, called, called_row),
+                                (By::RowFrom, _) => return Err(Fault::Form),
+                                _ => called_row(),
                             };
 
                             // SAFETY: the call gives one holder of its result.
