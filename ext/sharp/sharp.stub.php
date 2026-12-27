@@ -138,7 +138,7 @@ function processorCount(): int {}
 
 function timeInLine(): int {}
 
-function serversUsed(bool $switchOn): string {}
+function serversUsed(bool $switchOn, bool $running): string {}
 
 function activity(): int {}
 

@@ -8,6 +8,7 @@ import Sharp.System.SystemEnvironment;
 import Sharp.System.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
+import Tests.BusyPostgres;
 import Tests.Projects;
 
 module : Tests.Command
@@ -379,6 +380,111 @@ public class Commands
         return result.exitCode == 0
         && !result.errorOutput.contains("by the clock")
         && (all.endsWith("s") && !all.endsWith("ms") || all.length() >= 5);
+    }
+
+    // A step and a test whose query works 1 second pass a limit of 2, beside a server too busy to run it in 2, and a
+    // query that works 3 seconds is ended at it.
+    [Test]
+    public async void aLimitLeavesOutTheTimeADatabaseServerStoodInLine()
+    {
+        const server = this.environment.variable("SHARP_TEST_POSTGRES");
+
+        // CI names a PostgreSQL server wherever it names a MySQL one.
+        Expect.that(await this.endsOnlyWhatWorkedPastItsLimit(server));
+    }
+
+    private async bool endsOnlyWhatWorkedPastItsLimit(string? server)
+    {
+        if (server == null) {
+            return this.environment.variable("SHARP_TEST_MYSQL") == null;
+        }
+        const busy = BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64))
+            .map(sql => `        await this.database.execute("${sql}");`)
+            .join("\n");
+        const project = await this.projects.create(
+            "run-busy-database",
+            [
+                "app/Module.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    singleton Database = ${BusyPostgres.database(server)};
+}
+`,
+                "app/Commands.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Time.Duration;
+import Sharp.TimeoutException;
+
+public class Commands
+{
+    public Commands(private Database database, private ActivitySource activities) {}
+
+    public async void main()
+    {
+${busy}
+        {
+            using step = this.activities.startActivity("works", limit: Duration.ofSeconds(2));
+            await this.database.execute("${BusyPostgres.works(1000)}");
+        }
+        try {
+            using step = this.activities.startActivity("over", limit: Duration.ofSeconds(2));
+            await this.database.execute("${BusyPostgres.works(3000)}");
+        } catch (TimeoutException ended) {
+        }
+    }
+}
+`,
+                "tests/QueryTests.sharp": `namespace Tests;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Tests
+{
+    singleton Database = ${BusyPostgres.database(server)};
+}
+
+public class QueryTests
+{
+    public QueryTests(private Database database) {}
+
+    [Test]
+    public async void aQueryThatWorksOneSecond()
+    {
+        await this.database.execute("${BusyPostgres.works(1000)}");
+        Expect.that(await this.database.scalar("SELECT 1") != null);
+    }
+
+    [Test]
+    public async void aQueryThatWorksThreeSeconds()
+    {
+        await this.database.execute("${BusyPostgres.works(3000)}");
+        Expect.that(await this.database.scalar("SELECT 1") != null);
+    }
+}
+`,
+            ],
+        );
+
+        // The server is still busy from the run when the tests start: a test's limit would count what made it busy.
+        const run = await project.sharp(["run"]);
+        const test = await project.sharp(["test", "--all", "--test-timeout", "2"]);
+
+        const table = run.errorOutput.split("\n");
+        await project.remove();
+
+        return table.filter(line => line.startsWith("  works ") && line.endsWith("of 2.0s")).count() == 1
+            && table.filter(line => line.startsWith("  over ") && line.endsWith("of 2.0s, ended")).count() == 1
+            && test.output.contains("failed QueryTests.aQueryThatWorksThreeSeconds")
+            && test.output.contains("1 failed, 1 passed.");
     }
 
     [Test]

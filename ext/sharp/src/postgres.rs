@@ -7,6 +7,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::io::Write as _;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -28,6 +29,7 @@ use tokio_postgres::types::to_sql_checked;
 use crate::driver::Failure;
 use crate::driver::Pool;
 use crate::driver::Pooled;
+use crate::driver::StopsStatement;
 use crate::driver::field;
 use crate::driver::line;
 use crate::driver::serialized_float;
@@ -41,14 +43,17 @@ struct Connection {
     notifications: AsyncMutex<mpsc::UnboundedReceiver<(String, String, i32)>>,
     /// Whether the server is named as one on this computer.
     local: bool,
+    /// What opened it, so a second connection can read it while a statement runs.
+    config: String,
+    second: OnceCell<Option<Client>>,
     meter: Meter,
     /// Where its server's numbers are read, found on the first reading.
     source: OnceCell<Source>,
 }
 
 enum Source {
-    /// The server reads its own, as Linux counts them.
-    Itself,
+    /// The server reads its own, as Linux counts them, of the process that answers the connection.
+    Itself(i32),
     /// This computer counts the process that answers the connection, as a server installed here.
     Here(i32),
     Nowhere,
@@ -82,6 +87,7 @@ fn here(pid: i32) -> Option<Spent> {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(deprecated, reason = "libc points to another crate for this one call, which is not worth one")]
 fn here(pid: i32) -> Option<Spent> {
     let mut name = [0_u8; 64];
     let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
@@ -126,6 +132,27 @@ impl Connection {
             })
     }
 
+    /// What the server counted for the process `pid`, asked through a second connection.
+    async fn read_second(&self, pid: i32) -> Option<Spent> {
+        let second = self
+            .second
+            .get_or_init(|| async {
+                let (client, connection) = tokio_postgres::connect(&self.config, NoTls).await.ok()?;
+                tokio::spawn(connection);
+
+                Some(client)
+            })
+            .await
+            .as_ref()?;
+        let read = format!("SELECT pg_read_file('/proc/{pid}/schedstat', 0, 100, true)");
+        let answers = second.simple_query(&read).await.ok()?;
+
+        answers.iter().find_map(|answer| match answer {
+            SimpleQueryMessage::Row(row) => schedstat(row.get(0)?),
+            _ => None,
+        })
+    }
+
     async fn source(&self) -> &Source {
         self.source
             .get_or_init(|| async {
@@ -138,7 +165,7 @@ impl Connection {
                     return Source::Nowhere;
                 };
                 if may && self.value(SCHEDSTAT).await.and_then(|text| schedstat(&text)).is_some() {
-                    return Source::Itself;
+                    return Source::Itself(pid);
                 }
                 if self.local && here(pid).is_some() {
                     return Source::Here(pid);
@@ -159,8 +186,8 @@ impl Connection {
 static CONNECTIONS: Pool<Connection> = Pool::new();
 
 /// Reads what the server of each borrowed connection has done.
-pub async fn count() {
-    CONNECTIONS.count().await;
+pub async fn count(owner: ThreadId, running: bool) {
+    CONNECTIONS.count(owner, running).await;
 }
 
 const RESET: &str = "SELECT now() = statement_timestamp(); CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; \
@@ -171,17 +198,25 @@ impl Pooled for Connection {
         self.meter.forget();
     }
 
-    async fn count(&self) {
+    async fn count(&self, owner: ThreadId) {
         let spent = match self.source().await {
-            Source::Itself => self
-                .value(SCHEDSTAT)
-                .await
-                .and_then(|text| schedstat(&text)),
+            Source::Itself(_) => self.value(SCHEDSTAT).await.and_then(|text| schedstat(&text)),
             Source::Here(pid) => here(*pid),
             Source::Nowhere => None,
         };
         if let Some(spent) = spent {
-            self.meter.read(spent);
+            self.meter.read(owner, spent);
+        }
+    }
+
+    async fn peek(&self, owner: ThreadId) {
+        let spent = match self.source.get() {
+            Some(Source::Itself(pid)) => self.read_second(*pid).await,
+            Some(Source::Here(pid)) => here(*pid),
+            _ => None,
+        };
+        if let Some(spent) = spent {
+            self.meter.read(owner, spent);
         }
     }
 
@@ -225,9 +260,17 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             CONNECTIONS.close(id).await;
             Ok(Vec::new())
         }
-        b"batch" => batch(id, rest).await,
+        b"batch" => {
+            let stops = stops(id);
+            let answer = batch(id, rest).await;
+            stops.ended();
+            answer
+        }
         b"query" | b"rows" | b"first" | b"scalar" | b"execute" => {
-            statement(operation, id, rest).await
+            let stops = stops(id);
+            let answer = statement(operation, id, rest).await;
+            stops.ended();
+            answer
         }
         b"wait" => wait(id, rest).await,
         _ => {
@@ -310,6 +353,8 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
         client,
         notifications: AsyncMutex::new(receiver),
         local,
+        config: config.trim().to_owned(),
+        second: OnceCell::new(),
         meter: Meter::default(),
         source: OnceCell::new(),
     })
@@ -317,6 +362,20 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
 
 fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Cancels the statement the connection `id` runs, as PostgreSQL's cancel request does, once its call is dropped.
+fn stops(id: u64) -> StopsStatement<impl FnOnce()> {
+    let token = CONNECTIONS.get(id).ok().map(|connection| connection.client.cancel_token());
+
+    StopsStatement::new(move || {
+        if let Some(token) = token {
+            tokio::spawn(async move {
+                // A server that can't be reached runs nothing this process could stop.
+                let _ = token.cancel_query(NoTls).await;
+            });
+        }
+    })
 }
 
 /// `batch`: statements with no parameters, run as one, as `LISTEN` and `BEGIN`.

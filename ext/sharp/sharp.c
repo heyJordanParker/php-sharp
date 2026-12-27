@@ -68,7 +68,7 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_version.h"
 
 /* The I/O thread's, which reads each borrowed database connection. */
-extern sharp_native_str sharp_servers_used(bool switch_on);
+extern sharp_native_str sharp_servers_used(bool switch_on, bool running);
 
 zend_class_entry *sharp_exception_class(const char *name, size_t length, zend_class_entry *host)
 {
@@ -13044,18 +13044,20 @@ ZEND_FUNCTION(Sharp_Internal_setActivity)
 	sharp_activity_set_current(activity);
 }
 
-/* `Sharp\Internal\serversUsed(bool $switchOn): string`: what the database servers did for this process, their work and
+/* `Sharp\Internal\serversUsed(bool $switchOn, bool $running): string`: what the database servers did for this thread, their work and
  * their time in line in nanoseconds, then a line for each server that doesn't tell them. Each borrowed connection is
- * asked first. `$switchOn` lets a server that keeps its times only once switched on be switched on. */
+ * asked first, and with `$running` one a statement runs on through a second connection. `$switchOn` lets a server that keeps its times only once switched on be switched on. */
 ZEND_FUNCTION(Sharp_Internal_serversUsed)
 {
 	bool switch_on;
+	bool running;
 
-	ZEND_PARSE_PARAMETERS_START(1, 1)
+	ZEND_PARSE_PARAMETERS_START(2, 2)
 		Z_PARAM_BOOL(switch_on)
+		Z_PARAM_BOOL(running)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_native_str used = sharp_servers_used(switch_on);
+	sharp_native_str used = sharp_servers_used(switch_on, running);
 	zend_string *text = zend_string_init(used.ptr, used.len, false);
 	sharp_native_str_free(used);
 	RETURN_NEW_STR(text);
