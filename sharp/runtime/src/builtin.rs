@@ -1107,6 +1107,12 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
 }
 
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
+/// The `float` as a `string`, as PHP writes it at its default `precision`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_to_text(float: f64) -> Text {
+    Text::new(number::float_text(float, Some(14)))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
     Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())

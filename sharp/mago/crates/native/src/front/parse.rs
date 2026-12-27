@@ -137,6 +137,18 @@ fn not_compiled(written: &str, kind: Type) -> mir::Expression {
     mir::Expression::Throw(Box::new(error), kind)
 }
 
+/// Reads the input, when it is text that holds a value of the kind, as that value.
+fn from_text(kind: Type) -> mir::Statement {
+    let kind = match kind {
+        Type::Int => 0,
+        Type::Float => 1,
+        _ => 2,
+    };
+    let read = mir::Expression::Runtime("sharp_parse_text", Type::Mixed, vec![local(INPUT), number(kind)]);
+
+    mir::Statement::Set(INPUT, read)
+}
+
 /// The path of the key below the path of the value being read, as "lines.sku", or "sku" for the whole value's.
 fn below(key: &[u8]) -> mir::Expression {
     let whole = equal(Type::Text, local(PATH), text(""));
@@ -174,6 +186,17 @@ fn scalars(kind: &Concrete) -> bool {
     }
 }
 
+/// Whether each value a collection of the type holds is text.
+fn holds_text(kind: &Concrete) -> bool {
+    match kind {
+        Concrete::Value(Type::Text) => true,
+        Concrete::Nullable(held) => holds_text(held),
+        Concrete::List(element) | Concrete::Set(element) => holds_text(element),
+        Concrete::Map(_, value) => holds_text(value),
+        _ => false,
+    }
+}
+
 impl Front<'_, '_> {
     /// Whether `class` is `List`, `Map` or `Set`.
     pub(super) fn names_collection(&self, class: &Expression<'_>) -> bool {
@@ -200,7 +223,7 @@ impl Front<'_, '_> {
         };
         let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
 
-        self.parse_of(body, expression, None, value)
+        self.parse_of(body, expression, None, value, false)
     }
 
     /// `Internal.parseAs(type, value, false)`, which the library's `parse` methods call.
@@ -216,13 +239,14 @@ impl Front<'_, '_> {
         else {
             return self.refuse(expression, "A `parse` with named arguments");
         };
-        if !matches!(self.expression(body, read.value)?, mir::Expression::Bool(false)) {
-            return self.refuse(expression, "A `parse` of text, as `Query.parse` is");
-        }
+        // Whether the value holds its numbers and bools as text, as query text and a command line do.
+        let mir::Expression::Bool(lax) = self.expression(body, read.value)? else {
+            return self.refuse(expression, "A `parse` that reads text only for some calls");
+        };
         let class = self.expression(body, class.value)?;
         let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
 
-        self.parse_of(body, expression, Some(class), value)
+        self.parse_of(body, expression, Some(class), value, lax)
     }
 
     /// The `Result` the call gives for `value`: its type's, or the type's of the class value `class` when the class
@@ -233,6 +257,7 @@ impl Front<'_, '_> {
         expression: &Expression<'_>,
         class: Option<mir::Expression>,
         value: mir::Expression,
+        lax: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let read = self.class_of(body, expression).and_then(|result| result.arguments.into_iter().next());
@@ -251,7 +276,7 @@ impl Front<'_, '_> {
             return self.refuse(expression, "A `parse` without the library's `Result`");
         };
         let below = class.is_some().then(|| self.classes_below(tables, &read)).flatten();
-        let name = format!("parse {read:?} {}", below.is_some());
+        let name = format!("parse {read:?} {} {lax}", below.is_some());
         let call = |function, class: Option<mir::Expression>, value| {
             let arguments = match class {
                 Some(class) if below.is_some() => vec![class, value],
@@ -278,7 +303,7 @@ impl Front<'_, '_> {
         let held = match &below {
             None => {
                 let reader = self
-                    .reader(tables, &read, false, b"")
+                    .reader(tables, &read, false, b"", lax)
                     .map_err(|construct| self.unsupported(expression.span().start.offset, construct))?;
 
                 reading(reader)
@@ -286,7 +311,7 @@ impl Front<'_, '_> {
             Some(classes) => {
                 let mut arms = Vec::new();
                 for (class_text, instance) in classes {
-                    let reader = self.reader(tables, &Concrete::Object(instance.clone()), false, b"");
+                    let reader = self.reader(tables, &Concrete::Object(instance.clone()), false, b"", lax);
                     let named = String::from_utf8_lossy(class_text);
                     let arm = reader.map_or_else(|_| not_compiled(&named, Type::Object), &reading);
                     arms.push((class_text.clone(), arm));
@@ -359,11 +384,12 @@ impl Front<'_, '_> {
         read: &Concrete,
         nullable: bool,
         sealed: &[u8],
+        lax: bool,
     ) -> Result<mir::FunctionId, &'static str> {
         if let Concrete::Nullable(held) = read {
-            return self.reader(tables, held, true, sealed);
+            return self.reader(tables, held, true, sealed, lax);
         }
-        let mut name = format!("read {read:?} {nullable} ");
+        let mut name = format!("read {read:?} {nullable} {lax} ");
         name.extend(sealed.iter().map(|&byte| char::from(byte)));
         if let Some(function) = tables.reflection(&name) {
             return Ok(function);
@@ -374,7 +400,7 @@ impl Front<'_, '_> {
         let kind = if nullable { read.kind().maybe() } else { read.kind() };
         let parameters = vec![Type::Mixed, Type::Text, Type::Object, Type::Object];
         let mut written = Written { locals: parameters, body: Vec::new() };
-        let done = self.read_into(tables, read, nullable, sealed, &mut written);
+        let done = self.read_into(tables, read, nullable, sealed, lax, &mut written);
         if done.is_err() {
             written.body = vec![give(not_compiled("this type", kind))];
         }
@@ -389,6 +415,7 @@ impl Front<'_, '_> {
         read: &Concrete,
         nullable: bool,
         sealed: &[u8],
+        lax: bool,
         written: &mut Written,
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this type";
@@ -412,6 +439,9 @@ impl Front<'_, '_> {
         match read {
             Concrete::Value(Type::Mixed) => written.body.push(give(local(INPUT))),
             Concrete::Value(scalar @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => {
+                if lax && *scalar != Type::Text {
+                    written.body.push(from_text(*scalar));
+                }
                 written.body.push(when(is(*scalar), vec![give(some(unboxed(*scalar)))]));
                 if *scalar == Type::Float {
                     let widened = mir::Expression::IntToFloat(Box::new(unboxed(Type::Int)));
@@ -419,7 +449,7 @@ impl Front<'_, '_> {
                 }
                 written.refuse(errors, &expected, nothing(kind));
             }
-            Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) if scalars(read) => {
+            Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) if scalars(read) && (!lax || holds_text(read)) => {
                 let whole = if nullable { Concrete::Nullable(Box::new(read.clone())) } else { read.clone() };
                 let shape = any_shape(&whole).ok_or(UNREAD)?;
                 let out = written.local(kind);
@@ -429,12 +459,12 @@ impl Front<'_, '_> {
                 written.body.push(errors.merge(WALK, local(found), local(PATH)));
                 written.body.push(give(nothing(kind)));
             }
-            Concrete::List(element) => self.read_elements(tables, errors, element, None, sealed, &expected, written)?,
+            Concrete::List(element) => self.read_elements(tables, errors, element, None, sealed, lax, &expected, written)?,
             Concrete::Map(key, value) if key.kind() == Type::Text => {
-                self.read_elements(tables, errors, value, Some(read.kind()), sealed, &expected, written)?;
+                self.read_elements(tables, errors, value, Some(read.kind()), sealed, lax, &expected, written)?;
             }
             Concrete::Object(instance) => {
-                self.read_object(tables, errors, instance, nullable, sealed, &expected, written)?;
+                self.read_object(tables, errors, instance, nullable, sealed, lax, &expected, written)?;
             }
             _ => return Err(UNREAD),
         }
@@ -450,10 +480,11 @@ impl Front<'_, '_> {
         element: &Concrete,
         table: Option<Type>,
         sealed: &[u8],
+        lax: bool,
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
-        let reader = self.reader(tables, element, false, sealed)?;
+        let reader = self.reader(tables, element, false, sealed, lax)?;
         let held = element.kind();
         let shaped = written.local(Type::Int);
         let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
@@ -552,20 +583,21 @@ impl Front<'_, '_> {
         instance: &Instance,
         nullable: bool,
         sealed: &[u8],
+        lax: bool,
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this class";
 
         if instance.class.starts_with(b"sharp\\security\\") {
-            return self.read_sealed(tables, errors, instance, sealed, written);
+            return self.read_sealed(tables, errors, instance, sealed, lax, written);
         }
         if !instance.arguments.is_empty() {
             return Err("A `parse` of a generic class");
         }
         let variants = variants(tables, &instance.class);
         if !variants.is_empty() {
-            return self.read_family(tables, errors, &variants, sealed, expected, written);
+            return self.read_family(tables, errors, &variants, sealed, lax, expected, written);
         }
         let template = tables.templates.get(&instance.class).ok_or(UNREAD)?;
         if template.kind == Kind::Struct && template.backed {
@@ -578,6 +610,9 @@ impl Front<'_, '_> {
         if template.kind == Kind::Enum {
             let mut values = Vec::new();
             let cases = template.cases.iter().filter(|_| template.backed);
+            if lax && matches!(cases.clone().next(), Some((_, Some(mir::CaseValue::Int(_))))) {
+                written.body.push(from_text(Type::Int));
+            }
             for (name, value) in cases {
                 let case = *info.cases.get(name).ok_or(UNREAD)?;
                 let (matches, shown) = holds_case(value.as_ref().ok_or(UNREAD)?);
@@ -674,8 +709,8 @@ impl Front<'_, '_> {
             };
             let kind = kind.and_then(|kind| kind.with(&[])).ok_or(UNREAD)?;
             let reader = match union_of(tables, template, name) {
-                Some(union) => self.union_reader(tables, union, kind.kind(), sealed)?,
-                None => self.reader(tables, &kind, false, sealed)?,
+                Some(union) => self.union_reader(tables, union, kind.kind(), sealed, lax)?,
+                None => self.reader(tables, &kind, false, sealed, lax)?,
             };
             let held = written.local(kind.kind());
             let has = written.local(Type::Bool);
@@ -747,6 +782,7 @@ impl Front<'_, '_> {
         errors: Errors,
         variants: &[(&Vec<u8>, &Declared)],
         sealed: &[u8],
+        lax: bool,
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
@@ -782,7 +818,7 @@ impl Front<'_, '_> {
             let matched = mir::Expression::And(Box::new(is), Box::new(equal(Type::Text, unboxed, text(name))));
             let constructs = template.methods.iter().any(|method| method.name == CONSTRUCTOR);
             let made = if constructs || template.kind != Kind::Union {
-                let reader = self.reader(tables, &Concrete::Object(instance), false, sealed)?;
+                let reader = self.reader(tables, &Concrete::Object(instance), false, sealed, lax)?;
 
                 mir::Expression::Call(reader, vec![local(INPUT), local(PATH), local(PROBLEMS), local(WALK)])
             } else {
@@ -809,6 +845,7 @@ impl Front<'_, '_> {
         union: &Union,
         kind: Type,
         sealed: &[u8],
+        lax: bool,
     ) -> Result<mir::FunctionId, &'static str> {
         const UNREAD: &str = "A `parse` of a union inside another type";
 
@@ -828,7 +865,7 @@ impl Front<'_, '_> {
         let mut names = Vec::new();
         for member in &members {
             names.push(spelled(tables, member).ok_or(UNREAD)?);
-            let reader = self.reader(tables, member, false, sealed)?;
+            let reader = self.reader(tables, member, false, sealed, lax)?;
             let problems = written.local(Type::Object);
             let walk = written.local(Type::Object);
             let held = written.local(member.kind());
@@ -936,6 +973,7 @@ impl Front<'_, '_> {
         errors: Errors,
         instance: &Instance,
         sealed: &[u8],
+        lax: bool,
         written: &mut Written,
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this `Hashed` or `Secret`";
@@ -943,7 +981,7 @@ impl Front<'_, '_> {
         let secret = instance.class == b"sharp\\security\\secret";
         let info = self.info(tables, instance).ok_or(UNREAD)?;
         let taken = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
-        let held = self.reader(tables, instance.arguments.first().ok_or(UNREAD)?, false, sealed)?;
+        let held = self.reader(tables, instance.arguments.first().ok_or(UNREAD)?, false, sealed, lax)?;
         let kind = *taken.parameters.first().ok_or(UNREAD)?;
         let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
         let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));

@@ -3,6 +3,7 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::number;
 use crate::mixed::Mixed;
 use crate::number::float_text;
 use crate::value::Key;
@@ -411,6 +412,42 @@ pub unsafe extern "C" fn sharp_parse_sealed(value: *const Slot, name: ManuallyDr
     let sole = entries(value).is_some_and(|entries| entries.len() == 1);
 
     Given::of(field(value, &name).filter(|_| sole).unwrap_or(Mixed::Null))
+}
+
+/// The number or bool that text holds: an `int` when `kind` is 0, a `float` when it is 1, and else `true` or `false`.
+/// Any other value, and text that holds none, is given as it is.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_text(value: *const Slot, kind: i64) -> Given {
+    // SAFETY: the caller's contract above.
+    let held = Mixed::of_slot(&unsafe { value.read() });
+    let read = match &held {
+        Mixed::String(text) => scalar(text, kind),
+        _ => None,
+    };
+
+    Given::of(read.unwrap_or(held))
+}
+
+fn scalar(text: &[u8], kind: i64) -> Option<Mixed> {
+    if kind == 2 {
+        return match text {
+            b"true" => Some(Mixed::Bool(true)),
+            b"false" => Some(Mixed::Bool(false)),
+            _ => None,
+        };
+    }
+    if !number::is_numeric(text) {
+        return None;
+    }
+    let (written, _) = number::numeric_prefix(text)?;
+    match kind {
+        0 => written.parse().ok().map(Mixed::Int),
+        _ => written.parse().ok().map(Mixed::Float),
+    }
 }
 
 /// The values of the array, in its order.

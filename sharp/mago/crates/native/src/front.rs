@@ -146,6 +146,7 @@ mod lists;
 mod members;
 mod methods;
 mod parse;
+mod commands;
 mod processes;
 mod reflect;
 mod request;
@@ -3378,6 +3379,16 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     Ok(start)
 }
 
+/// The `Async` of a type that a function gives at once or in its `Async`, as `T|Async<T>` says.
+fn either_async(one: Concrete, other: Concrete) -> Option<Concrete> {
+    match (one, other) {
+        (Concrete::Async(Some(gives)), value) | (value, Concrete::Async(Some(gives))) if *gives == value => {
+            Some(Concrete::Async(Some(gives)))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a method that returns `returns` gives an `ExitCode`, as `main` may, at once or once it is awaited.
 fn gives_exit_code(returns: Option<&Written>) -> bool {
     match returns {
@@ -4381,6 +4392,12 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         if let [TAtomic::Iterable(iterable)] = found.types.as_ref() {
             return Some(Concrete::Iterable(Box::new(self.concrete(iterable.get_value_type(), arguments)?)));
+        }
+        if let [first, second] = found.types.as_ref() {
+            let held = |atomic: &TAtomic| self.concrete(&TUnion::from_atomic(atomic.clone()), arguments);
+            if let Some(found) = held(first).zip(held(second)).and_then(|(one, other)| either_async(one, other)) {
+                return Some(found);
+            }
         }
         if found.is_int() {
             return Some(Concrete::Value(Type::Int));
@@ -5714,7 +5731,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Function(function) => {
                 let returns = match function.return_type {
                     Hint::Void(_) => None,
-                    returns => Some(Box::new(self.written(returns, scope)?)),
+                    returns => Some(Box::new(self.returned(returns, scope)?)),
                 };
                 let parameters = function
                     .parameters
@@ -7705,6 +7722,25 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Statement::Try { body: tried, catches, finally })
     }
 
+    /// What a function type gives: a `T|Async<T>` gives the `Async`.
+    fn returned(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
+        if let Hint::Union(union) = hint {
+            let either = match (self.written(union.left, scope), self.written(union.right, scope)) {
+                (Ok(Written::Async(Some(gives))), Ok(value)) | (Ok(value), Ok(Written::Async(Some(gives))))
+                    if *gives == value =>
+                {
+                    Some(Written::Async(Some(gives)))
+                }
+                _ => None,
+            };
+            if let Some(either) = either {
+                return Ok(either);
+            }
+        }
+
+        self.written(hint, scope)
+    }
+
     /// The tags of the exception types a `catch` of `hint` takes, or none of them when it takes every one.
     fn caught(&self, tables: &Tables, hint: &Hint<'_>) -> Result<Vec<u64>, Unsupported> {
         match hint {
@@ -7858,8 +7894,11 @@ impl<'program, 'check> Front<'program, 'check> {
 
                             mir::Part::Value(shown.call(vec![self.expression(body, value)?]))
                         }
-                        Type::Float
-                        | Type::Array
+                        Type::Float => {
+                            let held = vec![self.expression(body, value)?];
+                            mir::Part::Value(mir::Expression::Runtime("sharp_float_to_text", Type::Text, held))
+                        }
+                        Type::Array
                         | Type::Mixed
                         | Type::Async
                         | Type::List(_)
@@ -7919,6 +7958,11 @@ impl<'program, 'check> Front<'program, 'check> {
         if let Some(kind @ Type::Function(_)) = kind {
             if matches!(expression.unparenthesized(), Expression::ArrowFunction(_) | Expression::Closure(_)) {
                 return self.lambda(body, expression.unparenthesized(), Some(kind));
+            }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && let Some(value) = self.method_value(body, expression, access, Some(kind))?
+            {
+                return Ok(value);
             }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
@@ -8217,6 +8261,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(value);
                 }
                 if let Some(value) = self.contains_value(body, access)? {
+                    return Ok(value);
+                }
+                if let Some(value) = self.method_value(body, expression, access, None)? {
                     return Ok(value);
                 }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
@@ -11320,22 +11367,97 @@ impl<'program, 'check> Front<'program, 'check> {
         if parameter_list.parameters.len() != taken.len() {
             return self.refuse(expression, "A lambda that leaves parameters out");
         }
+        // A lambda that gives a value where its `Async` is taken runs as an `async` one.
+        let converted = !is_async && returns == Some(Type::Async) && {
+            let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+            matches!(found, Some(Concrete::Function(Some(found), ..)) if !matches!(*found, Concrete::Async(_)))
+        };
         // An `async` lambda gives its `Async`, and its body returns what that gives.
-        let returns = if is_async {
+        let returns = if is_async || converted {
             let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
             let Some(Concrete::Function(Some(found), ..)) = found else {
                 return self.refuse(expression, "An `async` lambda of a type that is no function");
             };
-            let Concrete::Async(gives) = *found else {
-                return self.refuse(expression, "An `async` lambda that gives no `Async`");
-            };
-            gives.as_deref().map(Concrete::kind)
+            match *found {
+                Concrete::Async(gives) => gives.as_deref().map(Concrete::kind),
+                value if converted => Some(value.kind()),
+                _ => return self.refuse(expression, "An `async` lambda that gives no `Async`"),
+            }
         } else {
             returns
         };
         let parameters: Vec<_> = parameter_list.parameters.iter().zip(taken).collect();
 
-        self.closed(body, expression, &parameters, returns, is_async, code)
+        self.closed(body, expression, &parameters, returns, is_async || converted, code)
+    }
+
+    /// The function value of a method of an object written without a call, or none for any other member.
+    fn method_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+        expected: Option<Type>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let Some(instance) = self.class_of(body, access.object) else {
+            return Ok(None);
+        };
+        let is_field = self.info(body.tables, &instance).is_none_or(|class| class.fields.contains_key(name.value));
+        let found = (!is_field).then(|| self.method_of(body.tables, &instance, name.value, Vec::new())).flatten();
+        let (Some(signature), Some((called, ..))) = (found, self.accessor(body.tables, &instance, name.value)) else {
+            return Ok(None);
+        };
+        if signature.is_static || signature.takes_console {
+            return self.refuse(expression, "A static method, or one that takes a `Console`, as a value");
+        }
+        let kind = match expected {
+            Some(kind) => kind,
+            None => self.type_of(body, expression)?,
+        };
+        let Some((taken, mut returns)) = function_of(kind) else {
+            return self.refuse(expression, "A method as a value that is no function");
+        };
+        // A method that gives a value where its `Async` is taken runs as an `async` function.
+        let converted = returns == Some(Type::Async) && signature.returns != Some(Type::Async);
+        if converted {
+            returns = signature.returns;
+        }
+        if taken != signature.parameters || returns != signature.returns {
+            return self.refuse(expression, "A method as a value of another type");
+        }
+
+        let number = body.tables.number_function();
+        let class = body.tables.add_class(b"lambda", vec![Type::Object], Some(number));
+        let closure = mir::Local(0);
+        let mut locals = vec![Type::Object];
+        locals.extend(&taken);
+        let mut values =
+            vec![mir::Expression::Field(Box::new(mir::Expression::Local(closure)), class, 0)];
+        values.extend((1..locals.len()).map(|index| mir::Expression::Local(mir::Local(index))));
+        let call = called.call(values);
+        let statement = match returns {
+            Some(_) => mir::Statement::Return(Some(call)),
+            None => mir::Statement::Evaluate(call),
+        };
+        body.tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: locals.len(),
+                locals,
+                returns,
+                asynchronous: converted,
+                yields: None,
+                body: vec![statement],
+            },
+        );
+        let object = self.expression(body, access.object)?;
+        let allocated = mir::Expression::Allocate(class);
+
+        Ok(Some(mir::Expression::Initialize(Box::new(allocated), class, vec![(0, object)])))
     }
 
     /// The function value of a lambda written at `expression`, which holds the locals that code captures.
