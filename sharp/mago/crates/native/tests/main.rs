@@ -422,6 +422,7 @@ class Calls
 
     public function outer(): string
     {
+        $first = '';
         try {
             self::fail();
         } catch (RuntimeException $thrown) {
@@ -469,6 +470,7 @@ class Calls
     {
         $calls = new Calls();
         $out = told() . told('b') . told('c', 3, 'd', 4) . $calls->one(told('e', 5), 6) . $calls->one('f');
+        $first = '';
         try {
             $calls->at(1);
         } catch (ValueError $thrown) {
@@ -881,7 +883,8 @@ class Steps
         $seen = '';
         $fiber = new \Fiber(function (string $name) use ($turns) {
             $first = self::deep(1);
-            try {
+            $first = '';
+        try {
                 \Fiber::suspend(2);
             } catch (\RuntimeException $thrown) {
                 $first .= $thrown->getMessage() . ' ';
@@ -896,11 +899,13 @@ class Steps
         $fiber->throw(new \RuntimeException('boom'));
         $seen .= $fiber->isTerminated() ? 'ended ' : 'live ';
         $seen .= $fiber->getReturn() . ' ';
+        $first = '';
         try {
             $fiber->resume();
         } catch (\FiberError $error) {
             $seen .= $error->getMessage() . '; ';
         }
+        $first = '';
         try {
             \Fiber::suspend();
         } catch (\FiberError $error) {
@@ -909,6 +914,7 @@ class Steps
         $failing = new \Fiber(function () {
             throw new \RuntimeException('inside');
         });
+        $first = '';
         try {
             $failing->start();
         } catch (\RuntimeException $thrown) {
@@ -991,11 +997,13 @@ class Maps
         $seen .= $map[$first] . ' ' . $map->count() . ' ';
         $second = new Key('second');
         $seen .= (isset($map[$second]) ? 'set' : 'unset') . ' ';
+        $first = '';
         try {
             $seen .= $map[$second];
         } catch (\Error $error) {
             $seen .= \preg_replace('/#\d+/', '#N', $error->getMessage()) . ' ';
         }
+        $first = '';
         try {
             $map['text'] = 1;
         } catch (\TypeError $error) {
@@ -1100,16 +1108,19 @@ class Mirrors
         }
         $object = new \ReflectionClass(new Square('held'));
         $seen = $seen . $object->getName() . ';';
+        $first = '';
         try {
             new \ReflectionClass('App\\Missing');
         } catch (\ReflectionException $missing) {
             $seen = $seen . $missing->getMessage() . ' ' . $missing->getCode() . ';';
         }
+        $first = '';
         try {
             (new \ReflectionClass(Sealed::class))->newInstance();
         } catch (\ReflectionException $hidden) {
             $seen = $seen . $hidden->getMessage() . ';';
         }
+        $first = '';
         try {
             (new \ReflectionClass(Base::class))->newInstance();
         } catch (\Error $abstract) {
@@ -1119,6 +1130,7 @@ class Mirrors
         $secret = new \SensitiveParameterValue('kept');
         $seen = $seen . $mirrored->getName() . ' ' . $mirrored->getShortName() . ' '
             . ($mirrored instanceof \ReflectionClass ? 'class' : 'other') . ' ' . $secret->getValue() . ';';
+        $first = '';
         try {
             new \ReflectionObject('App\\Square');
         } catch (\TypeError $text) {
@@ -1203,21 +1215,25 @@ class Methods
         $made = (new \ReflectionClass(Shape::class))->getMethod('make');
         $seen .= self::show($made) . $made->invoke(null, 'now') . ';';
         $seen .= (new \ReflectionMethod(Shape::class, 'hidden'))->invoke(new Shape()) . ';';
+        $first = '';
         try {
             new \ReflectionMethod(Shape::class, 'missing');
         } catch (\ReflectionException $missing) {
             $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
         }
+        $first = '';
         try {
             new \ReflectionMethod('App\\Nothing', 'area');
         } catch (\ReflectionException $missing) {
             $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
         }
+        $first = '';
         try {
             $area->invoke(null);
         } catch (\ReflectionException $without) {
             $seen .= $without->getMessage() . ';';
         }
+        $first = '';
         try {
             $area->invoke(new Methods());
         } catch (\ReflectionException $other) {
@@ -1325,6 +1341,7 @@ class Uses
         $seen .= ' ' . $held(4);
         $seen .= ' ' . Text\join_all('-', array_map('App\\Text\\wrap', ['1', '2']));
         \refuse_none(1);
+        $first = '';
         try {
             $gone = 'App\\nothing';
             $gone('x');
@@ -1396,7 +1413,8 @@ namespace App {
             $seen .= $closure->getNumberOfRequiredParameters() . '/' . $closure->getNumberOfParameters() . ' '
                 . $closure->invoke(2) . ' ' . $closure->invokeArgs([2, 5])
                 . ($closure->isClosure() ? ' closure;' : ';');
-            try {
+            $first = '';
+        try {
                 new \ReflectionFunction('App\\nothing');
             } catch (\ReflectionException $missing) {
                 $seen .= $missing->getMessage() . ' ' . $missing->getCode();
@@ -1463,12 +1481,14 @@ namespace App {
             $plain = new \stdClass();
             $plain->added = 'late';
             $seen .= self::show(new \ReflectionProperty($plain, 'added'), $plain);
-            try {
+            $first = '';
+        try {
                 new \ReflectionProperty('App\\Account', 'gone');
             } catch (\ReflectionException $missing) {
                 $seen .= $missing->getMessage() . ';';
             }
-            try {
+            $first = '';
+        try {
                 (new \ReflectionProperty('App\\Account', 'id'))->getValue($plain);
             } catch (\ReflectionException $wrong) {
                 $seen .= $wrong->getMessage();
@@ -1601,12 +1621,14 @@ namespace App {
                     . ($class->hasProperty('name') ? 'y' : 'n') . ($class->hasProperty('secret') ? 'y' : 'n')
                     . ($class->hasProperty('desk') ? 'y' : 'n') . ';';
             }
-            try {
+            $first = '';
+        try {
                 $class->getProperty('secret');
             } catch (\ReflectionException $hidden) {
                 $seen .= $hidden->getMessage() . ';';
             }
-            try {
+            $first = '';
+        try {
                 new \ReflectionProperty('App\\Employee', 'secret');
             } catch (\ReflectionException $hidden) {
                 $seen .= $hidden->getMessage();
@@ -1685,17 +1707,20 @@ namespace App {
                 . ($queue instanceof \Countable ? ' countable' : '')
                 . ($queue instanceof \Traversable ? ' traversable' : '') . ';';
             $empty = new \SplStack();
-            try {
+            $first = '';
+        try {
                 $empty->pop();
             } catch (\RuntimeException $none) {
                 $seen .= $none->getMessage() . ';';
             }
-            try {
+            $first = '';
+        try {
                 $empty->top();
             } catch (\RuntimeException $none) {
                 $seen .= $none->getMessage() . ';';
             }
-            try {
+            $first = '';
+        try {
                 $seen .= $empty[3];
             } catch (\OutOfRangeException $none) {
                 $seen .= $none->getMessage();
@@ -1709,7 +1734,8 @@ namespace App {
             $seen .= $queue->setIteratorMode(\SplDoublyLinkedList::IT_MODE_DELETE) . self::walked($queue) . count($queue) . ';';
             $stack->push('d');
             $seen .= $stack->setIteratorMode(\SplStack::IT_MODE_LIFO + \SplStack::IT_MODE_DELETE) . self::walked($stack) . count($stack) . ';';
-            try {
+            $first = '';
+        try {
                 $stack->setIteratorMode(0);
             } catch (\RuntimeException $frozen) {
                 $seen .= $frozen->getMessage();
@@ -1789,7 +1815,8 @@ namespace App {
             $storage->setInfo('set');
             $seen .= ';' . count($storage) . $storage->getInfo() . $storage[$first]
                 . ($storage instanceof \ArrayAccess ? ' access' : '') . ($storage instanceof \Iterator ? ' iterator' : '');
-            try {
+            $first = '';
+        try {
                 $seen .= $storage[$second];
             } catch (\UnexpectedValueException $gone) {
                 $seen .= ';' . $gone->getMessage();
@@ -1941,6 +1968,7 @@ class Slots
 {
     private static function refused(\SplFixedArray $slots, mixed $at): string
     {
+        $first = '';
         try {
             $slots[$at] = 1;
 
@@ -1952,6 +1980,7 @@ class Slots
 
     private static function appended(\SplFixedArray $slots): string
     {
+        $first = '';
         try {
             $slots[] = 1;
 
@@ -1981,11 +2010,13 @@ class Slots
         $from = \SplFixedArray::fromArray([2 => 'x', 4 => 'y']);
         $listed = \SplFixedArray::fromArray([2 => 'x', 4 => 'y'], false);
         $seen = $seen . $slots->getSize() . ';' . $from->getSize() . $from[4] . $listed->getSize() . $listed[0] . ';';
+        $first = '';
         try {
             \SplFixedArray::fromArray(['k' => 1]);
         } catch (\InvalidArgumentException $named) {
             $seen = $seen . $named->getMessage() . ';';
         }
+        $first = '';
         try {
             new \SplFixedArray(-1);
         } catch (\ValueError $short) {
@@ -2062,16 +2093,19 @@ class Heaps
         $seen = $seen . ' ' . $both['data'] . $both['priority'];
         $queue->setExtractFlags(\SplPriorityQueue::EXTR_PRIORITY);
         $seen = $seen . ' ' . $queue->extract() . $queue->key() . ';';
+        $first = '';
         try {
             $queue->setExtractFlags(0);
         } catch (\RuntimeException $none) {
             $seen = $seen . $none->getMessage() . ';';
         }
+        $first = '';
         try {
             (new \SplMinHeap())->top();
         } catch (\RuntimeException $peeked) {
             $seen = $seen . $peeked->getMessage() . ';';
         }
+        $first = '';
         try {
             (new \SplPriorityQueue())->extract();
         } catch (\RuntimeException $drawn) {
@@ -2149,16 +2183,19 @@ class Walks
         $limited->rewind();
         $seen = $seen . $limited->getPosition() . $limited->current() . $limited->key()
             . $limited->getInnerIterator()->current() . ';';
+        $first = '';
         try {
             new \IteratorIterator([1]);
         } catch (\TypeError $listed) {
             $seen = $seen . $listed->getMessage() . ';';
         }
+        $first = '';
         try {
             new \LimitIterator($letters, -1);
         } catch (\ValueError $short) {
             $seen = $seen . $short->getMessage() . ';';
         }
+        $first = '';
         try {
             (new \EmptyIterator())->current();
         } catch (\BadMethodCallException $none) {
@@ -2216,6 +2253,7 @@ class Trees
         $shallow = new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST);
         $shallow->setMaxDepth(0);
         $seen = $seen . self::walked($shallow) . $shallow->getMaxDepth() . ';';
+        $first = '';
         try {
             new \RecursiveIteratorIterator(new \ArrayIterator([1]));
         } catch (\InvalidArgumentException $flat) {
@@ -2372,6 +2410,7 @@ class Takes
         $seen = self::sized($bag) . self::walked($bag) . self::walked(new \ArrayIterator(['d', 'e']))
             . self::first(new \ArrayIterator(['f'])) . self::first(null)
             . self::at(new \ArrayObject(['b' => 'g']));
+        $first = '';
         try {
             self::sized(7);
         } catch (\TypeError $number) {
@@ -2454,12 +2493,14 @@ class Orders
         $seen = $seen . $queue->extract() . $queue->extract() . $queue->extract() . ';';
         $words->insert('x');
         $words->fails = true;
+        $first = '';
         try {
             $words->insert('yy');
         } catch (\LogicException $thrown) {
             $seen = $seen . $thrown->getMessage();
         }
         $seen = $seen . ($words->isCorrupted() ? ' corrupted ' : ' sound ') . $words->count() . ';';
+        $first = '';
         try {
             $words->top();
         } catch (\RuntimeException $refused) {
@@ -2554,16 +2595,19 @@ class Files
             $seen = $seen . $info->getPathname() . ',' . $info->getFilename() . ',' . $info->getPath() . ','
                 . $info->getExtension() . ',' . $info->getBasename() . ';';
         }
+        $first = '';
         try {
             (new \SplFileInfo('nope'))->getSize();
         } catch (\RuntimeException $unread) {
             $seen = $seen . $unread->getMessage() . ';';
         }
+        $first = '';
         try {
             new \DirectoryIterator('nope');
         } catch (\UnexpectedValueException $unopened) {
             $seen = $seen . $unopened->getMessage() . ';';
         }
+        $first = '';
         try {
             new \FilesystemIterator('');
         } catch (\ValueError $empty) {
@@ -2629,6 +2673,7 @@ class Joins
         foreach ($cached->getCache() as $key => $value) {
             $seen = $seen . $key . $value;
         }
+        $first = '';
         try {
             $seen = $seen . $cached->__toString();
         } catch (\BadMethodCallException $unread) {
@@ -2741,7 +2786,8 @@ class Guard
         for ($i = 0; $i < $turns; $i++) {
             $out = '';
             foreach ([4, 7, 0] as $value) {
-                try {
+                $first = '';
+        try {
                     $out = $out . self::half((int) $value) . ';';
                 } catch (\LogicException $refused) {
                     $out = $out . $refused->getMessage() . ';';
@@ -3276,6 +3322,7 @@ class Account
 
     private function refused(): int
     {
+        $first = '';
         try {
             $this->read();
         } catch (\Error $error) {
@@ -3388,6 +3435,7 @@ class Tally
 
     private function refused(): int
     {
+        $first = '';
         try {
             $this->read();
         } catch (\Error $error) {
@@ -3460,6 +3508,7 @@ class Levels
 {
     private static function missing(mixed $value): string
     {
+        $first = '';
         try {
             Level::from($value);
 
@@ -3471,6 +3520,7 @@ class Levels
 
     private static function colored(string $value): string
     {
+        $first = '';
         try {
             return Color::from($value)->name;
         } catch (\ValueError $error) {
@@ -3651,6 +3701,7 @@ class Early
 
     private function describe(): string
     {
+        $first = '';
         try {
             return 'n' . $this->count;
         } catch (\Error $error) {
@@ -3787,16 +3838,19 @@ final class Dates
     public static function run(int $turns): string
     {
         $seen = '';
+        $first = '';
         try {
             new \DateTime('nonsense');
         } catch (\DateMalformedStringException $thrown) {
             $seen = $seen . $thrown->getMessage() . ';';
         }
+        $first = '';
         try {
             new \DateTimeZone('No/Where');
         } catch (\DateInvalidTimeZoneException $thrown) {
             $seen = $seen . $thrown->getMessage() . ';';
         }
+        $first = '';
         try {
             new \DateInterval('bad');
         } catch (\DateMalformedIntervalStringException $thrown) {
@@ -3970,21 +4024,25 @@ final class Periods
         foreach ($between as $date) {
             $seen .= $date->format('d') . ',';
         }
+        $first = '';
         try {
             new \DatePeriod($start, $day, 0);
         } catch (\Exception $e) {
             $seen .= $e->getMessage() . '|';
         }
+        $first = '';
         try {
             \DatePeriod::createFromISO8601String('nonsense');
         } catch (\Exception $e) {
             $seen .= $e->getMessage() . '|';
         }
+        $first = '';
         try {
             \DatePeriod::createFromISO8601String('2012-07-01T00:00:00Z/P7D');
         } catch (\Exception $e) {
             $seen .= $e->getMessage() . '|';
         }
+        $first = '';
         try {
             \DatePeriod::createFromISO8601String('R2/P7D');
         } catch (\Exception $e) {
@@ -4116,6 +4174,7 @@ final class Posting
 {
     public static function run(int $turns): string
     {
+        $first = '';
         try {
             $made = new \\CURLFile('z');
             $first = json_encode([$made]);
