@@ -103,12 +103,12 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
         roots.insert(object);
-        // Other threads read the object while a `parallel()` runs, so nothing is written to it then.
-        if !parallel::running() {
-            header.buffer(true);
-            if let Some(recorded) = value::recorded(header.table.get()) {
-                header.table.set(recorded);
-            }
+        header.buffer(true);
+        // Other threads read the object while a `parallel()` runs, so it keeps its table then.
+        if let Some(recorded) = value::recorded(header.table.get())
+            && !parallel::running()
+        {
+            header.table.set(recorded);
         }
         roots.len()
     }) else {
@@ -204,8 +204,16 @@ pub(crate) fn keep_roots(roots: Vec<usize>) {
 }
 
 /// Forgets `object`, which is about to be freed.
+///
+/// # Safety
+///
+/// `object` is not freed yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
+pub unsafe extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
+    // SAFETY: the caller's contract above. Every root has its bit set, so one without it is no root.
+    if !unsafe { object.as_ref() }.buffered() {
+        return;
+    }
     // As above: with the roots gone, there is nothing to forget.
     let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
@@ -340,10 +348,12 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
             }
         }
         if !closes {
-            ROOTS.with_borrow_mut(|roots| roots.extend(closing.iter().map(|(object, _)| *object)));
+            // SAFETY: no object is freed yet.
+            unsafe { keep(closing.iter().map(|(object, _)| *object)) };
             garbage = white(&colors);
         } else {
-            ROOTS.with_borrow_mut(|roots| roots.extend(garbage.iter().copied()));
+            // SAFETY: no object is freed yet.
+            unsafe { keep(garbage.iter().copied()) };
             // SAFETY: each is live, and held here until every block ran.
             let held: Vec<_> = closing.iter().map(|(object, _)| unsafe { Reference::hold(*object) }).collect();
             for (object, close) in closing {
@@ -379,6 +389,21 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
 
     Some(freed)
+}
+
+/// Keeps each of `objects` as a root for a later run.
+///
+/// # Safety
+///
+/// Each of `objects` is live.
+unsafe fn keep(objects: impl Iterator<Item = NonNull<Header>>) {
+    ROOTS.with_borrow_mut(|roots| {
+        for object in objects {
+            // SAFETY: the caller's contract above.
+            unsafe { object.as_ref() }.buffer(true);
+            roots.insert(object);
+        }
+    });
 }
 
 /// Gives `object` and what it reaches their holders back, since something outside holds it.
