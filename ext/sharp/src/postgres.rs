@@ -85,7 +85,9 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
-        b"query" | b"first" | b"scalar" | b"execute" => statement(operation, id, rest).await,
+        b"query" | b"rows" | b"first" | b"scalar" | b"execute" => {
+            statement(operation, id, rest).await
+        }
         b"wait" => wait(id, rest).await,
         _ => {
             return Err(format!(
@@ -246,6 +248,18 @@ async fn statement(operation: &[u8], id: u64, mut rest: &[u8]) -> Result<Vec<u8>
     let rows = connection.client.query(&prepared, &arguments).await?;
     let mut out = Vec::new();
     match operation {
+        b"rows" => {
+            let _ = write!(out, "a:{}:{{", rows.len());
+            for (index, row) in rows.iter().enumerate() {
+                let _ = write!(out, "i:{index};a:{}:{{", row.len());
+                for place in 0..row.len() {
+                    let _ = write!(out, "i:{place};");
+                    serialized_cell(&mut out, row, place)?;
+                }
+                out.push(b'}');
+            }
+            out.push(b'}');
+        }
         b"query" => {
             let _ = write!(out, "a:{}:{{", rows.len());
             for (index, row) in rows.iter().enumerate() {
