@@ -190,6 +190,7 @@ pub fn lower_package(
     let never = loaded::never(sources, loaded, &classes, &included);
     let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
     let running = guarded::running(&classes, &read, &runs);
+    anonymous::leave_out_unbuildable(&mut classes);
     extended::adopt(&mut classes);
     traits::adapt(&arena, &mut classes)?;
     let mut front = Front {

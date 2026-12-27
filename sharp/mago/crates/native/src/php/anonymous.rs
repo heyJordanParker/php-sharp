@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
+use mago_hash::HashSet;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMember;
@@ -63,6 +64,24 @@ pub(super) fn find_anonymous<'program>(
         });
     }
     node.visit_children(&mut |child| find_anonymous(child, unit, arena, found));
+}
+
+/// Leaves out each anonymous class whose parent or trait no file declares, so that only its own `new` is refused, and
+/// not every use of what it extends.
+pub(super) fn leave_out_unbuildable(classes: &mut [Declared<'_>]) {
+    let declared: HashSet<Vec<u8>> = classes.iter().map(|held| held.full.to_ascii_lowercase()).collect();
+    let missing = |name: &&[u8]| {
+        !declared.contains(&name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
+    };
+    for held in classes.iter_mut().filter(|held| held.anonymous.is_some()) {
+        if held.parent.iter().any(missing) || held.traits.iter().any(missing) {
+            held.anonymous = None;
+            held.parent = None;
+            held.implements = Vec::new();
+            held.traits = Vec::new();
+            held.members = &[];
+        }
+    }
 }
 
 impl Front<'_> {

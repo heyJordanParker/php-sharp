@@ -11493,6 +11493,14 @@ class Base
 
 class Made
 {
+    public static function unused(): object
+    {
+        return new class extends Base
+        {
+            use Gone;
+        };
+    }
+
     private static function counted(int $from): object
     {
         return new class($from) implements Countable
