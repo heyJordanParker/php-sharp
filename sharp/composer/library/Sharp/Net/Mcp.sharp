@@ -128,8 +128,8 @@ internal static class Mcp
             properties.remove(field);
         }
         open["properties"] = properties;
-        List<Any?> required = open.get("required") as List<Any?> ?? [];
-        open["required"] = required.filter((Any? field) => !tool.defaults.has(field as string ?? ""));
+        List<Any?> needed = open.get("required") as List<Any?> ?? [];
+        open["required"] = needed.filter((Any? field) => !tool.defaults.has(field as string ?? ""));
 
         return open;
     }
