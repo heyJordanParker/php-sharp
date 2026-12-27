@@ -2,6 +2,8 @@
 
 #[cfg(unix)]
 mod postgres;
+#[cfg(unix)]
+mod real_postgres;
 
 use std::io;
 use std::io::Read;
