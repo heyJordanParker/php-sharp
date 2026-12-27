@@ -336,11 +336,7 @@ fn declare_classes(prepared: &Rc<Prepared>, program: &Program, made: Vec<Made>, 
                 fields: held.fields.len(),
                 constructor: constructor.0,
             };
-            let maker = kept(maker);
-            names::declare_maker(&held.name, run_maker, maker);
-            // What makes an object no constructor runs on, as a compiled class declares it too.
-            let (public, held) = (Visibility::Public, &held.name);
-            names::declare_method(held, names::BARE, run_bare_maker, maker, public, held, false);
+            names::declare_maker(&held.name, run_maker, kept(maker));
         }
     }
     for Declaring { class, name, function, visibility, instance, declared_by } in methods {
@@ -456,15 +452,6 @@ unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, 
     let constructed = guarded(|| Ok(maker.prepared.call(maker.constructor, arguments, &mut Console)?));
 
     ended(constructed.map(|_| Words::new(object)))
-}
-
-unsafe extern "C" fn run_bare_maker(context: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: `prepare` gave the context, which is never freed.
-    let maker = unsafe { &*context.cast::<Maker>() };
-    // SAFETY: the caller gives `count` values, and one holder of each.
-    drop(unsafe { taken(arguments, count) });
-
-    Words::new(maker.prepared.instance(maker.class, maker.fields))
 }
 
 /// The values a caller gives up.
