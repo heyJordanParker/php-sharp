@@ -14,6 +14,7 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookList;
+use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Sequence;
 use mago_word::word;
 
@@ -21,6 +22,7 @@ use super::Body;
 use super::CONSTRUCTOR;
 use super::Concrete;
 use super::Declared;
+use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
@@ -68,6 +70,8 @@ pub(super) struct Member {
     pub(super) written: Option<Written>,
     /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
     pub(super) accessors: Option<[bool; 2]>,
+    /// The initial value it declares, when it declares one: `None` for one that runs code.
+    pub(super) initial: Option<Option<Fallback>>,
 }
 
 /// What a declaration writes of one member.
@@ -79,6 +83,7 @@ struct Declaration<'declaration, 'arena> {
     runs_accessor: bool,
     /// Whether it runs a `get` and a `set`.
     hooks: [bool; 2],
+    initial: Option<&'declaration Expression<'arena>>,
 }
 
 /// The members a class value's class holds, each with the class that declares it, and the type arguments their types
@@ -100,6 +105,10 @@ impl<'program> Front<'program, '_> {
                             is_field: true,
                             runs_accessor: false,
                             hooks: [false; 2],
+                            initial: match item {
+                                PropertyItem::Concrete(item) => Some(item.value),
+                                PropertyItem::Abstract(_) => None,
+                            },
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -112,6 +121,7 @@ impl<'program> Front<'program, '_> {
                         is_field: false,
                         runs_accessor: runs_accessor(&hooked.hook_list),
                         hooks: accessors_run(&hooked.hook_list),
+                        initial: hooked.initial_value.as_ref().map(|initial| initial.value),
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -123,6 +133,7 @@ impl<'program> Front<'program, '_> {
                         is_field: false,
                         runs_accessor: true,
                         hooks: [true, false],
+                        initial: None,
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -138,6 +149,7 @@ impl<'program> Front<'program, '_> {
                             is_field: parameter.hooks.is_none(),
                             runs_accessor: parameter.hooks.as_ref().is_some_and(runs_accessor),
                             hooks: parameter.hooks.as_ref().map_or([false; 2], accessors_run),
+                            initial: None,
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -199,7 +211,10 @@ impl<'program> Front<'program, '_> {
         // Which accessors the other kinds run is not followed.
         let accessors = (!is_abstract && !is_static && !is_extern).then_some(declared.hooks);
 
+        let initial = declared.initial.map(|value| self.written_value(value).ok());
+
         Some(Member {
+            initial,
             accessors,
             name: declared.name,
             visibility,
