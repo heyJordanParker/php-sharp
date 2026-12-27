@@ -45,6 +45,7 @@ pub struct Icu {
     pub(crate) to_ascii: Named,
     pub(crate) to_unicode: Named,
     pub(crate) close_idna: unsafe extern "C" fn(*mut c_void),
+    pub(crate) canonicalize: unsafe extern "C" fn(*const c_char, *mut c_char, i32, *mut Status) -> i32,
 }
 
 /// `usearch_open`: the pattern, the text, the locale and the breaks a match stands between.

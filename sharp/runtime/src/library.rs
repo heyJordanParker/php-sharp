@@ -1537,19 +1537,25 @@ static ROWS: LazyLock<Vec<Row>> =
 /// The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
-    let line = |row: &Row| {
-        let (written, read) = writes(row.name.as_bytes());
+    let listed = |name: &str| {
+        let (written, read) = writes(name.as_bytes());
 
-        let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
+        let caller = if reads_caller(name.as_bytes()) { " caller" } else { "" };
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, "\n"].concat()
+        [name, " ", &written.to_string(), " ", &read.to_string(), caller, "\n"].concat()
     };
+    let line = |row: &Row| listed(row.name);
 
-    // ICU's rows come last, and only a program that links it has them.
-    let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
-    let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+    // ICU's rows come last, and only a program that links it has them. Each is listed wherever the table is read, so
+    // compiled code names it by the number it has in such a program.
+    let icu = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of));
+    let icu: Vec<&str> = icu.map(|of| of.split('(').next().unwrap_or(of)).collect();
+    let mut table: String = ROWS.iter().filter(|row| !icu.contains(&row.name)).map(line).collect();
+    for name in icu {
+        table.push_str(&listed(name));
+    }
 
-    ROWS.iter().filter(linked_always).map(line).collect()
+    table
 }
 
 /// The name and the parameters of PHP's function of the name.
@@ -1602,8 +1608,15 @@ pub fn row(name: &[u8]) -> Option<u32> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
     let writes = number % 2 == 1;
+    let Some(row) = ROWS.get((number / 2) as usize) else {
+        // Only ICU's rows stand past the table, in a program that links no ICU.
+        let why = "A function of ext/intl needs ICU, which sharp/bin/intl-libraries puts beside the runtime";
+        assert!(names::raise(b"Error", why), "{why}");
+
+        return Words::default();
+    };
     // SAFETY: the caller's contract.
-    unsafe { ran(&ROWS[(number / 2) as usize], arguments, count, writes) }
+    unsafe { ran(row, arguments, count, writes) }
 }
 
 /// [`sharp_library_row`] for a function that [`reads_caller`], called by code of `class` where `static` means `called`.

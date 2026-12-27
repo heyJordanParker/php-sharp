@@ -4,6 +4,7 @@
 #include <unicode/ubrk.h>
 #include <unicode/ucol.h>
 #include <unicode/uidna.h>
+#include <unicode/uloc.h>
 #include <unicode/unorm2.h>
 #include <unicode/usearch.h>
 #include <unicode/ustring.h>
@@ -53,6 +54,7 @@ static const struct {
 	void (*to_ascii)(void);
 	void (*to_unicode)(void);
 	void (*close_idna)(void);
+	void (*canonicalize)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(u_strFromUTF8),
@@ -86,6 +88,7 @@ static const struct {
 	FUNCTION(uidna_nameToASCII_UTF8),
 	FUNCTION(uidna_nameToUnicodeUTF8),
 	FUNCTION(uidna_close),
+	FUNCTION(uloc_canonicalize),
 };
 
 const void *sharp_icu(void)

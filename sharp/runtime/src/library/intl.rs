@@ -1,14 +1,18 @@
 //! The rows of ext/intl's functions, which the table holds only where the program links ICU.
 
+use std::ffi::CString;
+
 use super::Function;
 use super::Given;
 use super::Refusal;
+use super::array_of;
 use super::at;
 use super::bytes;
 use super::given;
 use super::int;
 use super::writers::Writer;
 use super::written;
+use crate::classes::locale::default_locale;
 use crate::grapheme;
 use crate::grapheme::Counted;
 use crate::grapheme::Search;
@@ -99,6 +103,7 @@ pub(super) const INTL: &[(&str, Function)] = &[
             answered("grapheme_levenshtein", distance.map(Mixed::Int), Mixed::Bool(false))
         },
     ),
+    ("locale_lookup(array $languageTag, path $locale, bool $canonicalize=, ?path $defaultLocale=)", locale_lookup),
     ("normalizer_normalize(string $string, int $form=)", |a| {
         let (icu, form) = asked(a, "normalizer_normalize")?;
         let text = bytes(at(a, 0));
@@ -325,4 +330,117 @@ fn domain(a: &mut [Mixed], function: &str, ascii: bool) -> Given {
     told(a, 3, Mixed::Array(found));
 
     Ok(if converted.errors == 0 { written(converted.result) } else { Mixed::Bool(false) })
+}
+
+/// The longest locale ext/intl takes, `INTL_MAX_LOCALE_LEN`.
+const LONGEST_LOCALE: usize = 156;
+
+/// `locale_lookup`, RFC 4647's lookup of a language range among tags.
+fn locale_lookup(a: &[Mixed]) -> Given {
+    let icu = here("locale_lookup")?;
+    icu::set_error(icu::ZERO_ERROR, None);
+    let fallback = given(a, 3).map(bytes);
+    let mut range = bytes(at(a, 1));
+    if range.is_empty() {
+        range = fallback.clone().unwrap_or_else(default_locale);
+    }
+    let illegal = |why: &str| {
+        icu::set_error(1, Some(format!("locale_lookup(): {why}")));
+
+        Ok(Mixed::Null)
+    };
+    if range.len() > LONGEST_LOCALE {
+        return illegal(&format!("Locale string too long, should be no longer than {LONGEST_LOCALE} characters"));
+    }
+    let tags = array_of(at(a, 0))?;
+    if tags.len() == 0 {
+        return Ok(written(fallback.unwrap_or_default()));
+    }
+    // Each tag as it is matched, lowercased with `_` for `-`, beside the tag as it was given.
+    let mut held = Vec::new();
+    for (_, value) in tags.iter() {
+        let refused = |kind: &'static [u8], why: &str| {
+            Err((kind, format!("locale_lookup(): Argument #1 ($languageTag) must {why}")))
+        };
+        let Mixed::String(tag) = value else {
+            return refused(b"TypeError", "only contain string values");
+        };
+        if tag.contains(&0) {
+            return refused(b"ValueError", "not contain any null bytes");
+        }
+        if tag.is_empty() {
+            return illegal("unable to canonicalize lang_tag");
+        }
+        held.push((matched(&tag), tag.to_vec()));
+    }
+    let canonical = a.get(2).is_some_and(Mixed::to_bool);
+    if canonical {
+        for (tag, _) in &mut held {
+            let Some(found) = canonicalized(icu, tag) else {
+                return illegal("unable to canonicalize lang_tag");
+            };
+            *tag = matched(&found);
+        }
+        let Some(found) = canonicalized(icu, &range) else {
+            return illegal("unable to canonicalize loc_range");
+        };
+        range = found;
+    }
+    if range.is_empty() {
+        return illegal("unable to canonicalize lang_tag");
+    }
+    let range = matched(&range);
+    let mut end = range.len();
+    let found = loop {
+        if let Some((tag, original)) = held.iter().find(|(tag, _)| *tag == range[..end]) {
+            break Some(if canonical { tag.clone() } else { original.clone() });
+        }
+        let Some(shorter) = shorter(&range, end) else {
+            break None;
+        };
+        end = shorter;
+    };
+
+    Ok(written(found.filter(|found| !found.is_empty()).or(fallback).unwrap_or_default()))
+}
+
+fn matched(tag: &[u8]) -> Vec<u8> {
+    tag.iter().map(|&byte| if byte == b'-' { b'_' } else { byte.to_ascii_lowercase() }).collect()
+}
+
+/// Where the next shorter range ends, `getStrrtokenPos`: at the separator before, or before a singleton's.
+fn shorter(range: &[u8], end: usize) -> Option<usize> {
+    let separates = |byte: u8| byte == b'_' || byte == b'-';
+    let at = (0..end).rev().find(|&at| separates(range[at]) || range[at] == b'@')?;
+    let cut = if at >= 2 && separates(range[at - 2]) { at - 2 } else { at };
+
+    (cut >= 1).then_some(cut)
+}
+
+/// `uloc_canonicalize` of the locale, or nothing where ICU gives none.
+fn canonicalized(icu: &Icu, locale: &[u8]) -> Option<Vec<u8>> {
+    if locale.len() > LONGEST_LOCALE {
+        return None;
+    }
+    let locale = CString::new(locale).ok()?;
+    let mut out = vec![0_u8; 512];
+    loop {
+        let mut status = icu::ZERO_ERROR;
+        // SAFETY: ICU reads the NUL-terminated locale, and writes at most the capacity into `out`.
+        let length = unsafe {
+            let capacity = i32::try_from(out.len()).unwrap_or(i32::MAX);
+            (icu.canonicalize)(locale.as_ptr(), out.as_mut_ptr().cast(), capacity, &raw mut status)
+        };
+        let length = usize::try_from(length).ok()?;
+        if status == icu::BUFFER_OVERFLOW_ERROR {
+            out.resize(length + 1, 0);
+            continue;
+        }
+        if status > 0 || length == 0 {
+            return None;
+        }
+        out.truncate(length);
+
+        return Some(out);
+    }
 }
