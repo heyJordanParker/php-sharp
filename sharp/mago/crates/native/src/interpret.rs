@@ -789,6 +789,8 @@ enum By {
     Row,
     /// The closure of what `(...)` follows.
     Callable,
+    /// What `Closure::fromCallable` gives.
+    FromCallable,
     /// The property a value of any type holds under a name.
     Property,
     /// A write to it.
@@ -1658,6 +1660,13 @@ fn turns(
                             unsafe { answered.take() }
                         }
                         (By::Callable, _) => called!(callable::made(given, b"")),
+                        (By::FromCallable, _) => {
+                            let [value, from, called] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            let (from, called) = (compiled::text(from), compiled::text(called));
+                            called!(callable::from_callable(value.clone(), &from, &called))
+                        }
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);

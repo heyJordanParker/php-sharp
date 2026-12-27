@@ -545,6 +545,20 @@ pub extern "C" fn sharp_callable_method(
     Words::new(callable::made(named, &from))
 }
 
+/// What `Closure::fromCallable` in compiled PHP gives, which asks as the code of the class `from` does, where `static`
+/// means `called`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_from_callable(
+    value: &sharp_runtime::value::Slot,
+    from: ManuallyDrop<Text>,
+    called: ManuallyDrop<Text>,
+) -> Words {
+    library::declare();
+    let made = callable::from_callable((*borrowed(value)).clone(), &from, &called);
+
+    ended(Ok(Words::new(made)))
+}
+
 /// What a `require` in compiled PHP calls.
 ///
 /// # Safety

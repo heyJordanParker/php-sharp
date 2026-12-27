@@ -67,6 +67,38 @@ pub(crate) fn made(named: Vec<Mixed>, from: &[u8]) -> Mixed {
     Mixed::Object(Reference::keeping(declared(), Box::new(Named(callable, Mixed::String(Text::new(from.to_vec()))))))
 }
 
+/// PHP's `Closure::fromCallable` of the value, asked by code of the class `from`, where `static` means `called`. A value
+/// that code can't call throws PHP's `TypeError`.
+pub(crate) fn from_callable(value: Mixed, from: &[u8], called: &[u8]) -> Mixed {
+    names::deprecate_callable(&value);
+    if let Some(why) = names::refused_callable(&value, from, called) {
+        let message = format!("Failed to create closure from callable: {why}");
+        assert!(names::raise(b"TypeError", &message), "{message}");
+
+        return Mixed::Null;
+    }
+    // What `self`, `static` and `parent` name is bound now, not where the closure is called.
+    let bound = |name: &[u8]| {
+        let (word, rest) = name.split_at(name.windows(2).position(|pair| pair == b"::").unwrap_or(name.len()));
+        let class = match word.to_ascii_lowercase().as_slice() {
+            b"self" => from.to_vec(),
+            b"static" => called.to_vec(),
+            b"parent" => names::parent_of(from),
+            _ => word.to_vec(),
+        };
+
+        Mixed::String(Text::new([class.as_slice(), rest].concat()))
+    };
+    let named = match &value {
+        Mixed::Object(_) if names::class_of(&value, b"Closure").starts_with(b"Closure") => return value,
+        Mixed::Object(_) => vec![value.clone(), Mixed::String(Text::new(b"__invoke".to_vec()))],
+        Mixed::String(name) if name.windows(2).any(|pair| pair == b"::") => vec![bound(name)],
+        _ => vec![value.clone()],
+    };
+
+    made(named, from)
+}
+
 /// The name of the function, which in a namespace may be the global one of the same name.
 fn function(name: &[u8]) -> Option<Mixed> {
     let global = name.rsplit(|byte| *byte == b'\\').next().unwrap_or(name);
