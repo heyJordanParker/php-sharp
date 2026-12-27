@@ -2,6 +2,7 @@
 //! test is printed when it fails, a test past its limit is ended, and the cases after it run in a new process.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -66,6 +67,9 @@ struct Reported {
     /// The case's work, and what it takes on an idle computer, in nanoseconds.
     work: Option<u64>,
     time: Option<u64>,
+    /// Each database server that doesn't tell its work, and what ends that, so the case counts it by the clock.
+    #[serde(default)]
+    unseen: Vec<String>,
 }
 
 /// The count of a case that did `work` and takes `time`. What its threads did side by side counts once in its time.
@@ -274,6 +278,7 @@ impl TestRun<'_> {
             failed: 0,
             passed: 0,
             unnamed: 0,
+            by_the_clock: BTreeSet::new(),
         };
         std::thread::scope(|scope| {
             let (sender, receiver) = mpsc::channel();
@@ -338,6 +343,8 @@ struct Run<'run> {
     passed: usize,
     /// The processes that ended without saying which cases they held.
     unnamed: usize,
+    /// What the cases reported of servers that are counted by the clock.
+    by_the_clock: BTreeSet<String>,
 }
 
 impl Run<'_> {
@@ -427,7 +434,8 @@ impl Run<'_> {
                 self.run_next(share, now);
             }
             // The process that says where it was is ending, so no case of its own runs next.
-            Ok(Reported { at: Some(at), stuck: Some(stuck), work, time, .. }) => {
+            Ok(Reported { at: Some(at), stuck: Some(stuck), work, time, unseen, .. }) => {
+                self.by_the_clock.extend(unseen);
                 let took = counted(nanoseconds(work), nanoseconds(time));
                 let detail = match stuck.first() {
                     Some(place) => format!("{place}: {}", self.ran_past(took)),
@@ -435,7 +443,8 @@ impl Run<'_> {
                 };
                 self.case_ran(share, at, Some(&detail), took);
             }
-            Ok(Reported { at: Some(at), failure, work, time, .. }) => {
+            Ok(Reported { at: Some(at), failure, work, time, unseen, .. }) => {
+                self.by_the_clock.extend(unseen);
                 self.case_ran(share, at, failure.as_deref(), counted(nanoseconds(work), nanoseconds(time)));
                 self.run_next(share, now);
             }
@@ -581,6 +590,9 @@ impl Run<'_> {
                 .collect()
         };
         passed.record(tests, &ran);
+        for why in &self.by_the_clock {
+            eprintln!("by the clock: {why}");
+        }
         let took = dealt_over_cores(self.tests.values().map(|outcome| outcome.took));
 
         let dealt: usize = self.tests.values().map(|outcome| outcome.cases).sum();
