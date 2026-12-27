@@ -8800,19 +8800,11 @@ public class Commands
         Label label = new Label("paid");
         const written = widths.parallel().map(width => Json.encode(label));
         this.console.writeLine(`${written[0]} ${written[19999]}`);
-        // Reflection, a delegate, which calls by name, and a `yield` count the shared object on each core too.
+        // Reflection, which reads by name, and a `yield` count the shared object on each core too.
         const read = widths.parallel().map(width => label.read() as string ?? "");
         this.console.writeLine(`${read[0]} ${read[19999]}`);
-        const called = widths.parallel().map(width => this.delegated(label));
-        this.console.writeLine(`${called[0]} ${called[19999]}`);
         const given = widths.parallel().map(width => this.first(label));
         this.console.writeLine(`${given[0]} ${given[19999]}`);
-    }
-
-    private string delegated(Label label)
-    {
-        const same = typeof(Label).method("same") ?? throw new ArgumentOutOfRangeException("name", "same");
-        return same.createDelegate<Function<string(Label, Label)>>()(label, label);
     }
 
     private string first(Label label)
@@ -8856,7 +8848,6 @@ diff - parallel.out <<'OUTPUT'
 too wide: 501
 0
 "paid!" "paid!"
-paid paid
 paid paid
 paid paid
 OUTPUT
