@@ -9738,6 +9738,8 @@ A segment is one of four templates, which read a path as endpoint routing reads 
 
 `Routes.map(methods, path, handler)` registers one route for each method of a `List<HttpMethod>`, as `get` registers one for GET. `Routes.fallback(handler)` answers every request that no route answered, with the response its handler returns, and returns `void`, so no route can follow it. A path segment the field can't read matches no route, so it answers 404 where no other route or the fallback answers it. The 400 for a value the struct can't read stays for the values of the query and the body.
 
+`Routes.openapi(path)` answers GET with an OpenAPI 3.2 file of the routes beside it: those of its own chain or group, and no group below. Two groups that write `.openapi` with one path share one file and one address, and each path of it is open whatever prefix the request has. The file is written from the types the handlers take and give. A field its template captures is a `path` parameter, and every other field is a `query` parameter, or for `post`, `put` and `patch` a field of the JSON body. A handler's value is 200 with its schema, nothing is 204, `Created<T>` is 201 with `T`, `FileContent` is binary, and a `Result` adds the problem details of its error.
+
 Each wrong template throws `ArgumentException`, from the constructor, naming the struct by its full name and what to write:
 
 - A `{name}` segment that names no field of `TRoute`: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``.

@@ -1,0 +1,20 @@
+namespace Sharp.Net;
+
+/// The routes written side by side in one chain or one group, and the OpenAPI paths that cover them.
+internal final class RouteScope
+{
+    private List<string> documents = [];
+    private List<DescribedRoute> routes = [];
+
+    public List<DescribedRoute> covered(string document) => this.documents.contains(document) ? this.routes : [];
+
+    public void cover(string document)
+    {
+        this.documents.add(document);
+    }
+
+    public void describe(DescribedRoute route)
+    {
+        this.routes.add(route);
+    }
+}

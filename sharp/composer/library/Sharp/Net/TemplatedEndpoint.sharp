@@ -1,0 +1,9 @@
+namespace Sharp.Net;
+
+/// What OpenApi reads of a RoutePath<TRoute>, whatever its TRoute is.
+internal interface TemplatedEndpoint : Endpoint
+{
+    List<string> captures();
+
+    string template();
+}

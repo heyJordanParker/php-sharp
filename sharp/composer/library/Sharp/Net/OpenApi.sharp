@@ -1,0 +1,115 @@
+namespace Sharp.Net;
+
+import Sharp.Async;
+import Sharp.Encoding.JsonValue;
+import Sharp.JsonSchema;
+
+/// The OpenAPI 3.2 file `.openapi(path)` answers with: each route of each chain and group that wrote the same path.
+internal static class OpenApi
+{
+    internal static Map<string, Any?> document(List<RouteScope> scopes, Endpoint at)
+    {
+        Map<string, Map<string, Any?>> paths = [:];
+        for (const scope of scopes) {
+            for (const described of scope.covered(at.pattern)) {
+                const template = described.path.template();
+                Map<string, Any?> operations = paths.get(template) ?? [:];
+                for (const method of described.methods) {
+                    const name = method.name.lowercase();
+                    operations[name] = OpenApi.operation(described, name, `#/paths/${OpenApi.escaped(template)}/${name}`);
+                }
+                paths[template] = operations;
+            }
+        }
+
+        return [
+            "openapi": "3.2.0",
+            "info": ["title": "API", "version": "1.0.0"],
+            "paths": paths.isEmpty() ? new JsonValue([:]) : paths,
+        ];
+    }
+
+    private static Map<string, Any?> operation(DescribedRoute described, string method, string at)
+    {
+        const schema = JsonSchema.describe(described.route, `${at}/requestBody/content/application~1json/schema`, [:]);
+        const properties = schema.get("properties") as Map<string, Any?> ?? [:];
+        const mandatory = schema.get("required") as List<Any?> ?? [];
+        const captured = described.path.captures();
+        const inBody = method == "post" || method == "put" || method == "patch";
+        List<Map<string, Any?>> parameters = [];
+        Map<string, Any?> fields = [:];
+        List<string> bodyNeeds = [];
+        for (const [name, property] of properties) {
+            const needed = mandatory.contains(name);
+            if (captured.contains(name)) {
+                parameters.add(["name": name, "in": "path", "required": true, "schema": property]);
+            } else if (inBody) {
+                fields[name] = property;
+                if (needed) {
+                    bodyNeeds.add(name);
+                }
+            } else {
+                parameters.add(["name": name, "in": "query", "required": needed, "schema": property]);
+            }
+        }
+        Map<string, Any?> operation = [:];
+        if (parameters.isNotEmpty()) {
+            operation["parameters"] = parameters;
+        }
+        if (fields.isNotEmpty()) {
+            Map<string, Any?> body = ["type": "object", "properties": fields];
+            if (bodyNeeds.isNotEmpty()) {
+                body["required"] = bodyNeeds;
+            }
+            operation["requestBody"] = ["required": true, "content": ["application/json": ["schema": body]]];
+        }
+        operation["responses"] = OpenApi.responses(described.answer, `${at}/responses`);
+
+        return operation;
+    }
+
+    private static Map<string, Any?> responses(Class<Any?> answer, string at)
+    {
+        if (answer.genericDefinition() == typeof(Async)) {
+            return OpenApi.responses(answer.typeArguments()[0], at);
+        }
+        if (answer.name() == "void" || answer.name() == "null") {
+            return ["204": ["description": "No Content"]];
+        }
+        if (answer.isNullable()) {
+            Map<string, Any?> either = OpenApi.responses(answer.nonNullable(), at);
+            either["204"] = ["description": "No Content"];
+
+            return either;
+        }
+        if (answer.genericDefinition() == typeof(Result)) {
+            Map<string, Any?> outcomes = OpenApi.responses(answer.typeArguments()[0], at);
+            outcomes["default"] = [
+                "description": "A problem",
+                "content": ["application/problem+json" : new JsonValue([:])],
+            ];
+
+            return outcomes;
+        }
+        if (answer.genericDefinition() == typeof(Created)) {
+            return ["201": OpenApi.json("Created", answer.typeArguments()[0], `${at}/201`)];
+        }
+        if (answer == typeof(FileContent)) {
+            return ["200": ["description": "OK", "content": ["application/octet-stream" : new JsonValue([:])]]];
+        }
+        if (answer == typeof(HttpResponse)) {
+            return ["200": ["description": "OK"]];
+        }
+
+        return ["200": OpenApi.json("OK", answer, `${at}/200`)];
+    }
+
+    private static Map<string, Any?> json(string description, Class<Any?> type, string at) => [
+        "description": description,
+        "content": [
+            "application/json": ["schema": JsonSchema.describe(type, `${at}/content/application~1json/schema`, [:])],
+        ],
+    ];
+
+    private static string escaped(string template) => template.replace("~", "~0").replace("/", "~1");
+}

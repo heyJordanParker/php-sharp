@@ -3,7 +3,7 @@ namespace Sharp.Net;
 import Sharp.Internal;
 import Sharp.Text.Regex;
 
-public final class RoutePath<TRoute : Object> : Endpoint
+public final class RoutePath<TRoute : Object> : TemplatedEndpoint
 {
     private List<string> segments;
 
@@ -61,6 +61,28 @@ public final class RoutePath<TRoute : Object> : Endpoint
                 }
             }
         }
+    }
+
+    public List<string> captures()
+    {
+        List<string> names = [];
+        for (const segment of this.segments) {
+            if (this.named(segment) is string name) {
+                names.add(name);
+            }
+        }
+
+        return names;
+    }
+
+    public string template() =>
+        RoutePath<TRoute>.joined(this.segments.map((string segment) => this.templated(segment)));
+
+    private string templated(string segment)
+    {
+        const name = this.named(segment);
+
+        return name is string ? `{${name}}` : segment;
     }
 
     public string path(TRoute? route = null)
