@@ -7746,6 +7746,43 @@ impl<'program, 'check> Front<'program, 'check> {
             })
     }
 
+    /// The arguments of a `new` of a class that takes a `Console`, without the `Console`, which a compiled program has
+    /// no object of. Each is written by its place.
+    fn arguments_but_console(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+        parameters: &[Type],
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let mut kinds = parameters.iter();
+        let mut values = Vec::with_capacity(parameters.len());
+        for argument in &arguments.arguments {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(expression, "A named argument to a class that takes a `Console`");
+            };
+            let is_console = self
+                .class_of(body, argument.value)
+                .is_some_and(|instance| instance.class.eq_ignore_ascii_case(CONSOLE.as_bytes()));
+            if is_console {
+                if !matches!(argument.value, Expression::Access(Access::Property(_))) {
+                    return self.refuse(expression, "A `Console` that is no property");
+                }
+                self.system_console(expression.span().start.offset)?;
+                continue;
+            }
+            let Some(kind) = kinds.next() else {
+                return self.refuse(expression, "A `new` with another number of arguments");
+            };
+            values.push(self.expression_as(body, argument.value, Some(*kind))?);
+        }
+        if kinds.next().is_some() {
+            return self.refuse(expression, "A call that leaves arguments out");
+        }
+
+        Ok(values)
+    }
+
     /// The function of sharp/runtime that a call of a member of `Console` runs, which a compiled program has no object
     /// of. `writeLine` is a statement of its own, which builds no `string`.
     fn console_call(&self, expression: &Expression<'_>) -> Option<builtins::Builtin> {
@@ -8193,10 +8230,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 let Some((class, constructor)) = found else {
                     return self.refuse(expression, "A `new` of other than a class of the program");
                 };
-                if constructor.takes_console {
-                    return self.refuse(expression, "A `new` of a class that takes a `Console`");
-                }
                 let values = match &instantiation.argument_list {
+                    Some(arguments) if constructor.takes_console => {
+                        self.arguments_but_console(body, expression, arguments, &constructor.parameters)?
+                    }
+                    None if constructor.takes_console => {
+                        return self.refuse(expression, "A `new` that leaves a `Console` out");
+                    }
                     Some(arguments) => self.arguments(
                         body,
                         expression,

@@ -9603,6 +9603,64 @@ OUTPUT
 echo "The native program of processes ran as expected."
 }
 
+# Commands reads a command's options into the struct its handler takes.
+command_lines() {
+cd "$project"
+"$sharp" new console commands-app
+cd commands-app
+cat > app/Add.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+
+public struct Add
+{
+    public Add(
+        [Argument]
+        public string name { get; },
+        public int times { get; } = 1,
+        public bool loud { get; } = false,
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Commands as CommandLine;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+        private Console console,
+    ) {}
+
+    public ExitCode main() => new CommandLine(this.environment, this.console)
+            .add("add", "Adds a name.", this.add)
+            .run();
+
+    private ExitCode add(Add options)
+    {
+        for (let turn = 0; turn < options.times; turn++) {
+            this.console.writeLine(options.loud ? options.name.uppercase() : options.name);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/command-lines" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/command-lines" add x --times 2 --loud > commands.out
+diff - commands.out <<'OUTPUT'
+X
+X
+OUTPUT
+echo "The native program of commands ran as expected."
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -9615,7 +9673,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes secret regex keys web timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes command_lines secret regex keys web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
