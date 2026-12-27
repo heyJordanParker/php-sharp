@@ -4504,6 +4504,9 @@ impl<'program> Front<'program> {
         if !self.script && !self.scoped && name == b"compact" {
             return self.compact_variables(body, expression, &arguments);
         }
+        if let ([object, held, value, class], b"sharp_write_property") = (arguments.as_slice(), name.as_slice()) {
+            return self.private_written(body, &[object, held, value, class]);
+        }
         if let Some(read) = self.argument_call(body, expression, &name, &arguments)? {
             return Ok(read);
         }
