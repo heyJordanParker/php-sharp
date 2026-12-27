@@ -7736,7 +7736,20 @@ impl<'program, 'check> Front<'program, 'check> {
                 Concrete::List(element) => Ok(element.slot()),
                 _ => self.refuse(expression, "A collection other than a `List`"),
             },
-            _ => self.refuse(expression, "A collection other than a `List`"),
+            // The checker types a written list by its items, so what they share is what it holds.
+            _ => match expression.unparenthesized() {
+                Expression::Array(array) if array.colon.is_none() => {
+                    let mut kinds = array.elements.iter().map(|element| match element {
+                        ArrayElement::Value(value) => self.type_of(body, value.value).ok(),
+                        _ => None,
+                    });
+                    match kinds.next().flatten() {
+                        Some(kind) if kinds.all(|other| other == Some(kind)) => Ok(kind),
+                        _ => self.refuse(expression, "A collection other than a `List`"),
+                    }
+                }
+                _ => self.refuse(expression, "A collection other than a `List`"),
+            },
         }
     }
 
