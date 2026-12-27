@@ -79,9 +79,22 @@ pub(crate) fn define(key: &str, binders: &str, sort: &str, term: &str, recursive
 /// where `range` holds of that as `given`, and `empty` elsewhere.
 pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &str, range: &str, empty: &str) -> String {
     let raw = names::member(read, b"$given");
+    let binder = format!("({parameter} {domain})");
+    // A collection's range is a statement of each element, which the solver reads as a fact of what is read far more
+    // easily than as the condition of a choice.
+    if sort.starts_with("(Seq ") || sort.starts_with("(Map ") {
+        let kept = format!("(let ((given ({raw} {parameter}))) {range})");
+        let read_value = format!("({read} {parameter})");
+
+        return format!(
+            "(declare-fun {read} ({domain}) {sort})\n\
+             (assert (forall ({binder}) (! (let ((given {read_value})) {range}) :pattern ({read_value}))))\n\
+             (assert (forall ({binder}) (! (=> {kept} (= {read_value} ({raw} {parameter}))) :pattern ({read_value}))))"
+        );
+    }
     let term = format!("(let ((given ({raw} {parameter}))) (ite {range} given {empty}))");
 
-    define(read, &format!("({parameter} {domain})"), sort, &term, false)
+    define(read, &binder, sort, &term, false)
 }
 
 pub(crate) fn list(elements: &[String], sort: &str) -> String {
