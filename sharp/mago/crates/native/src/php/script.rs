@@ -37,7 +37,6 @@ use super::BARE;
 use super::Attribute;
 use super::BUILT_IN;
 use super::Body;
-use super::CONSTRUCTOR;
 use super::Declared;
 use super::Field;
 use super::Front;

@@ -25,7 +25,6 @@ struct Sqlite {
     reset: unsafe extern "C" fn(*mut c_void) -> c_int,
     finalize: unsafe extern "C" fn(*mut c_void) -> c_int,
     clear_bindings: unsafe extern "C" fn(*mut c_void) -> c_int,
-    stmt_readonly: unsafe extern "C" fn(*mut c_void) -> c_int,
     bind_int64: unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int,
     bind_double: unsafe extern "C" fn(*mut c_void, c_int, f64) -> c_int,
     bind_text: unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int,
@@ -235,11 +234,6 @@ impl Statement {
     pub fn clear_bindings(&self) {
         // SAFETY: the handle is a statement's.
         unsafe { (self.connection.sqlite.clear_bindings)(self.handle.as_ptr()) };
-    }
-
-    pub fn is_readonly(&self) -> bool {
-        // SAFETY: the handle is a statement's.
-        unsafe { (self.connection.sqlite.stmt_readonly)(self.handle.as_ptr()) != 0 }
     }
 
     /// The placeholders it takes.

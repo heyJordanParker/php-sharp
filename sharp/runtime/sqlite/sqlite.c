@@ -18,7 +18,6 @@ static const struct {
 	void (*reset)(void);
 	void (*finalize)(void);
 	void (*clear_bindings)(void);
-	void (*stmt_readonly)(void);
 	void (*bind_int64)(void);
 	void (*bind_double)(void);
 	void (*bind_text)(void);
@@ -52,7 +51,6 @@ static const struct {
 	FUNCTION(sqlite3_reset),
 	FUNCTION(sqlite3_finalize),
 	FUNCTION(sqlite3_clear_bindings),
-	FUNCTION(sqlite3_stmt_readonly),
 	FUNCTION(sqlite3_bind_int64),
 	FUNCTION(sqlite3_bind_double),
 	FUNCTION(sqlite3_bind_text),

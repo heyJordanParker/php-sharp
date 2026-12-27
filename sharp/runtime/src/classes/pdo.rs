@@ -91,7 +91,7 @@ impl Said {
         let code = self.driver.as_ref().map_or(Mixed::Null, |failure| Mixed::Int(failure.code));
         let message = self.driver.as_ref().map_or(Mixed::Null, |failure| Mixed::text(&failure.message));
 
-        Mixed::Array(Array::list([state, code, message].into_iter()))
+        Mixed::Array(Array::list([state, code, message]))
     }
 
     fn state(&self) -> Mixed {
@@ -286,7 +286,11 @@ macro_rules! on_statement {
     ($name:ident, $answer:expr) => {
         unsafe extern "C" fn $name(_: *const c_void, arguments: *const Words, count: usize) -> Words {
             // SAFETY: a method's call passes its arguments so.
-            unsafe { method::<Box<Query>>(&STATEMENT, arguments, count, $answer) }
+            let answer: fn(&Query, &Mixed, &[Mixed]) -> Mixed = $answer;
+            // SAFETY: as above.
+            unsafe {
+                method::<Box<Query>>(&STATEMENT, arguments, count, |query, object, rest| answer(query, object, rest))
+            }
         }
     };
 }
@@ -404,7 +408,7 @@ on_database!(get_attribute, |database: &Rc<Database>, _, rest| {
 unsafe extern "C" fn drivers(_: *const c_void, _: *const Words, _: usize) -> Words {
     let held = sqlite::version().map(|_| Mixed::text(b"sqlite"));
 
-    Words::new(Mixed::Array(Array::list(held.into_iter())))
+    Words::new(Mixed::Array(Array::list(held)))
 }
 
 /// Runs the SQL, and gives the rows it changed.
@@ -451,7 +455,7 @@ on_database!(error_code, |database: &Rc<Database>, _, _| database.said.borrow().
 on_database!(error_info, |database: &Rc<Database>, _, _| {
     let said = database.said.borrow();
     if said.state.is_empty() {
-        Mixed::Array(Array::list([Mixed::text(b""), Mixed::Null, Mixed::Null].into_iter()))
+        Mixed::Array(Array::list([Mixed::text(b""), Mixed::Null, Mixed::Null]))
     } else {
         said.info()
     }
@@ -579,7 +583,7 @@ fn executed(query: &Query, function: &str) -> bool {
     }
 }
 
-on_statement!(execute, |query: &Box<Query>, _, rest| {
+on_statement!(execute, |query: &Query, _, rest| {
     query.statement.reset();
     let settings = query.database.settings.get();
     let bound: Result<(), Failure> = match rest.first() {
@@ -600,7 +604,7 @@ on_statement!(execute, |query: &Box<Query>, _, rest| {
     Mixed::Bool(executed(query, "PDOStatement::execute"))
 });
 
-on_statement!(bind_value, |query: &Box<Query>, _, rest| {
+on_statement!(bind_value, |query: &Query, _, rest| {
     let name = match rest.first() {
         Some(Mixed::Int(index)) if *index < 1 => {
             let why = "PDOStatement::bindValue(): Argument #1 ($param) must be greater than or equal to 1";
@@ -623,7 +627,7 @@ on_statement!(bind_value, |query: &Box<Query>, _, rest| {
     Mixed::Bool(true)
 });
 
-on_statement!(close_cursor, |query: &Box<Query>, _, _| {
+on_statement!(close_cursor, |query: &Query, _, _| {
     query.statement.reset();
     query.waiting.set(false);
     query.over.set(true);
@@ -631,13 +635,13 @@ on_statement!(close_cursor, |query: &Box<Query>, _, _| {
     Mixed::Bool(true)
 });
 
-on_statement!(column_count, |query: &Box<Query>, _, _| Mixed::Int(query.statement.columns() as i64));
-on_statement!(row_count, |query: &Box<Query>, _, _| Mixed::Int(query.changed.get()));
-on_statement!(statement_error_code, |query: &Box<Query>, _, _| query.said.borrow().state());
-on_statement!(statement_error_info, |query: &Box<Query>, _, _| {
+on_statement!(column_count, |query: &Query, _, _| Mixed::Int(query.statement.columns() as i64));
+on_statement!(row_count, |query: &Query, _, _| Mixed::Int(query.changed.get()));
+on_statement!(statement_error_code, |query: &Query, _, _| query.said.borrow().state());
+on_statement!(statement_error_info, |query: &Query, _, _| {
     let said = query.said.borrow();
     if said.state.is_empty() {
-        Mixed::Array(Array::list([Mixed::text(b""), Mixed::Null, Mixed::Null].into_iter()))
+        Mixed::Array(Array::list([Mixed::text(b""), Mixed::Null, Mixed::Null]))
     } else {
         said.info()
     }
@@ -722,7 +726,7 @@ fn entries(query: &Query, mode: i64, first: usize) -> Array {
             FETCH_NAMED if seen.contains(&name) => {
                 let mut held = match row.get(&name) {
                     Some(Mixed::Array(held)) if seen.iter().filter(|&one| *one == name).count() > 1 => held,
-                    held => Array::list(held.into_iter()),
+                    held => Array::list(held),
                 };
                 held.push(value);
                 row.insert(name.clone(), Mixed::Array(held));
@@ -772,7 +776,7 @@ fn instance(query: &Query, class: &[u8], arguments: &[Mixed], late: bool, first:
     if bare && names::has_method(class, b"__construct") {
         // As a call by name, which gives each parameter left out its default.
         let method = [object.clone(), Mixed::text(b"__construct")];
-        let _ = names::call_value(&Mixed::Array(Array::list(method.into_iter())), arguments.to_vec());
+        let _ = names::call_value(&Mixed::Array(Array::list(method)), arguments.to_vec());
     }
 
     (!throw::throwing()).then_some(object)
@@ -862,11 +866,11 @@ fn fetch_as(query: &Query, arguments: &[Mixed], function: &str, place: usize) ->
     true
 }
 
-on_statement!(set_fetch_mode, |query: &Box<Query>, _, rest| {
+on_statement!(set_fetch_mode, |query: &Query, _, rest| {
     Mixed::Bool(fetch_as(query, rest, "PDOStatement::setFetchMode", 2))
 });
 
-on_statement!(fetch, |query: &Box<Query>, _, rest| {
+on_statement!(fetch, |query: &Query, _, rest| {
     let mut into = query.into.borrow().clone();
     let mode = int(rest.first(), FETCH_DEFAULT);
     if mode != FETCH_DEFAULT {
@@ -876,7 +880,7 @@ on_statement!(fetch, |query: &Box<Query>, _, rest| {
     row(query, &into, 0, "PDOStatement::fetch").unwrap_or(Mixed::Bool(false))
 });
 
-on_statement!(fetch_column, |query: &Box<Query>, _, rest| {
+on_statement!(fetch_column, |query: &Query, _, rest| {
     let column = int(rest.first(), 0);
     if !stepped(query, "PDOStatement::fetchColumn") {
         return Mixed::Bool(false);
@@ -889,7 +893,7 @@ on_statement!(fetch_column, |query: &Box<Query>, _, rest| {
     value_of(query, column)
 });
 
-on_statement!(fetch_object, |query: &Box<Query>, _, rest| {
+on_statement!(fetch_object, |query: &Query, _, rest| {
     let class = match rest.first() {
         None | Some(Mixed::Null) => b"stdClass".to_vec(),
         other => string(other),
@@ -996,7 +1000,7 @@ fn all(query: &Query, arguments: &[Mixed]) -> Mixed {
     Mixed::Array(rows)
 }
 
-on_statement!(fetch_all, |query: &Box<Query>, _, rest| all(query, rest));
+on_statement!(fetch_all, |query: &Query, _, rest| all(query, rest));
 
 fn advance(query: &Query) {
     let into = query.into.borrow().clone();
@@ -1004,26 +1008,26 @@ fn advance(query: &Query) {
     query.current.borrow_mut().0 = next;
 }
 
-on_statement!(iterator, |_: &Box<Query>, object: &Mixed, _| object.clone());
-on_statement!(rewind, |query: &Box<Query>, _, _| {
+on_statement!(iterator, |_: &Query, object: &Mixed, _| object.clone());
+on_statement!(rewind, |query: &Query, _, _| {
     query.current.borrow_mut().1 = 0;
     advance(query);
 
     Mixed::Null
 });
-on_statement!(valid, |query: &Box<Query>, _, _| {
+on_statement!(valid, |query: &Query, _, _| {
     Mixed::Bool(!matches!(query.current.borrow().0, Mixed::Bool(false)))
 });
-on_statement!(current, |query: &Box<Query>, _, _| query.current.borrow().0.clone());
-on_statement!(key, |query: &Box<Query>, _, _| Mixed::Int(query.current.borrow().1));
-on_statement!(next, |query: &Box<Query>, _, _| {
+on_statement!(current, |query: &Query, _, _| query.current.borrow().0.clone());
+on_statement!(key, |query: &Query, _, _| Mixed::Int(query.current.borrow().1));
+on_statement!(next, |query: &Query, _, _| {
     query.current.borrow_mut().1 += 1;
     advance(query);
 
     Mixed::Null
 });
 
-on_statement!(column_meta, |query: &Box<Query>, _, rest| {
+on_statement!(column_meta, |query: &Query, _, rest| {
     let column = int(rest.first(), 0);
     if column < 0 {
         let why = "PDOStatement::getColumnMeta(): Argument #1 ($column) must be greater than or equal to 0";
