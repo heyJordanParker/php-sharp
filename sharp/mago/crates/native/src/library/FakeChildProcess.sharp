@@ -38,9 +38,9 @@ public synchronized class FakeChildProcess : ChildProcess
         if (this.left == "") {
             return null;
         }
-        if (global.strpos(this.left, "\n") is int end) {
-            const line = global.substr(this.left, 0, end);
-            this.left = global.substr(this.left, end + 1);
+        if (this.left.indexOf("\n") is int end) {
+            const line = this.left.substring(0, end);
+            this.left = this.left.substring(end + 1);
 
             return line;
         }
