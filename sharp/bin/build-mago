@@ -626,6 +626,13 @@ build_engine() {
       -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
       ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
       --disable-editline && make -j\$jobs && make install"
+  # From https://github.com/nghttp2/nghttp2/releases/download/v1.72.0/nghttp2-1.72.0.tar.xz, which libcurl speaks
+  # HTTP/2 through. Only the library builds, with no debug information, which the compiler compresses in a way
+  # sharp's linker can't read.
+  static_library nghttp2 1.72.0 nghttp2-1.72.0.tar.xz \
+    19c0d906518f5bdd83d15a682380c5feada51af719ba80060d0d8b770ee7ef6e \
+    sh -c "CFLAGS=-O2 ./configure --prefix='$deps/install' --enable-lib-only --disable-shared --enable-static --with-pic \
+      && make -j\$jobs && make install"
   # From https://curl.se/download/curl-8.24.0.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
   # linked it beside libcurl's 170, though the engine links libcurl alone (#999).
@@ -634,7 +641,7 @@ build_engine() {
     sh -c "cmake -S . -B build -DCMAKE_INSTALL_PREFIX='$deps/install' -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF \
       -DBUILD_STATIC_LIBS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_CURL_EXE=OFF -DBUILD_LIBCURL_DOCS=OFF \
       -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DCURL_USE_OPENSSL=ON \
-      -DCURL_USE_LIBPSL=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DUSE_OPENSSL_QUIC=OFF \
+      -DCURL_USE_LIBPSL=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=ON -DUSE_NGTCP2=OFF -DUSE_OPENSSL_QUIC=OFF \
       -DUSE_LIBIDN2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_LIBSSH2=OFF -DUSE_LIBRTMP=OFF -DCURL_USE_GSASL=OFF \
       -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
       && cmake --build build -j\$jobs && cmake --install build"
