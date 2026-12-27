@@ -8485,7 +8485,16 @@ public class Load
 public int main() { return 0; }          // compile error: main returns void, ExitCode or Result<ExitCode, TError>
 ```
 
-A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `sharp run app.sharp orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `run` calls the handler, awaits it when it is `async`, and returns its `ExitCode`, so `main` returns what `run` gives, and a test reads it. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 1.
+A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `sharp run app.sharp orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `run` calls the handler, awaits it when it is `async`, and returns its `ExitCode`, so `main` returns what `run` gives, and a test reads it. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 2, and names the command nearest to a mistyped one.
+
+The line is read as clap reads it:
+
+- `-c 3`, `-c3` and `--count=3` are one. `--` ends the options. A `bool` takes a value only after `=`. A `List` repeats.
+- `[Argument(description)]` makes a parameter a value taken by its place, and `[Option(description, short: "c")]` describes an option and gives it a letter.
+- `-h`, `--help`, `--version` and `completions <bash|zsh|fish>` are there in every app. `--version` shows what `new Commands(environment, console, version)` was given. Help shows an enum's values.
+- A name with a space, such as `"remote add"`, is a command under a command.
+- A parameter whose type is a struct of options adds those options. One that every command has, such as `--json`, also stands before the command's name: `tool --json list`.
+- `root(description, handler)` runs when the line names no command.
 
 <!-- example program-commands -->
 ```csharp
@@ -8537,6 +8546,21 @@ public class OrdersCommands
 - A file that `include` or the autoloader loads only declares its class.
 - A `#!` line is allowed as a `.sharp` file's first line only, and is skipped. A `#!` anywhere else is a compile error.
 - The program reads its arguments from `Environment.arguments()`, and exits from elsewhere with `Process.exit`.
+
+**`Console` reaches the person at the terminal.** `confirm`, `input`, `password` and `select` ask a question, `progress` shows how far a job is, and `openScreen` takes the whole terminal. Questions and progress go to standard error, so a pipe gets the result alone, and a question without a terminal throws an `InvalidOperationException` that holds the question. `write`, `writeLine` and `writeError` drop the styles of `Style` where their stream is no terminal, or `NO_COLOR` is set. `writeBytes` changes nothing.
+
+**`Screen.read` gives a `KeyEvent` or the window's new `TerminalSize`.** A `KeyEvent` holds the `bytes` that were typed, so an app can pass them on, and the key's `name`, such as `a`, `up` or `ctrl+c`, which is `null` for one the runtime doesn't know. A string never selects (section 18), so the keys one app answers to are a backed enum of its own, which the name parses into. A key the app has no use for gives `null`:
+
+```csharp
+internal enum Shortcut : string
+{
+    case Quit = "q";
+    case Down = "down";
+    case Stop = "ctrl+c";
+}
+
+const shortcut = key.name is string name ? typeof(Shortcut).parse(name).ok() : null;
+```
 
 **`Position` says where code sits in its source.** PHP's magic constants `__DIR__`, `__FILE__`, `__LINE__`, `__FUNCTION__`, `__METHOD__`, `__NAMESPACE__` and `__CLASS__` are removed, along with every other `__Something__` form. `Position` is a standard-library type, imported by default (section 23). It has `file`, `directory`, `line`, `column` and `function`. `function` is the fully qualified dotted name, as in `App.Reports.logSlow`, because a short name is ambiguous across namespaces.
 
