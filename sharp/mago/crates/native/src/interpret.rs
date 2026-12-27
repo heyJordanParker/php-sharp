@@ -1966,7 +1966,17 @@ fn turns(
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
                     let global = function == 0 && frames.is_empty() && !statics::runs_in_function();
                     let before = statics::in_function(!global);
-                    let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
+                    // A warning of opening the file is raised at the statement's own line.
+                    let starts = code.lines.partition_point(|&(start, ..)| (start as usize) < at);
+                    let (path, line) = starts.checked_sub(1).and_then(|held| code.lines.get(held)).map_or(
+                        (b"".as_slice(), 0),
+                        |&(_, path, line)| {
+                            (written.texts.get(path as usize).map_or(b"".as_slice(), |path| path), i64::from(line))
+                        },
+                    );
+                    let ran = names::calling_at(path, line, from, from, || {
+                        eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from)
+                    });
                     let _ = statics::in_function(before);
                     let mut rest = None;
                     for (name, register) in held {
