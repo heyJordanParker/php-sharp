@@ -14,6 +14,7 @@ pub(crate) const UNSAT: c_int = -1;
 pub(crate) const SAT: c_int = 1;
 
 unsafe extern "C" {
+    pub(crate) fn Z3_global_param_set(name: *const c_char, value: *const c_char);
     pub(crate) fn Z3_mk_config() -> Ptr;
     pub(crate) fn Z3_set_param_value(config: Ptr, name: *const c_char, value: *const c_char);
     pub(crate) fn Z3_del_config(config: Ptr);
