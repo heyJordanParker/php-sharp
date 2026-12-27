@@ -2649,6 +2649,12 @@ impl<'body, 'program> Body<'body, 'program> {
         let within = format!("(<= 0 {at}) (< {at} (seq.len {list}))");
         let held = |term: &str| format!("(let (({parameter} (seq.nth {list} {at}))) {term})");
         if name == "any" || name == "all" {
+            // A quantifier takes no parameters, so each value the body reads from outside is named where it stands.
+            let held = |term: &str| {
+                captured.iter().zip(&passed).rev().fold(held(term), |body, ((local, _), value)| {
+                    format!("(let (({local} {value})) {body})")
+                })
+            };
             let (quantifier, join) = if name == "any" { ("exists", "and") } else { ("forall", "=>") };
             let test = |term: &str| match join {
                 "and" => format!("({quantifier} (({at} Int)) (and {within} {}))", held(term)),
