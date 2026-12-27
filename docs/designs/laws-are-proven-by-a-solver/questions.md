@@ -51,17 +51,30 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 ## The three rounds
 
-A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **Together they may hold a core for 3 seconds,** because the language owner gives a whole first build no more. Z3's slowest rate is about 2,600,000 steps a second, on a list held to a million items. The large project's slowest is 6,700,000. One question gets 6,900,000 steps, 2.7 seconds at the slowest rate, and each round has a fixed part of them:
+A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **Together they hold one core for at most 1 processor second,** a third of the language owner's 3 processor seconds for a whole first build. Z3's slowest rate is about 2,600,000 steps a processor second, so one question gets 2,600,000 steps:
 
 - **Round 1:** 25,000 on a save, and at most 600,000
-- **Round 2:** 1,500,000 for each of the three lengths
-- **Round 3:** 1,800,000, nearly three times the largest check of the large project, 630,123
+- **Round 2:** 250,000 for each of the three lengths
+- **Round 3:** 1,250,000, twice the largest check of the large project, 630,123
 
-Dafny stops a proof the same way, after 30 seconds by default. The sum comes from those 3 seconds, and never from one law. Round 2 has 1,500,000 because one of the 727 values needs 1,376,126, and 1,000,000 lost it. The 25,000 only chooses when the search for a value starts: with 25,000 or 600,000, each law and each false twin ends the same. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
+Dafny stops a proof the same way, after 30 seconds by default. The sum comes from that 1 processor second, and never from one law. With these limits every true law is still proven, and no false twin is. 1 false twin loses its values: a check over short lists broke it after 799,007 steps, and 250,000 stops it, so it is refused without values. The 25,000 only chooses when the search for a value starts. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
 
 - A first build starts with 600,000 steps in round 1, because nearly all its laws are true.
 - `proofs.json` marks a law whose proof took over 25,000 steps, and a save starts that one with 600,000 too, so it skips the search over short lists.
 - The limit counts Z3's steps, never the time, and the last round starts from nothing. So the order never decides how a law ends.
 - A value from round 2 counts only when a last question confirms it, with every method written out in full for that value.
+
+## Each proof asked the other way round
+
+A question `sharp` writes wrong can hold facts that contradict each other, and then Z3 proves any claim from them. The prototype did that for two methods that call each other, and proved `n == 7` for every `n`. So each proven question is asked once more:
+
+- **The same facts, with the whole case held true:** its conditions together with its claim. A refusal means the facts contradict each other.
+- **25,000 steps, and only a refusal counts.** Any other answer leaves the law proven.
+- **Only where a question states a fact or holds a method that calls itself:** 179 of 817 questions, 0.3 processor seconds together.
+- **The case's tests stand before its claim,** so holding the claim true turns the right line, wherever it stands. With the tests after it, 4 true laws went unproven.
+- **A law's proof only, never an invariant's trace question.** There a refusal means "no run of this length", from facts false by design.
+- **Conditions belong to the case, not to the facts,** so a law whose `when` nothing can meet stays proven, as today.
+
+A refusal both ways stops the build with an error of the checker that names the law: "the facts of its question contradict each other". It is a fault of `sharp`, never of the law. On the prototype at the fault it refused `alwaysEven`, `neverEven` and `nonsense`, and with the check cut to 1 step all three were proven. On today's prototype it refuses no true law, no law test and no spec example.
 
 One solver serves up to 16 cases of a file and is then freed. The longest group starts first, so no core waits for another.

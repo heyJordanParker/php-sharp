@@ -9,9 +9,18 @@
 
 ## Time and load
 
+**The Mac, with these limits and the second ask,** a release build that translates the laws itself, on the large project's 823 laws of its copy, at a load of about 20:
+
+- **First build:** 2.91, 2.96 and 3.17 processor seconds, median 2.96. About 0.13 is translation.
+- **A save:** the slowest true law 0.11 processor seconds, the slowest false one 0.65. None is over 1.
+- **Ends:** 823 of 823 true laws proven, no false twin proven, 719 values shown, 212 of 212 law tests, all 492 spec examples.
+- The 830-law copy on the Linux host is not yet asked with these limits.
+
+**Linux, with revision 7's limits:**
+
 The prototype in `sharp`, a release build, on the large project's 830 laws, on Linux with 32 threads, at a load of 34 to 108, which raises every number:
 
-- **First build, three runs:** 1.91, 2.11 and 2.03 processor seconds. 0.16 to 0.23 of it is the translation, and the rest is Z3. The wait is 0.38, 0.46 and 0.60 s, on 4.4, 4.1 and 3.1 cores.
+- **First build, three runs:** 1.91, 2.11 and 2.03 processor seconds. 0.16 to 0.23 of it is the translation, and the rest is Z3. It ran on 3.1 to 4.4 cores.
 - **A save of one true law:** the slowest takes 0.19 to 0.20 processor seconds, and 0.10 to 0.11 on the Mac.
 - **A save of one false law:** 4 to 6 of the 830 take over 0.3, the slowest 0.5 to 0.9, and 0.46 to 0.47 on the Mac. Before the search for smaller values had a limit, the slowest took 3.4.
 - **What that limit costs:** of 734 places that print values, 32 print others, 21 of them longer and 8 shorter.
@@ -41,6 +50,6 @@ PHP#'s build makes Z3 5.5.0 from its source, pinned by SHA-256, and keeps the st
 - `lean-smt` proves none that our own rewriting doesn't.
 - The analyzer's own prover closes 7. It has no induction, and 602 of the claims it leaves call a method.
 
-## A second check of each proof
+## A second solver
 
-cvc5 got the same 830 laws and their false twins, and gave the same answers as Z3. A program for each law, a second time in every build, would add 5.9 processor seconds to a first build. That says nothing of the laws agents write next, as Dafny accepts too.
+cvc5 got the same 830 laws and their false twins, and gave the same answers as Z3. Asking it in every build would add 5.9 processor seconds, and it gets the same question, so it misses a question `sharp` writes wrong. `questions.md` holds the check that catches that.
