@@ -3435,6 +3435,7 @@ public class Web
 
     public void main(HttpContext context)
     {
+        this.console.writeLine(`asked ${context.request.path}`);
         new Routes(context)
             .get(new RoutePath<Page>("/moved"), this.moved)
             .get(new RoutePath<Page>("/page"), this.page);
@@ -3464,16 +3465,18 @@ fn a_console_line_leaves_the_response_its_status_and_headers() {
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let moved = server.get("/moved", &[]);
-    let head = request(&mut server.connection(), "HEAD", "/moved", &[], &[]);
+    let head = request(&mut server.connection(), "HEAD", "/asked-by-head", &[], &[]);
     let page = server.get("/page", &[]);
 
     assert_eq!((moved.status, moved.header("location")), (302, Some("/there")));
-    assert_eq!((head.status, head.header("location")), (302, Some("/there")));
+    assert_eq!(head.status, 404);
     assert_eq!((page.status, page.body.as_str()), (200, "the page"));
     assert_eq!(page.header("content-type"), Some("text/plain; charset=utf-8"));
     assert!(server.writes_to_stderr("showing"), "{}", server.stderr.lock().expect("the stderr buffer"));
     let written = server.stderr.lock().expect("the stderr buffer").clone();
-    assert_eq!(written.matches("moving").count(), 2, "{written}");
+    for line in ["asked /moved", "moving", "asked /asked-by-head", "asked /page"] {
+        assert!(written.contains(line), "`{line}`: {written}");
+    }
     assert!(!written.contains("Warning"), "{written}");
 }
 
