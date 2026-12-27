@@ -39,8 +39,16 @@ public class Probe
 __BODY__
     }
 
-    private static async HttpResponse ok() => HttpResponse.text("ok");
+__HELPERS__}
 
+SHARP;
+
+    // A program holds only the methods it calls, since one that nothing calls is an error.
+    $methods = [
+        'ok' => <<<'SHARP'
+    private static async HttpResponse ok() => HttpResponse.text("ok");
+SHARP,
+        'context' => <<<'SHARP'
     private static HttpContext context(
         FakeHttpResponseFeature feature,
         string? cookie = null,
@@ -61,7 +69,8 @@ __BODY__
             new HttpResponseWriter(feature),
         );
     }
-
+SHARP,
+        'line' => <<<'SHARP'
     private static string line(FakeHttpResponseFeature feature)
     {
         string name = "set-cookie";
@@ -72,16 +81,18 @@ __BODY__
 
         return last;
     }
-
+SHARP,
+        'pair' => <<<'SHARP'
     private static string pair(FakeHttpResponseFeature feature)
     {
         string line = Probe.line(feature);
 
         return line.substring(0, line.indexOf(";") ?? line.length());
     }
-}
-
-SHARP;
+SHARP,
+    ];
+    $held = array_filter($methods, static fn (string $method): bool => str_contains($body, "Probe.$method(")
+        || $method === 'line' && str_contains($body, 'Probe.pair('), ARRAY_FILTER_USE_KEY);
 
     return program_project($name, 'vendor', [
         'app/Module.sharp' => <<<'SHARP'
@@ -113,6 +124,10 @@ public effect class Stamps : SecurityStamps
 }
 
 SHARP,
-        'app/Console/Probe.sharp' => str_replace(['__IMPORTS__', '__BODY__'], [rtrim($imports), $body], $probe),
+        'app/Console/Probe.sharp' => str_replace(
+            ['__IMPORTS__', '__BODY__', "__HELPERS__"],
+            [rtrim($imports), $body, implode("\n\n", $held) . "\n"],
+            $probe,
+        ),
     ]);
 }
