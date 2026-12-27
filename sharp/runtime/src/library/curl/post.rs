@@ -19,7 +19,6 @@ use crate::names;
 use crate::stream;
 use crate::stream::Stream;
 use crate::value::Key;
-use crate::value::Text;
 
 /// Sets what a request sends: the parts of an array's fields, or the value's bytes.
 pub(super) fn post(held: &Held, value: &Mixed, function: &str) -> Result<bool, Refused> {
