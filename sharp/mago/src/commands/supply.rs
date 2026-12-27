@@ -18,6 +18,8 @@ use mago_session::folder;
 use mago_session::folder::Wanted;
 use mago_session::postgres::APP;
 use mago_session::postgres::OWNER;
+use mago_session::postgres::closed_to_others;
+use mago_session::postgres::runs_as_root;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::SERVERS;
@@ -69,6 +71,16 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         return Ok(Supplied::default());
     }
 
+    if runs_as_root()
+        && let Some(closed) =
+            closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
+    {
+        return Err(format!(
+            "error: PostgreSQL refuses to run as root, and the user nobody can't enter {}. Keep the project in a \
+             folder every user can enter, such as /app, or give the database's address.",
+            closed.display()
+        ));
+    }
     let programs = postgresql(root)?;
     let executable =
         std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
@@ -232,7 +244,8 @@ fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, 
 fn install(name: &str, programs: &[Program], platform: &str, cache: &Path) -> Result<PathBuf, String> {
     let pinned = serde_json::to_vec(programs).map_err(|error| format!("error: {error}."))?;
     let hash: String = unit::source_hash(&pinned).iter().map(|byte| format!("{byte:02x}")).collect();
-    let shared = cache.join("programs");
+    // As root a server's programs run as `nobody`, which can't enter root's own home.
+    let shared = if runs_as_root() { PathBuf::from("/var/cache/sharp/programs") } else { cache.join("programs") };
     let folder = shared.join(&hash);
     let written = |error: std::io::Error| format!("error: {} can't be written: {error}.", folder.display());
     std::fs::create_dir_all(&shared).map_err(written)?;
