@@ -1183,6 +1183,9 @@ function closeScope(int $scope): void {}
  */
 function tool(\Closure $handler): ?object {}
 
+/** `Class::name` of the method `handler` is, or null for a lambda. */
+function methodOf(\Closure $handler): ?string {}
+
 /**
  * Calls a tool's `$handler` with `$argument` and returns the `Async` of what it gives. The standard library's `Mcp`
  * runs it for `tools/call`.

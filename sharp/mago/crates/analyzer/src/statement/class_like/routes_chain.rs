@@ -79,6 +79,8 @@ struct Side {
     openapi: Vec<Span>,
     /// Where the name of each `.mcp` line stands.
     mcp: Vec<Span>,
+    /// Where the name of each `.graphql` line stands.
+    graphql: Vec<Span>,
     /// Where the first route or group beside them stands.
     mapped: Option<u32>,
     refused: Vec<(Span, String)>,
@@ -247,6 +249,13 @@ impl Chains<'_, '_, '_> {
 
                 return;
             }
+            b"graphql" => {
+                if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
+                    side.graphql.push(name.span);
+                }
+
+                return;
+            }
             b"get" | b"post" | b"put" | b"patch" | b"delete" => (0, 1),
             b"map" => (1, 2),
             b"tool" => {
@@ -318,7 +327,9 @@ impl Chains<'_, '_, '_> {
     fn report_side(&mut self, qualified: &str, side: Side) {
         let mut refused = if side.openapi.is_empty() { Vec::new() } else { side.refused };
         let lines = side.openapi.into_iter().map(|span| (span, "openapi"));
-        for (span, line) in lines.chain(side.mcp.into_iter().map(|span| (span, "mcp"))) {
+        let served = side.mcp.into_iter().map(|span| (span, "mcp"));
+        let queried = side.graphql.into_iter().map(|span| (span, "graphql"));
+        for (span, line) in lines.chain(served).chain(queried) {
             if side.mapped.is_some_and(|first| first < span.start.offset) {
                 refused.push((span, format!("`{qualified}` writes `.{line}` below a route or a group. Write it first.")));
             }

@@ -274,6 +274,9 @@ function closeScope(int $scope): void {}
 
 function tool(\Closure $handler): ?object {}
 
+/** `Class::name` of the method `handler` is, or null for a lambda. */
+function methodOf(\Closure $handler): ?string {}
+
 function callTool(\Closure $handler, mixed $argument): \Generator {}
 
 function reportException(\Throwable $thrown): void {}

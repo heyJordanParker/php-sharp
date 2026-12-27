@@ -1,0 +1,13 @@
+namespace Sharp.Net;
+
+/// One field a GraphQL request asks for: the name it answers under, its arguments with each variable in place, and the
+/// fields asked of what it gives.
+internal final class GraphSelection
+{
+    public GraphSelection(
+        public string alias { get; },
+        public string name { get; },
+        public Map<string, Any?> arguments { get; },
+        public List<GraphSelection> fields { get; },
+    ) {}
+}
