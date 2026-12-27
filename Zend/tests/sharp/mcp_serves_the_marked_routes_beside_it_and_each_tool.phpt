@@ -76,7 +76,7 @@ import Sharp.Net.Created;
 import Sharp.Net.FileContent;
 import Sharp.Net.McpTool;
 
-internal class Desk
+public class Desk
 {
     [McpTool("Finds orders.")]
     public List<Order> search(Search search) => [new Order(7, `${search.text} ${search.state}`)];
@@ -92,6 +92,15 @@ internal class Desk
     public FileContent print(Find find) => new FileContent("ab".toBytes(), "application/pdf");
 
     public string ping(NoRoute route) => "pong";
+}
+
+SHARP,
+    'app/Module.sharp' => <<<'SHARP'
+namespace App;
+
+module
+{
+    transient Desk = Desk;
 }
 
 SHARP,
@@ -139,15 +148,15 @@ public class Agent
 
     public ExitCode main()
     {
-        this.modern("server/discover", "", "");
-        this.modern("tools/list", "", "");
+        this.modern("server/discover", null, "");
+        this.modern("tools/list", null, "");
         this.modern("tools/call", "search", `,"arguments":{"text":"ada"}`);
         this.modern("tools/call", "find", `,"arguments":{"id":9}`);
         this.modern("tools/call", "find", `,"arguments":{"id":3}`);
         this.modern("tools/call", "add", `,"arguments":{"id":8}`);
         this.modern("tools/call", "print", `,"arguments":{"id":7}`);
         this.modern("tools/call", "ping", "");
-        this.modern("resources/list", "", "");
+        this.modern("resources/list", null, "");
         this.send(["content-type" : "application/json"], `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`);
         this.send(["content-type" : "application/json"], `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"text":"bo"}}}`);
         this.send(
@@ -163,15 +172,15 @@ public class Agent
         return ExitCode.success;
     }
 
-    private void modern(string method, string name, string rest)
+    private void modern(string method, string? name, string rest)
     {
-        const named = name == "" ? "" : `"name":"${name}",`;
+        const named = name is string tool ? `"name":"${tool}",` : "";
         this.send(
             [
                 "content-type" : "application/json",
                 "mcp-protocol-version" : "2026-07-28",
                 "mcp-method" : method,
-                "mcp-name" : name,
+                "mcp-name" : name ?? "",
             ],
             `{"jsonrpc":"2.0","id":1,"method":"${method}","params":{${named}"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}${rest}}}`,
         );
@@ -182,7 +191,7 @@ public class Agent
         const answer = new TestServer<Web>().send(
             new HttpRequest(HttpMethod.Post, "http://localhost/desk/mcp", headers, body: body.toBytes()),
         );
-        this.console.writeLine(`${answer.status} ${answer.body?.toText() ?? ""}`);
+        this.console.writeLine(`${answer.status} ${answer.body.toText()}`);
     }
 }
 
