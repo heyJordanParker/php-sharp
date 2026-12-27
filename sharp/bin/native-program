@@ -11088,6 +11088,13 @@ status json false
 status json true
 = 0
 OUTPUT
+"$project/tool" completions bash > completions.bash
+"$project/tool" completions zsh > /dev/null
+"$project/tool" completions fish > /dev/null
+bash -c 'source completions.bash; COMP_WORDS=(tool list --co); COMP_CWORD=2; _tool; echo "${COMPREPLY[*]}"' > completed.out
+diff - completed.out <<'OUTPUT'
+--count --color
+OUTPUT
 echo "The native program of commands ran as expected."
 }
 
