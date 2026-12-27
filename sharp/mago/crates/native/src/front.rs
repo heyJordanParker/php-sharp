@@ -8724,6 +8724,21 @@ impl<'program, 'check> Front<'program, 'check> {
                             _ => equal,
                         }
                     }
+                    // `===` on a value of any type asks whether both are one value of one type, or one object.
+                    operator @ (BinaryOperator::Identical(_) | BinaryOperator::NotIdentical(_))
+                        if self.type_of(body, binary.lhs)? == Type::Mixed
+                            || self.type_of(body, binary.rhs)? == Type::Mixed =>
+                    {
+                        let sides = vec![
+                            self.expression_as(body, binary.lhs, Some(Type::Mixed))?,
+                            self.expression_as(body, binary.rhs, Some(Type::Mixed))?,
+                        ];
+                        let same = mir::Expression::Runtime("sharp_any_identical", Type::Bool, sides);
+                        match operator {
+                            BinaryOperator::NotIdentical(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(same)),
+                            _ => same,
+                        }
+                    }
                     // A union's value and one of its types are compared as two values of any type.
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if (self.type_of(body, binary.lhs)? == Type::Mixed)

@@ -402,6 +402,21 @@ mod text {
         one.same_value(&two)
     }
 
+    /// Whether two values of any type are `===`.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`], for both.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_any_identical(one: *const Slot, two: *const Slot) -> bool {
+        // SAFETY: the caller's contract above.
+        let one = Mixed::of_slot(unsafe { &*one });
+        // SAFETY: the same.
+        let two = Mixed::of_slot(unsafe { &*two });
+
+        one.identical(&two)
+    }
+
     /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_encoding(text: Taken, to: Taken, from: Taken) -> Option<Text> {
