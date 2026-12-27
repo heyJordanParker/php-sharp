@@ -316,8 +316,8 @@ On the `sharp` that CI built, on the Mac test host:
 
 ## Revisions
 
-- 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.
 - 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
+- 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.
 - 7: the prototype's newest numbers, with the Mac and the spec run. Refused in 6: results nobody had seen, a limit that fitted one law, and memory it didn't explain.
 - 6: Z3 takes cvc5's place, and a changed law is asked in three rounds.
 - 1 to 5: with cvc5.
