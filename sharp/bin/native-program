@@ -9693,8 +9693,8 @@ Process.startInTerminal: no-such-program: No such file or directory (os error 2)
 killed -1
 told to stop
 OUTPUT
-# A test gives a fake of processes what each program says.
-cat > tests/ProcessTests.sharp <<'SHARP'
+# A test gives a fake of processes what each program says, in place of the new app's own test.
+cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
 import Sharp.Bytes;
@@ -9706,7 +9706,7 @@ import Sharp.Testing.FakeProcess;
 import Sharp.Testing.FakeTerminalProcess;
 import Sharp.Testing.Test;
 
-public class ProcessTests
+public class CommandsTests
 {
     [Test]
     public async void runs()
@@ -9763,7 +9763,7 @@ public class ProcessTests
 }
 SHARP
 "$sharp" debug native "$project/processes-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\ProcessTests::runs","Tests\\\\ProcessTests::starts","Tests\\\\ProcessTests::turns","Tests\\\\ProcessTests::keeps"]' > list.json
+printf '["Tests\\\\CommandsTests::runs","Tests\\\\CommandsTests::starts","Tests\\\\CommandsTests::turns","Tests\\\\CommandsTests::keeps"]' > list.json
 SHARP_TEST_LIST=list.json "$project/processes-tested" run 0 1 > processes-tested.out
 if (($(grep -c '"failure":null}' processes-tested.out) != 4)); then
   cat processes-tested.out >&2
