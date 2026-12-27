@@ -114,6 +114,23 @@ impl<T> Shared<T> {
 }
 
 impl<T: Clone> Shared<T> {
+    /// Another entry over the same stored bytes, which decodes on its own, or none once the entry holds its value or was
+    /// given something for it.
+    #[must_use]
+    pub fn fork(&self) -> Option<Self> {
+        #[cfg(feature = "serde")]
+        if let Some(stored) = self.0.stored.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && stored.then.is_none()
+        {
+            let stored =
+                Stored { bytes: stored.bytes.clone(), table: stored.table.clone(), decode: stored.decode, then: None };
+
+            return Some(Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) })));
+        }
+
+        None
+    }
+
     /// Gives the value `then` once it is decoded, or now when it already is, so what is kept apart from an entry's
     /// stored bytes reaches it without a decode.
     pub fn after_decode(&mut self, then: impl FnOnce(&mut T) + Send + 'static) {

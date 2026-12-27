@@ -1147,11 +1147,7 @@ impl IncrementalAnalysisService {
     /// The symbols the plugins that register a provider read in the last analysis, as `code_reads` gives them, in
     /// byte order.
     fn plugin_reads(&self) -> Vec<SymbolIdentifier> {
-        let mut reads: Vec<SymbolIdentifier> = super::code_reads(&self.file_states, &self.rows, &self.pass_reads)
-            .symbols
-            .keys()
-            .map(|read| read.symbol)
-            .collect();
+        let mut reads: Vec<SymbolIdentifier> = self.code_reads().symbols.keys().map(|read| read.symbol).collect();
         reads.sort_unstable_by(|(class, member), (other_class, other_member)| {
             (class.as_bytes(), member.as_bytes()).cmp(&(other_class.as_bytes(), other_member.as_bytes()))
         });
@@ -1908,8 +1904,8 @@ impl IncrementalAnalysisService {
         debug_assert!(
             session.is_none_or(|session| {
                 let lowering = session.take_reads();
-                let held = super::code_reads(&self.file_states, &self.rows, &self.pass_reads);
-                let held_issues = super::extension_reads(&self.file_states, &self.rows, &self.pass_reads);
+                let held = self.code_reads();
+                let held_issues = self.extension_reads();
                 lowering
                     .files
                     .values()
@@ -2804,7 +2800,7 @@ impl IncrementalAnalysisService {
 
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
         // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
-        let extension_reads = super::extension_reads(&self.file_states, &self.rows, &self.pass_reads);
+        let extension_reads = self.extension_reads();
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .keys()
