@@ -1,5 +1,6 @@
 namespace Sharp.Net;
 
+import Closure;
 import Sharp.Internal;
 import Sharp.Text.Component;
 import Sharp.Time.Duration;
