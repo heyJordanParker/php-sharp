@@ -430,6 +430,27 @@ function resolve(string $host): array {}
 function processorCount(): int {}
 
 /**
+ * The nanoseconds this thread has stood in line for a processor, or 0 where the system cannot say. The standard
+ * library's `Sharp.Diagnostics` reads it, so a step's waits leave that time out.
+ *
+ * @return non-negative-int
+ */
+function timeInLine(): int {}
+
+/**
+ * The step of `Sharp.Diagnostics` the running task is in, or 0 for none. A task starts in the step of the code that
+ * starts it.
+ *
+ * @return non-negative-int
+ */
+function activity(): int {}
+
+/**
+ * Puts the running task into the step `$activity`.
+ */
+function setActivity(int $activity): void {}
+
+/**
  * Writes `$text` to the response of the request php-http runs. php-http defines it, and the standard library's
  * `HttpResponseWriter.write` calls it.
  */
