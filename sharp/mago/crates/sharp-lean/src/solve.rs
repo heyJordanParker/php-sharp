@@ -190,6 +190,12 @@ fn made_by<'command>(datatype: &'command Term, made: &mut HashSet<&'command str>
 /// each law's cases.
 fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, String> {
     let cases: String = job.questions.iter().map(|(_, text)| text.as_str()).collect();
+    // A job whose text the reader refuses is written too, as it was before it was read.
+    if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
+        let texts: Vec<&str> = job.order.iter().map(|key| declarations.made[key].text.as_str()).collect();
+        let name = format!("{:03}-{:03}.text", job.file, job.laws.first().copied().unwrap_or_default());
+        let _ = std::fs::write(Path::new(&folder).join(name), format!("{}\n{cases}", texts.join("\n")));
+    }
     let mut commands = term::parse(smt::prelude())?;
     let mut declared = Vec::new();
     for key in &job.order {
