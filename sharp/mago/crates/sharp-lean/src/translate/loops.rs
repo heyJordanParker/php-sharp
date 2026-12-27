@@ -131,7 +131,9 @@ impl Body<'_, '_> {
                 amount
             }
         };
-        let captured = self.captured(start, span, element);
+        // A read of a field is no value of its own: the local it reads is read too, and is passed where it is outside.
+        let mut captured = self.captured(start, span, element);
+        captured.retain(|(local, _)| !local.starts_with('('));
         let term = if conditions.is_empty() {
             amount
         } else {
