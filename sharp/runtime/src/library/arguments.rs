@@ -12,6 +12,59 @@ use crate::value::Key;
 thread_local! {
     /// The count the call being made gives, and the arguments past the parameters, until the function takes them.
     static GIVEN: RefCell<Option<(i64, Array)>> = const { RefCell::new(None) };
+    /// What the last call by name passed, until the wrapper of its function says it.
+    static NAMED: RefCell<Option<(i64, Array)>> = const { RefCell::new(None) };
+}
+
+/// Keeps how many arguments a call by name passed, and those past the parameters.
+pub(crate) fn passed_by_name(count: i64, past: Array) {
+    NAMED.with_borrow_mut(|named| *named = Some((count, past)));
+}
+
+/// Says what a call by name gives the function its wrapper calls next. `count` is what the wrapper passes on, which a
+/// call that kept nothing gave.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_arguments_give_named(count: i64) -> bool {
+    let named = NAMED.with_borrow_mut(Option::take).unwrap_or_else(|| (count, Array::new()));
+    GIVEN.with_borrow_mut(|given| *given = Some(named));
+
+    true
+}
+
+/// Says what a call that spreads `spread` gives: `ordered` holds it by the parameters' positions, `fixed` of them
+/// before a variadic one.
+///
+/// # Safety
+///
+/// `ordered` points at what `sharp_spread` gave.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_arguments_give_spread(
+    spread: ManuallyDrop<Array>,
+    ordered: *const Words,
+    fixed: i64,
+    variadic: bool,
+) -> bool {
+    // SAFETY: the caller's contract above.
+    let ordered = unsafe { &*ordered };
+    let positional = spread.iter().filter(|(key, _)| matches!(key, Key::Word(_))).count();
+    let mut count = i64::try_from(positional).unwrap_or(i64::MAX);
+    if positional < spread.len()
+        && let Mixed::Array(ordered) = &*ordered.lent()
+    {
+        // An argument by name counts the parameters before it, which take their defaults.
+        let highest = (0..fixed).rev().find(|&at| ordered.get(&Key::Word(at)).is_some());
+        count = count.max(highest.map_or(0, |at| at + 1));
+    }
+    let mut past = Array::new();
+    if !variadic {
+        let beyond = usize::try_from(fixed).unwrap_or(usize::MAX);
+        for (_, value) in spread.iter().filter(|(key, _)| matches!(key, Key::Word(_))).skip(beyond) {
+            past.push(value);
+        }
+    }
+    GIVEN.with_borrow_mut(|given| *given = Some((count, past)));
+
+    true
 }
 
 /// Says what the call that follows gives.

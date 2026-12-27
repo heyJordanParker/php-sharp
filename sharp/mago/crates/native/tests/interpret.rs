@@ -8229,3 +8229,96 @@ fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_tells_its_function_the_arguments_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+function seen(array $args, int $count, $a, $b, $c): string
+{
+    return $count . '[' . implode(',', $args) . ']' . $a . $b . $c . ';';
+}
+
+function free($a, $b = 2, $c = 3)
+{
+    return seen(func_get_args(), func_num_args(), $a, $b, $c);
+}
+
+function loose($a, ...$rest)
+{
+    return func_num_args() . '[' . implode(',', func_get_args()) . ']' . $a . count($rest) . ';';
+}
+
+class Told
+{
+    public function take($a, $b = 2, $c = 3)
+    {
+        return seen(func_get_args(), func_num_args(), $a, $b, $c);
+    }
+
+    public static function fixed($a, $b = 2, $c = 3)
+    {
+        return seen(func_get_args(), func_num_args(), $a, $b, $c);
+    }
+
+    public function many($a, ...$rest)
+    {
+        return func_num_args() . '[' . implode(',', func_get_args()) . ']' . $a . count($rest) . ';';
+    }
+
+    public static function lots($a, ...$rest)
+    {
+        return func_num_args() . '[' . implode(',', func_get_args()) . ']' . $a . count($rest) . ';';
+    }
+
+    public static function run(): string
+    {
+        $made = new Told();
+        $seen = '';
+        foreach ([[$made, 'take'], 'Told::fixed', 'free'] as $callee) {
+            $seen .= \"\\n\" . call_user_func_array($callee, [1, 4, 5, 6]) . call_user_func_array($callee, [1]);
+            $seen .= call_user_func_array($callee, ['c' => 9, 'a' => 1]) . call_user_func($callee, 1, 4, 5, 6);
+            $seen .= call_user_func($callee, 1) . call_user_func($callee, c: 9, a: 1);
+        }
+        foreach ([[$made, 'many'], 'Told::lots', 'loose'] as $callee) {
+            $seen .= \"\\n\" . call_user_func_array($callee, [1, 4, 5]) . call_user_func_array($callee, [1]);
+            $seen .= call_user_func($callee, 1, 4, 5) . call_user_func($callee, 1);
+        }
+        $long = [1, 4, 5, 6];
+        $short = [1];
+        $named = ['c' => 9, 'a' => 1];
+        $seen .= \"\\n\" . $made->take(...$long) . $made->take(...$short) . $made->take(...$named) . $made->take(0, ...$short);
+        $seen .= \"\\n\" . self::fixed(...$long) . self::fixed(...$short) . self::fixed(...$named) . self::fixed(0, ...$short);
+        $seen .= \"\\n\" . free(...$long) . free(...$short) . free(...$named) . free(0, ...$short);
+        $seen .= \"\\n\" . $made->many(...$long) . $made->many(...$short) . self::lots(...$long) . loose(...$long) . loose(0, ...$short);
+
+        $seen .= \"\\n\" . $made->many('a', 'b', 'c') . self::lots('a', 'b') . loose('a', 'b');
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Told.php", source)], b"Told", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;4[1,4,5,6]145;1[1]123;3[1,2,9]129;\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;4[1,4,5,6]145;1[1]123;3[1,2,9]129;\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;4[1,4,5,6]145;1[1]123;3[1,2,9]129;\n3[1,4,5]12;1[1]10;3[1,4,5]12;1[1]10;\n3[1,4,5]12;1[1]10;3[1,4,5]12;1[1]10;\n3[1,4,5]12;1[1]10;3[1,4,5]12;1[1]10;\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;2[0,1]013;\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;2[0,1]013;\n4[1,4,5,6]145;1[1]123;3[1,2,9]129;2[0,1]013;\n4[1,4,5,6]13;1[1]10;4[1,4,5,6]13;4[1,4,5,6]13;2[0,1]01;\n3[a,b,c]a2;2[a,b]a1;2[a,b]a1;\n"
+    );
+
+    Ok(())
+}

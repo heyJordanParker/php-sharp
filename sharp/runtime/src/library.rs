@@ -1,6 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
-mod arguments;
+pub(crate) mod arguments;
 mod contexts;
 pub(crate) mod curl;
 mod dates;
@@ -108,7 +108,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("get_class(object $object=)", get_class),
     ("function_exists(string $function)", |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
     ("call_user_func(callable $callback, mixed ...$args)", |a| call(at(a, 0), a[1..].to_vec())),
-    ("call_user_func_array(callable $callback, array $args)", |a| call(at(a, 0), values(at(a, 1))?)),
+    ("call_user_func_array(callable $callback, array $args)", |a| {
+        returned(names::call_value_with(at(a, 0), &array_of(at(a, 1))?))
+    }),
     ("array_map(?callable $callback, array $array, array ...$arrays)", array_map),
     ("is_null(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Null)))),
     ("is_bool(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Bool(_))))),
@@ -2414,7 +2416,12 @@ fn unthrown(value: Mixed) -> Given {
 
 /// Calls what PHP takes as a callable, and takes what it gives.
 fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
-    let Some(returned) = names::call_value(callable, arguments) else {
+    returned(names::call_value(callable, arguments))
+}
+
+/// What a call of a value gave, where it was callable and threw nothing.
+fn returned(given: Option<Mixed>) -> Given {
+    let Some(returned) = given else {
         return Err((b"TypeError", "A value of this type is not callable".to_owned()));
     };
     if crate::throw::throwing() {

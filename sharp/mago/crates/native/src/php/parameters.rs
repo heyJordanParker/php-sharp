@@ -207,7 +207,10 @@ impl Front<'_> {
                     let value = self.value_of(body, one.value, Type::Mixed)?;
                     if one.ellipsis.is_none() { mir::Item::Next(value) } else { mir::Item::Spread(value) }
                 }
-                Argument::Named(_) => return self.refuse(argument, "A named argument beside a spread one"),
+                Argument::Named(one) => {
+                    let name = boxed(Type::Text, mir::Expression::Text(one.name.value.to_vec()));
+                    mir::Item::At(name, self.value_of(body, one.value, Type::Mixed)?)
+                }
             });
         }
 
@@ -240,6 +243,8 @@ impl Front<'_> {
         written: &[u8],
         names: (usize, usize),
         arguments: &[Argument<'_>],
+        // Whether what it calls reads its arguments, and so is told them.
+        counts: bool,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
         let mut signature = written.to_vec();
         for parameter in list.parameters.iter() {
@@ -254,12 +259,14 @@ impl Front<'_> {
             let optional = parameter.default_value.is_some() || parameter.ellipsis.is_some();
             signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
         }
-        let spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let spread = self.spread_arguments(body, arguments)?;
+        // What is spread is read for the parameters' order, and again to tell a function that reads its arguments.
+        let held = body.temporary((Type::Array, None));
         let given = body.temporary((Type::Mixed, None));
         self.raises = true;
-        let ordered = vec![mir::Expression::Text(signature), spread];
+        let ordered = vec![mir::Expression::Text(signature), boxed(Type::Array, mir::Expression::Local(held))];
         let ordered = mir::Expression::Runtime("sharp_spread", Type::Mixed, ordered);
-        let mut setup = vec![mir::Statement::Set(given, ordered)];
+        let mut setup = vec![mir::Statement::Set(held, spread), mir::Statement::Set(given, ordered)];
         let mut values = Vec::with_capacity(kinds.len());
         for (position, (parameter, &(kind, class))) in list.parameters.iter().zip(kinds).enumerate() {
             let at = i64::try_from(position).map_err(|_| self.unsupported("This many parameters"))?;
@@ -292,6 +299,20 @@ impl Front<'_> {
             };
             self.enter(outer);
             values.push(value?);
+        }
+        if counts && let Some(last) = values.pop() {
+            let variadic = list.parameters.iter().any(|parameter| parameter.ellipsis.is_some());
+            let fixed = values.len() + usize::from(!variadic);
+            let fixed = i64::try_from(fixed).map_err(|_| self.unsupported("This many parameters"))?;
+            let told = vec![
+                mir::Expression::Local(held),
+                mir::Expression::Local(given),
+                mir::Expression::Int(fixed),
+                mir::Expression::Bool(variadic),
+            ];
+            let told = mir::Expression::Runtime("sharp_arguments_give_spread", Type::Bool, told);
+            // It is said once the last parameter has its value, since a default may call a function that is told too.
+            values.push(mir::Expression::Around(Vec::new(), Box::new(last), vec![mir::Statement::Evaluate(told)]));
         }
         let Some(first) = values.first_mut() else {
             return self.refuse(node, "A spread argument into a call that takes none");

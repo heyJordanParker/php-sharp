@@ -1529,6 +1529,9 @@ pub unsafe extern "C" fn sharp_arguments(
     // SAFETY: as above.
     let mut given: Vec<Mixed> = arguments.iter().map(|held| unsafe { held.take() }).collect();
     let passed = count.saturating_sub(first);
+    let gaps = GAPS.take();
+    TAKEN_GAPS.set(gaps);
+    let left = |place: usize| place < 64 && gaps & (1 << place) != 0;
     let required = parameters.iter().rposition(|held| held.get(3) == Some(&"0")).map_or(0, |last| last + 1);
     if passed < required {
         let many = if required == parameters.len() { "exactly" } else { "at least" };
@@ -1537,11 +1540,16 @@ pub unsafe extern "C" fn sharp_arguments(
 
         return usize::MAX;
     }
-    for (place, held) in parameters.iter().enumerate().take(passed) {
+    let gathers = parameters.last().and_then(|held| held.first()).is_some_and(|name| name.starts_with("..."));
+    // A variadic parameter takes each argument from its place on, and checks each.
+    let taking = |place: usize| parameters.get(place).or_else(|| parameters.last().filter(|_| gathers));
+    for (place, held) in (0..passed).filter(|&place| !left(place)).filter_map(|place| Some((place, taking(place)?))) {
         let [name, written, mask, _] = held.as_slice() else {
             continue;
         };
-        let (Ok(mask), Some(value)) = (mask.parse::<u64>(), given.get_mut(first + place)) else {
+        // A variadic parameter of no type takes each value as it is.
+        let untyped = written.is_empty() && name.starts_with("...");
+        let (false, Ok(mask), Some(value)) = (untyped, mask.parse::<u64>(), given.get_mut(first + place)) else {
             continue;
         };
         match crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
@@ -1556,7 +1564,17 @@ pub unsafe extern "C" fn sharp_arguments(
             }
         }
     }
-    let holds = count.min(total);
+    let from = total.saturating_sub(1);
+    // A function that reads its arguments is told how many the call passed, and those no parameter takes.
+    let beyond = if gathers || given.len() <= total { Array::new() } else { Array::list(given[total..].to_vec()) };
+    crate::library::arguments::passed_by_name(i64::try_from(passed).unwrap_or(i64::MAX), beyond);
+    let holds = if gathers && given.len() > from {
+        let rest = given.split_off(from);
+        given.push(Mixed::Array(Array::list(rest)));
+        total
+    } else {
+        count.min(total)
+    };
     given.truncate(holds);
     given.resize(total, Mixed::Null);
     for (at, value) in given.into_iter().enumerate() {
@@ -2602,6 +2620,11 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
     caller(|class, called| call_from(callable, arguments, class, called))
 }
 
+/// As `call_value`, with the arguments of an array, in order, and by name for a string key.
+pub(crate) fn call_value_with(callable: &Mixed, arguments: &Array) -> Option<Mixed> {
+    caller(|class, called| call_with(callable, arguments, class, called))
+}
+
 /// As `call_value`, from code of the class `from`, or of none, where `static` means `called`.
 #[must_use]
 pub fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
@@ -2796,6 +2819,25 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
     }))
 }
 
+thread_local! {
+    /// The parameters the next call by name gives nothing, a bit for each place, as its arguments are by name.
+    static GAPS: Cell<u64> = const { Cell::new(0) };
+    /// The same of the call whose wrapper runs now.
+    static TAKEN_GAPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The parameters the call that runs a wrapper gave nothing, which take their defaults.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_arguments_gaps() -> i64 {
+    TAKEN_GAPS.take().cast_signed()
+}
+
+/// Whether the wrapper's parameter at the place takes its default.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_arguments_left(gaps: i64, place: i64) -> bool {
+    (0..64).contains(&place) && gaps & (1 << place) != 0
+}
+
 /// A call of a value whose arguments spread an array: in order, and by name for a string key.
 ///
 /// # Safety
@@ -2815,20 +2857,30 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
         return Words::new(Mixed::Null);
     };
     crate::library::declare();
-    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
-        arguments.iter().map(|(_, value)| value).collect()
-    } else {
-        match by_name(&callee, &arguments) {
-            Some(passed) => passed,
-            None => return Words::new(Mixed::Null),
-        }
-    };
 
-    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+    Words::new(call_with(&callee, &arguments, &from, &from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
 
         Mixed::Null
     }))
+}
+
+/// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value
+/// is not callable, and `null` where PHP throws for the arguments, which this then has.
+pub(crate) fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
+    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
+        arguments.iter().map(|(_, value)| value).collect()
+    } else {
+        match by_name(callee, arguments) {
+            Some(passed) => passed,
+            None => return Some(Mixed::Null),
+        }
+    };
+    let returned = call_from(callee, passed, from, bound);
+    // What calls no wrapper takes none of them.
+    GAPS.set(0);
+
+    returned
 }
 
 /// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
@@ -2864,17 +2916,35 @@ fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
     };
     let signature = signature.unwrap_or_else(|| method.clone());
     let ordered = crate::spread::ordered(&signature, arguments)?;
-    let mut passed = Vec::with_capacity(ordered.len());
-    for at in 0..ordered.len() {
-        // A call by name has no place for a default before an argument it gives.
-        let Some(value) = i64::try_from(at).ok().and_then(|at| ordered.get(&Key::Word(at))) else {
-            let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
-            assert!(raise(b"argumentcounterror", &why), "{why}");
+    let lines = || signature.split(|&byte| byte == b'\n');
+    let gathers = lines().next_back().is_some_and(|line| line.starts_with(b"..."));
+    let fixed = i64::try_from(lines().count().saturating_sub(1 + usize::from(gathers))).unwrap_or(0);
+    let highest = (0..fixed).rev().find(|&at| ordered.get(&Key::Word(at)).is_some());
+    let rest = match ordered.get(&Key::Word(fixed)) {
+        Some(Mixed::Array(rest)) if gathers => rest.iter().map(|(_, value)| value).collect(),
+        _ => Vec::new(),
+    };
+    let held = if rest.is_empty() { highest.map_or(0, |at| at + 1) } else { fixed };
+    let mut passed = Vec::with_capacity(usize::try_from(held).unwrap_or(0) + rest.len());
+    let mut gaps = 0u64;
+    for at in 0..held {
+        match ordered.get(&Key::Word(at)) {
+            Some(value) => passed.push(value),
+            // `ordered` has refused a parameter with no default that is given nothing.
+            None if at < 64 => {
+                gaps |= 1 << at;
+                passed.push(Mixed::Null);
+            }
+            None => {
+                let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
+                assert!(raise(b"argumentcounterror", &why), "{why}");
 
-            return None;
-        };
-        passed.push(value);
+                return None;
+            }
+        }
     }
+    passed.extend(rest);
+    GAPS.set(gaps);
 
     Some(passed)
 }

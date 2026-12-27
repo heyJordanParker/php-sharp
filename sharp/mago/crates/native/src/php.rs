@@ -1069,20 +1069,29 @@ impl<'program> Front<'program> {
                     _ => None,
                 };
                 let hint = parameter.hint.as_ref();
-                // A call by name passes each value as it is, so none passes a parameter by reference, and none is gathered
-                // into a variadic one.
-                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+                // A call by name passes each value as it is, so none passes a parameter by reference, and none checks the
+                // class of what it gathers into a variadic one.
+                if parameter.ampersand.is_some()
+                    || parameter.ellipsis.is_some() && hint.and_then(mask).is_some_and(|mask| mask & OBJECT != 0)
+                {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None });
                 }
+                let mut name = parameter.variable.name.to_vec();
                 let default = match &parameter.default_value {
                     Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
+                    // A variadic parameter gathers what the call gives from its place on, and none as an empty array.
+                    None if parameter.ellipsis.is_some() => {
+                        name.splice(0..0, *b"...");
+                        let none = mir::Expression::ArrayOf(Vec::new());
+                        Some(if kind.0 == Type::Mixed { boxed(Type::Array, none) } else { none })
+                    }
                     None => None,
                 };
 
                 Ok(mir::Taken {
-                    name: parameter.variable.name.to_vec(),
+                    name,
                     written: hint.map_or_else(Vec::new, type_written),
                     mask: hint.and_then(mask),
                     default,
@@ -4158,30 +4167,31 @@ impl<'program> Front<'program> {
         let counts = method.is_some_and(|(_, method)| self.counts(method.name.value));
         let last = method
             .and_then(|(_, method)| method.parameter_list.parameters.iter().nth(parameters.len().checked_sub(1)?));
+        // A function that reads its arguments is told what a spread gives past its parameters too.
         if let Some((class, method)) = method
             && parameters::spreads(
-                &arguments[..arguments.len().min(
+                &arguments[..arguments.len().min(if counts && last.is_none_or(|last| last.ellipsis.is_none()) {
+                    arguments.len()
+                } else {
                     method.parameter_list.parameters.len()
-                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some())),
-                )],
+                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some()))
+                })],
             )
         {
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let taken = &method.parameter_list;
 
-            if counts {
-                return self.refuse(node, "A call of a function that reads its arguments, with a spread argument");
-            }
+            let passed = self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments, counts)?;
 
-            return Ok((self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments)?, None));
+            return Ok((passed, None));
         }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
-            let (mut values, _) = self.placed_values(body, node, first, &parameters[..fixed], Some((class, method)))?;
+            let (mut values, held) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             // The parameter's type reads the names of the method's own class.
@@ -4195,6 +4205,12 @@ impl<'program> Front<'program> {
                 Some(self.telling(body, &mut values, &kinds, first.len(), &[], true)?)
             } else {
                 None
+            };
+
+            // The fixed parameters' values are worked out where the call says them, before the whole call says its own.
+            let told = match (held, told) {
+                (Some(held), Some(told)) => Some(mir::Expression::Then(Box::new(held), Box::new(told))),
+                (_, told) => told,
             };
 
             return Ok((values, told));
@@ -4351,6 +4367,15 @@ impl<'program> Front<'program> {
             return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
+        // `call_user_func` hands names and spreads on, as the call of the value itself does.
+        if !self.script
+            && name == b"call_user_func"
+            && let Some((Argument::Positional(callee), rest)) = written.split_first()
+            && rest.iter().any(|argument| !classes::is_plain(argument))
+        {
+            let callee = self.value_of(body, callee.value, Type::Mixed)?;
+            return Ok((self.spread_call(body, callee, rest)?, Type::Mixed));
+        }
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
