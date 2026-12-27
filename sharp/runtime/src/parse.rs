@@ -5,7 +5,6 @@ use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
-use crate::number;
 use crate::number::float_text;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
