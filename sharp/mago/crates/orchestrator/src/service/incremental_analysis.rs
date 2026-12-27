@@ -876,8 +876,6 @@ struct FileRow {
     /// named and placed by.
     summaries: [u8; 32],
     summaries_shape: [u8; 32],
-    /// The hash of what the extensions read for the file, or zeros when they read nothing.
-    reads: [u8; 32],
     /// Each kind of thing the state holds that a save looks for in every file.
     marks: u8,
 }
@@ -913,49 +911,9 @@ impl FileRow {
             content_hash: state.content_hash,
             summaries: *state.effect_summaries.id.as_bytes(),
             summaries_shape: *state.effect_summaries.shape.as_bytes(),
-            reads: reads_hash(&state.reads.extension),
             marks: marks.into_iter().filter(|(holds, _)| *holds).fold(0, |marks, (_, mark)| marks | mark),
         }
     }
-}
-
-/// The keys of each of `owners`, without opening a state: an unopened file's are those its stored part owns, as `owned`
-/// holds them. A recheck opens every file that declares a name another file gave up, so no unopened one can own it.
-fn owner_keys<'keys>(
-    owned: &'keys HashMap<FileId, CodebaseEntryKeys>,
-    owners: &[(&FileId, &'keys Shared<FileState>)],
-) -> Vec<&'keys CodebaseEntryKeys> {
-    owners
-        .iter()
-        .map(|(file_id, state)| match owned.get(*file_id) {
-            Some(owned) if !state.is_decoded() => owned,
-            _ => &state.entry_keys,
-        })
-        .collect()
-}
-
-/// The effect summaries of `state`, the file `file_id`'s, without opening it: those its row names while nothing did.
-fn summaries_of(rows: &HashMap<FileId, FileRow>, file_id: FileId, state: &Shared<FileState>) -> EffectSummaries {
-    match rows.get(&file_id) {
-        Some(row) if !state.is_decoded() => EffectSummaries::from([row.summaries, row.summaries_shape]),
-        _ => state.effect_summaries.clone(),
-    }
-}
-
-/// The hash of the bytes of `reads`, or zeros when it holds none.
-fn reads_hash(reads: &ExtensionReads) -> [u8; 32] {
-    if reads.is_empty() {
-        return [0; 32];
-    }
-
-    encode_part(reads).map_or([u8::MAX; 32], |bytes| *ObjectId::of_blob(&bytes).as_bytes())
-}
-
-/// What the extensions read for every file the hosts' analysis holds, added up.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ReadSum {
-    issues: FileReads,
-    code: FileReads,
 }
 
 /// The row of `state`, the file `file_id`'s: the stored one while nothing opened the state, and else the state's own.
@@ -1113,9 +1071,6 @@ struct HostedProject<'state> {
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
     refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>>>,
     files: Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
-    /// The row of each file the hosts gave something apart, as the hosts' analysis holds it.
-    rows: Vec<(FileId, FileRow)>,
-    read_sum: ReadSum,
 }
 
 /// `own`, a part of the analysis with the extension hosts, where it differs from `plain`, that part of the analysis
@@ -1141,8 +1096,6 @@ where
 struct HostedLayer {
     /// What the hosts gave each file apart from its state without them.
     files: HashMap<FileId, Shared<HostedFile>>,
-    /// The state of each such file with the hosts' share laid over it once something reads it.
-    forks: HashMap<FileId, Shared<FileState>>,
     /// Each file's codebase part as the hosts' analysis held it, where it held anything else.
     parts: HashMap<FileId, CodebaseMetadata>,
     project: HostedProject<'static>,
@@ -1171,9 +1124,6 @@ struct PlainLayer {
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
     refinements: StableMap<FileId, Vec<DeclarationRefinement>>,
     autoloaded: Vec<Arc<File>>,
-    /// The rows and the owned keys of the files of this analysis.
-    rows: HashMap<FileId, FileRow>,
-    owned: HashMap<FileId, CodebaseEntryKeys>,
     /// Each file the hosts' layer was laid over, by the state the laying left and what the hosts' layer held, so a file
     /// the hosts' analysis then left alone keeps what its blob holds.
     overlaid: HashMap<FileId, (Shared<FileState>, Shared<HostedFile>)>,
@@ -1349,8 +1299,6 @@ pub struct IncrementalAnalysisService {
     rows: HashMap<FileId, FileRow>,
     /// The keys of what each restored file's part owns, which a store takes for a file whose state nothing opened.
     owned: HashMap<FileId, CodebaseEntryKeys>,
-    /// The sum of the extensions' reads the hosts' stored analysis held.
-    read_sum: Option<ReadSum>,
     /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
@@ -1487,7 +1435,6 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("file_states", &format_args!("{} tracked files", self.file_states.len()))
             .field("rows", &format_args!("{} file rows", self.rows.len()))
             .field("owned", &format_args!("{} files' owned keys", self.owned.len()))
-            .field("read_sum", &self.read_sum.is_some())
             .field("pass_reads", &self.pass_reads)
             .field("plugin_registry", &"<Arc<PluginRegistry>>")
             .field("initialized", &self.initialized)
@@ -1642,7 +1589,6 @@ impl IncrementalAnalysisService {
             file_states: HashMap::default(),
             rows: HashMap::default(),
             owned: HashMap::default(),
-            read_sum: None,
             pass_reads: ExtensionReads::default(),
             plugin_registry,
             initialized: false,
@@ -1832,46 +1778,20 @@ impl IncrementalAnalysisService {
         Some(ServedFiles { marker, files })
     }
 
-    /// What the extensions read for every file, added up: the sum the store held while no file was added or removed
-    /// and no opened file's reads changed, and else the sum of every file's.
-    fn read_sum(&self) -> Cow<'_, ReadSum> {
-        let unchanged = self.file_states.iter().all(|(file_id, state)| {
-            self.rows
-                .get(file_id)
-                .is_some_and(|row| !state.is_decoded() || reads_hash(&state.reads.extension) == row.reads)
-        }) && self.rows.keys().all(|file_id| self.file_states.contains_key(file_id));
-        if let Some(sum) = self.read_sum.as_ref().filter(|_| unchanged) {
-            return Cow::Borrowed(sum);
-        }
-
-        let mut sum = ReadSum::default();
-        for (file_id, state) in &self.file_states {
-            if may_hold(&self.rows, *file_id, state, HOLDS_EXTENSION_READS) {
-                sum.issues.extend(state.reads.extension.issues.clone());
-                sum.code.extend(state.reads.extension.code.clone());
-            }
-        }
-
-        Cow::Owned(sum)
-    }
-
-    /// Every read the plugins that register a provider made in the last analysis, in any callback, the pass's and each
-    /// file's together, which can change the analyzed code.
-    fn code_reads(&self) -> FileReads {
-        let mut reads = self.pass_reads.code.clone();
-        reads.extend(self.read_sum().code.clone());
-
-        reads
-    }
-
-    /// Every read the extension hooks, issue filters and providers made in the last analysis, the pass's and each
-    /// file's together.
-    fn extension_reads(&self) -> FileReads {
-        let mut reads = self.code_reads();
-        reads.extend(self.pass_reads.issues.clone());
-        reads.extend(self.read_sum().issues.clone());
-
-        reads
+    /// The keys of each of `owners`, without opening a state: an unopened file's are those its stored part owns when
+    /// `from_parts`. A recheck opens every file that declares a name another file gave up, so no unopened one can own it.
+    fn owner_keys<'keys>(
+        &'keys self,
+        from_parts: bool,
+        owners: &[(&FileId, &'keys Shared<FileState>)],
+    ) -> Vec<&'keys CodebaseEntryKeys> {
+        owners
+            .iter()
+            .map(|(file_id, state)| match self.owned.get(*file_id) {
+                Some(owned) if from_parts && !state.is_decoded() => owned,
+                _ => &state.entry_keys,
+            })
+            .collect()
     }
 
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
@@ -1904,8 +1824,7 @@ impl IncrementalAnalysisService {
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
-        let plain_rows = plain.map_or(&self.rows, |plain| &plain.rows);
-        let keys = owner_keys(plain.map_or(&self.owned, |plain| &plain.owned), &owners);
+        let keys = self.owner_keys(plain.is_none(), &owners);
         let parts = codebase.parts(&keys);
         let mut rest = parts.part(keys.len());
         let mut shared = rest.split_off_shared_entries();
@@ -1915,7 +1834,7 @@ impl IncrementalAnalysisService {
         let left = vec![shared.shared_entries()];
         let (hosted_files, hosted_parts, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
             Some(plain) => {
-                let (files, parts, entries, only) = self.hosted_parts(plain, &owners, &keys);
+                let (files, parts, entries, only) = self.hosted_parts(plain, &owners);
 
                 (files, Some(parts), entries.into_iter().take(owners.len()).map(Some).collect(), only)
             }
@@ -1946,22 +1865,13 @@ impl IncrementalAnalysisService {
         }
         let summaries: Vec<EffectSummaries> = owners
             .iter()
-            .map(|(file_id, state)| summaries_of(plain_rows, **file_id, state))
-            .chain(owners.iter().zip(&hosted_files).filter(|(_, file)| file.is_some()).filter_map(
-                |((file_id, _), _)| {
-                    self.file_states.get(*file_id).map(|state| summaries_of(&self.rows, **file_id, state))
-                },
-            ))
+            .map(|(file_id, state)| match self.rows.get(file_id) {
+                Some(row) if !state.is_decoded() => EffectSummaries::from([row.summaries, row.summaries_shape]),
+                _ => state.effect_summaries.clone(),
+            })
+            .chain(hosted_files.iter().flatten().filter_map(|file| file.effect_summaries.clone()))
             .chain(kept.iter().filter_map(|(_, part)| part.hosted.as_ref()?.effect_summaries.clone()))
             .chain(only.iter().map(|(_, state, _)| state.effect_summaries.clone()))
-            .collect();
-        let hosted_rows: Vec<(FileId, FileRow)> = owners
-            .iter()
-            .zip(&hosted_files)
-            .filter(|(_, file)| file.is_some())
-            .filter_map(|((file_id, _), _)| {
-                self.file_states.get(*file_id).map(|state| (**file_id, row_of(&self.rows, **file_id, state)))
-            })
             .collect();
         // Each part by its name and its head, with the entries it holds and the hosts' copy of them, its file's place
         // among the owners, and the part itself for the [`SHARED`] part, which the rest gave already.
@@ -2132,7 +2042,7 @@ impl IncrementalAnalysisService {
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
         let rows: Vec<(FileId, FileRow)> =
-            owners.iter().map(|(file_id, state)| (**file_id, row_of(plain_rows, **file_id, state))).collect();
+            owners.iter().map(|(file_id, state)| (**file_id, row_of(&self.rows, **file_id, state))).collect();
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2162,8 +2072,6 @@ impl IncrementalAnalysisService {
                     .collect(),
                 refinements: Cow::Borrowed(&self.refinements),
                 files: only,
-                rows: hosted_rows,
-                read_sum: self.read_sum().into_owned(),
             };
             let mut hosted = key.to_vec();
             hosted.extend(&plain.hosts);
@@ -2250,20 +2158,14 @@ impl IncrementalAnalysisService {
         &'state self,
         plain: &PlainLayer,
         owners: &[(&FileId, &'state Shared<FileState>)],
-        plain_keys: &[&'state CodebaseEntryKeys],
     ) -> HostedParts<'state> {
         let mut only: Vec<(&FileId, &Shared<FileState>)> =
             self.file_states.iter().filter(|(file_id, _)| !plain.file_states.contains_key(file_id)).collect();
         only.sort_unstable_by_key(|(file_id, _)| **file_id);
         let keys: Vec<&CodebaseEntryKeys> = owners
             .iter()
-            .zip(plain_keys)
-            .map(|((file_id, state), plain_keys)| match self.file_states.get(file_id) {
-                Some(hosted) if hosted.is_decoded() => &hosted.entry_keys,
-                Some(hosted) if !Shared::ptr_eq(hosted, state) => {
-                    self.owned.get(file_id).unwrap_or_else(|| &hosted.entry_keys)
-                }
-                _ => plain_keys,
+            .map(|(file_id, state)| {
+                self.file_states.get(file_id).map_or(&state.entry_keys, |hosted| &hosted.entry_keys)
             })
             .chain(only.iter().map(|(_, state)| &state.entry_keys))
             .collect();
@@ -2417,22 +2319,11 @@ impl IncrementalAnalysisService {
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
         let mut hosted_parts = HashMap::default();
-        let mut forks = HashMap::default();
         for (name, id, (file, part, hosted_part)) in parts {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, call_targets, mut state, hosted)) => {
                     owned.insert(file_id, part.owned_keys(file_id));
-                    if let Some(hosted) = hosted.as_ref().filter(|_| project.is_some())
-                        && let Some(mut fork) = state.fork()
-                    {
-                        let (hosted, call_targets) = (Shared::clone(hosted), call_targets.clone());
-                        fork.after_decode(move |state| {
-                            state.call_targets = call_targets;
-                            hosted.lay_over(state);
-                        });
-                        forks.insert(file_id, fork);
-                    }
                     state.after_decode(move |state| state.call_targets = call_targets);
                     file_states.insert(file_id, Shared::clone(&state));
                     if let Some(hosted) = &hosted {
@@ -2466,7 +2357,7 @@ impl IncrementalAnalysisService {
                 Some((bytes.strip_prefix(key)?.to_vec(), behind.clone()))
             });
         self.stale_hosted = if project.is_some() { behind } else { HashSet::default() };
-        self.hosted = project.map(|project| HostedLayer { files: hosted_files, forks, parts: hosted_parts, project });
+        self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
         self.last_change = None;
         self.hosted_alone = false;
@@ -2624,8 +2515,6 @@ impl IncrementalAnalysisService {
             codebase_scan_files: std::mem::take(&mut self.codebase_scan_files),
             refinements: std::mem::take(&mut self.refinements),
             autoloaded: self.autoloaded.clone(),
-            rows: self.rows.clone(),
-            owned: self.owned.clone(),
             overlaid: HashMap::default(),
         };
         let change = self.last_change.take();
@@ -2676,28 +2565,15 @@ impl IncrementalAnalysisService {
         change: &PassChange,
         analyzed: &HashSet<FileId>,
     ) {
-        let HostedLayer { files, mut forks, parts, project } = hosted;
+        let HostedLayer { files, parts, project } = hosted;
         for (file_id, state) in &change.deleted {
             self.file_states.insert(*file_id, Shared::clone(state));
         }
-        let mut rows: HashMap<FileId, FileRow> = project.rows.iter().copied().collect();
         for (file_id, file) in files {
             if !analyzed.contains(&file_id)
                 && let Some(state) = self.file_states.get_mut(&file_id)
             {
-                let row = rows.remove(&file_id);
-                match forks.remove(&file_id).filter(|_| row.is_some() && !state.is_decoded()) {
-                    Some(fork) => {
-                        *state = fork;
-                        if let Some(part) = parts.get(&file_id) {
-                            self.owned.insert(file_id, part.owned_keys(file_id));
-                        }
-                    }
-                    None => file.lay_over(state),
-                }
-                if let Some(row) = row {
-                    self.rows.insert(file_id, row);
-                }
+                file.lay_over(state);
                 plain.overlaid.insert(file_id, (Shared::clone(state), file));
             }
         }
@@ -2706,9 +2582,7 @@ impl IncrementalAnalysisService {
             if !analyzed.contains(&file_id)
                 && let Some(state) = plain.file_states.get(&file_id)
             {
-                let keys =
-                    plain.owned.get(&file_id).filter(|_| !state.is_decoded()).unwrap_or_else(|| &state.entry_keys);
-                self.codebase.remove_entries_by_keys(keys);
+                self.codebase.remove_entries_by_keys(&state.entry_keys);
                 joined.push(part);
             }
         }
@@ -2727,10 +2601,7 @@ impl IncrementalAnalysisService {
             codebase_scan_files,
             refinements,
             files: only_hosted,
-            rows: _,
-            read_sum,
         } = project;
-        self.read_sum = Some(read_sum);
         for (file_id, state, part) in only_hosted {
             self.file_states.insert(file_id, state);
             joined.push(part);
@@ -3335,8 +3206,6 @@ impl IncrementalAnalysisService {
     fn take_project_issues(&mut self, plain: &PlainLayer) {
         for (file_id, state) in &mut self.file_states {
             if let Some(plain_state) = plain.file_states.get(file_id)
-                && (may_hold(&self.rows, *file_id, state, HOLDS_PROJECT_ISSUES)
-                    || may_hold(&plain.rows, *file_id, plain_state, HOLDS_PROJECT_ISSUES))
                 && state.project_issues != plain_state.project_issues
             {
                 state.project_issues = plain_state.project_issues.clone();
@@ -6603,6 +6472,48 @@ fn pass_reads(pass: &ExtensionReads) -> FileReads {
     reads
 }
 
+/// The states of the files whose rows say a hook or provider read the codebase for them.
+fn reading_states<'states>(
+    file_states: &'states HashMap<FileId, Shared<FileState>>,
+    rows: &'states HashMap<FileId, FileRow>,
+) -> impl Iterator<Item = &'states Shared<FileState>> {
+    file_states
+        .iter()
+        .filter(|(file_id, state)| may_hold(rows, **file_id, state, HOLDS_EXTENSION_READS))
+        .map(|(_, state)| state)
+}
+
+/// Every read the extension hooks, issue filters and providers made in the last analysis, the pass's and each file's
+/// together.
+fn extension_reads(
+    file_states: &HashMap<FileId, Shared<FileState>>,
+    rows: &HashMap<FileId, FileRow>,
+    pass: &ExtensionReads,
+) -> FileReads {
+    let mut reads = code_reads(file_states, rows, pass);
+    reads.extend(pass.issues.clone());
+    for state in reading_states(file_states, rows) {
+        reads.extend(state.reads.extension.issues.clone());
+    }
+
+    reads
+}
+
+/// Every read the plugins that register a provider made in the last analysis, in any callback, the pass's and each
+/// file's together, which can change the analyzed code.
+fn code_reads(
+    file_states: &HashMap<FileId, Shared<FileState>>,
+    rows: &HashMap<FileId, FileRow>,
+    pass: &ExtensionReads,
+) -> FileReads {
+    let mut reads = pass.code.clone();
+    for state in reading_states(file_states, rows) {
+        reads.extend(state.reads.extension.code.clone());
+    }
+
+    reads
+}
+
 /// The key `codebase` holds `member`, a member of `class`'s signature node, under: a method's by `class`'s rule, which
 /// only population knows, as a plain class with exact names keys `syncedId`, spec section 24, and any other member's by
 /// its name. A signature names a method as declared, so the key of each change and each reference meets.
@@ -6640,93 +6551,4 @@ fn retain_owned_keys(
     keys.function_like_keys
         .retain(|key| merged.function_likes.get(key).is_some_and(|entry| entry.span.file_id == file_id));
     keys.constant_names.retain(|name| merged.constants.get(name).is_some_and(|entry| entry.span.file_id == file_id));
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use std::borrow::Cow;
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use mago_database::Database;
-    use mago_database::DatabaseConfiguration;
-    use mago_database::file::File;
-
-    use super::*;
-
-    fn prelude() -> (CodebaseMetadata, SymbolReferences) {
-        let mago_prelude::Prelude { metadata, symbol_references, .. } =
-            mago_prelude::Prelude::decode(mago_prelude::ENCODED).expect("the prelude decodes");
-
-        (metadata, symbol_references)
-    }
-
-    fn database(files: &[(&str, &str)]) -> Database<'static> {
-        let mut database =
-            Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
-        for (name, contents) in files {
-            database.add(File::new(
-                Cow::Owned(name.as_bytes().to_vec()),
-                FileType::Host,
-                Some(Path::new("/project").join(name)),
-                Cow::Owned(contents.as_bytes().to_vec()),
-            ));
-        }
-
-        database
-    }
-
-    fn service(database: &Database<'static>, registry: &Arc<PluginRegistry>) -> IncrementalAnalysisService {
-        IncrementalAnalysisService::new(
-            database.read_only(),
-            prelude,
-            Settings::default(),
-            ParserSettings::default(),
-            Arc::clone(registry),
-        )
-    }
-
-    /// A save keeps the stored sum of the extensions' reads without opening the files that made them, and a removed
-    /// file, which the save never opens, takes what it alone read out of it.
-    #[test]
-    fn a_save_keeps_the_sum_of_the_reads_until_a_file_is_removed() {
-        let class = |name: &str| format!("<?php\n\nfinal class {name}\n{{\n}}\n");
-        let (a, b, c) = (class("A"), class("B"), class("C"));
-        let files = [("app/A.php", a.as_str()), ("app/B.php", b.as_str()), ("app/C.php", c.as_str())];
-        let registry = Arc::new(PluginRegistry::with_library_providers());
-        let folders = CanonicalFolders::default();
-        let read = |name: &str| SymbolRead { operation: 1, symbol: (mago_word::word(name), mago_word::empty_word()) };
-        let holds = |service: &IncrementalAnalysisService, name: &str| {
-            service.code_reads().symbols.keys().any(|held| *held == read(name))
-        };
-
-        let database_before = database(&files);
-        let mut first = service(&database_before, &registry);
-        first.analyze().unwrap();
-        first.analyze_with_hosts(Arc::clone(&registry), b"hosts".to_vec(), &folders).unwrap();
-        let state = first.file_states.get_mut(&FileId::new(b"app/B.php")).unwrap();
-        state.reads.extension.code.symbols.insert(read("OfB"), 1);
-        let store = tempfile::tempdir().unwrap();
-        let objects = Objects::at(store.path());
-        let root = first.persist(b"key", 0, &objects).unwrap().unwrap();
-
-        let saved = |database: &Database<'static>| {
-            let mut later = service(database, &registry);
-            assert!(later.restore(&objects, root, b"key", Some(b"hosts"), &folders).unwrap());
-            later.analyze_incremental(None).unwrap();
-            later.analyze_with_hosts(Arc::clone(&registry), b"hosts".to_vec(), &folders).unwrap();
-            later.persist(b"key", 0, &objects).unwrap().unwrap();
-
-            later
-        };
-
-        let moved = format!("\n{c}");
-        let edited = saved(&database(&[files[0], files[1], ("app/C.php", moved.as_str())]));
-        assert!(holds(&edited, "OfB"));
-        assert_eq!(edited.opened_states(), ["app/C.php"]);
-
-        let removed = saved(&database(&[files[0], files[2]]));
-        assert!(!holds(&removed, "OfB"), "the removed file's read stays");
-    }
 }
