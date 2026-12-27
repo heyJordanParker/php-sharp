@@ -8739,6 +8739,14 @@ impl<'program, 'check> Front<'program, 'check> {
                             _ => same,
                         }
                     }
+                    // A struct and a value of any type are equal when that value holds an equal one of the struct.
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if self.compares_any_with_object(body, binary.lhs, binary.rhs)? =>
+                    {
+                        let negated = matches!(operator, BinaryOperator::NotEqual(_));
+                        let equal = self.any_equals_object(body, expression, [(binary.lhs, lhs), (binary.rhs, rhs)])?;
+                        if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(equal)) } else { equal }
+                    }
                     // A union's value and one of its types are compared as two values of any type.
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if (self.type_of(body, binary.lhs)? == Type::Mixed)
@@ -9740,6 +9748,67 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => false,
             }
         })
+    }
+
+    /// Whether one side of a comparison is a value of any type, and the other an object that its `==` compares.
+    fn compares_any_with_object(
+        &self,
+        body: &Body<'_>,
+        lhs: &Expression<'_>,
+        rhs: &Expression<'_>,
+    ) -> Result<bool, Unsupported> {
+        let sides = [(lhs, self.type_of(body, lhs)?), (rhs, self.type_of(body, rhs)?)];
+        let compared = |side: &Expression<'_>| {
+            self.class_of(body, side).is_some_and(|instance| {
+                let template = body.tables.templates.get(&instance.class);
+
+                template.is_some_and(|held| held.kind == Kind::Struct) || self.has_equality(body, side)
+            })
+        };
+
+        Ok(sides.iter().any(|(_, kind)| *kind == Type::Mixed)
+            && sides.iter().any(|(side, kind)| *kind == Type::Object && compared(side)))
+    }
+
+    /// Whether a value of any type and a struct, each as written and compiled, are `==`.
+    fn any_equals_object(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        sides: [(&Expression<'_>, mir::Expression); 2],
+    ) -> Result<mir::Expression, Unsupported> {
+        const OTHER: &str = "An `==` of a value of any type and an object of a class with `==`";
+        let [(one, first), (two, second)] = sides;
+        let any_first = self.type_of(body, one)? == Type::Mixed;
+        let object = if any_first { two } else { one };
+        let Some(instance) = self.class_of(body, object).filter(|_| !self.may_be_null(body, object)) else {
+            return self.refuse(expression, OTHER);
+        };
+        let kind = body.tables.templates.get(&instance.class).map(|held| &held.kind);
+        let (Some(Kind::Struct), Some(class)) = (kind, self.info(body.tables, &instance)) else {
+            return self.refuse(expression, OTHER);
+        };
+        let function = body.tables.equalities.get(&instance).copied();
+        let function =
+            function.or_else(|| (!body.tables.classes.contains_key(&instance)).then_some(mir::FunctionId(0)));
+        let Some(function) = function else {
+            return self.refuse(expression, OTHER);
+        };
+        let held = [body.temporary(self.type_of(body, one)?), body.temporary(self.type_of(body, two)?)];
+        let [any, value] = if any_first { held } else { [held[1], held[0]] };
+        let unboxed = mir::Expression::Unboxed(Type::Object, Box::new(mir::Expression::Local(any)));
+        let mut given = [unboxed, mir::Expression::Local(value)];
+        if !any_first {
+            given.reverse();
+        }
+        let of_it = mir::Expression::IsOf(vec![class.id], Box::new(mir::Expression::Local(any)));
+        let equal = mir::Expression::Call(function, given.into());
+        let found = mir::Expression::And(Box::new(of_it), Box::new(equal));
+        let second = mir::Expression::Assign(held[1], Box::new(second));
+        let found = mir::Expression::Then(Box::new(second), Box::new(found));
+        let first = mir::Expression::Assign(held[0], Box::new(first));
+
+        Ok(mir::Expression::Then(Box::new(first), Box::new(found)))
     }
 
     /// Whether the value's class declares `==`.
