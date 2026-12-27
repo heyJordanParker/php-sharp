@@ -1230,23 +1230,21 @@ function processSignalAwait(int $signal): void {}
 /**
  * @param list<string> $arguments
  */
-function childStart(string $program, array $arguments): int {}
+function childStart(string $program, array $arguments): mixed {}
 
-function childWrite(int $child, string $text): int {}
+function childWrite(mixed $child, string $text): int {}
 
-function childCloseInput(int $child): void {}
+function childCloseInput(mixed $child): void {}
 
-function childReadLine(int $child): ?string {}
+function childReadLine(mixed $child): ?string {}
 
-function childReadOutput(int $child): string {}
+function childReadOutput(mixed $child): string {}
 
-function childReadErrors(int $child): string {}
+function childReadErrors(mixed $child): string {}
 
-function childWait(int $child, int $milliseconds): int {}
+function childWait(mixed $child, int $milliseconds): int {}
 
-function childKill(int $child): void {}
-
-function childDrop(int $child): void {}
+function childKill(mixed $child): void {}
 
 /**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or

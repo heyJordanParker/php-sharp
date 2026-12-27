@@ -17,7 +17,6 @@ use std::process::ChildStdin;
 use std::process::ChildStdout;
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
@@ -30,6 +29,10 @@ use std::time::Instant;
 
 use crate::clock::hrtime;
 use crate::console;
+use crate::mixed::Mixed;
+use crate::mixed::Slot;
+use crate::mixed::Words;
+use crate::resource::Resource;
 use crate::value::List;
 use crate::value::Text;
 use crate::waits::sharp_wait_over;
@@ -53,7 +56,7 @@ enum Run {
 }
 
 /// A program `Process.start` started.
-struct Started {
+pub(crate) struct Started {
     child: Child,
     input: Option<ChildStdin>,
     /// Its standard output until that ends.
@@ -67,7 +70,6 @@ struct Started {
 
 static NUMBERS: AtomicI64 = AtomicI64::new(1);
 static RUNS: Mutex<BTreeMap<i64, Run>> = Mutex::new(BTreeMap::new());
-static STARTED: Mutex<BTreeMap<i64, Arc<Mutex<Started>>>> = Mutex::new(BTreeMap::new());
 /// A bit for each signal that arrived since a wait for it began.
 static ARRIVED: AtomicU64 = AtomicU64::new(0);
 
@@ -367,52 +369,80 @@ impl Started {
     }
 }
 
-fn of_started<T>(child: i64, ask: impl FnOnce(&mut Started) -> T) -> Option<T> {
-    let started = locked(&STARTED).get(&child).cloned()?;
-
-    Some(ask(&mut locked(&started)))
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.wait(None);
+    }
 }
 
-/// Starts a program and gives its number, or 0 for one that can't start.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> i64 {
-    let Ok(started) = start(command(&program, &arguments)) else {
-        return 0;
-    };
-    let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
-    locked(&STARTED).insert(number, Arc::new(Mutex::new(started)));
+/// # Safety
+///
+/// `child` points at a value that stays unchanged during the call.
+unsafe fn of_started<T>(child: *const Slot, ask: impl FnOnce(&mut Started) -> T) -> Option<T> {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*child }) {
+        Mixed::Resource(resource) => resource.with_started(ask),
+        _ => None,
+    }
+}
 
-    number
+/// Starts a program and gives what holds it, or null for one that can't start.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> Words {
+    Words::of(
+        start(command(&program, &arguments))
+            .map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))),
+    )
 }
 
 /// 0 once the text is written, 1 for an input that was closed, 2 for a program that closed it.
+///
+/// # Safety
+///
+/// `child` points at a value that stays unchanged during the call, as for each function below.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_write(child: i64, text: ManuallyDrop<Text>) -> i64 {
+pub unsafe extern "C" fn sharp_child_write(child: *const Slot, text: ManuallyDrop<Text>) -> i64 {
     // A program that closed its input refuses the write with a signal, unless it is ignored.
     // SAFETY: ignoring a signal installs no handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
 
-    of_started(child, |started| match &mut started.input {
-        None => 1,
-        Some(input) => input.write_all(&text).map_or(2, |()| 0),
-    })
+    // SAFETY: the caller's contract above.
+    unsafe {
+        of_started(child, |started| match &mut started.input {
+            None => 1,
+            Some(input) => input.write_all(&text).map_or(2, |()| 0),
+        })
+    }
     .unwrap_or(1)
 }
 
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_close_input(child: i64) -> bool {
-    of_started(child, |started| started.input = None).is_some()
+pub unsafe extern "C" fn sharp_child_close_input(child: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    unsafe { of_started(child, |started| started.input = None) }.is_some()
 }
 
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_read_line(child: i64) -> Option<Text> {
-    of_started(child, Started::read_line).flatten().map(Text::new)
+pub unsafe extern "C" fn sharp_child_read_line(child: *const Slot) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    unsafe { of_started(child, Started::read_line) }.flatten().map(Text::new)
 }
 
 /// All the program wrote that was not read, once it ends.
+///
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_read_output(child: i64) -> Text {
-    Text::new(
+pub unsafe extern "C" fn sharp_child_read_output(child: *const Slot) -> Text {
+    // SAFETY: the caller's contract above.
+    let read = unsafe {
         of_started(child, |started| {
             started.input = None;
             started.read_rest();
@@ -420,42 +450,46 @@ pub extern "C" fn sharp_child_read_output(child: i64) -> Text {
 
             started.received.clone()
         })
-        .unwrap_or_default(),
-    )
+    };
+
+    Text::new(read.unwrap_or_default())
 }
 
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_read_errors(child: i64) -> Text {
-    Text::new(
+pub unsafe extern "C" fn sharp_child_read_errors(child: *const Slot) -> Text {
+    // SAFETY: the caller's contract above.
+    let read = unsafe {
         of_started(child, |started| {
             started.wait(None);
 
             started.errors()
         })
-        .unwrap_or_default(),
-    )
+    };
+
+    Text::new(read.unwrap_or_default())
 }
 
 /// The exit code, or [`TIMED_OUT`] past `milliseconds`, of which a negative number sets no limit.
+///
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_wait(child: i64, milliseconds: i64) -> i64 {
+pub unsafe extern "C" fn sharp_child_wait(child: *const Slot, milliseconds: i64) -> i64 {
     let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
 
-    of_started(child, |started| started.wait(timeout)).flatten().unwrap_or(TIMED_OUT)
+    // SAFETY: the caller's contract above.
+    unsafe { of_started(child, |started| started.wait(timeout)) }.flatten().unwrap_or(TIMED_OUT)
 }
 
+/// # Safety
+///
+/// As [`sharp_child_write`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_kill(child: i64) -> bool {
-    of_started(child, |started| started.code.is_some() || started.child.kill().is_ok()).unwrap_or(false)
-}
-
-/// Lets go of the program, which waits for one that was not waited for.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_drop(child: i64) -> bool {
-    let started = locked(&STARTED).remove(&child);
-    if let Some(started) = &started {
-        locked(started).wait(None);
-    }
-
-    started.is_some()
+pub unsafe extern "C" fn sharp_child_kill(child: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    unsafe { of_started(child, |started| started.code.is_some() || started.child.kill().is_ok()) }.unwrap_or(false)
 }

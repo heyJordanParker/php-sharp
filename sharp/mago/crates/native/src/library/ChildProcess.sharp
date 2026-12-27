@@ -10,12 +10,11 @@ extern Internal.childReadOutput uses any;
 extern Internal.childReadErrors uses any;
 extern Internal.childWait uses any;
 extern Internal.childKill uses any;
-extern Internal.childDrop uses any;
 
 public synchronized class ChildProcess
 {
     internal ChildProcess(
-        private int child,
+        private Any child,
     ) {}
 
     public async void writeInput(string text)
@@ -49,11 +48,6 @@ public synchronized class ChildProcess
         }
 
         return code;
-    }
-
-    public void __destruct()
-    {
-        Internal.childDrop(this.child);
     }
 
     public async void kill()

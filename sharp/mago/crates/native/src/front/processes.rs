@@ -20,6 +20,7 @@ impl Front<'_, '_> {
         taken: &[&Expression<'_>],
     ) -> Result<Option<mir::Expression>, Unsupported> {
         const INT: &[Type] = &[Type::Int];
+        const CHILD: &[Type] = &[Type::Mixed];
         const RUN: &[Type] = &[Type::Text, Type::List(Element::Counted), Type::Int];
         const START: &[Type] = &[Type::Text, Type::List(Element::Counted)];
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
@@ -34,15 +35,14 @@ impl Front<'_, '_> {
             b"processExit" => ("sharp_process_exit", Type::Bool, INT),
             b"processSignalCatch" => ("sharp_process_signal_catch", Type::Bool, INT),
             b"processSignalAwait" => ("sharp_process_signal_arrived", Type::Bool, INT),
-            b"childStart" => ("sharp_child_start", Type::Int, START),
-            b"childWrite" => ("sharp_child_write", Type::Int, &[Type::Int, Type::Text]),
-            b"childCloseInput" => ("sharp_child_close_input", Type::Bool, INT),
-            b"childReadLine" => ("sharp_child_read_line", Type::Text, INT),
-            b"childReadOutput" => ("sharp_child_read_output", Type::Text, INT),
-            b"childReadErrors" => ("sharp_child_read_errors", Type::Text, INT),
-            b"childWait" => ("sharp_child_wait", Type::Int, &[Type::Int, Type::Int]),
-            b"childKill" => ("sharp_child_kill", Type::Bool, INT),
-            b"childDrop" => ("sharp_child_drop", Type::Bool, INT),
+            b"childStart" => ("sharp_child_start", Type::Mixed, START),
+            b"childWrite" => ("sharp_child_write", Type::Int, &[Type::Mixed, Type::Text]),
+            b"childCloseInput" => ("sharp_child_close_input", Type::Bool, CHILD),
+            b"childReadLine" => ("sharp_child_read_line", Type::Text, CHILD),
+            b"childReadOutput" => ("sharp_child_read_output", Type::Text, CHILD),
+            b"childReadErrors" => ("sharp_child_read_errors", Type::Text, CHILD),
+            b"childWait" => ("sharp_child_wait", Type::Int, &[Type::Mixed, Type::Int]),
+            b"childKill" => ("sharp_child_kill", Type::Bool, CHILD),
             _ => return Ok(None),
         };
         if taken.len() != parameters.len() {

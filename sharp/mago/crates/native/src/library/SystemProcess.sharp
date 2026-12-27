@@ -48,7 +48,7 @@ public effect class SystemProcess : Process
     public override ChildProcess start(string program, List<string> arguments = [])
     {
         const child = Internal.childStart(program, arguments);
-        if (child == 0) {
+        if (child is null) {
             throw new IOException(`Process.start: ${program} cannot start`);
         }
 
