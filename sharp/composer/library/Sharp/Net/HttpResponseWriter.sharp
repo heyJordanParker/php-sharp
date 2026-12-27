@@ -1,13 +1,12 @@
 namespace Sharp.Net;
 
-import Closure;
 import Sharp.Internal;
 import Sharp.Text.Component;
 import Sharp.Time.Duration;
 
 // Gives the callback back with no effects stated, so the writer may keep it: passing it here gave `onCompleted`'s caller
 // its effects, as a call of plain PHP takes on those of each function it is given.
-extern Function<Async<void>() uses none> Closure.fromCallable(Function<Async<void>()> callback) uses none;
+extern Function<Async<void>() uses none> Internal.kept(Function<Async<void>()> callback) uses none;
 
 public final class HttpResponseWriter
 {
@@ -56,7 +55,7 @@ public final class HttpResponseWriter
 
     public void finish() => this.feature.finish();
 
-    public void onCompleted(Function<Async<void>()> callback) => this.callbacks.add(Closure.fromCallable(callback));
+    public void onCompleted(Function<Async<void>()> callback) => this.callbacks.add(Internal.kept(callback));
 
     // sharp_run_program's one call once the program's response is written: the client gets all of it, then each callback
     // runs, the newest first, one added by a callback next.
