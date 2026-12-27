@@ -11072,3 +11072,63 @@ fn a_package_of_a_thousand_classes_builds_within_seconds_of_processor_time() -> 
 
     Ok(())
 }
+
+/// After `instanceof`, a value of one interface is called as its own class declares, which no class of the program may.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_after_instanceof_of_a_method_its_interface_lacks_reaches_the_object_s_class()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Named
+{
+}
+
+interface Spoken
+{
+}
+
+class Ada implements Named
+{
+    public function said(): string
+    {
+        return 'Ada';
+    }
+}
+
+class Nameless implements Named
+{
+}
+
+class Held
+{
+    private static function tell(Named $named): void
+    {
+        if ($named instanceof Spoken) {
+            echo $named->spoken(), PHP_EOL;
+        }
+        echo $named->said(), PHP_EOL;
+    }
+
+    public static function start(int $none): int
+    {
+        self::tell(new Ada());
+        try {
+            self::tell(new Nameless());
+        } catch (Error $error) {
+            echo str_ends_with($error->getMessage(), '::said()') ? 'undefined' : $error->getMessage(), PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "Ada\nundefined\n0\n");
+
+    Ok(())
+}
