@@ -6,6 +6,8 @@ publish = false
 description = "The HTTP server of a PHP# app: HTTP/1.1, and HTTP/2 over TLS, answered by an app such as a Rust function."
 
 [dependencies]
+# The stack each request of an app that waits runs on, which its worker leaves while the request waits.
+corosensei = "0.3"
 # The byte buffers h2 sends and receives its frames' data in.
 bytes = "1"
 # HTTP/2 over TLS, which a connection serves when its client's ALPN offers `h2`: the frames, the streams' flow control and

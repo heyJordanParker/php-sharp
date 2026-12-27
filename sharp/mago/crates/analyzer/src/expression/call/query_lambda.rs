@@ -87,6 +87,7 @@ const REGEX_CLASS: &str = "Sharp\\Text\\Regex";
 const TAG_CLASS: &str = "Sharp\\Tag";
 const DATA_KEY_CLASS: &str = "Sharp\\Key";
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
 
 const SQLITE: usize = 0;
@@ -700,8 +701,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     }
 
     /// A method that is a condition: a relation's `any`, `all` and `isEmpty`, a captured list's `any`, `all` and
-    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `startsWith`,
-    /// `endsWith` and `contains`.
+    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `isEmpty`,
+    /// `isNotEmpty`, `startsWith`, `endsWith` and `contains`.
     fn method_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -800,6 +801,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         column: &ColumnRead,
         arguments: &[&'arena Argument<'arena>],
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && arguments.is_empty() {
+            let operator = if name == "isEmpty" { "=" } else { "<>" };
+
+            return Ok(Sql::each(|index| {
+                let column_sql = &column.sql.0[index];
+                if column.nullable {
+                    // A null text is neither, so `!` of the call holds for it.
+                    format!("({column_sql} {operator} '' AND {column_sql} IS NOT NULL)")
+                } else {
+                    format!("{column_sql} {operator} ''")
+                }
+            }));
+        }
         let value = positional(arguments.first().copied());
         let (true, Some(value)) = (matches!(name, "startsWith" | "endsWith" | "contains"), value) else {
             return Err(self.cannot_run(expression));
@@ -855,7 +869,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         ]))
     }
 
-    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column.
+    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column, and `isEmpty()` and `isNotEmpty()` of a
+    /// text inside one.
     fn json_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -863,6 +878,12 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         json: &JsonRead<'codebase>,
         value: Option<&'arena Expression<'arena>>,
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && value.is_none() {
+            let text = self.json_column(json);
+            if text.scalar == Scalar::String {
+                return self.string_condition(expression, name, &text, &[]);
+            }
+        }
         let path = dollar_path(&json.path);
         let column = &json.column;
         let postgres = arrows(&column.0[2], &json.path, false);
@@ -1204,8 +1225,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
             });
         };
 
-        find_property(self.codebase, class, property)
-            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })
+        let metadata = find_property(self.codebase, class, property)
+            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })?;
+        if metadata.has_attribute(self.codebase, word(NOT_MAPPED)) {
+            return Err(Problem {
+                span,
+                message: format!(
+                    "`{}.{property}` is in no table, because it is [NotMapped], so a query can't read it.",
+                    short_name(class)
+                ),
+            });
+        }
+
+        Ok(metadata)
     }
 
     /// The member `name` of a row of `class` under `alias`.
@@ -1463,7 +1495,9 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
 
     /// Whether a property is a relation: an entity, or a list of them, that no `[ToJson]` stores.
     fn is_relation(&self, property: &PropertyMetadata) -> bool {
-        !property.has_attribute(self.codebase, word(TO_JSON)) && self.target_of(property).is_some()
+        !property.has_attribute(self.codebase, word(TO_JSON))
+            && !property.has_attribute(self.codebase, word(NOT_MAPPED))
+            && self.target_of(property).is_some()
     }
 
     /// A relation of the entity, which a message gives as the example of what `include` takes.

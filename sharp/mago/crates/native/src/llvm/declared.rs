@@ -14,6 +14,7 @@ use inkwell::values::PointerValue;
 use crate::llvm::Failure;
 use crate::llvm::signature;
 use crate::llvm::value_type;
+use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -26,6 +27,9 @@ use crate::mir::Type;
 
 /// The method the front names a class's maker, which a `new` of its name runs.
 pub(super) const MAKES: &[u8] = b"new object";
+
+/// The method the front names the maker that runs no constructor, which `sharp/runtime` calls by this name.
+const BARE: &[u8] = b"bare object";
 
 /// The classes PHP itself declares to be thrown.
 const THROWN_BY_PHP: [&[u8]; 30] = [
@@ -109,7 +113,8 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             return None;
         }
         // What makes an object is called by name with the constructor's arguments, so the wrapper makes the object.
-        let taken = if method == MAKES { &taken[1..] } else { taken };
+        let makes = method == MAKES || method == BARE;
+        let taken = if makes { &taken[1..] } else { taken };
         let signature = signatures.get(&place).copied();
         let parameters = signature.map_or(&[][..], Vec::as_slice);
         // The object a method is called on comes before its parameters.
@@ -123,11 +128,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         }
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
-        let id = if method == MAKES {
-            Some(ClassId(program.classes.iter().position(|held| held.name == class)?))
-        } else {
-            None
-        };
+        let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
         // A function that asks for its arguments, or the constructor `new` runs that does, is told the count given.
         let asks = |held: &Function| {
             let take = |statement: &Statement| {
@@ -209,7 +210,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             class: class.to_vec(),
             method: method.to_vec(),
             place,
-            instance: signature.is_some() && method != MAKES && first == 1,
+            instance: signature.is_some() && !makes && first == 1,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
         })
@@ -230,23 +231,67 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
     };
     let reads = held.fields.iter().enumerate().filter(|(_, kind)| casts(**kind) || **kind == Type::Object);
 
+    let words = held.properties.iter().enumerate().filter_map(|(at, property)| {
+        let word = property.word?;
+        let kind = program.functions.get(word.0)?.returns?;
+        let value = Expression::Call(word, vec![Expression::Local(Local(0))]);
+
+        Some((at, reader(held, at, boxed(kind, value))))
+    });
+
     reads
         .map(|(at, kind)| {
             let object = Expression::Local(Local(0));
             let field = Expression::Field(Box::new(object), ClassId(class), at);
-            let function = Function {
-                yields: None,
-                name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
-                parameters: 1,
-                locals: vec![Type::Object],
-                returns: Some(Type::Mixed),
-                asynchronous: false,
-                body: vec![Statement::Return(Some(boxed(*kind, field)))],
-            };
-
-            (at, function)
+            let mut value = boxed(*kind, field);
+            // A `string` or an object property that holds nothing yet is a null pointer, which says so here.
+            if held.late.iter().any(|(late, _)| *late == at) {
+                let object = Box::new(Expression::Local(Local(0)));
+                let set = Expression::IsWritten(object, ClassId(class), at);
+                let nothing = Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new());
+                value = Expression::Conditional(Box::new(set), Box::new(value), Box::new(nothing));
+            }
+            (at, reader(held, at, value))
         })
+        .chain(words)
         .collect()
+}
+
+/// The function that gives what the class's property at the place holds.
+fn reader(held: &Class, at: usize, value: Expression) -> Function {
+    Function {
+        yields: None,
+        name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        body: vec![Statement::Return(Some(value))],
+    }
+}
+
+/// What writes a property of a class, the value given as one of any type, for the property at the place.
+pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
+    let held = program.classes.get(class)?;
+    // A property no field holds, as an enum case's, is never written.
+    let set = held.fields.get(at).map(|kind| {
+        let value = Box::new(Expression::Local(Local(1)));
+        let value = if *kind == Type::Mixed { value } else { Box::new(Expression::Cast(*kind, value)) };
+        let object = Box::new(Expression::Local(Local(0)));
+
+        Statement::Evaluate(Expression::SetField(object, ClassId(class), at, value))
+    });
+    let body = set.into_iter().chain([Statement::Return(Some(Expression::Null(Type::Mixed)))]).collect();
+
+    Some(Function {
+        yields: None,
+        name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+        parameters: 2,
+        locals: vec![Type::Object, Type::Mixed],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        body,
+    })
 }
 
 /// The wrapper's function, before its body is written.

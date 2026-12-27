@@ -1,5 +1,5 @@
-//! The watcher of folders: the operating system's, synced by a cookie file, and a poll of each folder on a filesystem
-//! whose changes the operating system reports late or not at all.
+//! The watcher of folders: the operating system's, synced by a cookie file. On a filesystem whose changes it reports late
+//! or not at all, its events are hints alone, and the caller compares what it reads.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -10,7 +10,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
-use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
@@ -50,48 +49,38 @@ const COOKIE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Starts a watcher of each of `paths` that gives `handler` each change made after it returns, and no cookie file.
 ///
-/// A path on a filesystem whose client caches what it reads, as [`remote_filesystem`] names it, is checked every
-/// `poll_interval` by a walk that compares each file's write time and size, as `notify`'s `PollWatcher` does, since the
-/// operating system reports a change there late or not at all: on a container's bind mount from macOS, inotify reports
-/// an edit made on the Mac up to minutes later, while the edit is readable at once. Every other path has the operating
-/// system watcher, and no poll.
+/// A path on a filesystem whose client caches what it reads, as [`shared_filesystem`] names it, has the operating
+/// system watcher alone, whose events can come minutes late or never: on a container's bind mount from macOS, inotify
+/// reports an edit made on the Mac up to minutes later, while the edit is readable at once. So the caller compares what
+/// it reads there, and where the watcher of such a path can't start, this says so and goes on.
 ///
 /// An operating system watcher can start reporting some time after it is asked to: on a busy Mac, FSEvents reports a
 /// stream's changes minutes late and never reports a change made before the stream started. So, as Watchman syncs its
-/// clients, the watcher writes and deletes a cookie file, of a name no other watcher uses, in each watched folder once
-/// it started, since it reports each later change in that folder after the cookie. The cookie is waited for however
-/// late it comes, on a thread of its own, and written again at a longer interval each time while the watcher has not
-/// reported it, since a watcher can miss one written as its stream starts. So this returns once the watcher started:
-/// what the files were as it returned is walked first, and once a folder's cookie comes, a second walk of the folder
-/// gives `handler` each change made there before it. A busy FSEvents can also report a change made before the watcher started, as the `composer.lock` a
-/// project wrote just before the watch started, so `handler` gets no change the watcher reports in a folder
-/// before that folder's cookie. A walk reads only the folders and files `polled` takes, as [`Walk`] says. A folder the
-/// cookie cannot be written to, such as a read-only one, gets a warning that
-/// names it and the error.
+/// clients, the watcher of every other path writes and deletes a cookie file, of a name no other watcher uses, in each
+/// watched folder once it started, since it reports each later change in that folder after the cookie. The cookie is
+/// waited for however late it comes, on a thread of its own, and written again at a longer interval each time while the
+/// watcher has not reported it, since a watcher can miss one written as its stream starts. So this returns once the
+/// watcher started: what the files were as it returned is walked first, and once a folder's cookie comes, a second walk
+/// of the folder gives `handler` each change made there before it. A busy FSEvents can also report a change made before
+/// the watcher started, as the `composer.lock` a project wrote just before the watch started, so `handler` gets no
+/// change the watcher reports in a folder before that folder's cookie. A walk reads only the folders and files `walked`
+/// takes, as [`Walk`] says. A folder the cookie cannot be written to, such as a read-only one, gets a warning that names
+/// it and the error.
 ///
 /// # Errors
 ///
-/// Returns the error of starting the operating system watcher, of watching one of `paths`, or of starting the poll's or
-/// the sync's thread.
+/// Returns the error of starting the operating system watcher, of watching one of `paths` that is not shared, or of
+/// starting the sync's thread.
 pub fn start_watcher<H, P>(
     handler: H,
     paths: &[(PathBuf, RecursiveMode)],
-    poll_interval: Duration,
-    polled: P,
+    walked: P,
 ) -> Result<Box<dyn NotifyWatcher + Send>, DatabaseError>
 where
     H: EventHandler + Clone,
     P: Fn(&Path, bool) -> bool + Send + Sync + 'static,
 {
-    start_watcher_of::<SystemWatcher, H, P>(
-        handler,
-        paths,
-        &unique_cookie(),
-        poll_interval,
-        remote_filesystem,
-        polled,
-        SystemClock,
-    )
+    start_watcher_of::<SystemWatcher, H, P>(handler, paths, &unique_cookie(), shared_filesystem, walked, SystemClock)
 }
 
 /// An operating system watcher that stops on a thread of its own when dropped. FSEvents can take minutes to stop a
@@ -151,16 +140,15 @@ enum Syncing {
     Stop,
 }
 
-/// [`start_watcher`] with a watcher of type `W`, whose cookie in the folder at index `n` of the watched folders is
-/// named `cookie` then `n`, and which polls each path `remote` names a filesystem of. A walk reads only the folders and
-/// files `polled` takes, as [`Walk`] says. The cookies' waits read `clock`.
+/// [`start_watcher`] with a watcher of type `W`, whose cookie in the folder at index `n` of the synced folders is
+/// named `cookie` then `n`, and which syncs none of the paths `shared` names a filesystem of. A walk reads only the
+/// folders and files `walked` takes, as [`Walk`] says. The cookies' waits read `clock`.
 fn start_watcher_of<W, H, P>(
     handler: H,
     paths: &[(PathBuf, RecursiveMode)],
     cookie: &str,
-    poll_interval: Duration,
-    remote: fn(&Path) -> Option<&'static str>,
-    polled: P,
+    shared: fn(&Path) -> Option<&'static str>,
+    walked: P,
     clock: impl Clock + 'static,
 ) -> Result<Box<dyn NotifyWatcher + Send>, DatabaseError>
 where
@@ -168,38 +156,67 @@ where
     H: EventHandler + Clone,
     P: Fn(&Path, bool) -> bool + Send + Sync + 'static,
 {
-    let polled = Arc::new(polled);
-    let (mut polled_paths, mut native_paths) = (Vec::new(), Vec::new());
+    let (mut shared_paths, mut native_paths) = (Vec::new(), Vec::new());
     let mut named = Vec::new();
     for (path, recursive_mode) in paths {
-        match remote(path) {
+        match shared(path) {
             Some(filesystem) => {
                 named.push(format!("{} ({filesystem})", path.display()));
-                polled_paths.push((path.clone(), *recursive_mode));
+                shared_paths.push((path.clone(), *recursive_mode));
             }
             None => native_paths.push((path.clone(), *recursive_mode)),
         }
     }
 
-    let mut watching = Watching { syncing: None, polling: None };
+    let mut watching = Watching { syncing: None, hinting: None };
     if !native_paths.is_empty() {
         watching.syncing =
-            Some(start_synced::<W, H, P>(handler.clone(), &native_paths, cookie, Arc::clone(&polled), clock)?);
+            Some(start_synced::<W, H, P>(handler.clone(), &native_paths, cookie, Arc::new(walked), clock)?);
     }
-    if !polled_paths.is_empty() {
-        tracing::info!(
-            "The file watcher checks the files in {} every {poll_interval:?}, since that filesystem reports a change late or not at all.",
-            named.join(", ")
-        );
-        let poll = Walk { folders: polled_paths, polled };
-        // The poll reports only what changes after this first walk, which ends before the watcher is returned.
-        let seen = poll.walk();
-        let (stop, stopped) = mpsc::channel();
-        spawn_logging("mago-watch-poll", move || poll.run(seen, handler, poll_interval, &stopped))?;
-        watching.polling = Some(stop);
+    if !shared_paths.is_empty() {
+        match start_hints::<W, H>(handler, &shared_paths) {
+            Ok(watcher) => watching.hinting = Some(watcher),
+            Err(error) => tracing::warn!(
+                "The operating system reports no change in {}: {error}. The watch still compares what it reads there.",
+                named.join(", ")
+            ),
+        }
     }
 
     Ok(Box::new(watching))
+}
+
+/// Starts the operating system watcher of the shared `paths`, whose events `handler` gets as they come.
+///
+/// # Errors
+///
+/// Returns the error of starting the watcher, or of watching one of `paths`.
+fn start_hints<W, H>(handler: H, paths: &[(PathBuf, RecursiveMode)]) -> Result<StopsAside, DatabaseError>
+where
+    W: NotifyWatcher + Send + 'static,
+    H: EventHandler,
+{
+    let mut handler = ReportsOnce { handler, reported: Arc::default() };
+    let hints = move |result: notify::Result<Event>| {
+        let Ok(mut event) = result else {
+            return handler.handle_event(result);
+        };
+        let named_paths = !event.paths.is_empty();
+        event
+            .paths
+            .retain(|path| !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(COOKIE_PREFIX)));
+        if !named_paths || !event.paths.is_empty() {
+            handler.handle_event(Ok(event));
+        }
+    };
+    let mut watcher = W::new(hints, Config::default()).map_err(DatabaseError::WatcherInit)?;
+    let mut added = watcher.paths_mut();
+    for (path, recursive_mode) in paths {
+        added.add(path, *recursive_mode).map_err(DatabaseError::WatcherWatch)?;
+    }
+    added.commit().map_err(DatabaseError::WatcherWatch)?;
+
+    Ok(StopsAside(Some(Box::new(watcher))))
 }
 
 /// Starts the operating system watcher of `paths`, and a thread that writes each folder's cookie, waits for each
@@ -213,7 +230,7 @@ fn start_synced<W, H, P>(
     handler: H,
     paths: &[(PathBuf, RecursiveMode)],
     cookie: &str,
-    polled: Arc<P>,
+    walked: Arc<P>,
     clock: impl Clock + 'static,
 ) -> Result<mpsc::Sender<Syncing>, DatabaseError>
 where
@@ -267,7 +284,7 @@ where
     let before: Vec<HashMap<PathBuf, Seen>> = folders
         .iter()
         .map(|(folder, recursive_mode, _)| {
-            Walk { folders: vec![(folder.clone(), *recursive_mode)], polled: Arc::clone(&polled) }.walk()
+            Walk { folders: vec![(folder.clone(), *recursive_mode)], walked: Arc::clone(&walked) }.walk()
         })
         .collect();
 
@@ -311,7 +328,7 @@ where
                 Ok(Syncing::Reported(name)) => {
                     if let Some(index) = unsynced.iter().position(|folder| folder.cookie == name) {
                         let Unsynced { folder, recursive_mode, seen, .. } = unsynced.remove(index);
-                        let walk = Walk { folders: vec![(folder, recursive_mode)], polled: Arc::clone(&polled) };
+                        let walk = Walk { folders: vec![(folder, recursive_mode)], walked: Arc::clone(&walked) };
                         report_changes(&seen, &walk.walk(), &mut handler);
                     }
                 }
@@ -344,7 +361,7 @@ where
                         handler.handle_event(Ok(Event::new(EventKind::Other)
                             .set_flag(Flag::Rescan)
                             .add_path(folder.clone())));
-                        *seen = Walk { folders: vec![(folder.clone(), *recursive_mode)], polled: Arc::clone(&polled) }
+                        *seen = Walk { folders: vec![(folder.clone(), *recursive_mode)], walked: Arc::clone(&walked) }
                             .walk();
                         *first_written = now;
                     }
@@ -396,8 +413,8 @@ impl Seen {
     }
 }
 
-/// Whether an event of `kind` reports a change to its paths. The poll watcher reports an edit as a new write time, the
-/// one change of metadata that counts as an edit.
+/// Whether an event of `kind` reports a change to its paths. A new write time is the one change of metadata that counts
+/// as an edit.
 fn reports_change(kind: EventKind) -> bool {
     !matches!(kind, EventKind::Other | EventKind::Any | EventKind::Access(_))
         && !matches!(kind, EventKind::Modify(ModifyKind::Metadata(kind)) if kind != MetadataKind::WriteTime)
@@ -447,36 +464,20 @@ where
     }
 }
 
-/// A walk of folders that reads each file's status, which the poll of a folder on a filesystem [`remote_filesystem`]
-/// names repeats every poll interval, and a folder's sync walks once its cookie comes.
+/// A walk of folders that reads each file's status, which a folder's sync makes as it starts and once its cookie comes.
 struct Walk<P> {
     /// Each walked folder, or file, and how deep the walk reads it.
     folders: Vec<(PathBuf, RecursiveMode)>,
     /// Whether a walk reads the folder, given as `true`, or the file at a path. A folder it does not read it does not
     /// go into either.
-    polled: Arc<P>,
+    walked: Arc<P>,
 }
 
 impl<P> Walk<P>
 where
     P: Fn(&Path, bool) -> bool,
 {
-    /// Walks the folders every `poll_interval`, counted from the start of the last walk, until `stopped` ends, and gives
-    /// `handler` each change since the walk that gave `seen`.
-    fn run<H>(self, mut seen: HashMap<PathBuf, Seen>, mut handler: H, poll_interval: Duration, stopped: &Receiver<()>)
-    where
-        H: EventHandler,
-    {
-        let mut walked = Instant::now();
-        while stopped.recv_timeout(poll_interval.saturating_sub(walked.elapsed())) == Err(RecvTimeoutError::Timeout) {
-            walked = Instant::now();
-            let now = self.walk();
-            report_changes(&seen, &now, &mut handler);
-            seen = now;
-        }
-    }
-
-    /// Each file of the walked folders that `polled` reads, other than a cookie, with its status now.
+    /// Each file of the walked folders that `walked` reads, other than a cookie, with its status now.
     fn walk(&self) -> HashMap<PathBuf, Seen> {
         let mut seen = HashMap::new();
         for (folder, recursive_mode) in &self.folders {
@@ -487,13 +488,13 @@ where
                 // A folder is matched at its real path, as the loader matches it, the walked folder itself among them.
                 let relative = entry.path().strip_prefix(folder).unwrap_or(entry.path());
                 !entry.file_type().is_dir()
-                    || (self.polled)(&if entry.depth() == 0 { real.clone() } else { real.join(relative) }, true)
+                    || (self.walked)(&if entry.depth() == 0 { real.clone() } else { real.join(relative) }, true)
             }) {
                 let Ok(entry) = entry else { continue };
                 let path = entry.path();
                 if entry.file_type().is_dir()
                     || path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(COOKIE_PREFIX))
-                    || !(self.polled)(path, false)
+                    || !(self.walked)(path, false)
                 {
                     continue;
                 }
@@ -526,13 +527,12 @@ where
     }
 }
 
-/// The watch [`start_watcher`] gives: the stops of its poll, when it polls, and of its operating system watcher, when
-/// it has one. Dropping it stops both: the poll at its next check, without waiting for a walk, and the operating system
-/// watcher aside.
+/// The watch [`start_watcher`] gives: the stop of its synced watcher, and its watcher of the shared paths, when it has
+/// them. Dropping it stops both aside.
 struct Watching {
     syncing: Option<mpsc::Sender<Syncing>>,
-    #[allow(dead_code, reason = "dropping it stops the poll")]
-    polling: Option<mpsc::Sender<()>>,
+    #[allow(dead_code, reason = "dropping it stops the watcher of the shared paths")]
+    hinting: Option<StopsAside>,
 }
 
 impl Drop for Watching {
@@ -564,9 +564,12 @@ impl NotifyWatcher for Watching {
     }
 }
 
-/// The name of the filesystem that holds `path` when its client caches a file's status and contents, so a change
-/// there reaches the operating system watcher late or not at all, as [`filesystem::of`] names it.
-fn remote_filesystem(path: &Path) -> Option<&'static str> {
+/// The name of `path`'s filesystem, as [`filesystem::of`] names it, when the filesystem is shared.
+///
+/// Its client caches a file's status and contents, so a change there reaches the operating system watcher late or not
+/// at all.
+#[must_use]
+pub fn shared_filesystem(path: &Path) -> Option<&'static str> {
     match filesystem::of(path) {
         Some(Filesystem::Remote(name)) => Some(name),
         _ => None,
@@ -579,6 +582,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::PoisonError;
+    use std::sync::mpsc::Receiver;
 
     use mago_hash::HashSet;
     use mago_hash::HashSetExt;
@@ -669,9 +673,8 @@ mod tests {
         let (_live, reported) = live_watcher(&root.join("app"));
         let (events, received) = mpsc::channel();
 
-        let _watcher = start_watcher(events, &app, Duration::from_millis(50), |_: &Path, _| true)
-            .expect("the watcher should start");
-        let _second = start_watcher(|_: notify::Result<Event>| {}, &app, Duration::from_millis(50), |_: &Path, _| true)
+        let _watcher = start_watcher(events, &app, |_: &Path, _| true).expect("the watcher should start");
+        let _second = start_watcher(|_: notify::Result<Event>| {}, &app, |_: &Path, _| true)
             .expect("the second watcher should start");
         let cookies = removed_cookies(&reported, 2);
         assert_eq!(cookies.len(), 2, "each watcher's cookie should be deleted: {cookies:?}");
@@ -772,7 +775,7 @@ mod tests {
         }
     }
 
-    /// Starts a watcher of type `W` of `folders` on no polled filesystem, and returns it with the log its threads write.
+    /// Starts a watcher of type `W` of `folders` on no shared filesystem, and returns it with the log its threads write.
     fn start_logged<W>(folders: &[(PathBuf, RecursiveMode)]) -> (Box<dyn NotifyWatcher + Send>, Log)
     where
         W: NotifyWatcher + Send + 'static,
@@ -783,7 +786,6 @@ mod tests {
                 |_: notify::Result<Event>| {},
                 folders,
                 TEST_COOKIE,
-                Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
                 SystemClock,
@@ -863,7 +865,6 @@ mod tests {
                 events,
                 &folders,
                 TEST_COOKIE,
-                Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
                 SystemClock,
@@ -908,7 +909,6 @@ mod tests {
             |_: notify::Result<Event>| {},
             &[(root.join("app"), RecursiveMode::Recursive)],
             TEST_COOKIE,
-            Duration::from_millis(50),
             |_| None,
             |_: &Path, _| true,
             SystemClock,
@@ -979,7 +979,7 @@ mod tests {
     }
 
     /// A folder the cookie cannot be written to gets a warning that names it and the error, and the watcher of the
-    /// other folders starts without polling.
+    /// other folders starts.
     #[cfg(unix)]
     #[test]
     fn a_folder_that_takes_no_cookie_is_named_with_the_error() {
@@ -999,41 +999,54 @@ mod tests {
         std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o755)).expect("vendor should be writable");
 
         assert!(warned, "{}", log.text());
-        assert!(!log.text().contains("checks the files"), "{}", log.text());
     }
 
-    /// A folder on a filesystem whose client caches what it reads, as a container's bind mount from macOS, is polled:
-    /// the log names it with its filesystem, and an edit after the watch returns reaches the handler.
+    /// A folder on a filesystem whose client caches what it reads, as a container's bind mount from macOS, takes no
+    /// cookie and no walk, and each event of its operating system watcher reaches the handler.
     #[test]
-    fn a_folder_on_a_polled_filesystem_is_polled_and_the_log_says_so() {
+    fn a_shared_folder_takes_no_cookie_and_its_events_reach_the_handler() {
         let (_directory, root) = project();
-        write(&root, "app/a.php", "<?php echo 1;\n");
+        let app = root.join("app");
         let (events, received) = mpsc::channel();
-        let (_watcher, log) = logged(|| {
-            start_watcher_of::<notify::NullWatcher, _, _>(
-                events,
-                &[(root.join("app"), RecursiveMode::Recursive)],
-                TEST_COOKIE,
-                Duration::from_millis(50),
-                |_| Some("nfs"),
-                |_: &Path, _| true,
-                SystemClock,
-            )
-            .expect("the poll watcher should start")
-        });
+        let _watcher = start_watcher_of::<ReportsOnRequest<false>, _, _>(
+            events,
+            &[(app.clone(), RecursiveMode::Recursive)],
+            TEST_COOKIE,
+            |_| Some("fuse"),
+            |_: &Path, _| panic!("a shared folder is not walked"),
+            SystemClock,
+        )
+        .expect("the watcher should start");
+        let edited = app.join("a.php");
 
-        write(&root, "app/a.php", "<?php echo 22;\n");
-        let edited = root.join("app/a.php");
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        report(&app, edited.clone());
         let paths = paths_until(&received, &edited);
 
         assert!(paths.contains(&edited), "no change of app/a.php: {paths:?}");
-        assert!(
-            log.contains(&format!(
-                "The file watcher checks the files in {} (nfs) every 50ms, since that filesystem reports a change late or not at all.",
-                root.join("app").display()
-            )),
-            "{log}"
-        );
+    }
+
+    /// A shared folder the operating system gives no events for, as when it has no room for more listeners, is named
+    /// with the error, and the watch starts.
+    #[test]
+    fn a_shared_folder_with_no_events_is_named_with_the_error() {
+        let (_directory, root) = project();
+        let app = root.join("app");
+
+        let (_watcher, log) = logged(|| {
+            start_watcher_of::<FailsToStart, _, _>(
+                |_: notify::Result<Event>| {},
+                &[(app.clone(), RecursiveMode::Recursive)],
+                TEST_COOKIE,
+                |_| Some("fuse"),
+                |_: &Path, _| true,
+                SystemClock,
+            )
+            .expect("the watch should start with no events")
+        });
+
+        let line = format!("The operating system reports no change in {} (fuse): ", app.display());
+        assert!(log.contains(&line), "{log}");
     }
 
     #[test]
@@ -1050,46 +1063,11 @@ mod tests {
                 path.extension().is_some_and(|extension| extension == "php")
             }
         };
-        let walk = Walk { folders: vec![(root.join("app"), RecursiveMode::Recursive)], polled: Arc::new(polled) };
+        let walk = Walk { folders: vec![(root.join("app"), RecursiveMode::Recursive)], walked: Arc::new(polled) };
 
         let read: HashSet<PathBuf> = walk.walk().into_keys().collect();
 
         assert_eq!(read, std::iter::once(root.join("app/a.php")).collect::<HashSet<_>>());
-    }
-
-    /// Only a folder on a polled filesystem is polled: once the watcher of `app` synced, an edit in `vendor`, which the
-    /// watch polls, reaches the handler, and one in `app`, which the operating system watcher alone reports, does not.
-    #[test]
-    fn a_poll_reads_only_the_folders_on_a_polled_filesystem() {
-        let (_directory, root) = project();
-        let folders = [(root.join("app"), RecursiveMode::Recursive), (root.join("vendor"), RecursiveMode::Recursive)];
-        let (events, received) = mpsc::channel();
-        let log = Log::default();
-        let _watcher = tracing::dispatcher::with_default(&log.dispatch(), || {
-            start_watcher_of::<ReportsCookies<1>, _, _>(
-                events,
-                &folders,
-                TEST_COOKIE,
-                Duration::from_millis(50),
-                |path: &Path| path.ends_with("vendor").then_some("nfs"),
-                |_: &Path, _| true,
-                SystemClock,
-            )
-            .expect("the watcher should start")
-        });
-        assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
-
-        write(&root, "app/a.php", "<?php echo 1;\n");
-        write(&root, "vendor/b.php", "<?php echo 2;\n");
-
-        let polled = root.join("vendor/b.php");
-        let mut paths = paths_until(&received, &polled);
-        // An edit of app made before the one of vendor would come from the same poll, or from an earlier one.
-        while let Ok(event) = received.recv_timeout(Duration::from_millis(250)) {
-            paths.extend(event.expect("the poll should report no error").paths);
-        }
-        assert!(paths.contains(&polled), "{paths:?}");
-        assert!(!paths.contains(&root.join("app/a.php")), "{paths:?}");
     }
 
     /// The handler of each folder a [`ReportsOnRequest`] watcher watches, through which its test reports what the
@@ -1176,7 +1154,6 @@ mod tests {
             |_: notify::Result<Event>| {},
             &[(app.clone(), RecursiveMode::Recursive)],
             TEST_COOKIE,
-            Duration::from_millis(50),
             |_| None,
             |_: &Path, _| true,
             SystemClock,
@@ -1190,10 +1167,10 @@ mod tests {
         assert_ne!(second, first, "the cookie was not written again");
     }
 
-    /// A watcher whose cookie comes late is waited for, never replaced by a poll: an edit made before the cookie
+    /// A watcher whose cookie comes late is waited for, and an edit made before the cookie
     /// reaches no handler until the cookie comes, and then reaches it from the walk of the folder.
     #[test]
-    fn a_late_cookie_starts_no_poll_and_the_edit_made_before_it_is_reported_once_it_comes() {
+    fn a_late_cookie_is_waited_for_and_the_edit_made_before_it_is_reported_once_it_comes() {
         let (_directory, root) = project();
         let app = root.join("app");
         let (events, received) = mpsc::channel();
@@ -1203,7 +1180,6 @@ mod tests {
                 events,
                 &[(app.clone(), RecursiveMode::Recursive)],
                 TEST_COOKIE,
-                Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
                 SystemClock,
@@ -1218,7 +1194,6 @@ mod tests {
         let paths = paths_until(&received, &edited);
 
         assert!(before_the_cookie.is_err(), "a change reached the handler before the cookie: {before_the_cookie:?}");
-        assert!(!log.text().contains("checks the files"), "{}", log.text());
         assert!(paths.contains(&edited), "the walk at the cookie reported no edit of app/a.php: {paths:?}");
     }
 
@@ -1232,7 +1207,6 @@ mod tests {
             events,
             &[(app.clone(), RecursiveMode::Recursive)],
             TEST_COOKIE,
-            Duration::from_millis(50),
             |_| None,
             |_: &Path, _| true,
             SystemClock,
@@ -1261,7 +1235,6 @@ mod tests {
                 events,
                 &[(app.clone(), RecursiveMode::Recursive)],
                 TEST_COOKIE,
-                Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
                 FakeClock::new(),
@@ -1292,13 +1265,8 @@ mod tests {
         let (_directory, root) = project();
         write(&root, "app/a.php", "<?php echo 1;\n");
         let (events, received) = mpsc::channel();
-        let _watcher = start_watcher(
-            events,
-            &[(root.join("app"), RecursiveMode::Recursive)],
-            Duration::from_secs(1),
-            |_: &Path, _| true,
-        )
-        .expect("the watcher should start");
+        let _watcher = start_watcher(events, &[(root.join("app"), RecursiveMode::Recursive)], |_: &Path, _| true)
+            .expect("the watcher should start");
 
         write(&root, "app/a.php", "<?php echo 22;\n");
         let edited = root.join("app/a.php");
@@ -1313,13 +1281,8 @@ mod tests {
         let edited = root.join("app/a.php");
         write(&root, "app/a.php", "<?php echo 0;\n");
         let (events, received) = mpsc::channel();
-        let _watcher = start_watcher(
-            events,
-            &[(root.clone(), RecursiveMode::Recursive)],
-            Duration::from_secs(1),
-            |_: &Path, _| true,
-        )
-        .expect("the watcher should start");
+        let _watcher = start_watcher(events, &[(root.clone(), RecursiveMode::Recursive)], |_: &Path, _| true)
+            .expect("the watcher should start");
 
         for round in 1..=40 {
             while received.try_recv().is_ok() {}

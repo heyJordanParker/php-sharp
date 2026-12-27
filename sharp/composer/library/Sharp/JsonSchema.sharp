@@ -128,12 +128,7 @@ internal static class JsonSchema
         return JsonSchema.described(object, JsonSchema.textOf(type.attributeData<Description>()));
     }
 
-    private static List<Class<Any?>> variantsOf(Class<Any?> type) =>
-        Internal.variants(type).map(
-            (Any? variant) => variant as Class<Any?> ?? throw new InvalidOperationException(
-                "Json.schema: a variant is no class.",
-            ),
-        );
+    private static List<Class<Any?>> variantsOf(Class<Any?> type) => Internal.variants(type);
 
     private static Map<string, Any?> describeFamily(Class<Any?> type, string at, Map<string, string> around)
     {

@@ -1,5 +1,5 @@
 --TEST--
-A DbSet filter compares a nullable column with a captured value or null, matches the start, end or part of a string with or without ignoring case, and filters by a captured list, on each database
+A DbSet filter compares a nullable column with a captured value or null, matches the start, end or part of a string with or without ignoring case, asks whether a string is empty, and filters by a captured list, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -42,6 +42,20 @@ $root = container_project('query-lambda-text', query_files(<<<'SHARP'
 
         public async int neither(string prefix, string suffix) =>
             await this.data.users.filter(user => !(user.email.startsWith(prefix) || user.email.endsWith(suffix))).count();
+
+        public async int emptyEmail() => await this.data.users.filter(user => user.email.isEmpty()).count();
+
+        public async int notEmptyEmail() => await this.data.users.filter(user => !user.email.isEmpty()).count();
+
+        public async int filledEmail() => await this.data.users.filter(user => user.email.isNotEmpty()).count();
+
+        public async int emptyNote() => await this.data.users.filter(user => user.note?.isEmpty() ?? false).count();
+
+        public async int notEmptyNote() => await this.data.users.filter(user => !(user.note?.isEmpty() ?? false)).count();
+
+        public async int filledNote() => await this.data.users.filter(user => user.note?.isNotEmpty() ?? false).count();
+
+        public async int notFilledNote() => await this.data.users.filter(user => !(user.note?.isNotEmpty() ?? false)).count();
     }
     SHARP));
 
@@ -73,6 +87,13 @@ foreach (query_connections() as $driver => $connect) {
     $lines[] = 'contains "_1": ' . BlockOn::run($queries->containing('_1')) . ', contains "B_": ' . BlockOn::run($queries->containing('B_')) . ', any case: ' . BlockOn::run($queries->containingAnyCase('B_'));
     $lines[] = 'ids in [1, 3]: ' . BlockOn::run($queries->among([1, 3])) . ', in []: ' . BlockOn::run($queries->among([]));
     $lines[] = 'not (startsWith Ab or endsWith y.com): ' . BlockOn::run($queries->neither('Ab', 'y.com'));
+    foreach ([['', ''], ['  ', '  ']] as [$email, $note]) {
+        $data->users->add(new App\Data\User($email, new Instant(1790000000, 0), $note));
+    }
+    BlockOn::run($data->saveChanges());
+    $lines[] = 'email isEmpty: ' . BlockOn::run($queries->emptyEmail()) . ', !isEmpty: ' . BlockOn::run($queries->notEmptyEmail()) . ', isNotEmpty: ' . BlockOn::run($queries->filledEmail());
+    $lines[] = 'note isEmpty: ' . BlockOn::run($queries->emptyNote()) . ', !isEmpty: ' . BlockOn::run($queries->notEmptyNote());
+    $lines[] = 'note isNotEmpty: ' . BlockOn::run($queries->filledNote()) . ', !isNotEmpty: ' . BlockOn::run($queries->notFilledNote());
     $reports[$driver] = $lines;
 }
 foreach (reset($reports) as $line) {
@@ -97,3 +118,6 @@ endsWith @x.com: 2, endsWith "\3@y.com": 1
 contains "_1": 1, contains "B_": 0, any case: 1
 ids in [1, 3]: 2, in []: 0
 not (startsWith Ab or endsWith y.com): 1
+email isEmpty: 1, !isEmpty: 4, isNotEmpty: 4
+note isEmpty: 1, !isEmpty: 4
+note isNotEmpty: 3, !isNotEmpty: 2

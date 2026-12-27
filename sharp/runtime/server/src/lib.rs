@@ -34,9 +34,10 @@
 mod replace;
 
 pub use replace::run_replaceable;
+pub use replace::supervise_successor;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::io::{Read, Write};
@@ -50,12 +51,14 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
+use corosensei::stack::DefaultStack;
+use corosensei::{Coroutine, CoroutineResult, Yielder};
 use h2::server::SendResponse;
 use h2::{RecvStream, SendStream};
 use http::StatusCode;
@@ -291,9 +294,20 @@ pub trait App: Send + Sync + 'static {
     /// Takes a newer build of `.sharp/generations`, before the workers that run it start.
     fn take_build(&self, _build: &Path) {}
 
+    /// Whether the app's cache of compiled code has no room left until its process ends.
+    fn cache_is_full(&self) -> bool {
+        false
+    }
+
     /// Answers `request` on the calling worker, and gives `end` the status, the header lines, each `name: value` and a
     /// line break, and what of the body no [`flush`] sent.
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8]));
+
+    /// Whether a request may wait without holding its worker: `handle` then runs on a stack of its own, where it waits
+    /// with [`wait`], and each worker runs its own loop, on which a connection stays.
+    fn waits(&self) -> bool {
+        false
+    }
 
     /// Sends what the app still holds, within `left`, as the server stops.
     fn drain(&self, _left: Duration) {}
@@ -378,12 +392,71 @@ struct Workers {
     timed: bool,
 }
 
+/// The loops a generation's requests run on.
+enum Loops {
+    /// One runtime whose threads share its tasks.
+    Shared(#[expect(dead_code, reason = "held for its drop")] tokio::runtime::Runtime),
+    /// A runtime for each thread, for an app whose requests wait, so a request resumes on the thread it began on.
+    Each(#[expect(dead_code, reason = "held for its drop")] Vec<Looping>),
+}
+
+/// One worker thread and its loop, which stops as this drops.
+struct Looping {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Looping {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts a worker thread on a loop of its own, and gives the loop's handle once the thread has run its start.
+fn looping(generation: Weak<Generation>, workers: Workers) -> std::io::Result<(tokio::runtime::Handle, Looping)> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
+    let handle = runtime.handle().clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::Builder::new().name("php-http-worker".to_owned()).spawn(move || {
+        start_thread(&generation, workers);
+        let _ = runtime.block_on(stopped);
+        drop(runtime);
+        app().stop_worker();
+    })?;
+
+    Ok((handle, Looping { stop: Some(stop), thread: Some(thread) }))
+}
+
+/// What each worker thread of `generation` runs as it starts.
+fn start_thread(generation: &Weak<Generation>, workers: Workers) {
+    // A start that fails leaves the worker serving: its requests answer as the app does until a start succeeds.
+    let built = app().start_worker(workers.timeout_seconds);
+    let Some(generation) = generation.upgrade() else { return };
+    if !built {
+        generation.failed.fetch_add(1, Ordering::SeqCst);
+    }
+    if workers.timed {
+        // The timer lives as long as its thread, which the heartbeat times only while its generation is in
+        // GENERATIONS, before its runtime stops.
+        let worker = Arc::new(Worker { request_start: Mutex::default(), timer: app().timer() });
+        lock(&generation.workers).push(Arc::clone(&worker));
+        WORKER.set(Some(worker));
+    }
+    generation.started.add_permits(1);
+}
+
 /// One build's workers: a runtime whose threads each run their PHP context on that build for their life, the permits to
 /// run PHP on them, and the requests in flight on them.
 struct Generation {
-    /// The runtime, until the generation retires and none of its requests is in flight.
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
-    handle: OnceLock<tokio::runtime::Handle>,
+    /// The loops, until the generation retires and none of its requests is in flight.
+    runtime: Mutex<Option<Loops>>,
+    /// Each loop's handle: one for a shared runtime.
+    handles: OnceLock<Vec<tokio::runtime::Handle>>,
+    /// The connections spawned so far, which spreads them over the loops.
+    spawned: AtomicUsize,
     /// The permits to run PHP, one fewer than the runtime's threads, so one thread is always outside PHP.
     php: Semaphore,
     /// How many connections it serves, from their spawn until they end, which a stop and a retirement wait on to reach 0.
@@ -410,7 +483,8 @@ impl Generation {
     fn new(permits: usize, threads: usize) -> Arc<Self> {
         Arc::new(Self {
             runtime: Mutex::new(None),
-            handle: OnceLock::new(),
+            handles: OnceLock::new(),
+            spawned: AtomicUsize::new(0),
             php: Semaphore::new(permits),
             connections: AtomicUsize::new(0),
             idle: Notify::new(),
@@ -426,27 +500,20 @@ impl Generation {
     /// A generation on the build the server took last: its runtime of one thread more than `workers`' permits, each of
     /// which starts its PHP context on that build as it starts.
     fn start(workers: Workers) -> std::io::Result<Arc<Self>> {
+        if app().waits() {
+            let generation = Self::new(workers.permits, workers.permits);
+            let (handles, loops) = (0..workers.permits)
+                .map(|_| looping(Arc::downgrade(&generation), workers))
+                .collect::<std::io::Result<(Vec<_>, Vec<_>)>>()?;
+            let _ = generation.handles.set(handles);
+            *lock(&generation.runtime) = Some(Loops::Each(loops));
+            return Ok(generation);
+        }
         let generation = Self::new(workers.permits, workers.permits + 1);
         let starting = Arc::downgrade(&generation);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(generation.threads)
-            .on_thread_start(move || {
-                // A start that fails leaves the worker serving: its requests answer as the app does until a start
-                // succeeds.
-                let built = app().start_worker(workers.timeout_seconds);
-                let Some(generation) = starting.upgrade() else { return };
-                if !built {
-                    generation.failed.fetch_add(1, Ordering::SeqCst);
-                }
-                if workers.timed {
-                    // The timer lives as long as its thread, which the heartbeat times only while its generation is in
-                    // GENERATIONS, before its runtime stops.
-                    let worker = Arc::new(Worker { request_start: Mutex::default(), timer: app().timer() });
-                    lock(&generation.workers).push(Arc::clone(&worker));
-                    WORKER.set(Some(worker));
-                }
-                generation.started.add_permits(1);
-            })
+            .on_thread_start(move || start_thread(&starting, workers))
             .on_thread_stop(|| app().stop_worker())
             .enable_io()
             .enable_time()
@@ -455,9 +522,16 @@ impl Generation {
             .disable_lifo_slot()
             .enable_eager_driver_handoff()
             .build()?;
-        let _ = generation.handle.set(runtime.handle().clone());
-        *lock(&generation.runtime) = Some(runtime);
+        let _ = generation.handles.set(vec![runtime.handle().clone()]);
+        *lock(&generation.runtime) = Some(Loops::Shared(runtime));
         Ok(generation)
+    }
+
+    /// The handle the next connection is spawned through.
+    fn handle(&self) -> Option<&tokio::runtime::Handle> {
+        let handles = self.handles.get()?;
+
+        handles.get(self.spawned.fetch_add(1, Ordering::Relaxed) % handles.len().max(1))
     }
 
     /// Whether its connections end: it retires, or the server stops.
@@ -603,6 +677,12 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Whether a worker of a newer file took this process's place, after which its connections end once each has answered.
 static RETIRING: AtomicBool = AtomicBool::new(false);
+/// The process the server moves to, which serves on the same socket, or 0.
+static SUCCESSOR: AtomicI32 = AtomicI32::new(0);
+/// The socket the server accepts on, which a successor inherits.
+static LISTENING: OnceLock<std::net::TcpListener> = OnceLock::new();
+/// Whether a first process started this one, and starts its successor.
+static SUPERVISED: AtomicBool = AtomicBool::new(false);
 
 /// Ends the server's wait once a stop signal arrives, or a newer worker takes this one's place.
 static STOP: Notify = Notify::const_new();
@@ -1633,8 +1713,9 @@ fn respond<'a>(
         writing.head_sent = false;
         writing.gone = false;
     });
-    FIELDS.with(|cell| {
-        let mut fields = cell.borrow_mut();
+    // Taken, not borrowed: another request of this worker fills its own while this one waits.
+    let mut fields = FIELDS.take();
+    {
         fields.clear();
         let mut host = incoming.authority.unwrap_or(peer.authority.as_bytes());
         let mut content_type: &[u8] = b"";
@@ -1682,7 +1763,103 @@ fn respond<'a>(
             finish(status, headers, rest);
         });
         fields.clear();
-    });
+    }
+    FIELDS.replace(fields);
+}
+
+/// The stack of each request of an app that waits, as large as a thread's by default.
+const STACK: usize = 2 * 1024 * 1024;
+
+/// What a request waits for.
+type Waited = Pin<Box<dyn Future<Output = ()>>>;
+
+thread_local! {
+    /// The running request's way back to its worker's loop.
+    static YIELDER: Cell<*const Yielder<(), Waited>> = const { Cell::new(std::ptr::null()) };
+    /// The stacks of requests that ended, for the next ones.
+    static STACKS: RefCell<Vec<DefaultStack>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Waits for `until` while the worker answers other requests. Only an app that [`App::waits`] calls it, from `handle`;
+/// elsewhere it does nothing.
+pub fn wait(until: impl Future<Output = ()> + 'static) {
+    let yielder = YIELDER.replace(std::ptr::null());
+    // SAFETY: the pointer is the running coroutine's own, which lives while its body runs.
+    let Some(running) = (unsafe { yielder.as_ref() }) else { return };
+    let writing = WRITING.replace(Writing::new(false, false, true));
+    running.suspend(Box::pin(until));
+    WRITING.replace(writing);
+    YIELDER.set(yielder);
+}
+
+/// A future its worker's thread alone polls.
+struct Stays<F>(F);
+
+// SAFETY: it is made only for an app that waits, whose connections each stay on one thread's own runtime.
+unsafe impl<F> Send for Stays<F> {}
+
+impl<F: Future> Future for Stays<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: the field is pinned with the whole, and nothing moves it out.
+        unsafe { self.map_unchecked_mut(|stays| &mut stays.0) }.poll(context)
+    }
+}
+
+/// Runs `answer` on a stack of its own, and each thing it waits for on the worker's loop.
+async fn waiting<'a>(answer: impl FnOnce() + 'a) {
+    let answer: Box<dyn FnOnce() + 'a> = Box::new(answer);
+    // SAFETY: the coroutine that holds what `answer` borrows lives only in this future, which `'a` outlives, and it is
+    // reset as this future drops.
+    let answer = unsafe { std::mem::transmute::<Box<dyn FnOnce() + 'a>, Box<dyn FnOnce()>>(answer) };
+    let stack = match STACKS.with_borrow_mut(Vec::pop).map_or_else(|| DefaultStack::new(STACK), Ok) {
+        Ok(stack) => stack,
+        Err(error) => {
+            eprintln!("php-http: a request's stack: {error}");
+            return;
+        }
+    };
+    let mut request = Suspendable(Some(Coroutine::with_stack(stack, move |yielder, ()| {
+        YIELDER.set(yielder);
+        answer();
+        YIELDER.set(std::ptr::null());
+    })));
+    let worker = WORKER.with_borrow(Clone::clone);
+    let started = Instant::now();
+    while let Some(coroutine) = &mut request.0 {
+        if let Some(worker) = &worker {
+            worker.start(started);
+        }
+        let resumed = coroutine.resume(());
+        if let Some(worker) = &worker {
+            worker.finish();
+        }
+        match resumed {
+            CoroutineResult::Yield(until) => until.await,
+            CoroutineResult::Return(()) => {
+                if let Some(ended) = request.0.take() {
+                    STACKS.with_borrow_mut(|stacks| stacks.push(ended.into_stack()));
+                }
+            }
+        }
+    }
+}
+
+/// A request's coroutine while it lives. Dropped unfinished, it is left as it stands: its frames are compiled code,
+/// which nothing unwinds.
+struct Suspendable(Option<Coroutine<(), Waited, (), DefaultStack>>);
+
+impl Drop for Suspendable {
+    fn drop(&mut self) {
+        if let Some(coroutine) = &mut self.0
+            && coroutine.started()
+            && !coroutine.done()
+        {
+            // SAFETY: the stack's frames are never run again, and what they hold is leaked.
+            unsafe { coroutine.force_reset() };
+        }
+    }
 }
 
 /// The socket the server accepts connections on, which it binds before any worker starts.
@@ -1736,7 +1913,7 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
         };
         let tls = tls.clone();
         let Some(generation) = current() else { continue };
-        let Some(runtime) = generation.handle.get().cloned() else { continue };
+        let Some(runtime) = generation.handle().cloned() else { continue };
         let connected = Connected::new(generation);
         runtime.spawn(async move {
             let Ok(stream) = TcpStream::from_std(stream) else { return };
@@ -1941,7 +2118,8 @@ async fn connection(
             }
             None => {
                 {
-                    let _permit = generation.php.acquire().await;
+                    // A request that waits leaves its worker free, so no permit bounds how many are in flight.
+                    let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
                     let incoming = Incoming {
                         method,
                         target: &buffer[head.target.clone()],
@@ -1954,7 +2132,12 @@ async fn connection(
                     };
                     let received =
                         head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
-                    respond(Output::Http1(&raw const transport), &incoming, peer, received);
+                    let output = Output::Http1(&raw const transport);
+                    if app().waits() {
+                        Stays(waiting(|| respond(output, &incoming, peer, received))).await;
+                    } else {
+                        respond(output, &incoming, peer, received);
+                    }
                 }
                 let (queued, keep_alive) = WRITING.with(|writing| {
                     let mut writing = writing.borrow_mut();
@@ -2267,8 +2450,14 @@ async fn http2_stream(
         .iter()
         .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
         .chain(authority.map(|authority| (&b"host"[..], authority)));
-    let _permit = generation.php.acquire().await;
-    respond(Output::Http2(Http2Stream { response, body: None }), &incoming, &peer, received);
+    // A request that waits leaves its worker free, so no permit bounds how many are in flight.
+    let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
+    let output = Output::Http2(Http2Stream { response, body: None });
+    if app().waits() {
+        Stays(waiting(|| respond(output, &incoming, &peer, received))).await;
+    } else {
+        respond(output, &incoming, &peer, received);
+    }
 }
 
 /// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its refs, and
@@ -2304,6 +2493,10 @@ async fn follow_builds<Taken: Future<Output = ()>>(
 /// Starts a generation on `build`, once trusted, and makes it current once each of its threads has run its start,
 /// whether the start succeeded or failed, so no request waits for its app's build. The generation it replaces retires.
 async fn switch(build: PathBuf, workers: Workers) {
+    // Workers started on a full cache would cache nothing, so a new process takes the build in their place.
+    if move_from_full_cache().await {
+        return;
+    }
     app().take_build(&build);
     let next = match Generation::start(workers) {
         Ok(next) => next,
@@ -2322,6 +2515,28 @@ async fn switch(build: PathBuf, workers: Workers) {
     if let Some(replaced) = replaced {
         tokio::spawn(retire(replaced));
     }
+    // Starting these workers may have filled the cache.
+    move_from_full_cache().await;
+}
+
+/// Moves the server to a new process, which starts with an empty cache, when this one's is full. Returns whether it did.
+async fn move_from_full_cache() -> bool {
+    match LISTENING.get() {
+        Some(listening) if app().cache_is_full() => {
+            replace::move_to_successor(listening, SUPERVISED.load(Ordering::SeqCst)).await
+        }
+        _ => false,
+    }
+}
+
+/// Closes every generation to new connections, so the server ends once those it serves are answered.
+fn retire_process() {
+    RETIRING.store(true, Ordering::SeqCst);
+    for generation in lock(&GENERATIONS).iter() {
+        generation.retiring.store(true, Ordering::SeqCst);
+        generation.close();
+    }
+    STOP.notify_one();
 }
 
 /// The exit code a stopped server ends with: 0 once no connection is left, 1 once one still is `shutdown_timeout` after
@@ -2368,13 +2583,23 @@ pub fn stop_on_signal() -> std::io::Result<()> {
         // SAFETY: the set holds the signals every thread blocks, which sigwait takes off the pending set.
         while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         loop {
-            let retired = signal == libc::SIGUSR1;
-            if retired { &RETIRING } else { &STOPPING }.store(true, Ordering::SeqCst);
-            for generation in lock(&GENERATIONS).iter() {
-                generation.retiring.fetch_or(retired, Ordering::SeqCst);
-                generation.close();
+            match signal {
+                // A successor asks for its own successor, which only the first process starts.
+                libc::SIGUSR2 => {}
+                libc::SIGUSR1 => retire_process(),
+                _ => {
+                    STOPPING.store(true, Ordering::SeqCst);
+                    let successor = SUCCESSOR.load(Ordering::SeqCst);
+                    if successor != 0 {
+                        // SAFETY: the successor is a child this process hasn't waited for.
+                        unsafe { libc::kill(successor, libc::SIGTERM) };
+                    }
+                    for generation in lock(&GENERATIONS).iter() {
+                        generation.close();
+                    }
+                    STOP.notify_one();
+                }
             }
-            STOP.notify_one();
             // A process that retires still stops at a stop signal.
             // SAFETY: as above.
             while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
@@ -2401,7 +2626,7 @@ pub struct Serving {
 /// Serves `app` with `settings` until a signal [`stop_on_signal`] waits for, then exits the process: 0 once every request
 /// in flight finished, 1 when one was cut. Returns only when it can't serve.
 pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> ExitCode {
-    run_on(served, settings, serving, Inherited { listener: None, ready: None, announce: true })
+    run_on(served, settings, serving, replace::inherited())
 }
 
 /// What a worker gets from the process that started it.
@@ -2465,7 +2690,8 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     };
     lock(&GENERATIONS).push(Arc::clone(&first));
     control.block_on(first.started());
-    if first.failed() {
+    // A process that takes over from another serves its build's errors, as that one's switch would.
+    if first.failed() && !(builds.is_some() && inherited.ready.is_some()) {
         eprintln!("php-http: the app failed to start, so php-http does not listen");
         drop(first);
         drop(control);
@@ -2481,6 +2707,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
             return ExitCode::FAILURE;
         }
     };
+    SUPERVISED.store(inherited.ready.is_some(), Ordering::SeqCst);
+    match listener.try_clone() {
+        Ok(listening) => {
+            LISTENING.get_or_init(|| listening);
+        }
+        Err(error) => {
+            eprintln!("php-http: {address}: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     if inherited.announce {
         println!("Now listening on: {scheme}://{local}");
     }
@@ -2517,6 +2753,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     if code == 0 {
         drop(control);
         shut_down();
+    }
+    let successor = SUCCESSOR.load(Ordering::SeqCst);
+    if successor != 0 {
+        if STOPPING.load(Ordering::SeqCst) {
+            // SAFETY: the successor is this process's child, which the stop signal reached too.
+            unsafe { libc::waitpid(successor, null_mut(), 0) };
+        } else if let Some(listening) = LISTENING.get() {
+            let error = replace::become_supervisor(listening, successor);
+            eprintln!("php-http: the server can't start itself again: {error}");
+        }
     }
     std::process::exit(code)
 }

@@ -207,6 +207,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
@@ -416,6 +417,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -912,6 +914,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1032,6 +1035,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
@@ -1152,6 +1156,7 @@ jobs:
         shard: [1, 2, 3]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1226,6 +1231,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - name: git checkout
         id: checkout
@@ -1280,6 +1286,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1325,6 +1332,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       SHARP_IMAGE: test
     steps:
       # As SPEED's checkout, with the plaintext test's project and the script that counts it.
@@ -1464,6 +1472,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -1502,8 +1511,26 @@ jobs:
       actions: read
       contents: write
       packages: read
+    # The PostgreSQL the native program's database section reads and writes, as the engine's TEST job runs one.
+    services:
+      postgres:
+        image: ghcr.io/heyjordanparker/postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: sharp
+          POSTGRES_DB: sharp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 20
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -1526,6 +1553,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+          SHARP_TEST_POSTGRES: host=172.17.0.1;port=5432;dbname=sharp|postgres|sharp
         run: >-
           sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
           SHARP_NATIVE_LIBRARIES=/src/sharp/build/linux-${{ matrix.architecture }}/native-libraries
@@ -1752,6 +1780,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       ASAN_RUSTFLAGS: -Clinker=/src/sharp/build/asan-cc -Clink-arg=-Wl,-rpath,/src/sharp/build/linux-x86_64/install/lib --cfg tokio_unstable
       ASAN_CFLAGS: -fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0
     steps:
@@ -1900,6 +1929,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
       # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's

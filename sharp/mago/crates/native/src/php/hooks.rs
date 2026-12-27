@@ -130,6 +130,7 @@ impl<'program> Front<'program> {
             text,
             public,
             private,
+            writers: 0,
             declared_by,
             check,
             written,

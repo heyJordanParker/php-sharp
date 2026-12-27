@@ -17,7 +17,7 @@ Each answer gives its command and its output.
 
 This section holds for every step of /build. Build, test and measure on the test host, and on CI while it refuses ssh, as [test-host.md](references/test-host.md) says: read it on each thread.
 
-- Work in your lane's one MacBook worktree, `worktrees/<lane>`, on its one branch, `<lane>`, for every thread. Make no other copy of the repository but your test host tree, and leave the main checkout on `master`.
+- Work in your lane's one MacBook worktree, `worktrees/<lane>`, on a branch named after the thread: `git fetch origin master`, then `git switch -c <thread id> origin/master`. A thread that needs another one `master` doesn't hold yet starts from that thread's branch. Make no other copy of the repository but your test host tree, and leave the main checkout on `master`.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Change `docs/spec.md` in the same push as the code, for every rule the accepted design states. Use the text the design quotes, and word the rest yourself. Never add a rule the design doesn't state: the spec is the language owner's, so a rule it seems to need is a question for the orchestrator.
 - A command, tool or measurement the thread names that can't run is a question for the orchestrator: never substitute another.
@@ -58,21 +58,21 @@ Never run the full suite or a whole test folder. CI runs it on the exact commit 
 
 ## Commit and push
 
-This section adds to /build's step 4. Commit each thread's work the moment its Done when lines pass.
+This section adds to /build's step 4. `master` takes a thread whole, once its proof is accepted, so land only when all of the thread is built.
 
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as your commit is ready: no builder waits for another.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as the thread is built: no builder waits for another.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, run `sharp/bin/merge <thread id> <title>`. You wait for nobody's approval. When it names a file that conflicts, repeat from step 3.
-7. Then check every Done when line on the `sharp` that run built, and hand the thread over with /build's step 5. When a line fails, fix it from this thread before a release ships it.
+6. Once that run passed, check every Done when line on the `sharp` that run built. When a line fails, fix it on the thread's branch and repeat from step 1. When all pass, hand the thread over with /build's step 7.
+7. Once the orchestrator accepted the proof, run `sharp/bin/merge <thread id> <title>`, then complete the thread. When it names a file that conflicts, repeat from step 3. The rebase keeps the accept, and a new commit needs a new one.
 
-Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
+Start your next thread on its own branch while CI runs and while the proof is read: a failed job's fix goes first. A fix is a new commit, never a force-push.
 
-IF a land needs a redo while your branch holds the next thread's commits:
-### Redo it from its own branch
-Run `git switch -c redo origin/<land branch>`. Then `git switch <lane>`, `git rebase --no-keep-empty origin/master` and `git branch -D redo`.
+IF the thread is part of the native build:
+### Bring it to the native build's branch, and not to `master`
+No user can run a native build before the PHP engine is gone, so all of it reaches `master` in one merge. That branch is named after the thread that removes the engine, which your thread names. Start from it, and once your proof is accepted, push your commits to it.
 
 ### Write the changelog for a user, and name nobody
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
