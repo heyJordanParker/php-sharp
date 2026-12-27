@@ -14,7 +14,7 @@
 
 > we also need processor count
 
-- The laws use 1.9 to 2.1 processor seconds on Linux and 2.96 on the Mac, today 135.5. The rest of the build gets under 1 by its own design.
+- The laws use 2.27 processor seconds on the Mac, the median of 3 with each proof asked the other way round, today 135.5. The rest of the build gets under 1 by its own design.
 - The Mac ran at a load of about 20, Linux on 3 to 4 of 32 cores.
 
 > explore ALL of those libraries AND a prototype on php#
@@ -316,6 +316,7 @@ On the `sharp` that CI built, on the Mac test host:
 
 ## Revisions
 
+- 10: each proven question asked the other way round in 1,000 steps, which keeps the laws at 2.27 processor seconds on the Mac. Measured in 9: 25,000 steps took the laws to 3.41, and the filter it named asks 708 questions, not 179.
 - 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
 - 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.
 - 7: the prototype's newest numbers, with the Mac and the spec run. Refused in 6: results nobody had seen, a limit that fitted one law, and memory it didn't explain.

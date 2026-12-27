@@ -69,8 +69,8 @@ Dafny stops a proof the same way, after 30 seconds by default. The sum comes fro
 A question `sharp` writes wrong can hold facts that contradict each other, and then Z3 proves any claim from them. The prototype did that for two methods that call each other, and proved `n == 7` for every `n`. So each proven question is asked once more:
 
 - **The same facts, with the whole case held true:** its conditions together with its claim. A refusal means the facts contradict each other.
-- **25,000 steps, and only a refusal counts.** Any other answer leaves the law proven.
-- **Only where a question states a fact or holds a method that calls itself:** 179 of 817 questions, 0.3 processor seconds together.
+- **1,000 steps, and only a refusal counts.** Any other answer leaves the law proven. At the fault, 500 steps refused all three wrong proofs and 200 let them pass, so 1,000 is twice what that fault needed. All 830 true laws stay proven at 1,000.
+- **Every proven question,** 874 for 830 laws, 0.57 processor seconds together on the Mac. A filter for questions that state a fact of their own would still ask 708 of them and save about 0.06, so it is not built.
 - **The case's tests stand before its claim,** so holding the claim true turns the right line, wherever it stands. With the tests after it, 4 true laws went unproven.
 - **A law's proof only, never an invariant's trace question.** There a refusal means "no run of this length", from facts false by design.
 - **Conditions belong to the case, not to the facts,** so a law whose `when` nothing can meet stays proven, as today.
