@@ -4869,3 +4869,36 @@ fn an_edit_that_references_what_it_did_merges_no_reference_graph() {
         earlier = later;
     }
 }
+
+/// A save opens the state of the file it changed and of what its edit reaches, and no other.
+#[test]
+fn a_blank_line_save_opens_the_changed_file_s_state_alone() {
+    let files: Vec<(String, String)> = (0..100u32)
+        .map(|at| {
+            let name = format!("app/Shop/Line{at}.sharp");
+            // Each calls the next, so no file holds an issue of its own.
+            let next = (at + 1).rem_euclid(100);
+            let count = format!("internal int count() => new Line{next}().count();");
+            let text = format!("namespace App.Shop;\n\ninternal class Line{at}\n{{\n    {count}\n}}\n");
+            (name, text)
+        })
+        .collect();
+    let moved = format!("\n{}", files[7].1);
+    let database = |edited: &str| {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .enumerate()
+            .map(|(at, (name, text))| (name.as_str(), if at == 7 { edited } else { text.as_str() }))
+            .collect();
+        wide_project_of(&files)
+    };
+    let first = analyzed(&database(&files[7].1));
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let mut later = restored(&first, &objects, &database(&moved));
+    let result = later.analyze_incremental(None).expect("the save's recheck runs");
+
+    let messages: Vec<String> = result.issues.iter().map(|issue| issue.message.clone()).collect();
+    assert_eq!(messages, Vec::<String>::new(), "the project has issues, so their files would open");
+    assert_eq!(later.opened_states(), ["app/Shop/Line7.sharp"]);
+}

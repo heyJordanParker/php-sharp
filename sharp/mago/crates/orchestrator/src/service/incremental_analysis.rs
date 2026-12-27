@@ -462,6 +462,10 @@ const STATE: &[u8] = b"state";
 /// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
 const REFERENCES: &[u8] = b"references";
 
+/// The name of the blob of an analysis's tree that holds each file's row: what a save asks of the file without opening
+/// its state, written with that state.
+const ROWS: &[u8] = b"rows";
+
 /// The name of the tree of an analysis's tree that names the blob of each file's effect summaries, by that blob's ID, so
 /// the store keeps each blob a file's state names.
 const EFFECT_SUMMARIES: &[u8] = b"effect-summaries";
@@ -864,6 +868,62 @@ fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferen
     if *previous == references { previous } else { Shared::new(references) }
 }
 
+/// What a save asks of a file without opening its state: the file's row, written with the state it describes.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct FileRow {
+    content_hash: [u8; 16],
+    /// The ID of the blob of the file's effect summaries, and the hash of their shape, which the effects solve is
+    /// named and placed by.
+    summaries: [u8; 32],
+    summaries_shape: [u8; 32],
+    /// Each kind of thing the state holds that a save looks for in every file.
+    marks: u8,
+}
+
+/// A written bound of the file names a class-like.
+const NAMES_IN_BOUNDS: u8 = 1;
+/// The analysis or the population found issues in the file.
+const HOLDS_ISSUES: u8 = 2;
+/// The file referenced a symbol late.
+const HOLDS_LATE_REFERENCES: u8 = 4;
+/// The last project-wide passes found issues in the file.
+const HOLDS_PROJECT_ISSUES: u8 = 8;
+
+impl FileRow {
+    fn of(state: &FileState) -> Self {
+        let issues = !state.unreconciled_analysis_issues.is_empty()
+            || !state.analysis_issues.is_empty()
+            || !state.codebase_issues.is_empty();
+        let marks = [
+            (!state.named_in_bounds.is_empty(), NAMES_IN_BOUNDS),
+            (issues, HOLDS_ISSUES),
+            (!state.late_symbol_references.is_empty(), HOLDS_LATE_REFERENCES),
+            (!state.project_issues.is_empty(), HOLDS_PROJECT_ISSUES),
+        ];
+
+        Self {
+            content_hash: state.content_hash,
+            summaries: *state.effect_summaries.id.as_bytes(),
+            summaries_shape: *state.effect_summaries.shape.as_bytes(),
+            marks: marks.into_iter().filter(|(holds, _)| *holds).fold(0, |marks, (_, mark)| marks | mark),
+        }
+    }
+}
+
+/// The row of `state`, the file `file_id`'s: the stored one while nothing opened the state, and else the state's own.
+fn row_of(rows: &HashMap<FileId, FileRow>, file_id: FileId, state: &Shared<FileState>) -> FileRow {
+    match rows.get(&file_id) {
+        Some(row) if !state.is_decoded() => *row,
+        _ => FileRow::of(state),
+    }
+}
+
+/// Whether `state`, the file `file_id`'s, can hold what `mark` names: its row says so while nothing opened the state,
+/// and an opened state answers for itself.
+fn may_hold(rows: &HashMap<FileId, FileRow>, file_id: FileId, state: &Shared<FileState>, mark: u8) -> bool {
+    state.is_decoded() || rows.get(&file_id).is_none_or(|row| row.marks & mark != 0)
+}
+
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
 /// with what the analysis with the extension hosts gave the file apart from that state, or none for the [`SHARED`]
 /// part, then the part itself, and the part as the analysis with the hosts holds it, where it holds anything else. The
@@ -1229,6 +1289,8 @@ pub struct IncrementalAnalysisService {
     settings: Settings,
     parser_settings: ParserSettings,
     file_states: HashMap<FileId, Shared<FileState>>,
+    /// Each restored file's row, which answers for a state nothing opened.
+    rows: HashMap<FileId, FileRow>,
     /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
@@ -1363,6 +1425,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("settings", &self.settings)
             .field("parser_settings", &self.parser_settings)
             .field("file_states", &format_args!("{} tracked files", self.file_states.len()))
+            .field("rows", &format_args!("{} file rows", self.rows.len()))
             .field("pass_reads", &self.pass_reads)
             .field("plugin_registry", &"<Arc<PluginRegistry>>")
             .field("initialized", &self.initialized)
@@ -1515,6 +1578,7 @@ impl IncrementalAnalysisService {
             settings,
             parser_settings,
             file_states: HashMap::default(),
+            rows: HashMap::default(),
             pass_reads: ExtensionReads::default(),
             plugin_registry,
             initialized: false,
@@ -1948,6 +2012,8 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
+        let rows: Vec<(FileId, FileRow)> =
+            owners.iter().map(|(file_id, state)| (**file_id, row_of(&self.rows, **file_id, state))).collect();
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2001,6 +2067,7 @@ impl IncrementalAnalysisService {
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
         tree.insert(REFERENCES, Kind::Blob, references_id);
+        tree.insert(ROWS, Kind::Blob, batch.write_blob(&encode_part(&rows)?).map_err(not_stored)?);
         tree.insert(EFFECT_SUMMARIES, Kind::Tree, summaries_tree);
         if let Some((_, blob)) = effects {
             tree.insert(EFFECTS, Kind::Blob, blob);
@@ -2132,6 +2199,13 @@ impl IncrementalAnalysisService {
         else {
             return Ok(false);
         };
+        let Some(Ok(rows)) = tree
+            .get(ROWS)
+            .and_then(|(_, id)| objects.read_blob(id).ok())
+            .map(|bytes| decode_part::<Vec<(FileId, FileRow)>>(&bytes))
+        else {
+            return Ok(false);
+        };
         let project = hosts.and_then(|hosts| {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
@@ -2160,6 +2234,7 @@ impl IncrementalAnalysisService {
                 ![
                     STATE,
                     REFERENCES,
+                    ROWS,
                     HOSTED,
                     HOSTED_STALE,
                     EFFECT_SUMMARIES,
@@ -2256,6 +2331,7 @@ impl IncrementalAnalysisService {
         self.last_change = None;
         self.hosted_alone = false;
         self.file_states = file_states;
+        self.rows = rows.into_iter().collect();
         let Ok(prelude) = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES) else {
             return Ok(false);
         };
@@ -2642,6 +2718,16 @@ impl IncrementalAnalysisService {
         self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
     }
 
+    /// The content hash of the file `file_id` as the service holds it, which its row answers while nothing opened its
+    /// state.
+    fn content_hash(&self, file_id: FileId) -> Option<[u8; 16]> {
+        let state = self.file_states.get(&file_id)?;
+        match self.rows.get(&file_id) {
+            Some(row) if !state.is_decoded() => Some(row.content_hash),
+            _ => Some(state.content_hash),
+        }
+    }
+
     /// The name of each file whose state something opened since [`Self::restore`], in order.
     #[must_use]
     pub fn opened_states(&self) -> Vec<String> {
@@ -2806,8 +2892,15 @@ impl IncrementalAnalysisService {
     /// beside it and not yet laid over it, gave in its place.
     fn issues_over(&self, hosted: Option<&HostedLayer>) -> IssueCollection {
         let project = hosted.map(|hosted| &hosted.project);
-        let mut states: Vec<(FileId, &FileState)> =
-            self.file_states.iter().map(|(file_id, state)| (*file_id, &**state)).collect();
+        let mut states: Vec<(FileId, &FileState)> = self
+            .file_states
+            .iter()
+            .filter(|(file_id, state)| {
+                may_hold(&self.rows, **file_id, state, HOLDS_ISSUES | HOLDS_PROJECT_ISSUES)
+                    || hosted.is_some_and(|hosted| hosted.files.contains_key(file_id))
+            })
+            .map(|(file_id, state)| (*file_id, &**state))
+            .collect();
         states.extend(
             project.into_iter().flat_map(|project| &project.files).map(|(file_id, state, _)| (*file_id, &**state)),
         );
@@ -2860,8 +2953,11 @@ impl IncrementalAnalysisService {
 
     /// Each file the service holds, in file order, with the ID of its effect summaries, which a solve reads.
     fn solved_from(&self) -> Vec<(FileId, [u8; 32])> {
-        let mut files: Vec<(FileId, [u8; 32])> =
-            self.file_states.iter().map(|(file_id, state)| (*file_id, *state.effect_summaries.id.as_bytes())).collect();
+        let mut files: Vec<(FileId, [u8; 32])> = self
+            .file_states
+            .iter()
+            .map(|(file_id, state)| (*file_id, row_of(&self.rows, *file_id, state).summaries))
+            .collect();
         files.sort_unstable();
 
         files
@@ -2873,10 +2969,11 @@ impl IncrementalAnalysisService {
         let mut moves = Moves::default();
         let mut behind = false;
         for &(file, id) in effects.solved_from() {
-            let summaries = &self.file_states.get(&file)?.effect_summaries;
-            if *summaries.id.as_bytes() == id {
+            let state = self.file_states.get(&file)?;
+            if row_of(&self.rows, file, state).summaries == id {
                 continue;
             }
+            let summaries = &state.effect_summaries;
             let before = EffectSummaries::stored(store, ObjectId::from_bytes(id)).ok()?;
             moves.add(file, &before, summaries.read(store));
             behind = true;
@@ -2902,7 +2999,7 @@ impl IncrementalAnalysisService {
         let mut summaries = Vec::with_capacity(states.len() * 40 + 32);
         for (file_id, state) in states {
             summaries.extend(file_id.as_u64().to_le_bytes());
-            summaries.extend(state.effect_summaries.shape.as_bytes());
+            summaries.extend(row_of(&self.rows, *file_id, state).summaries_shape);
         }
         summaries.extend(library.as_bytes());
 
@@ -3063,6 +3160,9 @@ impl IncrementalAnalysisService {
         self.lifecycle_issues.extend(in_no_file);
         for (file_id, state) in &mut self.file_states {
             let file_issues = issues.remove(file_id).unwrap_or_default();
+            if file_issues.is_empty() && !may_hold(&self.rows, *file_id, state, HOLDS_PROJECT_ISSUES) {
+                continue;
+            }
             if state.project_issues != file_issues {
                 state.project_issues = file_issues;
             }
@@ -3208,8 +3308,10 @@ impl IncrementalAnalysisService {
 
     fn refresh_late_reference_issues(&mut self) {
         if self.late_symbol_references.is_empty() {
-            for state in self.file_states.values_mut() {
-                if state.analysis_issues != state.unreconciled_analysis_issues {
+            for (file_id, state) in &mut self.file_states {
+                if may_hold(&self.rows, *file_id, state, HOLDS_ISSUES)
+                    && state.analysis_issues != state.unreconciled_analysis_issues
+                {
                     state.analysis_issues = state.unreconciled_analysis_issues.clone();
                 }
             }
@@ -3217,7 +3319,10 @@ impl IncrementalAnalysisService {
         }
 
         let reconciler = LateSymbolReferenceIssueReconciler::new(&self.codebase, self.symbol_references());
-        for state in self.file_states.values_mut() {
+        for (file_id, state) in &mut self.file_states {
+            if !may_hold(&self.rows, *file_id, state, HOLDS_ISSUES) {
+                continue;
+            }
             let issues = reconciler.reconcile(state.unreconciled_analysis_issues.clone());
             if state.analysis_issues != issues {
                 state.analysis_issues = issues;
@@ -3723,8 +3828,8 @@ impl IncrementalAnalysisService {
                     let hash = file.source_hash();
                     file_hashes.insert(file.id, hash);
 
-                    if let Some(prev_state) = self.file_states.get(&file.id) {
-                        if prev_state.content_hash == hash && !again.contains(&file.id) {
+                    if let Some(previous) = self.content_hash(file.id) {
+                        if previous == hash && !again.contains(&file.id) {
                             unchanged_file_ids.push(file.id);
                             tracing::trace!(
                                 "File unchanged (hash match despite watcher hint): {}",
@@ -3739,8 +3844,8 @@ impl IncrementalAnalysisService {
                         tracing::debug!("New file: {}", mago_bytes::BytesDisplay(&file.name));
                     }
                 } else {
-                    if let Some(prev_state) = self.file_states.get(&file.id) {
-                        file_hashes.insert(file.id, prev_state.content_hash);
+                    if let Some(previous) = self.content_hash(file.id) {
+                        file_hashes.insert(file.id, previous);
                     }
 
                     unchanged_file_ids.push(file.id);
@@ -3759,8 +3864,8 @@ impl IncrementalAnalysisService {
                 let current_hash = all_hashes[&file.id];
                 file_hashes.insert(file.id, current_hash);
 
-                if let Some(prev_state) = self.file_states.get(&file.id) {
-                    if prev_state.content_hash == current_hash && !again.contains(&file.id) {
+                if let Some(previous) = self.content_hash(file.id) {
+                    if previous == current_hash && !again.contains(&file.id) {
                         unchanged_file_ids.push(file.id);
                         tracing::trace!("File unchanged (cached): {}", mago_bytes::BytesDisplay(&file.name));
                     } else {
@@ -3886,7 +3991,7 @@ impl IncrementalAnalysisService {
             .map(|((file_id, _, _, _), _)| *file_id)
             .filter(|file_id| {
                 self.database.get(file_id).is_ok_and(|file| file.file_type.is_patch())
-                    && self.file_states.get(file_id).is_none_or(|state| state.content_hash != file_hashes[file_id])
+                    && self.content_hash(*file_id).is_none_or(|hash| hash != file_hashes[file_id])
             })
             .chain(self.file_states.keys().filter(|file_id| !current_file_ids.contains(file_id)).copied())
             .collect();
@@ -3946,18 +4051,31 @@ impl IncrementalAnalysisService {
             .collect();
         let bounding = files_with_a_refused_bound(
             &self.codebase,
-            unchanged_file_ids.iter().filter_map(|file_id| self.file_states.get(file_id)),
+            unchanged_file_ids.iter().filter_map(|file_id| {
+                self.file_states.get(file_id).filter(|state| may_hold(&self.rows, *file_id, state, NAMES_IN_BOUNDS))
+            }),
             &declared_class_likes,
         );
         naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| bounding.contains(file_id)));
         let rescanned: HashSet<FileId> = scans.iter().map(|((file_id, _, _, _), _)| *file_id).collect();
-        let namespace_classes = self.namespace_classes_of(
+        // The names the namespaces hold change only when a scanned or a deleted file declares otherwise than its state
+        // says, so an edit that declares the same opens no other file's state.
+        let declares_otherwise = scans.iter().any(|((file_id, metadata, _, _), _)| {
             self.file_states
-                .iter()
-                .filter(|(file_id, _)| !rescanned.contains(file_id) && current_file_ids.contains(file_id))
-                .flat_map(|(_, state)| state.declared_class_likes.iter().copied())
-                .chain(scans.iter().flat_map(|((_, metadata, _, _), _)| declared_in(metadata))),
-        );
+                .get(file_id)
+                .is_none_or(|state| !state.declared_class_likes.iter().copied().eq(declared_in(metadata)))
+        }) || deleted.iter().any(|(_, state)| !state.declared_class_likes.is_empty());
+        let namespace_classes = if declares_otherwise {
+            self.namespace_classes_of(
+                self.file_states
+                    .iter()
+                    .filter(|(file_id, _)| !rescanned.contains(file_id) && current_file_ids.contains(file_id))
+                    .flat_map(|(_, state)| state.declared_class_likes.iter().copied())
+                    .chain(scans.iter().flat_map(|((_, metadata, _, _), _)| declared_in(metadata))),
+            )
+        } else {
+            self.namespace_classes.clone()
+        };
         if namespace_classes != self.namespace_classes {
             let resolves_otherwise = |named: &[mago_word::Word]| {
                 named.iter().any(|name| {
@@ -5821,7 +5939,9 @@ impl IncrementalAnalysisService {
 
         let mut late_symbol_references = SymbolReferences::new();
         for file_id in &effective_skip_files {
-            if let Some(state) = self.file_states.get(file_id) {
+            if let Some(state) = self.file_states.get(file_id)
+                && may_hold(&self.rows, *file_id, state, HOLDS_LATE_REFERENCES)
+            {
                 late_symbol_references.extend(state.late_symbol_references.clone());
             }
         }
@@ -5851,7 +5971,7 @@ impl IncrementalAnalysisService {
                 });
             }
             for (file_id, state) in &self.file_states {
-                if effective_skip_files.contains(file_id) {
+                if effective_skip_files.contains(file_id) && may_hold(&self.rows, *file_id, state, HOLDS_ISSUES) {
                     let issues = state.unreconciled_analysis_issues.clone();
                     project_result.issues.extend(match late_reconciler.as_ref() {
                         Some(reconciler) => reconciler.reconcile(issues),
