@@ -16,11 +16,21 @@ fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 commit=$(git rev-parse --verify "$1^{commit}")
 
-# The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
+# The newest public release, as its version and its commit. The branch production holds that commit, and only release.yml's
+# PUBLISH moves it, so the version is the tag that stands there. The list of GitHub releases can't say: build-mago
+# publishes each prebuilt package in it too, and the newest thousands are all packages.
 public_version() {
-  "$root/sharp/bin/network" gh release list --limit 1000 --json tagName,isDraft \
-    --jq '.[] | select(.isDraft | not) | .tagName' \
-    | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1
+  local refs production version
+  refs=$("$root/sharp/bin/network" git ls-remote origin refs/heads/production 'refs/tags/v*')
+  production=$(awk '$2 == "refs/heads/production" { print $1 }' <<< "$refs")
+  # An annotated tag lists its commit on a second line, the tag's name with ^{}.
+  version=$(awk -v commit="$production" '$1 == commit { print $2 }' <<< "$refs" |
+    sed -n 's#^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)\(\^{}\)\{0,1\}$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+  if [[ -z $version ]]; then
+    echo "No version tag of origin stands at its production branch, so there is no public release to count from." >&2
+    return 1
+  fi
+  echo "$version $production"
 }
 
 # Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each merge after it,
@@ -46,17 +56,17 @@ read_history() {
 
 read_history
 if [[ -z $version && $(git rev-parse --is-shallow-repository) == true ]]; then
-  public=$(public_version)
+  found=$(public_version)
+  read -r _ released <<< "$found"
   oldest=$(git rev-list --first-parent "$commit" | tail -n 1)
-  released=$("$root/sharp/bin/network" git ls-remote origin "refs/tags/v$public" "refs/tags/v$public^{}" |
-    awk 'END { print $1 }')
   if [[ $released != "$oldest" ]]; then
-    "$root/sharp/bin/network" git fetch --quiet --no-tags --shallow-exclude="v$public" origin "$oldest"
+    "$root/sharp/bin/network" git fetch --quiet --no-tags --shallow-exclude=production origin "$oldest"
     read_history
   fi
 fi
 if [[ -z $version ]]; then
-  version=$(public_version)
+  found=$(public_version)
+  read -r version _ <<< "$found"
 fi
 IFS=. read -r major minor patch <<< "$version"
 for ((at = ${#titles[@]} - 1; at >= 0; at--)); do
