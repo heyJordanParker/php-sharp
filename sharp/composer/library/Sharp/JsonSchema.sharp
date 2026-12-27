@@ -129,7 +129,7 @@ internal static class JsonSchema
     }
 
     private static List<Class<Any?>> variantsOf(Class<Any?> type) =>
-        Internal.variants(type).map(ClassMembers.classValue);
+        Internal.variants(type).map((string variant) => ClassMembers.classValue(variant));
 
     private static Map<string, Any?> describeFamily(Class<Any?> type, string at, Map<string, string> around)
     {
