@@ -1847,20 +1847,21 @@ impl<'analysis> Types<'analysis> {
     /// resolved to nothing, as one of a member no class declares in code with errors, which lowers as written and
     /// raises what PHP raises when it runs, as the hosts' compile lowers it, spec section 27.
     #[must_use]
-    #[track_caller]
     pub fn call_target(&self, call: &Expression) -> Option<Declaration> {
-        // A native of `Internal` is one of PHP's functions, which no declaration of the program answers.
+        // A native of `Internal` is one of PHP's functions, and a call of a tuple's element runs the function it holds,
+        // so no declaration of the program answers either.
         let targets: Vec<&CallTarget> = self
             .artifacts
             .get_callees(call)
             .filter(|target| {
-                !matches!(target, CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. })
+                !matches!(
+                    target,
+                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. }
+                        | CallTarget::Element { .. }
+                )
             })
             .collect();
         let calls_property = targets.iter().any(|target| matches!(target, CallTarget::Property { .. }));
-        if targets.iter().any(|target| matches!(target, CallTarget::Element { .. })) {
-            eprintln!("DBG element {:?} from {}", mago_span::HasSpan::span(call), std::panic::Location::caller());
-        }
         let declarations: Vec<Declaration> = targets
             .into_iter()
             .filter(|target| !calls_property || matches!(target, CallTarget::Property { .. }))

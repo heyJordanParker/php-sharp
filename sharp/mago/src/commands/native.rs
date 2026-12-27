@@ -477,7 +477,6 @@ fn is_compiled(file: &File, tests: bool) -> bool {
     file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
 }
 
-/// The class the type names.
 /// The library's file `name` with `contents`, beside `child_process` in its `System` folder.
 fn added(child_process: &File, name: &str, contents: &'static [u8]) -> File {
     let folder = child_process.name.len().saturating_sub("System/ChildProcess.sharp".len());
@@ -490,6 +489,7 @@ fn added(child_process: &File, name: &str, contents: &'static [u8]) -> File {
     file
 }
 
+/// The class the type names.
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
     match hint {
         Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
