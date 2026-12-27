@@ -638,6 +638,8 @@ enum Instruction {
     Throw {
         from: Register,
     },
+    /// Throws what a `__destruct` threw as the statement before let its object go.
+    Pending,
     /// Opens a `try`: what is thrown until its end is held in `exception`, and goes on at `to`.
     Try {
         exception: Register,
@@ -1748,6 +1750,11 @@ fn turns(
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
                 Instruction::Throw { from } => throw!(value!(from).clone()),
+                Instruction::Pending => {
+                    if let Some(raised) = sharp_runtime::cycles::sharp_pending_take() {
+                        throw!(Mixed::Object(raised));
+                    }
+                }
                 Instruction::Try { exception, to } => {
                     tries.push(Handler { depth: frames.len(), at: to as usize, exception });
                 }
