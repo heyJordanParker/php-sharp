@@ -1635,7 +1635,9 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         // engine.
         file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
         $examples[$folder] = [$id, $example, $reads, $claims, $entry['uncaught']];
-        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--program', $entry['path'], '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
+        // app/Commands.sharp starts the program where none is named, so only an entry below `App` names its file.
+        $program = $entry['path'] === 'app/Commands.sharp' ? [] : ['--program', $entry['path']];
+        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, ...$program, '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
     }
 
     $runs = [];
