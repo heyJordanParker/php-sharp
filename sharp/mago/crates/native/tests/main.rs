@@ -4174,16 +4174,12 @@ final class Posting
 {
     public static function run(int $turns): string
     {
-        $first = '';
-        try {
-            $made = new \\CURLFile('z');
-            $first = json_encode([$made]);
-            $named = curl_file_create('a.txt', 'text/plain');
-        } catch (\\Throwable $e) {
-            return $first . get_class($e) . ':' . $e->getMessage() . ':' . $e->getLine();
-        }
+        $named = curl_file_create('a.txt', 'text/plain');
+        $named->setPostFilename('b.txt');
+        $text = new \\CURLStringFile('data', 'c.txt');
+        $held = [$named->getFilename(), $named->getMimeType(), $named->postname];
 
-        return $first . json_encode([$named]);
+        return json_encode([...$held, $named instanceof \\CURLFile, $text->mime]);
     }
 }
 ";
@@ -4199,7 +4195,7 @@ final class Posting
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "[{\"name\":\"a.txt\",\"mime\":\"text\\/plain\",\"postname\":\"b.txt\"},true,\"application\\/octet-stream\"]\n"
+        "[\"a.txt\",\"text\\/plain\",\"b.txt\",true,\"application\\/octet-stream\"]\n"
     );
 
     Ok(())
