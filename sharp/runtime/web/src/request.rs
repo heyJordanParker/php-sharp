@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use sharp_runtime::console;
+use sharp_runtime::routing;
 use sharp_runtime::upload;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
@@ -53,16 +54,18 @@ pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
     head: Head,
     posted: upload::Posted,
+    routed: routing::Routed,
 }
 
 pub(crate) fn take() -> Held {
-    Held { request: REQUEST.take(), head: take_head(), posted: upload::take() }
+    Held { request: REQUEST.take(), head: take_head(), posted: upload::take(), routed: routing::take() }
 }
 
 pub(crate) fn put(held: Held) {
     REQUEST.set(held.request);
     HEAD.set(held.head);
     upload::put(held.posted);
+    routing::put(held.routed);
 }
 
 /// Starts the response to `request`, which stays where it is until [`end`], and reads the form a `POST` sends.
@@ -83,6 +86,7 @@ pub(crate) fn begin(request: &Request<'_>) -> Result<(), i32> {
 pub(crate) fn end() {
     REQUEST.set(None);
     upload::end();
+    routing::end();
 }
 
 pub(crate) fn take_head() -> Head {

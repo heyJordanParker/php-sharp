@@ -73,6 +73,7 @@ pub mod reflection {
     pub use crate::classes::reflection_attribute::declare_attribute;
 }
 pub mod resource;
+pub mod routing;
 pub mod scan;
 pub mod secret;
 pub mod shared;

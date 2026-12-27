@@ -142,6 +142,7 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(class.name, "The default value of this member");
             };
             let mut body = Body {
+                awaits: false,
                 tables,
                 this: None,
                 arguments: &info.arguments,
