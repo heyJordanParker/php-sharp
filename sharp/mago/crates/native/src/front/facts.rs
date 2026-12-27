@@ -465,18 +465,19 @@ fn variants_function(tables: &Tables) -> mir::FunctionId {
 
         type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance))
     };
+    // `Internal.variants` is declared to give an `array`, whose values are each of any type.
+    let boxed = |text| mir::Expression::Boxed(Type::Text, Box::new(mir::Expression::Text(text)));
     let mut arms = Vec::new();
     for family in tables.templates.keys() {
-        let listed: Vec<_> =
-            variants(tables, family).into_iter().filter_map(|(key, _)| text(key).map(mir::Expression::Text)).collect();
+        let listed: Vec<_> = variants(tables, family).into_iter().filter_map(|(key, _)| text(key).map(boxed)).collect();
         if let Some(family) = text(family).filter(|_| !listed.is_empty()) {
-            arms.push((family, mir::Expression::List(Element::Counted, listed)));
+            arms.push((family, mir::Expression::List(Element::Mixed, listed)));
         }
     }
-    let none = mir::Expression::List(Element::Counted, Vec::new());
+    let none = mir::Expression::List(Element::Mixed, Vec::new());
     let found = by_text(arms, mir::Local(0), &none);
 
-    tables.reflecting(VARIANTS, 1, vec![Type::Text], Type::List(Element::Counted), found)
+    tables.reflecting(VARIANTS, 1, vec![Type::Text], Type::List(Element::Mixed), found)
 }
 
 /// The record of each class value of `made`, and of each interface, in the order of their texts.
