@@ -21755,12 +21755,7 @@ fn a_readonly_that_cannot_matter_is_refused() {
             "`as` keeps a value readonly: write `as List<int>`.",
         ]
     );
-    assert_eq!(
-        warnings(sharp, &[]),
-        [
-            "7:29 incompatible-readonly-modifier",
-        ]
-    );
+    assert_eq!(warnings(sharp, &[]), ["7:29 incompatible-readonly-modifier",]);
 }
 
 /// Spec section 29: `uses none` on a method changes nothing, so it warns, as Swift compiles `throws(Never)`, and a

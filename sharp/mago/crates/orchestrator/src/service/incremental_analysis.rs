@@ -49,6 +49,7 @@ use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_analyzer::telemetry as analyzer_telemetry;
 use mago_analyzer::too_wide_members;
@@ -106,7 +107,6 @@ use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
-use mago_analyzer::sharp_calls::is_gone_from_sharp;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
 use mago_semantics::refuse_sharp_issues;

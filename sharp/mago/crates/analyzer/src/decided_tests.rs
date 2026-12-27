@@ -61,8 +61,7 @@ pub(crate) fn drop_allowed_decided_tests(
         issue.level != Level::Error
             && issue.primary_span().is_some_and(|at| {
                 let decided = is_one_of(issue, &DECIDED_TESTS);
-                ((decided || is_one_of(issue, &DECIDED_VALUES)) && inside(&tests, at))
-                    || (decided && inside(&laws, at))
+                ((decided || is_one_of(issue, &DECIDED_VALUES)) && inside(&tests, at)) || (decided && inside(&laws, at))
             })
     };
 
