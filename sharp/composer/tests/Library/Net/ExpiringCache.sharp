@@ -6,7 +6,7 @@ import Sharp.Time.Duration;
 import Sharp.Time.Instant;
 
 // A cache whose entries leave when their time on its clock has passed.
-public effect class ExpiringCache : Cache
+public class ExpiringCache : Cache
 {
     private Map<string, Bytes> values = [:];
 

@@ -61,7 +61,7 @@ function exercise(Sharp\Data\Database $owner, Sharp\Data\Database $runtime, Clos
     App\Reports\Log::$lines = [];
     $clock = new IdleClock(new Sharp\Time\Instant(1_000_000));
     $jobs = new Sharp\Jobs\Jobs($runtime, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-    $locks = new Sharp\Data\SystemLocks($runtime, $clock, new Sharp\Testing\FakeRandom(1));
+    $locks = new Sharp\Data\DatabaseLocks($runtime, $clock, new Sharp\Testing\FakeRandom(1));
     $calls = [
         'enqueue' => fn () => Sharp\Internal\drive($jobs->enqueue(new App\Reports\Tick())),
         'work' => fn () => Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions())),
@@ -126,7 +126,7 @@ remove_project($root);
 --EXPECT--
 enqueue before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.
 work before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.
-lock before the install: Locks: the table sharp_locks does not exist. Call SystemLocks.install(schema) from a migration in app/Migrations/.
+lock before the install: Locks: the table sharp_locks does not exist. Call DatabaseLocks.install(schema) from a migration in app/Migrations/.
 stored: 1
 worked: 1 job, then the worker found no job due
 lock: ran

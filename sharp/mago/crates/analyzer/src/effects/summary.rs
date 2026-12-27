@@ -96,6 +96,7 @@ use crate::resolver::class_name::class_value_classes;
 use crate::resolver::class_name::get_class_name_from_atomic;
 use crate::resolver::static_property::StaticProperty;
 use crate::statement::function_like::FunctionLikeBody;
+use crate::statement::module::enclosing_binding;
 use crate::utils::names::display_function_holder;
 use crate::utils::names::display_sharp_type;
 use crate::utils::names::is_prelude_stub;
@@ -146,7 +147,7 @@ pub(crate) fn record<'ast, 'arena>(
     if !constructs
         && !holds_no_object
         && !matches!(body, Body::Condition(..))
-        && let Some(effect) = effect_class(context.codebase, class)
+        && let Some(effect) = held_effect(context.codebase, class)
     {
         summary.effects.insert(0, (Effect::Class(effect), code.span(), member_of_effect_class()));
     }
@@ -216,6 +217,8 @@ pub(crate) fn record_behaviors(
             fixed_calls: Vec::new(),
             undeclared: Vec::new(),
             uses_none: None,
+            calls_out: None,
+            creations: Vec::new(),
             after_routes: None,
             imports: Arc::clone(&context.imported_names),
             scope: Arc::clone(&context.scope),
@@ -253,6 +256,8 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+        calls_out: None,
+        creations: Vec::new(),
         after_routes: None,
         imports: Arc::clone(&context.imported_names),
         scope: Arc::clone(&context.scope),
@@ -261,7 +266,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     // constructor or a `parse`, generated or declared, builds its object and has no member effect, so it is a call.
     let reach = |summary: &mut EffectSummary, object: Word, callee: Body, member: &[u8]| {
         let constructs = matches!(member, b"parse" | b"__construct");
-        if !constructs && let Some(effect) = effect_class(codebase, object) {
+        if !constructs && let Some(effect) = held_effect(codebase, object) {
             let class_name = codebase.get_class_like(object).map_or(object, |metadata| metadata.original_name);
             summary.effects.push((Effect::Class(effect), span, (class_name, word(member))));
         } else {
@@ -447,14 +452,16 @@ fn method_value_runs(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
     let class_name = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
     let callee = (class_name, metadata.original_name);
 
-    Some(if let Some(effect) = effect_class(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
-        Runs::Declared { callee, effects: vec![Effect::Class(effect)] }
+    Some(if is_import(metadata) {
+        Runs::Declared { callee, effects: import_effects(metadata), calls_out: !metadata.uses.is_empty() }
+    } else if let Some(effect) = held_effect(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
+        Runs::Declared { callee, effects: vec![Effect::Class(effect)], calls_out: false }
     } else if declaring.flags.is_sharp() && metadata.method_metadata.as_ref().is_some_and(|m| m.is_abstract) {
-        Runs::Declared { callee, effects: metadata.uses.iter().map(|effect| Effect::Class(*effect)).collect() }
+        Runs::Declared { callee, effects: import_effects(metadata), calls_out: false }
     } else if declaring.flags.is_sharp() {
         Runs::Body(Body::Method(declaring.name, declaring.method_key(method)))
     } else if is_prelude_stub(declaring_class) {
-        Runs::Declared { callee, effects: Vec::new() }
+        Runs::Declared { callee, effects: Vec::new(), calls_out: false }
     } else {
         let line = class_line(codebase, declaring_class);
 
@@ -507,6 +514,8 @@ fn summarize<'ast, 'arena>(
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+        calls_out: None,
+        creations: Vec::new(),
         after_routes: None,
         imports: Arc::clone(&imports),
         scope: Arc::clone(&scope),
@@ -1190,7 +1199,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         let member = word(name.value);
         let codebase = self.codebase();
         for class in self.object_classes(object) {
-            if let Some(effect) = effect_class(codebase, class) {
+            if let Some(effect) = held_effect(codebase, class) {
                 let class = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
                 self.summary.effects.push((Effect::Class(effect), span, (class, member)));
             }
@@ -1891,7 +1900,15 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         } else {
             (receiver_roots, held, roots, arguments_held)
         };
-        if let Some(effect) = effect_class(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
+        // An `[Import]` method is the plain PHP function it names, with the effects its `uses` states, spec section 23.
+        if is_import(metadata) {
+            for effect in &metadata.uses {
+                self.summary.effects.push((Effect::Class(*effect), span, cause));
+            }
+            if !metadata.uses.is_empty() {
+                self.summary.calls_out.get_or_insert((span, cause));
+            }
+        } else if let Some(effect) = held_effect(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
             self.summary.effects.push((Effect::Class(effect), span, cause));
 
             return;
@@ -2230,6 +2247,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 (declaring, constructor)
             }
         };
+        if effect_class(codebase, class.name).is_some() && enclosing_binding(codebase, instantiation.span()).is_none() {
+            self.summary.creations.push((class.name, instantiation.class.span()));
+        }
         if declaring.flags.is_sharp() {
             let Some(metadata) = codebase.get_method(declaring.name, constructor) else {
                 return;
@@ -2432,6 +2452,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
         for effect in plain_php_effects(declaration) {
             self.summary.effects.push((effect, span, cause));
+            if effect != Effect::Emit {
+                self.summary.calls_out.get_or_insert((span, cause));
+            }
         }
     }
 
@@ -2513,7 +2536,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         type_arguments: Vec::new(),
                     });
                 }
-                Runs::Declared { callee, effects } => {
+                Runs::Declared { callee, effects, calls_out } => {
+                    if calls_out {
+                        self.summary.calls_out.get_or_insert((span, callee));
+                    }
                     for effect in effects {
                         self.summary.effects.push((effect, span, callee));
                     }
@@ -2847,7 +2873,11 @@ pub(crate) fn plain_php_effects(declaration: &ExternMetadata) -> Vec<Effect> {
 /// `declaration` declares, or, without one, the line it needs, `line`.
 fn plain_php_runs(declaration: Option<&ExternMetadata>, callee: (Word, Word), line: (Word, Word)) -> Runs {
     match declaration {
-        Some(declaration) => Runs::Declared { callee, effects: plain_php_effects(declaration) },
+        Some(declaration) => {
+            let effects = plain_php_effects(declaration);
+
+            Runs::Declared { callee, calls_out: !effects.is_empty(), effects }
+        }
         None => Runs::Undeclared { callee, line },
     }
 }
@@ -2862,7 +2892,7 @@ fn class_line(codebase: &CodebaseMetadata, class: Word) -> (Word, Word) {
 /// of its chain of effect classes, by its original name. Each member of a `PostgresDatabase` has the effect `Database`,
 /// so a caller's `uses` stays the same whichever database the app runs on. Code that reaches such an object has that
 /// effect, whatever its members do and whichever class, the real one or a fake, is behind it.
-fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
+pub(crate) fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
     let metadata = codebase.get_class_like(class)?;
     let effects: Vec<&ClassLikeMetadata> = std::iter::once(metadata)
         .chain(metadata.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
@@ -2873,6 +2903,25 @@ fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
         .iter()
         .find(|effect| !effects.iter().any(|other| effect.all_parent_classes.contains(&other.name)))
         .map(|effect| effect.original_name)
+}
+
+/// The effect code has by holding an object as `class`: that of [`effect_class`] when the class is abstract, so any
+/// object may be behind it, or plain PHP's. Code that holds a class by its own type has the effects of its bodies.
+fn held_effect(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
+    let metadata = codebase.get_class_like(class)?;
+    let concrete = metadata.flags.is_sharp() && !metadata.flags.is_abstract() && !metadata.kind.is_interface();
+
+    (!concrete).then(|| effect_class(codebase, class)).flatten()
+}
+
+/// Whether `method` is the plain PHP function its `[Import]` attribute names, spec section 23.
+fn is_import(method: &FunctionLikeMetadata) -> bool {
+    method.attributes.iter().any(|attribute| attribute.name.as_bytes() == mago_names::IMPORT.as_bytes())
+}
+
+/// The effects `method`, a method without a PHP# body, lists after `uses`.
+fn import_effects(method: &FunctionLikeMetadata) -> Vec<Effect> {
+    method.uses.iter().map(|effect| Effect::Class(*effect)).collect()
 }
 
 /// The index of the parameter of `parameters` that `argument`, at `position` in its call, is given to: the one it

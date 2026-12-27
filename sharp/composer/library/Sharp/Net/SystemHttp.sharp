@@ -5,7 +5,7 @@ import Sharp.Time.Duration;
 
 extern Internal.suspend uses any;
 
-public effect class SystemHttp : Http
+public class SystemHttp : Http
 {
     public override async HttpResponse get(string url)
     {

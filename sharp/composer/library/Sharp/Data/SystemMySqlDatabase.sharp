@@ -2,7 +2,7 @@ namespace Sharp.Data;
 
 import PDOException;
 
-public effect class SystemMySqlDatabase : Database, Disposable
+public class SystemMySqlDatabase : Database, Disposable
 {
     private DriverConnection database;
 

@@ -4,7 +4,7 @@ A RedisConnection call that Redis answers after 1 s returns its value with the d
 <?php
 require __DIR__ . '/vendor/autoload.php';
 
-use Sharp\Data\RedisConnection;
+use Sharp\Data\SystemRedisConnection;
 use Sharp\Time\Duration;
 
 $base = sys_get_temp_dir() . '/sharp-slow-redis-' . getmypid();
@@ -63,10 +63,10 @@ $address = trim(fgets($pipes[1]));
 $url = "redis://$address";
 
 try {
-    $patient = new RedisConnection($url);
+    $patient = new SystemRedisConnection($url);
     echo 'default: ', $patient->command(['GET', 'k']), "\n";
 
-    $impatient = new RedisConnection($url, Duration::ofMilliseconds(200));
+    $impatient = new SystemRedisConnection($url, Duration::ofMilliseconds(200));
     $started = hrtime(true);
     try {
         $impatient->command(['GET', 'k']);

@@ -5,6 +5,7 @@ A RedisConnection opens a new connection for the command after Redis closed the 
 require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Data\RedisConnection;
+use Sharp\Data\SystemRedisConnection;
 use Sharp\Time\Duration;
 
 // A server that speaks RESP and counts each command by name. `CLOSE`, `REFUSE`, `LOADING` and `DOWN` answer, close
@@ -97,8 +98,8 @@ function closing(RedisConnection $redis, string $name): void
 }
 
 try {
-    $redis = new RedisConnection($url);
-    $other = new RedisConnection($url);
+    $redis = new SystemRedisConnection($url);
+    $other = new SystemRedisConnection($url);
 
     closing($redis, 'CLOSE');
     echo 'idle close: GET seen ', $redis->command(['GET', 'k']), "\n";
@@ -117,7 +118,7 @@ try {
     closing($redis, 'LOADING');
     echo 'loading once: GET seen ', $redis->command(['GET', 'k']), ', PING seen ', $redis->command(['SEEN', 'PING']), "\n";
 
-    $impatient = new RedisConnection($url, Duration::ofMilliseconds(200));
+    $impatient = new SystemRedisConnection($url, Duration::ofMilliseconds(200));
     closing($impatient, 'DOWN');
     // The connection that asked `DOWN` to close is the one that now finds no server.
     $started = hrtime(true);

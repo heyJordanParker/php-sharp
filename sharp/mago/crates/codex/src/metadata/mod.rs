@@ -292,6 +292,13 @@ pub struct CodebaseMetadata {
     /// Every PHP# module, spec section 32, in the order [`ModuleMetadata`] sorts them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub modules: Vec<ModuleMetadata>,
+    /// The classes of the standard library behind an effect whose own code uses plain PHP that has one, spec section 29,
+    /// by their class keys, as the library's record holds them.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub library_calls_out: WordSet,
+    /// [`Self::library_calls_out`] and the project's such classes, as the last solve found them.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub calls_out: WordSet,
     /// Every PHP# `extern namespace`, spec section 23, sorted.
     #[cfg_attr(feature = "serde", serde(default))]
     pub extern_namespaces: Vec<ExternNamespaceMetadata>,
@@ -3003,6 +3010,7 @@ impl CodebaseMetadata {
     /// When both metadata have the same priority, the one whose file's name sorts first is kept, as
     /// [`should_replace_metadata`] decides, for the same result whatever order the files are scanned in.
     pub fn extend(&mut self, other: CodebaseMetadata) {
+        self.library_calls_out.extend(other.library_calls_out);
         self.written_class_likes.extend(other.class_likes.keys().copied());
         self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names);
@@ -3111,6 +3119,7 @@ impl CodebaseMetadata {
     /// a full clone of the source metadata's outer HashMap/WordMap structures. Only
     /// individual entries that need insertion are cloned.
     pub fn extend_ref(&mut self, other: &CodebaseMetadata) {
+        self.library_calls_out.extend(other.library_calls_out.iter().copied());
         self.written_class_likes.extend(other.class_likes.keys().copied());
         self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names.iter().map(|(file, name)| (*file, *name)));
