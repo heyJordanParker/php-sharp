@@ -9,6 +9,8 @@
 - A PHP# developer can answer every address that no route holds.
 - A PHP# developer can let the pages of another site call an address.
 - A PHP# developer can give programs in other languages a typed client, from one OpenAPI file.
+- A PHP# developer can answer GraphQL queries and mutations from the routes an app already has.
+- A PHP# developer can keep each GraphQL field behind the filter of its own group.
 
 ## Visitors
 - A PHP# developer can sign a visitor in and out, and remember them.
