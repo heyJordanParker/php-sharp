@@ -393,14 +393,14 @@ impl Shown {
 
     /// The value the solver printed, as PHP# writes it, or as printed where PHP# has no expression for it.
     pub(crate) fn value(&self, printed: &str) -> String {
-        let written = read(printed).and_then(|term| self.write(&term));
+        let written = read(printed).and_then(|term| self.write(&held(&term)));
 
         written.map_or_else(|| printed.to_owned(), |written| written.text)
     }
 
     /// The value of a machine's case as a trace writes it: `Paid(cents: 0)`.
     pub(crate) fn state(&self, printed: &str) -> String {
-        let Some(term) = read(printed) else {
+        let Some(term) = read(printed).map(|term| held(&term)) else {
             return printed.to_owned();
         };
         let (constructor, values) = match term.items() {
@@ -436,6 +436,26 @@ impl Written {
 
     fn at(&self, binds: u8) -> String {
         if self.binds < binds { format!("({})", self.text) } else { self.text.clone() }
+    }
+}
+
+/// `term`, a value of the solver's model, as a program can hold it: a field the law reads keeps int's range at the read,
+/// which gives 0 for an int outside it, so the value written there is 0.
+fn held(term: &Term) -> Term {
+    let beyond = |digits: &str, most: u64| {
+        digits.bytes().all(|byte| byte.is_ascii_digit())
+            && !digits.is_empty()
+            && digits.parse::<u64>().map_or(true, |number| number > most)
+    };
+    match term.items() {
+        None if term.name().is_some_and(|name| beyond(name, i64::MAX.unsigned_abs())) => Term::atom("0"),
+        None => term.clone(),
+        Some([sign, number]) if sign.name() == Some("-") && number.name().is_some() => {
+            let small = number.name().is_some_and(|name| !beyond(name, i64::MIN.unsigned_abs()));
+
+            if small { term.clone() } else { Term::atom("0") }
+        }
+        Some(items) => Term::list(items.iter().map(held).collect()),
     }
 }
 
