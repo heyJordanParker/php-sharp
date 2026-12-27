@@ -1996,25 +1996,15 @@ fn encodings_of(
     Ok(encodings)
 }
 
-/// How unlikely the text is in an encoding, `None` where `strict` rules the encoding out.
-fn demerits(text: &[u8], encoding: &Encoding, strict: bool) -> Option<u64> {
-    let mut demerits = 0;
-    if let Some(check) = encoding.check {
-        let ended = [text, b"\0"].concat();
-        // SAFETY: the check reads the text.
-        if !unsafe { check(ended.as_ptr(), text.len()) } {
-            if strict {
-                return None;
-            }
-            demerits += 500;
-        }
-    }
+/// How unlikely the decoded text is in an encoding, `None` where `strict` rules the encoding out.
+fn decoded_demerits(text: &[u8], encoding: &Encoding, strict: bool) -> Option<u64> {
     let marked = match constant(encoding.name) {
         b"UTF-8" => &b"\xEF\xBB\xBF"[..],
         b"UTF-16BE" => b"\xFE\xFF",
         b"UTF-16LE" => b"\xFF\xFE",
         _ => b"",
     };
+    let mut demerits = 0;
     let mut possible = true;
     encoding.decode(text.strip_prefix(marked).unwrap_or(text), |codes, _| {
         // SAFETY: the function reads the codes and its table, and adds to the count.
@@ -2025,29 +2015,153 @@ fn demerits(text: &[u8], encoding: &Encoding, strict: bool) -> Option<u64> {
     possible.then_some(demerits)
 }
 
-/// `mb_guess_encoding`: the likeliest of the encodings, the earlier one of two as likely.
+/// Whether the encoding's own check, where it has one, takes the text.
+fn checked(text: &[u8], encoding: &Encoding) -> bool {
+    encoding.check.is_none_or(|check| {
+        let ended = [text, b"\0"].concat();
+        // SAFETY: the check reads the text.
+        unsafe { check(ended.as_ptr(), text.len()) }
+    })
+}
+
+/// `mb_guess_encoding_for_strings`: the likeliest of the encodings, the earlier one of two as likely.
 #[allow(clippy::float_arithmetic, reason = "PHP weighs each encoding by its place in a `float`")]
-fn guess(text: &[u8], encodings: &[&'static Encoding], strict: bool, ordered: bool) -> Option<&'static Encoding> {
+fn guess_all(
+    texts: &[&[u8]],
+    encodings: &[&'static Encoding],
+    strict: bool,
+    ordered: bool,
+) -> Option<&'static Encoding> {
     let &first = encodings.first()?;
     if encodings.len() == 1 {
-        return (!strict || valid(text, first)).then_some(first);
+        return (!strict || texts.iter().all(|text| valid(*text, first))).then_some(first);
     }
-    if text.is_empty() {
+    if matches!(texts, [text] if text.is_empty()) {
         return Some(first);
     }
     let mut best: Option<(u64, &'static Encoding)> = None;
-    for (at, &encoding) in encodings.iter().enumerate() {
-        let Some(count) = demerits(text, encoding, strict) else {
+    'encodings: for (at, &encoding) in encodings.iter().enumerate() {
+        let failed = texts.iter().filter(|text| !checked(text, encoding)).count() as u64;
+        if strict && failed > 0 {
             continue;
-        };
+        }
         let weight = if ordered { f64::from((1.0 + 0.3 * at as f64 / encodings.len() as f64) as f32) } else { 1.0 };
-        let weighed = (count as f64 * weight) as u64;
-        if best.is_none_or(|(least, _)| weighed < least) {
-            best = Some((weighed, encoding));
+        let mut total = 500 * failed;
+        for text in texts {
+            let Some(count) = decoded_demerits(text, encoding, strict) else {
+                continue 'encodings;
+            };
+            total = ((total + count) as f64 * weight) as u64;
+        }
+        if best.is_none_or(|(least, _)| total < least) {
+            best = Some((total, encoding));
         }
     }
 
     best.map(|(_, encoding)| encoding)
+}
+
+/// `mb_guess_encoding`.
+fn guess(text: &[u8], encodings: &[&'static Encoding], strict: bool, ordered: bool) -> Option<&'static Encoding> {
+    guess_all(&[text], encodings, strict, ordered)
+}
+
+/// Why `mb_convert_variables` can't walk a variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwalked {
+    /// An object holds itself.
+    Recursive,
+    /// An object whose class declares its properties.
+    Declared,
+}
+
+/// Gives `each` every `string` value of the variable, in arrays and objects too, and puts what it answers in its place.
+fn each_string(
+    value: &mut Mixed,
+    open: &mut Vec<usize>,
+    each: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>,
+) -> Result<(), Unwalked> {
+    match value {
+        Mixed::String(text) => {
+            if let Some(changed) = each(text) {
+                *value = Mixed::String(Text::new(changed));
+            }
+        }
+        Mixed::Array(array) => {
+            let held = array.clone();
+            for (key, entry) in held.iter() {
+                let mut entry = entry.received();
+                each_string(&mut entry, open, each)?;
+                array.insert(key, entry);
+            }
+        }
+        Mixed::Object(object) => {
+            let identity = object.object() as usize;
+            if open.contains(&identity) {
+                return Err(Unwalked::Recursive);
+            }
+            let properties = object.properties().ok_or(Unwalked::Declared)?;
+            open.push(identity);
+            for (key, entry) in properties.iter() {
+                let mut entry = entry.received();
+                each_string(&mut entry, open, each)?;
+                object.edit_properties(|properties| properties.insert(key, entry));
+            }
+            open.pop();
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+/// PHP's `mb_convert_variables`: converts every `string` the variables hold, and names the encoding they were in, or
+/// `None` where it returns false.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for no encoding, or one PHP does not know.
+pub fn mb_convert_variables(
+    to_encoding: &[u8],
+    from_encoding: &Mixed,
+    variables: &mut [Mixed],
+    warn: &mut Warn<'_>,
+) -> Result<Result<Option<&'static [u8]>, Unwalked>, ValueError> {
+    let to = named(to_encoding, "mb_convert_variables", 1, "to_encoding", warn)?;
+    let list = encodings_of(from_encoding, "mb_convert_variables", 2, "from_encoding", warn)?;
+    let Some(&first) = list.first() else {
+        return Err(ValueError(
+            "mb_convert_variables(): Argument #2 ($from_encoding) must specify at least one encoding".to_owned(),
+        ));
+    };
+    let from = if list.len() == 1 {
+        first
+    } else {
+        let mut texts = Vec::new();
+        for variable in variables.iter_mut() {
+            let gathered = each_string(variable, &mut Vec::new(), &mut |text| {
+                texts.push(text.to_vec());
+                None
+            });
+            if let Err(why) = gathered {
+                return Ok(Err(why));
+            }
+        }
+        let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+        let Some(guessed) = guess_all(&texts, &list, false, true) else {
+            warn("mb_convert_variables(): Unable to detect encoding");
+            return Ok(Ok(None));
+        };
+        guessed
+    };
+    for variable in variables {
+        let converted = each_string(variable, &mut Vec::new(), &mut |text| converted(text, to, &[from], warn));
+        if let Err(why) = converted {
+            return Ok(Err(why));
+        }
+    }
+
+    Ok(Ok(Some(constant(from.name))))
 }
 
 /// PHP's `mb_detect_encoding`, `None` where it returns false.
