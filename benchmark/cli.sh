@@ -23,8 +23,7 @@
 # the sharp that compiles the projects against this checkout's sharp/composer, and <twins> the folder that holds the
 # twins' release binaries. The image column reads `built`. With --write it writes `commit`, `platform`, `programs` and
 # `rises` as JSON. With --baseline it prints a rise to standard error and into `rises` for each program whose PHP# count
-# passes the baseline's by more than the larger of the two spreads, both in percent to 2 decimals, counted on the same
-# CPU model: two runs of one build differ by a few thousand instructions in 4 billion.
+# passes the baseline's by more than the larger of the two spreads, both in percent to 2 decimals: two runs of one build differ by a few thousand instructions in 4 billion.
 set -euo pipefail
 
 programs=(hello fib words)
@@ -162,16 +161,12 @@ if [ "${1:-}" = --built ]; then
         if ($baseline !== "") {
             $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
             printf("The baseline is commit %s on %s.\n", $before["commit"], $before["platform"]);
-            if ($before["platform"] !== $platform) {
-                printf("This run on %s compares none.\n", $platform);
-            } else {
-                foreach ($programs as $program => $now) {
-                    $then = $before["programs"][$program];
-                    if (round(($now["instructions"] / $then["instructions"] - 1) * 100, 2) > max($now["spread"], $then["spread"])) {
-                        $rises[] = sprintf("The command-line program %s retires %s instructions, %.4f times the %s of %s.",
-                            $program, number_format($now["instructions"]), $now["instructions"] / $then["instructions"],
-                            number_format($then["instructions"]), $before["commit"]);
-                    }
+            foreach ($programs as $program => $now) {
+                $then = $before["programs"][$program];
+                if (round(($now["instructions"] / $then["instructions"] - 1) * 100, 2) > max($now["spread"], $then["spread"])) {
+                    $rises[] = sprintf("The command-line program %s retires %s instructions, %.4f times the %s of %s.",
+                        $program, number_format($now["instructions"]), $now["instructions"] / $then["instructions"],
+                        number_format($then["instructions"]), $before["commit"]);
                 }
             }
         }

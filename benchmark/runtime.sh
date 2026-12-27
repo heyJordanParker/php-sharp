@@ -44,8 +44,8 @@
 #
 # and, with --write, writes `commit`, `instructions_per_request`, `platform` and `rises` as JSON, as benchmark/speed.php
 # does. With --baseline it prints the count the baseline file holds and the commit that counted it, and prints a rise to
-# standard error and into `rises` when the count passes REQUEST_GROWTH times it, counted on the same platform: the
-# instructions a request retires differ between CPU models. Eleven counts of one engine on one machine ranged from
+# standard error and into `rises` when the count passes REQUEST_GROWTH times it, on whatever processor the baseline
+# counted: 36 runs on 7 processors counted within 0.5% of each other. Eleven counts of one engine on one machine ranged from
 # 834,864 to 840,897, 0.72% of their mean, and the bar is twice that move, as benchmark/speed.php's are.
 #
 # With --routes <n>, it serves benchmark/runtime/routes.php's front controller of <n> routes in place of Web.sharp,
@@ -113,10 +113,15 @@ if [ "${1:-}" = --built ]; then
         taskset -c 0 valgrind --tool=callgrind --fair-sched=yes --separate-callers=12 --callgrind-out-file="$work/callgrind.out" \
             "$install/bin/php-http" "$work/$front" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
-        until taskset -c 1 "$oha" --no-tui -n 1 "$url" 2>"$work/oha.err" | grep -q '\[200\]'; do
-            if ! kill -0 "$server" 2>/dev/null; then
-                echo "php-http under valgrind ended before it answered 200:" >&2
-                cat "$work/php-http.log" "$work/oha.err" >&2
+        # Waits only while nothing listens. A server that answers anything but 200, as one whose sharp was built for
+        # another engine answers 500, never will, so it ends the count with the server's own words.
+        until answer=$(taskset -c 1 "$oha" --no-tui -n 1 "$url" 2>"$work/oha.err") && grep -q '\[200\]' <<< "$answer"; do
+            if grep -qE '\[[0-9]{3}\]' <<< "$answer" || ! kill -0 "$server" 2>/dev/null; then
+                echo "php-http under valgrind didn't answer 200:" >&2
+                grep -v '^==' "$work/php-http.log" >&2 || true
+                printf '%s\n' "$answer" >&2
+                cat "$work/oha.err" >&2
+                kill -KILL "$server" 2>/dev/null || true
                 exit 1
             fi
         done
@@ -167,9 +172,7 @@ if [ "${1:-}" = --built ]; then
             $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
             printf("The commit before, %s, counted %s instructions a request on %s.\n", $before["commit"],
                 number_format($before["instructions_per_request"]), $before["platform"]);
-            if ($before["platform"] !== $platform) {
-                printf("This run on %s compares none.\n", $platform);
-            } elseif ($count > (float) $growth * $before["instructions_per_request"]) {
+            if ($count > (float) $growth * $before["instructions_per_request"]) {
                 $rises[] = sprintf("A request retires %s instructions, %.3f times the %s of %s.", number_format($count),
                     $count / $before["instructions_per_request"], number_format($before["instructions_per_request"]),
                     $before["commit"]);
