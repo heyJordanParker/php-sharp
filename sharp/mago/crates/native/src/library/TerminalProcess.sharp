@@ -3,5 +3,5 @@ namespace Sharp.System;
 // A program in a terminal of its own.
 public synchronized abstract class TerminalProcess : ChildProcess
 {
-    public abstract async void resize(TerminalSize size);
+    public abstract async void resize(TerminalSize size) uses Process;
 }

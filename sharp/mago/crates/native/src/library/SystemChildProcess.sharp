@@ -4,17 +4,17 @@ import Sharp.Bytes;
 import Sharp.Internal;
 import Sharp.Time.Duration;
 
-extern Internal.childWrite uses any;
-extern Internal.childCloseInput uses any;
-extern Internal.childDeadline uses any;
-extern Internal.childReady uses any;
-extern Internal.childReadLine uses any;
-extern Internal.childReadChunk uses any;
-extern Internal.childReadOutput uses any;
-extern Internal.childReadErrors uses any;
-extern Internal.childWait uses any;
-extern Internal.childSignal uses any;
-extern Internal.childKill uses any;
+extern Internal.childWrite uses Process;
+extern Internal.childCloseInput uses Process;
+extern Internal.childDeadline uses Process;
+extern Internal.childReady uses Process;
+extern Internal.childReadLine uses Process;
+extern Internal.childReadChunk uses Process;
+extern Internal.childReadOutput uses Process;
+extern Internal.childReadErrors uses Process;
+extern Internal.childWait uses Process;
+extern Internal.childSignal uses Process;
+extern Internal.childKill uses Process;
 
 public synchronized class SystemChildProcess : ChildProcess
 {

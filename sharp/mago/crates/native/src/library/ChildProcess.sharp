@@ -5,25 +5,25 @@ import Sharp.Time.Duration;
 
 public synchronized abstract class ChildProcess
 {
-    public abstract async void writeInput(string text);
+    public abstract async void writeInput(string text) uses Process;
 
-    public abstract async void writeInputBytes(Bytes bytes);
+    public abstract async void writeInputBytes(Bytes bytes) uses Process;
 
-    public abstract async void closeInput();
+    public abstract async void closeInput() uses Process;
 
-    public abstract async string? readOutputLine();
+    public abstract async string? readOutputLine() uses Process;
 
     // The next bytes of the output, as the program wrote them, or `null` once it ended.
-    public abstract async Bytes? readOutputChunk();
+    public abstract async Bytes? readOutputChunk() uses Process;
 
-    public abstract async string readOutput();
+    public abstract async string readOutput() uses Process;
 
-    public abstract async string readError();
+    public abstract async string readError() uses Process;
 
-    public abstract async int wait(Duration? timeout = null);
+    public abstract async int wait(Duration? timeout = null) uses Process;
 
     // Asks the program to end, or to do what it does on that signal.
-    public abstract async void signal(PosixSignal signal);
+    public abstract async void signal(PosixSignal signal) uses Process;
 
-    public abstract async void kill();
+    public abstract async void kill() uses Process;
 }
