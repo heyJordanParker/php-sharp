@@ -1,3 +1,0 @@
-namespace KeptTypeTrees;
-
-public class Dog : Animal {}

@@ -1,3 +1,0 @@
-namespace Sharp.Tests.Jobs.Billing;
-
-public event Billed(int orderId, string note);

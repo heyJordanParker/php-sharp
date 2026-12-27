@@ -1,6 +1,0 @@
-namespace Sharp.Internal;
-
-internal class Settled
-{
-    public static async Any? of(Any? value) => value;
-}
