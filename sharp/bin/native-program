@@ -9604,6 +9604,7 @@ import Sharp.System.TerminalProcess;
 import Sharp.System.TerminalSize;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
+import Sharp.Time.TimedOut;
 
 public class Commands
 {
@@ -9711,7 +9712,7 @@ public class Commands
         await this.process.run("mkfifo", ["go"]);
         const late = this.process.start("sh", ["-c", "read x < go; wc -c"]);
         const sent = await this.clock.timeout(Duration.ofMilliseconds(100), late.writeInput(big));
-        this.console.writeLine(sent is Result.Err(_) ? "timed out" : "taken in time");
+        this.console.writeLine(sent is Result.Err(TimedOut _) ? "timed out" : "taken in time");
         await Async.parallel(late.wait(Duration.ofSeconds(10)), this.release("go"));
         this.console.writeLine((await late.readOutput()).trim());
         // So does the end of a terminal's input, typed behind one.
@@ -9721,13 +9722,14 @@ public class Commands
             "stty raw -echo; echo ready; read x < typing; head -c 1048577 | tail -c 1 | od -An -tx1; echo done",
         ]);
         await this.until(full, "ready");
-        await this.clock.timeout(Duration.ofMilliseconds(100), full.writeInput(big));
+        const typing = await this.clock.timeout(Duration.ofMilliseconds(100), full.writeInput(big));
+        this.console.writeLine(typing is Result.Err(TimedOut _) ? "input full" : "input taken");
         await full.closeInput();
         const last = await this.clock.timeout(
             Duration.ofSeconds(10),
             Async.parallel(this.typedAll(full), this.release("typing")),
         );
-        if (last is Result.Err(_)) {
+        if (last is Result.Err(TimedOut _)) {
             this.console.writeLine("stuck");
         }
         await full.kill();
@@ -9808,6 +9810,7 @@ typed while read
 all of it in order
 timed out
 1048576
+input full
 typed to the end
 killed -1
 told to stop
