@@ -11469,7 +11469,18 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         // `array_values` of a `List`, as `array_unique` gives, is that `List`. Of a `Map`, the runtime's table answers.
         if name == b"array_values" {
-            let listed = matches!(self.type_of(body, source)?, Type::List(_));
+            let listed = match source.unparenthesized() {
+                // What these give of a `List` is a `List`, though it is typed by its keys, as `List.distinct` reads it.
+                Expression::Call(Call::Method(call)) if names_global(call.object) => matches!(
+                    &call.method,
+                    ClassLikeMemberSelector::Identifier(given) if matches!(given.value, b"array_unique" | b"array_slice")
+                ),
+                // A local holds what was compiled into it, where the checker types `unpack`'s list by its keys.
+                Expression::ConstantAccess(local) if let Some((_, held)) = body.read(local.name.value()) => {
+                    matches!(held, Type::List(_))
+                }
+                _ => matches!(self.type_of(body, source)?, Type::List(_)),
+            };
 
             return if listed { self.expression(body, source).map(Some) } else { Ok(None) };
         }
