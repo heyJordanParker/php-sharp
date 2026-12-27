@@ -8881,7 +8881,9 @@ impl<'program, 'check> Front<'program, 'check> {
         // An `Any` may hold null, which its arms take as any other value.
         let (value, kind) = match self.raw(body, found.expression)? {
             Some(value) => (value, Type::Mixed),
-            None if self.may_be_null(body, found.expression) => {
+            None if self.may_be_null(body, found.expression)
+                && self.type_of(body, found.expression)? != Type::Object =>
+            {
                 return self.refuse(found.expression, "A `match` on a value that may be null");
             }
             None => (self.expression(body, found.expression)?, self.type_of(body, found.expression)?),
@@ -8895,18 +8897,35 @@ impl<'program, 'check> Front<'program, 'check> {
                 PatternMatchArm::Default(arm) => default = Some((None, &arm.body)),
             }
         }
-        // With no default, the checker proved the arms of an enum's `match` cover every case, so the last one is taken
-        // when those before it are not.
-        let covered = self.class_of(body, found.expression).is_some_and(|instance| {
-            body.tables
-                .templates
-                .get(&instance.class)
-                .is_some_and(|template| matches!(template.kind, Kind::Enum | Kind::Union))
-        }) && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
+        // With no default, the checker proved the arms cover every case of an enum and every member of an object's
+        // type, so the last one is taken when those before it are not.
+        let covered = (kind == Type::Object
+            || self.class_of(body, found.expression).is_some_and(|instance| {
+                body.tables
+                    .templates
+                    .get(&instance.class)
+                    .is_some_and(|template| matches!(template.kind, Kind::Enum | Kind::Union))
+            }))
+            && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
         let last = default.is_some() || covered;
         arms.extend(default);
 
         Ok((held, value, arms, last))
+    }
+
+    /// `test` of the object `held` holds, which null fails, where `subject` may be null.
+    fn where_present(
+        &self,
+        body: &Body<'_>,
+        subject: &Expression<'_>,
+        held: mir::Local,
+        test: mir::Expression,
+    ) -> mir::Expression {
+        if !self.may_be_null(body, subject) {
+            return test;
+        }
+
+        mir::Expression::And(Box::new(is_present(held)), Box::new(test))
     }
 
     /// The test of an arm, and the names its pattern declares, which its body reads.
@@ -9058,20 +9077,14 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
         }
-        // Any other class is asked of the object itself.
-        if !names_it
+        // Any other class, struct or interface is asked of the object itself.
+        if !its_class
             && kind == Type::Object
-            && let Some(Concrete::Object(instance)) = self.written(hint, &scope)?.with(body.arguments)
-            && !body.tables.interfaces.contains_key(&instance.class)
+            && let Some(classes) = self.object_classes(body, hint)?
         {
-            let classes = self.classes_of(body, hint, &instance.class)?;
             let held = body.temporary(kind);
             let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
-            let read = || mir::Expression::Local(held);
-            let present = mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(Box::new(read()))));
-            let of_it =
-                mir::Expression::IsOf(classes, Box::new(mir::Expression::Boxed(Type::Object, Box::new(read()))));
-            let mut found = mir::Expression::And(Box::new(present), Box::new(of_it));
+            let mut found = object_of(held, classes);
             if let Some(variable) = variable
                 && let Some(scope) = body.scopes.last_mut()
             {
@@ -9158,7 +9171,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 let Some((class, tag)) = self.case_named(body, subject, access) else {
                     return self.refuse(subject, "This case");
                 };
-                is_case(held, class, tag)
+                self.where_present(body, subject, held, is_case(held, class, tag))
+            }
+            Pattern::Value(Expression::Literal(Literal::Null(_))) if kind == Type::Object => {
+                mir::Expression::IsNull(Box::new(mir::Expression::Local(held)))
             }
             Pattern::Value(value) => {
                 let value = self.compared(body, value, kind)?;
@@ -9179,6 +9195,23 @@ impl<'program, 'check> Front<'program, 'check> {
                 let value = self.compared(body, comparison.value, kind)?;
                 mir::Expression::Binary(operator, kind, Box::new(mir::Expression::Local(held)), Box::new(value))
             }
+            // A class, a struct or an interface, or a union of them, asks what the object is, and null is none.
+            Pattern::Type(TypePattern { hint, fields: None, properties: None, variable })
+                if kind == Type::Object && self.object_classes(body, hint)?.is_some() =>
+            {
+                let Some(classes) = self.object_classes(body, hint)? else {
+                    return self.refuse(subject, "This pattern");
+                };
+                let test = object_of(held, classes);
+                let Some(variable) = variable else {
+                    return Ok(test);
+                };
+                let bound = body.declare(variable.value, kind);
+                let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
+                let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
+
+                mir::Expression::And(Box::new(test), Box::new(bind))
+            }
             // `Enum.Case(…)` tests the case, then each field it carries.
             Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable }) => {
                 let key = self.checked.names().get(name).to_ascii_lowercase();
@@ -9198,7 +9231,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
                     return self.refuse(subject, "A pattern of a whole enum");
                 };
-                let mut test = is_case(held, class.id, *tag);
+                let mut test = self.where_present(body, subject, held, is_case(held, class.id, *tag));
                 let patterns = fields.iter().flat_map(|fields| fields.fields.iter());
                 let data = 1 + usize::from(template.value.is_some());
                 for (index, (pattern, (_, written))) in (data..).zip(patterns.zip(template.fields.iter().skip(data))) {
@@ -12482,6 +12515,21 @@ fn cannot_throw(value: &Expression<'_>) -> bool {
 
 /// An arm's pattern and guard, or none for the default.
 type Tested<'arm> = Option<(&'arm Pattern<'arm>, Option<&'arm MatchGuard<'arm>>)>;
+
+/// Whether `held` holds an object, and no null.
+fn is_present(held: mir::Local) -> mir::Expression {
+    let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+
+    mir::Expression::Unary(mir::Unary::Not, Box::new(missing))
+}
+
+/// Whether `held` holds an object of one of the classes.
+fn object_of(held: mir::Local, classes: Vec<mir::ClassId>) -> mir::Expression {
+    let value = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(held)));
+    let of_one = mir::Expression::IsOf(classes, Box::new(value));
+
+    mir::Expression::And(Box::new(is_present(held)), Box::new(of_one))
+}
 
 /// Whether the object of an enum with data that `held` holds is the case with the tag. Every case's class holds its
 /// tag in the same place.
