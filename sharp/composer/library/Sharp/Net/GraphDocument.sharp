@@ -47,11 +47,7 @@ internal final class GraphDocument
     private void operation(Map<string, Any?> given)
     {
         this.declare();
-        while (this.peek() == "fragment") {
-            this.at += 3;
-            this.expect("{");
-            this.skip();
-        }
+        this.passFragments();
         if (this.peek() == "query" || this.peek() == "mutation") {
             this.mutation = this.next() == "mutation";
             if (this.peek() != "{" && this.peek() != "(") {
@@ -73,11 +69,7 @@ internal final class GraphDocument
             }
         }
         this.fields = this.selections([]);
-        while (this.peek() == "fragment") {
-            this.at += 3;
-            this.expect(this.peek());
-            this.skip();
-        }
+        this.passFragments();
         if (this.peek() != "") {
             throw new FormatException("A request holds one operation.");
         }
@@ -96,6 +88,16 @@ internal final class GraphDocument
             } else if (depth == 0 && token == "fragment" && i + 1 < this.tokens.count()) {
                 this.fragments[this.tokens[i + 1]] = i;
             }
+        }
+    }
+
+    /// Passes each `fragment Name on Type { ... }` here, which a spread reads.
+    private void passFragments()
+    {
+        while (this.peek() == "fragment") {
+            this.at += 4;
+            this.expect("{");
+            this.skip();
         }
     }
 
