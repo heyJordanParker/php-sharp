@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 
 use crate::classes;
 use crate::classes::date_time;
+use crate::classes::overloaded;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -74,7 +75,7 @@ pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], li
         assert!(names::raise(b"error", &message), "{message}");
     }
 
-    found.unwrap_or_else(|| {
+    found.or_else(|| overloaded::call(held, b"__get", name, None)).unwrap_or_else(|| {
         let class = names::class_of(object, b"");
         // The warning can run the program's handler, which may drop the object.
         let _held = held.clone();
@@ -100,6 +101,12 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
         assert!(names::raise(b"error", &message), "{message}");
         return;
     };
+    if held.with_properties(|_| ()).is_none()
+        && !names::has_slot(held, name)
+        && overloaded::call(held, b"__set", name, Some(value.clone())).is_some()
+    {
+        return;
+    }
     let Some(value) = names::set_field(held, name, value) else {
         return;
     };
@@ -116,22 +123,32 @@ pub fn isset(object: &Mixed, name: &Text, kept: &AtomicUsize) -> bool {
 
     let set = held.with_properties(|properties| properties.is_set_at(&name_key(name), kept));
 
-    set.unwrap_or_else(|| names::field(held, name).is_some_and(|value| !matches!(value, Mixed::Null)))
+    set.unwrap_or_else(|| {
+        if names::has_slot(held, name) {
+            return names::field(held, name).is_some_and(|value| !matches!(value, Mixed::Null));
+        }
+
+        overloaded::call(held, b"__isset", name, None).is_some_and(|held| held.to_bool())
+    })
 }
 
-/// Runs PHP's `unset` of `$object->name`.
-///
-/// # Panics
-///
-/// Panics on an object whose class declares its properties.
-pub fn unset(object: &Mixed, name: &Text) {
+/// Runs PHP's `unset` of `$object->name` as code of the class `from` does, or of none.
+pub fn unset(object: &Mixed, name: &Text, from: &[u8]) {
     let Mixed::Object(held) = object else {
         return;
     };
-    let removed = held.edit_properties(|properties| {
-        properties.remove(&Key::Text(name.clone()));
-    });
-    assert!(removed, "a property of a declared class is unset on a value of any type");
+    if held.with_properties(|_| ()).is_none()
+        && !names::has_slot(held, name)
+        && overloaded::call(held, b"__unset", name, None).is_some()
+    {
+        return;
+    }
+    if !names::refused_unset(held, name, from) {
+        // An object of a declared class holds no property but those it declares.
+        held.edit_properties(|properties| {
+            properties.remove(&Key::Text(name.clone()));
+        });
+    }
 }
 
 /// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.
@@ -312,15 +329,20 @@ pub unsafe extern "C" fn sharp_property_write(
     let object = borrowed(unsafe { &*object });
     // SAFETY: as above.
     let value = Mixed::clone(&borrowed(unsafe { &*value }));
-    let value = match &*object {
-        Mixed::Object(held) => names::write_field(held, &name, value, &from),
+    write_as(&object, &name, value, &from);
+
+    names::Words::default()
+}
+
+/// Writes the property as code of the class `from` does.
+pub(crate) fn write_as(object: &Mixed, name: &Text, value: Mixed, from: &[u8]) {
+    let value = match object {
+        Mixed::Object(held) => names::write_field(held, name, value, from),
         _ => Some(value),
     };
     if let Some(value) = value {
-        set_property(&object, &name, value);
+        set_property(object, name, value);
     }
-
-    names::Words::default()
 }
 
 /// # Safety
@@ -342,10 +364,14 @@ pub unsafe extern "C" fn sharp_property_isset(
 ///
 /// `object` points at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_property_unset(object: *const Slot, name: ManuallyDrop<Text>) -> names::Words {
+pub unsafe extern "C" fn sharp_property_remove(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    from: ManuallyDrop<Text>,
+) -> names::Words {
     // SAFETY: the caller's contract above.
     let object = borrowed(unsafe { &*object });
-    unset(&object, &name);
+    unset(&object, &name, &from);
 
     names::Words::default()
 }

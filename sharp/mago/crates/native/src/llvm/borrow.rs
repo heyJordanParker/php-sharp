@@ -277,6 +277,7 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
         }
         Statement::Reframe(arguments) => each(arguments, found),
         Statement::Instance
+        | Statement::Shown(_)
         | Statement::Start(_)
         | Statement::Resume(_)
         | Statement::Label(_)
@@ -413,6 +414,8 @@ fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)
         | Expression::Values(value, _)
         | Expression::Count(value)
         | Expression::At(_, value)
+        | Expression::Called(_, value)
+        | Expression::Gave(_, value)
         | Expression::IntToFloat(value)
         | Expression::ArrayCount(value)
         | Expression::TextLength(value)

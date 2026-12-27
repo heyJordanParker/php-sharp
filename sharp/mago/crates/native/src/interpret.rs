@@ -22,6 +22,9 @@ use sharp_runtime::compiled;
 use sharp_runtime::ending;
 use sharp_runtime::ini;
 use sharp_runtime::library;
+use sharp_runtime::library::Interpreted;
+use sharp_runtime::library::Running;
+use sharp_runtime::library::interpreting;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -592,6 +595,16 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    /// Leaves the field holding nothing, as before its first write.
+    Unwrite {
+        object: Register,
+        at: Register,
+    },
+    Written {
+        to: Register,
+        object: Register,
+        at: Register,
+    },
     SetField {
         object: Register,
         at: Register,
@@ -789,6 +802,8 @@ const FRAME: usize = 1 << 16;
 enum By {
     /// The function of a row of the library.
     Row,
+    /// The same, for one that reads which class calls it.
+    RowFrom,
     /// The closure of what `(...)` follows.
     Callable,
     /// The property a value of any type holds under a name.
@@ -802,6 +817,8 @@ enum By {
     /// The first value as PHP's `(array)` casts it.
     ToArray,
     ToObject,
+    Bind,
+    NewOf,
     /// A new `stdClass`.
     StdClass,
     /// Declares the class of the number the text writes inside a block or a function.
@@ -853,6 +870,9 @@ struct Code {
     instructions: Vec<Instruction>,
     /// Where each statement's instructions start, and the file and line it is written at.
     lines: Vec<(u32, u32, u32)>,
+    /// The calls that leave defaults to their function, in the order of their instructions, each with how many
+    /// arguments the source gives.
+    gave: Vec<(u32, u16)>,
     /// The registers that are globals, each with the place of its name in the table of them.
     globals: Vec<(usize, Register)>,
     /// Where each parameter goes, and its type.
@@ -862,6 +882,10 @@ struct Code {
     words: usize,
     /// Whether it holds a `yield`, so a call of it gives a generator.
     generator: bool,
+    /// The name a trace lists it by, empty for a text's top-level code.
+    listed: Vec<u8>,
+    /// Whether it is a method of an object, which a method's first parameter is.
+    instance: bool,
 }
 
 pub(crate) type Later = Box<dyn Fn(usize) -> Option<(usize, u32)>>;
@@ -945,6 +969,133 @@ struct Frame {
     to: Slot,
 }
 
+thread_local! {
+    /// The construct that runs the text about to start, as a trace lists it.
+    static ENTERED: Cell<&'static [u8]> = const { Cell::new(b"") };
+}
+
+/// Says which construct runs the next text.
+pub(crate) fn enters(construct: &'static [u8]) {
+    ENTERED.set(construct);
+}
+
+/// Where a run stands, which a trace taken while it calls out reads.
+struct Stand {
+    written: Rc<Written>,
+    /// What the run's top-level code is listed as.
+    entered: &'static [u8],
+    function: Cell<usize>,
+    /// Points at the run's place of the instruction after the one being run. A pointer to it, so the run writes it
+    /// to memory only before what may read it, and not at each instruction.
+    at: Cell<*const usize>,
+    /// Where the running function's registers start in the two files, and their first ones.
+    bases: Cell<(usize, usize)>,
+    words: Cell<*const i64>,
+    values: Cell<*const Mixed>,
+    /// The callers of the running function.
+    frames: Cell<*const Vec<Frame>>,
+    /// How many arguments the call that started the run gave, and those past its function's parameters.
+    given: usize,
+    extra: OnceCell<Vec<Mixed>>,
+}
+
+impl Interpreted for Stand {
+    fn running(&self, into: &mut Vec<Running>) {
+        // SAFETY: the run sets it as it starts, and waits in a call while a trace is taken.
+        let Some(frames) = (unsafe { self.frames.get().as_ref() }) else {
+            return;
+        };
+        let (base, value_base) = self.bases.get();
+        // SAFETY: as the callers below, the run's own place lives as long as the run.
+        let Some(&at) = (unsafe { self.at.get().as_ref() }) else {
+            return;
+        };
+        let current = (self.function.get(), at, base, value_base);
+        let callers = frames.iter().rev().map(|held| (held.function, held.at, held.words, held.values));
+        for (depth, (function, at, words, values)) in std::iter::once(current).chain(callers).enumerate() {
+            let Some(code) = self.written.functions.get(function) else {
+                continue;
+            };
+            let Some((file, line)) = line_of(&self.written, code, at) else {
+                continue;
+            };
+            // SAFETY: each frame's registers start this far before the running one's, in the same file.
+            let words = unsafe { self.words.get().sub(base - words) };
+            // SAFETY: as above.
+            let values = unsafe { self.values.get().sub(value_base - values) };
+            let mut object = Mixed::Null;
+            let mut arguments = Array::new();
+            let closure = code.class.starts_with(b"Closure@");
+            for (position, &(slot, kind)) in code.parameters.iter().enumerate() {
+                let at = usize::from(slot.at);
+                // A parameter is a register of its function's window.
+                let word = || {
+                    // SAFETY: as above.
+                    let held = unsafe { &*words.wrapping_add(at) };
+                    *held
+                };
+                let value = || {
+                    // SAFETY: as above.
+                    let held = unsafe { &*values.wrapping_add(at) };
+                    held.clone()
+                };
+                let held = match kind {
+                    Type::Int => Mixed::Int(word()),
+                    Type::Float => Mixed::Float(float(word())),
+                    Type::Bool => Mixed::Bool(word() != 0),
+                    _ => value(),
+                };
+                // A closure's first parameter is the closure itself.
+                if position == 0 && closure {
+                    continue;
+                }
+                if position == 0 && code.instance {
+                    object = held;
+                } else {
+                    arguments.push(held);
+                }
+            }
+            // A trace lists what the call gave, so no default it left to the function. The call is the run's own, or
+            // the one the caller's frame stands at.
+            let given = match frames.len().checked_sub(depth + 1).and_then(|at| frames.get(at)) {
+                Some(caller) => self.written.functions.get(caller.function).and_then(|code| {
+                    let call = u32::try_from(caller.at.checked_sub(1)?).ok()?;
+                    let found = code.gave.binary_search_by_key(&call, |&(at, _)| at).ok()?;
+
+                    Some(usize::from(code.gave.get(found)?.1))
+                }),
+                None => Some(self.given.saturating_sub(usize::from(closure || code.instance))),
+            };
+            if let Some(given) = given {
+                let mut passed = Array::new();
+                for (_, value) in arguments.iter().take(given) {
+                    passed.push(value);
+                }
+                if depth == frames.len() {
+                    for value in self.extra.get().into_iter().flatten() {
+                        passed.push(value.clone());
+                    }
+                }
+                arguments = passed;
+            }
+            let (name, kept) = match code.listed.as_slice() {
+                b"" => (self.entered.to_vec(), None),
+                listed => (listed.to_vec(), Some((object, arguments))),
+            };
+            let file = file.to_vec().into();
+            into.push(Running { name: name.into(), file, line: u64::from(line), instance: code.instance, kept });
+        }
+    }
+}
+
+/// The file and line of the statement the instruction before `after` is of.
+fn line_of<'written>(written: &'written Written, code: &Code, after: usize) -> Option<(&'written Text, u32)> {
+    let starts = code.lines.partition_point(|&(start, ..)| (start as usize) < after);
+    let &(_, file, line) = starts.checked_sub(1).and_then(|at| code.lines.get(at))?;
+
+    Some((written.texts.get(file as usize)?, line))
+}
+
 /// Runs a function, with the registers of `scope` as its caller holds them, which `scope` holds afterwards as the
 /// function left them.
 fn execute(
@@ -1024,11 +1175,7 @@ fn placed(exception: Mixed, written: &Written, code: &Code, after: usize) -> Mix
     if !throwable || compiled::int(&names::invoke_method(b"getLine", vec![exception.clone()], b"")) != 0 {
         return exception;
     }
-    let starts = code.lines.partition_point(|&(start, ..)| (start as usize) < after);
-    let Some(&(_, file, line)) = starts.checked_sub(1).and_then(|at| code.lines.get(at)) else {
-        return exception;
-    };
-    let Some(file) = written.texts.get(file as usize) else {
+    let Some((file, line)) = line_of(written, code, after) else {
         return exception;
     };
 
@@ -1137,12 +1284,26 @@ fn run_frames(
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let nesting = Nesting::enter()?;
+    let stand = Stand {
+        written: Rc::clone(written),
+        entered: ENTERED.replace(b""),
+        function: Cell::new(main),
+        at: Cell::new(std::ptr::null()),
+        bases: Cell::new((0, 0)),
+        words: Cell::new(std::ptr::null()),
+        values: Cell::new(std::ptr::null()),
+        frames: Cell::new(std::ptr::null()),
+        given: arguments.len(),
+        extra: OnceCell::new(),
+    };
 
-    nesting.on_enough_stack(|| turns(written, main, arguments, values, words, suspension, runs, output))
+    nesting.on_enough_stack(|| {
+        interpreting(&stand, || turns(&stand, main, arguments, values, words, suspension, runs, output))
+    })
 }
 
 fn turns(
-    written: &Rc<Written>,
+    stand: &Stand,
     main: usize,
     arguments: Vec<Mixed>,
     values: &mut Vec<Mixed>,
@@ -1153,9 +1314,11 @@ fn turns(
     (class, this): (&[u8], &Mixed),
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
+    let written = &stand.written;
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
+    stand.at.set(&raw const at);
     let (mut base, mut value_base) = (0, 0);
     let mut frames: Vec<Frame> = Vec::new();
     let mut tries: Vec<Handler> = Vec::new();
@@ -1174,6 +1337,9 @@ fn turns(
             Type::Bool => *words.get_mut(at).ok_or(Fault::Form)? = i64::from(given.to_bool()),
             _ => *values.get_mut(at).ok_or(Fault::Form)? = given,
         }
+    }
+    if arguments.len() > 0 {
+        let _ = stand.extra.set(arguments.by_ref().collect());
     }
     if let Some(resumed) = suspension.as_deref_mut() {
         at = resumed.at;
@@ -1194,11 +1360,16 @@ fn turns(
         }
     }
     let mut line = Vec::new();
+    stand.frames.set(&raw const frames);
     'functions: loop {
         // A window of one size, so a register, which is a `u16`, needs no check.
         let w: &mut [i64; FRAME] =
             words.get_mut(base..base + FRAME).and_then(|frame| frame.try_into().ok()).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
+        stand.function.set(function);
+        stand.bases.set((base, value_base));
+        stand.words.set(w.as_ptr());
+        stand.values.set(v.as_ptr());
         if let Some((register, exception)) = held.take() {
             *v.get_mut(usize::from(register)).ok_or(Fault::Form)? = exception;
         }
@@ -1534,6 +1705,14 @@ fn turns(
                     let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
                     value!(to) = found;
                 }
+                Instruction::Unwrite { object, at: field } => {
+                    object_of(&value!(object))?.unwrite_field(usize::from(field)).ok_or(Fault::Form)?;
+                }
+                Instruction::Written { to, object, at: field } => {
+                    let written =
+                        object_of(&value!(object))?.field_is_written(usize::from(field)).ok_or(Fault::Form)?;
+                    word!(to) = i64::from(written);
+                }
                 Instruction::SetField { object, at: field, from } => {
                     let value = value!(from).clone();
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
@@ -1572,6 +1751,12 @@ fn turns(
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
                         },
+                        (By::NewOf, _) => {
+                            let mut given = given.into_iter();
+                            let class = given.next().ok_or(Fault::Form)?;
+                            names::class_to_make(&class)
+                                .map_or(Mixed::Null, |class| names::invoke_new(&class, given.collect()))
+                        }
                         (By::Clone, _) => match given.get(2).and_then(names::copied) {
                             Some(copy) => {
                                 if names::has_method(&names::class_of(&copy, b""), b"__clone") {
@@ -1624,7 +1809,7 @@ fn turns(
                                 Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
                             }
                             (By::Remove, [held, Mixed::String(name)]) => {
-                                std_class::unset(held, name);
+                                std_class::unset(held, name, &[]);
                                 Mixed::Null
                             }
                             (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
@@ -1635,6 +1820,13 @@ fn turns(
                             _ => return Err(Fault::Form),
                         },
                         (By::StdClass, _) => std_class::new(),
+                        (By::Bind, _) => {
+                            let [Mixed::Int(hash)] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            names::bind_variant(hash.cast_unsigned());
+                            Mixed::Null
+                        }
                         (By::Declare, _) => {
                             let [Mixed::Int(at)] = given.as_slice() else {
                                 return Err(Fault::Form);
@@ -1650,12 +1842,17 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
-                        (By::Row, [number, ..]) => {
+                        (By::Row | By::RowFrom, [number, rest @ ..]) => {
                             let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
                             let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            let number = number.ok_or(Fault::Form)?;
                             // SAFETY: the words hold one holder of each argument, which the call takes.
-                            let answered = unsafe {
-                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            let called_row =
+                                || unsafe { library::sharp_library_row(number, words.as_ptr(), words.len()) };
+                            let answered = match (by, rest) {
+                                (By::RowFrom, [class, called, ..]) => names::calling_from(class, called, called_row),
+                                (By::RowFrom, _) => return Err(Fault::Form),
+                                _ => called_row(),
                             };
 
                             // SAFETY: the call gives one holder of its result.
@@ -2154,6 +2351,21 @@ fn turns(
                     value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
                     at -= 1;
                 }
+                // An object that is no iterator is walked by the properties the code here reaches.
+                Instruction::Next { array, position, key, value, to: done, .. } if is_plain(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    let from = word!(position) as usize;
+                    match std_class::walk(&subject, from, key != NONE, &code.class, (b"", 0)) {
+                        Some((next, found, held)) => {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
+                        }
+                        None => at = done as usize,
+                    }
+                }
                 Instruction::Next { array, position, key, value, to: done, .. }
                     if matches!(value!(array), Mixed::Object(_)) =>
                 {
@@ -2219,6 +2431,14 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
 #[inline]
 fn object_entries(value: &Mixed) -> Option<Mixed> {
     (matches!(value, Mixed::Object(_)) && !is_unset(value)).then(|| value.clone())
+}
+
+/// Whether the value is an object that is no iterator and gives none.
+fn is_plain(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(_)) && !is_unset(value) && {
+        let class = names::class_of(value, b"");
+        !names::has_method(&class, b"rewind") && !names::has_method(&class, b"getIterator")
+    }
 }
 
 /// Whether the value is an object that is no iterator and gives one.

@@ -366,6 +366,8 @@ pub enum Statement {
     Line(Site),
     /// The function is a method of an object, as a trace writes it with `->`.
     Instance,
+    /// The name a trace lists the function by, where it is not the function's own, as a closure's.
+    Shown(Vec<u8>),
     /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
     Frame(Expression, Expression),
     /// Keeps the arguments again, after a parameter was written to.
@@ -710,6 +712,12 @@ pub enum Expression {
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
+    /// The expression, which calls by name from PHP's code at the site. What it throws with no line of its own, as
+    /// an `Error` the runtime raises has none, gets the site's.
+    Called(Site, Box<Expression>),
+    /// A text's call of its own function that leaves defaults to it, with how many arguments the source gives, which
+    /// is what a trace lists.
+    Gave(usize, Box<Expression>),
     IntToFloat(Box<Expression>),
     /// A PHP array of the values, each of any type.
     ArrayOf(Vec<Item>),

@@ -4958,6 +4958,71 @@ final class Ends
     Ok(())
 }
 
+#[test]
+fn a_compiled_package_tells_a_function_its_variadic_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+function free(int $first = 7, int ...$rest): string
+{
+    $read = func_num_args() . ':' . implode(',', func_get_args());
+    $rest[] = 9;
+
+    return $read . '|' . implode(',', func_get_args()) . '|' . (func_num_args() > 1 ? func_get_arg(1) : '-');
+}
+
+final class Posting
+{
+    private static function all(string $to, string ...$parts): string
+    {
+        return func_num_args() . ':' . implode(',', func_get_args()) . ' ' . $to;
+    }
+
+    private static function thrown(int ...$numbers): string
+    {
+        $trace = (new \Exception('x'))->getTraceAsString();
+
+        return substr($trace, strpos($trace, ': ') + 2, strpos($trace, "\n") - strpos($trace, ': ') - 2);
+    }
+
+    public static function run(int $turns): string
+    {
+        $more = [3, 4];
+
+        return implode("\n", [
+            free(), free(1), free(1, 2), free(1, 2, ...$more), free(1, ...$more),
+            self::all('a'), self::all('a', 'b', 'c'), self::all('a', ...['d', 'e']),
+            self::thrown(1, 2, ...$more), self::thrown(),
+        ]);
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
+        (
+            Some(0),
+            "0:||-\n\
+                1:1|1|-\n\
+                2:1,2|1,2|2\n\
+                4:1,2,3,4|1,2,3,4|2\n\
+                3:1,3,4|1,3,4|3\n\
+                1:a a\n\
+                3:a,b,c a\n\
+                3:a,d,e a\n\
+                App\\Posting::thrown(1, 2, 3, 4)\n\
+                App\\Posting::thrown()\n"
+        )
+    );
+
+    Ok(())
+}
+
 /// The line PHP 8.5 prints for the same code, and the exception it reports for the object alive at the end.
 #[test]
 fn a_compiled_package_catches_what_a_destructor_throws() -> Result<(), Box<dyn std::error::Error>> {

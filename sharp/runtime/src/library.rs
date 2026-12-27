@@ -1,6 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
-mod arguments;
+pub(crate) mod arguments;
 mod contexts;
 pub(crate) mod curl;
 mod dates;
@@ -12,8 +12,12 @@ mod program;
 mod signals;
 mod standard;
 mod system;
-mod traces;
+pub(crate) mod traces;
 mod writers;
+
+pub use traces::Interpreted;
+pub use traces::Running;
+pub use traces::interpreting;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -106,7 +110,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("get_class(object $object=)", get_class),
     ("function_exists(string $function)", |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
     ("call_user_func(callable $callback, mixed ...$args)", |a| call(at(a, 0), a[1..].to_vec())),
-    ("call_user_func_array(callable $callback, array $args)", |a| call(at(a, 0), values(at(a, 1))?)),
+    ("call_user_func_array(callable $callback, array $args)", |a| {
+        returned(names::call_value_with(at(a, 0), &array_of(at(a, 1))?))
+    }),
     ("array_map(?callable $callback, array $array, array ...$arrays)", array_map),
     ("is_null(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Null)))),
     ("is_bool(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Bool(_))))),
@@ -1478,19 +1484,6 @@ fn object_vars(value: &Mixed, from: &[u8]) -> Array {
     held
 }
 
-/// `get_object_vars` as compiled code calls it, which says what class it stands in.
-///
-/// # Safety
-///
-/// `object` points at one value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_object_vars(object: *const Words, from: std::mem::ManuallyDrop<Text>) -> Words {
-    // SAFETY: the caller's contract above.
-    let object = unsafe { &*object }.lent();
-
-    Words::new(Mixed::Array(object_vars(&object, &from)))
-}
-
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
 #[must_use]
 pub fn reads_caller(name: &[u8]) -> bool {
@@ -1528,14 +1521,18 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
 static ROWS: LazyLock<Vec<Row>> =
     LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
 
-/// Each function's name in the order of its row, with the arguments it writes and those of them it reads first. The
-/// compiler reads them as it builds, from `rows.txt`.
+/// Each function's name in the order of its row.
+///
+/// Beside each stand the arguments it writes, those of them it reads first, and `caller` where it [`reads_caller`].
+/// The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
     let line = |row: &Row| {
         let (written, read) = writes(row.name.as_bytes());
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), "\n"].concat()
+        let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
+
+        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, "\n"].concat()
     };
 
     // ICU's rows come last, and only a program that links it has them.
@@ -1598,6 +1595,23 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
 
     // SAFETY: the caller's contract.
     unsafe { ran(row, arguments, count, number % 2 == 1) }
+}
+
+/// [`sharp_library_row`] for a function that [`reads_caller`], called by code of `class` where `static` means `called`.
+///
+/// # Safety
+///
+/// As [`sharp_library_row`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_library_row_from(
+    number: u32,
+    arguments: *const Words,
+    count: usize,
+    class: std::mem::ManuallyDrop<Text>,
+    called: std::mem::ManuallyDrop<Text>,
+) -> Words {
+    // SAFETY: the caller's contract above.
+    names::calling_from(&class, &called, || unsafe { sharp_library_row(number, arguments, count) })
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
@@ -2385,7 +2399,12 @@ fn unthrown(value: Mixed) -> Given {
 
 /// Calls what PHP takes as a callable, and takes what it gives.
 fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
-    let Some(returned) = names::call_value(callable, arguments) else {
+    returned(names::call_value(callable, arguments))
+}
+
+/// What a call of a value gave, where it was callable and threw nothing.
+fn returned(given: Option<Mixed>) -> Given {
+    let Some(returned) = given else {
         return Err((b"TypeError", "A value of this type is not callable".to_owned()));
     };
     if crate::throw::throwing() {

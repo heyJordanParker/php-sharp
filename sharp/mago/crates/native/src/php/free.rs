@@ -10,6 +10,7 @@ use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Declared;
+use super::Enclosing;
 use super::Front;
 use super::Kind;
 use super::UNTOLD;
@@ -87,7 +88,9 @@ impl<'program> Front<'program> {
         }
         for place in 0..self.free.len() {
             let Free { full, class, .. } = self.free[place];
-            self.function_of(class, full);
+            if !self.never.contains(&self.classes[class].unit) {
+                self.function_of(class, full);
+            }
         }
     }
 
@@ -129,15 +132,14 @@ impl<'program> Front<'program> {
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
         let counts = self.counts(full);
-        if counts && variadic.is_some() {
-            return self.refuse(expression, "A call of a function that reads its arguments, with a variadic parameter");
-        }
-        let past = if counts { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        // A spread tells the function what it gives once it runs.
+        let counted = counts && variadic.is_none() && !super::parameters::spreads(written);
+        let past = if counted { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
         let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
-        if super::parameters::spreads(first) {
+        if super::parameters::spreads(if counts && variadic.is_none() { written } else { first }) {
             let list = &function.parameter_list;
-            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written)?;
+            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written, counts)?;
             let call = mir::Expression::Call(self.function_of(class, full), passed);
 
             return Ok(Some((call, returns)));
@@ -185,7 +187,7 @@ impl<'program> Front<'program> {
 
         let told = if counts {
             let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
-            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past)?)
+            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past, variadic.is_some())?)
         } else {
             None
         };
@@ -253,9 +255,15 @@ impl<'program> Front<'program> {
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
+        }
+        // A widened parameter takes a local of its own, after the ones the parameters are passed in.
+        for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.enclosing = Enclosing { class: Vec::new(), bound: false, written: [full, b"()".as_slice()].concat() };
         self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
+        self.declare_unsettled(&mut body, &mut statements);
+        self.declare_named(&mut body, Node::Function(function), &mut statements);
         reference::declare_kept(&mut body, &self.kept, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
@@ -263,6 +271,7 @@ impl<'program> Front<'program> {
             body.told = told_return(full, hint);
         }
         self.scoped = scope::runs_text(Node::Function(function));
+        self.unsettle_listed(Node::Function(function))?;
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
         } else {
