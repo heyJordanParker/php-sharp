@@ -212,7 +212,7 @@ public class SignalTests
         Expect.that(blocks.count() == 1);
         Expect.that(blocks[0].startsWith("failed SignalTests.unhandled ("));
         Expect.that(result.output.contains("  it ended its process, by SIGTERM."));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.");
+        Expect.that(RunnerTests.summary(result) == "✘ 2 tests: 1 failed, 1 passed.");
         await project.remove();
     }
 
