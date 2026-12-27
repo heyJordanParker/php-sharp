@@ -1,6 +1,7 @@
-//! The programs a native program runs, the body of `Sharp.System.SystemProcess` and `Sharp.System.ChildProcess`: each
-//! runs from an argument list, so no shell reads it. One that shares no stream with this program leads a process group
-//! of its own. One that does stays in this program's group, so it reads the person's terminal.
+//! The programs a native program runs, the body of `SystemProcess` and `ChildProcess`.
+//!
+//! Each runs from an argument list, so no shell reads it. One that shares no stream with this program leads a process
+//! group of its own. One that does stays in this program's group, so it reads the person's terminal.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -209,9 +210,10 @@ pub extern "C" fn sharp_process_exit(code: i64) -> bool {
     std::process::exit(i32::try_from(code).unwrap_or(1));
 }
 
-/// Starts a run of a program to its end, waited for on a thread of its own, and gives its number. A negative
-/// `milliseconds` sets no limit. With `stream` piped the program reads nothing and what it writes is kept, and
-/// otherwise all three of its streams are the one `stream` names.
+/// Starts a run of a program to its end, waited for on a thread of its own, and gives its number.
+///
+/// A negative `milliseconds` sets no limit. With `stream` piped the program reads nothing and what it writes is kept,
+/// and otherwise all three of its streams are the one `stream` names.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_process_run(
     program: ManuallyDrop<Text>,
@@ -498,7 +500,7 @@ impl Started {
         if let Some(errors) = &mut self.errors
             && errors.rewind().is_ok()
         {
-            drop(errors.read_to_end(&mut bytes));
+            drop(std::io::copy(errors, &mut bytes));
         }
 
         bytes
@@ -535,7 +537,7 @@ pub extern "C" fn sharp_child_start(
     directory: ManuallyDrop<Text>,
     changes: ManuallyDrop<List<Text>>,
 ) -> Words {
-    let streams = [streams, streams / 3, streams / 9].map(|number| Stream::of(number % 3));
+    let streams = [1, 3, 9].map(|place| Stream::of(streams.div_euclid(place).rem_euclid(3)));
     let started = (!lacks_folder(&directory))
         .then(|| start(command(&program, &arguments, &directory, &changes), streams).ok())
         .flatten();
