@@ -256,10 +256,7 @@ fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis
         analyzed.analyze().expect("the first analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let root = analyzed
-            .persist(KEY, 0, &objects)
-            .expect("the state is stored")
-            .expect("an analysis with a host is stored");
+        let root = analyzed.persist(KEY, 0, &objects).expect("an analysis with a host is stored");
 
         let (edited, _) = database(after);
         let mut restored = service(&first, registry(repository));
