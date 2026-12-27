@@ -186,8 +186,7 @@ impl Front<'_, '_> {
                 [StringPart::Literal(kind), rest] if kind.value == Some(b"sleep\n".as_slice()) => {
                     if let Some(milliseconds) = value(rest) {
                         let milliseconds = self.expression(body, milliseconds)?;
-                        let nanoseconds =
-                            compare(mir::Binary::Multiply, milliseconds, mir::Expression::Int(1_000_000));
+                        let nanoseconds = compare(mir::Binary::Multiply, milliseconds, mir::Expression::Int(1_000_000));
 
                         return Ok(mir::Expression::Around(vec![pause(nanoseconds)], answer, Vec::new()));
                     }

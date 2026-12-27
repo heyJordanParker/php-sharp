@@ -1,6 +1,7 @@
-//! `Process.run`: runs a program to its end on a thread of its own, so the other tasks go on meanwhile. The program
-//! runs from an argument list, so no shell reads it, in a process group of its own, and its output is read as it comes,
-//! so a program that writes a lot never waits on a full pipe.
+//! `Process.run`: runs a program to its end on a thread of its own.
+//!
+//! The other tasks go on meanwhile. The program runs from an argument list, so no shell reads it, in a process group of
+//! its own, and its output is read as it comes, so a program that writes a lot never waits on a full pipe.
 //!
 //! A request is `process`, a line, the longest run in milliseconds, empty for none, a line, then the program and each
 //! argument as a `<length>:<bytes>` field. Its answer starts with `+`, the exit code, a line break, then the output and
