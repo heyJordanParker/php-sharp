@@ -336,9 +336,7 @@ fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [
         [only] => only.clone(),
         more => call_of("seq.++", more.to_vec()),
     };
-    let over = |list: &Term| {
-        call_of(head, [vec![list.clone(), zero()], items[3..].to_vec()].concat())
-    };
+    let over = |list: &Term| call_of(head, [vec![list.clone(), zero()], items[3..].to_vec()].concat());
     let parts = [over(left), over(&right)];
     let equality = call_of("=", vec![call.clone(), call_of("+", parts.to_vec())]);
 
@@ -350,10 +348,7 @@ fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [
     let constant = |name: &Term, sort: &Term| call_of("declare-const", vec![name.clone(), sort.clone()]);
     let mut declared = vec![constant(&x, &sorts[0]), constant(&y, &sorts[0]), constant(&i, &sorts[1])];
     declared.extend(captured.iter().zip(&sorts[2..]).map(|(name, sort)| constant(name, sort)));
-    declared.push(call_of(
-        "declare-fun",
-        vec![Term::atom(&function), Term::list(sorts.clone()), sort.clone()],
-    ));
+    declared.push(call_of("declare-fun", vec![Term::atom(&function), Term::list(sorts.clone()), sort.clone()]));
 
     let of = |list: &Term, at: &Term| call_of(&function, [vec![list.clone(), at.clone()], captured.clone()].concat());
     let written = |list: &Term, at: &Term| {
@@ -390,11 +385,7 @@ fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [
         vec![written(&both, &end), written(&y, &length(&y)), fails(same(of(&both, &end), of(&y, &length(&y))))],
         // Within the left list: by induction from its end, where the step above gives the right list.
         vec![within(&x), written(&both, &i), written(&x, &i), holds(whole(&ahead)), fails(whole(&i))],
-        vec![
-            holds(same(of(&both, &length(&x)), of(&y, &zero()))),
-            written(&x, &length(&x)),
-            fails(whole(&length(&x))),
-        ],
+        vec![holds(same(of(&both, &length(&x)), of(&y, &zero()))), written(&x, &length(&x)), fails(whole(&length(&x)))],
     ];
     let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
     let lemma = call_of("lemma", [vec![equality], checks.collect()].concat());
