@@ -364,7 +364,8 @@ const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
 const ENVIRONMENT: &[u8] = b"Sharp\\System\\Environment";
 const FAKE_ENVIRONMENT: &[u8] = b"Sharp\\Testing\\FakeEnvironment";
 
-/// The standard library's classes whose constructor's first argument is a server's address.
+/// The standard library's classes whose constructor's first argument is a server's address. A database takes its user
+/// and its password after it.
 const SERVERS: [(&[u8], Server); 4] = [
     (b"Sharp\\Data\\SystemPostgresDatabase", Server::Postgres),
     (b"Sharp\\Data\\SystemMySqlDatabase", Server::MySql),
@@ -578,7 +579,7 @@ fn summarize<'ast, 'arena>(
         lambda_summaries: Vec::new(),
         listings: HashSet::default(),
         initialized: HashMap::default(),
-        addresses: Vec::new(),
+        connections: Vec::new(),
     };
 
     // A local takes the roots of every value assigned to it anywhere in the body, so the walk repeats until no
@@ -586,7 +587,7 @@ fn summarize<'ast, 'arena>(
     loop {
         recorder.grew = false;
         recorder.summary = empty_summary();
-        recorder.addresses.clear();
+        recorder.connections.clear();
         if let Some(initializer) = initializer {
             SummaryWalker.walk_constructor_initializer(initializer, &mut recorder);
         }
@@ -620,9 +621,18 @@ fn summarize<'ast, 'arena>(
         }
     }
 
-    for (address, server) in &recorder.addresses {
-        for setting in recorder.summary.settings.iter_mut().filter(|setting| setting.span == *address) {
-            setting.server = Some(*server);
+    for connection in &recorder.connections {
+        let passwords: Vec<Word> = recorder
+            .summary
+            .settings
+            .iter()
+            .filter(|setting| Some(setting.span) == connection.password)
+            .map(|setting| setting.name)
+            .collect();
+        for setting in recorder.summary.settings.iter_mut().filter(|setting| setting.span == connection.address) {
+            setting.server = Some(connection.server);
+            setting.users.extend(connection.user);
+            setting.passwords.extend(&passwords);
         }
     }
 
@@ -637,6 +647,14 @@ pub(crate) fn initial_values(codebase: &CodebaseMetadata) -> Vec<(Word, Word)> {
         .values()
         .flat_map(|row| row.initial_values().iter().map(|property| (row.name, *property)))
         .collect()
+}
+
+/// A connection to a server, by the places in the body that give it its login.
+struct Connection {
+    server: Server,
+    address: Span,
+    user: Option<Word>,
+    password: Option<Span>,
 }
 
 /// The state of one body's walk.
@@ -679,8 +697,8 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     listings: HashSet<Listing>,
     /// What each local this body declares with one name starts as, by the declaration's offset.
     initialized: HashMap<u32, &'ast Expression<'arena>>,
-    /// Each expression that gives a server its address, and the server.
-    addresses: Vec<(Span, Server)>,
+    /// Each connection to a server the body makes.
+    connections: Vec<Connection>,
 }
 
 impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
@@ -1571,16 +1589,35 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         Some(argument)
     }
 
-    /// Records the expression the first argument takes its text from when `class` declares the constructor of a
-    /// server's connection: the argument itself, the left side of its `??`, or what its local starts as.
-    fn server_address(&mut self, class: Word, arguments: &'ast ArgumentList<'arena>) {
+    /// Records the connection `class`'s constructor makes, when it is a server's: where its address takes its text
+    /// from, the user it writes, and where its password takes its text from.
+    fn server_connection(&mut self, class: Word, arguments: &'ast ArgumentList<'arena>) {
         let server = SERVERS.iter().find(|(name, _)| class.as_bytes().eq_ignore_ascii_case(name));
-        let (Some(&(_, server)), Some(argument)) = (server, arguments.arguments.iter().next()) else {
+        let (Some(&(_, server)), Some(address)) = (server, arguments.arguments.iter().next()) else {
             return;
         };
-        let mut address = argument.value();
+        // The argument of the parameter `name`, which stands `position` arguments in when the call names none.
+        let argument = |position: usize, name: &[u8]| {
+            arguments.arguments.iter().enumerate().find_map(|(at, argument)| match argument {
+                Argument::Positional(positional) => (at == position).then_some(positional.value),
+                Argument::Named(named) => (named.name.value == name).then_some(named.value),
+            })
+        };
+        let takes_a_login = matches!(server, Server::Postgres | Server::MySql);
+        let user = argument(1, b"user")
+            .filter(|_| takes_a_login)
+            .and_then(|user| self.artifacts.get_expression_type(user))
+            .and_then(TUnion::get_single_literal_string_value)
+            .map(word);
+        let password = argument(2, b"password").filter(|_| takes_a_login).map(|password| self.text_from(password));
+        let address = self.text_from(address.value());
+        self.connections.push(Connection { server, address, user, password });
+    }
+
+    /// Where `value` takes its text from: the value itself, the left side of its `??`, or what its local starts as.
+    fn text_from(&self, mut value: &'ast Expression<'arena>) -> Span {
         loop {
-            address = match address.unparenthesized() {
+            value = match value.unparenthesized() {
                 Expression::Binary(binary) if binary.operator.is_null_coalesce() => binary.lhs,
                 expression => {
                     let initial = match expression {
@@ -1590,15 +1627,16 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     let Some(Binding::Local(local)) = initial else {
                         break;
                     };
-                    let Some(value) = self.initialized.get(&local.declaration.start.offset) else {
+                    let Some(initial) = self.initialized.get(&local.declaration.start.offset) else {
                         break;
                     };
 
-                    value
+                    initial
                 }
             };
         }
-        self.addresses.push((address.unparenthesized().span(), server));
+
+        value.unparenthesized().span()
     }
 
     /// Records the call at `span` when it is `Environment.require` or `Environment.variable` of a name it writes, on
@@ -1629,7 +1667,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             .filter(|r#type| !r#type.has_template())
             .map(type_text);
         if let (Some(name), Some(r#type)) = (name, r#type) {
-            self.summary.settings.push(SettingRead { name, r#type, span, required, server: None });
+            let (users, passwords) = (Vec::new(), Vec::new());
+            self.summary.settings.push(SettingRead { name, r#type, span, required, server: None, users, passwords });
         }
     }
 
@@ -2258,7 +2297,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         for target in self.artifacts.call_targets.get(&(span.start.offset, span.end.offset)).into_iter().flatten() {
             if let CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(declaring_class, _), .. } = *target
             {
-                self.server_address(declaring_class, &initializer.argument_list);
+                self.server_connection(declaring_class, &initializer.argument_list);
             }
         }
         self.call_targets(initializer.span(), None, &initializer.argument_list);
@@ -2333,7 +2372,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             }
         };
         if let Some(arguments) = &instantiation.argument_list {
-            self.server_address(declaring.name, arguments);
+            self.server_connection(declaring.name, arguments);
         }
         if declaring.flags.is_sharp() {
             let Some(metadata) = codebase.get_method(declaring.name, constructor) else {

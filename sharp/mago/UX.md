@@ -105,7 +105,7 @@ Sees: `sharp run` prints the build's INFO lines, then the program's output. A we
 Goes to: the program, until it ends.
 
 ## Run a project that needs a database
-Sees: `sharp run` prints "Installed postgresql 19.0." the first time a computer takes that version, then the program's output, and writes `sharp.lock`. `sharp watch` does the same. A database that can't start fails the query with "cannot connect", and `.data/session.log` says why.
+Sees: `sharp run` prints "Installed postgresql 19.0." the first time a computer takes that version, then "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output, and writes `sharp.lock`. `sharp watch` does the same. An extension conda-forge has no program for prints an error naming it, exits 1 and starts nothing. A database that can't start fails the query with "cannot connect", and `.data/session.log` says why.
 Goes to: the program, until it ends.
 
 ## Run a project with a setting missing or wrong

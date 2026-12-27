@@ -20,6 +20,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_database::process;
+use mago_session::postgres;
 use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
@@ -63,6 +64,8 @@ pub struct App {
     program: Program,
     listen: Option<String>,
     environment: Vec<(String, String)>,
+    /// The PostgreSQL `sharp` supplied, which it brings up to date before the app starts.
+    database: Option<supply::Database>,
 }
 
 impl App {
@@ -92,7 +95,9 @@ impl App {
         let install = Install::find()?;
         let environment = if development { development_environment(root)? } else { Vec::new() };
 
-        Ok(Self { install, root: root.to_path_buf(), directory: root.to_path_buf(), program, listen, environment })
+        let (root, directory) = (root.to_path_buf(), root.to_path_buf());
+
+        Ok(Self { install, root, directory, program, listen, environment, database: None })
     }
 
     fn script(install: Install, root: &Path, file: &str) -> Self {
@@ -103,6 +108,7 @@ impl App {
             program: Program::Script(file.to_owned()),
             listen: None,
             environment: Vec::new(),
+            database: None,
         }
     }
 
@@ -115,6 +121,7 @@ impl App {
             program: Program::File { file: file.to_string_lossy().into_owned(), arguments: arguments.to_vec() },
             listen: None,
             environment: Vec::new(),
+            database: None,
         }
     }
 
@@ -122,9 +129,44 @@ impl App {
     /// error is what `sharp` prints before it exits 1.
     pub fn supply_servers(&mut self) -> Result<(), String> {
         let supplied = supply::servers(&self.root, &self.environment)?;
-        self.environment.extend(supplied);
+        self.environment.extend(supplied.variables);
+        self.database = supplied.database.or_else(|| self.database.take());
 
         Ok(())
+    }
+
+    /// Brings the database `sharp` supplied up to date: applies the project's pending migrations as its owner, then
+    /// gives each user the code connects as its login. The error is the code `sharp` exits with, after it printed what
+    /// is wrong.
+    pub fn prepare_database(&self, configuration: &Configuration, color_choice: ColorChoice) -> Result<(), ExitCode> {
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        let failed = |message: String| {
+            eprintln!("{message}");
+
+            ExitCode::FAILURE
+        };
+        if !supply::migrations(&self.root).map_err(failed)?.is_empty() {
+            let as_owner: Vec<(String, String)> = self
+                .environment
+                .iter()
+                .map(|(name, value)| {
+                    let owner = if database.addresses.contains(name) { ";sharp_owner=1" } else { "" };
+
+                    (name.clone(), format!("{value}{owner}"))
+                })
+                .collect();
+            let source = database_update_source("");
+            let code = run_generated(configuration.clone(), color_choice, DATABASE_UPDATE_FILE, &source, &as_owner)
+                .map_err(|error| failed(format!("error: {error}")))?;
+            if code != ExitCode::SUCCESS {
+                return Err(code);
+            }
+        }
+
+        postgres::give_logins(&database.programs, database.port, &database.password, &database.users)
+            .map_err(|error| failed(format!("error: sharp can't give the database's users their logins: {error}")))
     }
 
     /// Runs the project's settings check before the app starts. The error is the code the check exits with, after it
@@ -377,7 +419,7 @@ impl RunCommand {
             }
         };
         if !self.no_build {
-            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }
@@ -385,6 +427,9 @@ impl RunCommand {
                 eprintln!("{message}");
 
                 return Ok(ExitCode::FAILURE);
+            }
+            if let Err(code) = app.prepare_database(&configuration, color_choice) {
+                return Ok(code);
             }
         }
 
@@ -444,7 +489,7 @@ impl DatabaseUpdateCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        run_generated(configuration, color_choice, DATABASE_UPDATE_FILE, &database_update_source(&options))
+        run_generated(configuration, color_choice, DATABASE_UPDATE_FILE, &database_update_source(&options), &[])
     }
 }
 
@@ -455,11 +500,13 @@ pub fn run_generated(
     color_choice: ColorChoice,
     file: &str,
     source: &str,
+    supplied: &[(String, String)],
 ) -> Result<ExitCode, Error> {
     let root = configuration.source.workspace.clone();
     let app = Install::find().and_then(|install| {
         let mut app = App::script(install, &root, file);
         app.environment = development_environment(&root)?;
+        app.environment.extend_from_slice(supplied);
 
         Ok(app)
     });

@@ -174,32 +174,65 @@ impl Lock {
         self.servers.get(name)?.get(platform).map(Vec::as_slice)
     }
 
-    /// Pins the server `name` for each of [`PLATFORMS`], so one lock holds the same versions on every computer. What
-    /// the lock holds stays while it fits `constraint`, whatever `channel` has since. True when the lock changed.
+    /// Pins the server `name` and its `extensions` for each of [`PLATFORMS`], so one lock holds the same versions on
+    /// every computer. What the lock holds stays while it fits `constraints`, whatever `channel` has since, and the
+    /// server stays at its version when an extension joins it and fits that one. True when the lock changed.
     ///
     /// # Errors
     ///
-    /// When `channel` doesn't answer, or has no version of the server that fits.
+    /// When `channel` doesn't answer, or has no versions of them that fit.
     pub fn pin_server(
         &mut self,
         name: &str,
-        constraint: Option<&str>,
+        extensions: &[String],
+        constraints: &[(String, String)],
         channel: &str,
         cache: &Path,
     ) -> Result<bool, String> {
-        let spec = constraint.map_or_else(|| name.to_owned(), |constraint| format!("{name} {constraint}"));
-        let fits = |platform: &&str| {
-            self.server(name, platform)
-                .is_some_and(|programs| programs.iter().any(|program| program.name() == name && program.fits(&spec)))
+        let names: Vec<&str> = std::iter::once(name).chain(extensions.iter().map(String::as_str)).collect();
+        let specs: Vec<String> = names
+            .iter()
+            .map(|name| match constraints.iter().find(|(limited, _)| limited == name) {
+                Some((_, range)) => format!("{name} {range}"),
+                None => (*name).to_owned(),
+            })
+            .collect();
+        let holds = |platform: &&str| {
+            self.server(name, platform).is_some_and(|programs| {
+                names
+                    .iter()
+                    .zip(&specs)
+                    .all(|(name, spec)| programs.iter().any(|program| program.name() == *name && program.fits(spec)))
+            })
         };
-        if PLATFORMS.iter().all(fits) {
+        if PLATFORMS.iter().all(holds) {
             return Ok(false);
         }
 
         let mut held = BTreeMap::new();
         for platform in PLATFORMS {
-            let programs = mago_conda::pick(channel, platform, &[&spec], cache).map_err(|error| error.to_string())?;
-            held.insert(platform.to_owned(), programs);
+            let pick = |specs: &[String]| {
+                let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+
+                mago_conda::pick(channel, platform, &specs, cache).map_err(|error| error.to_string())
+            };
+            let kept = self
+                .server(name, platform)
+                .and_then(|programs| programs.iter().find(|program| program.name() == name))
+                .filter(|program| program.fits(&specs[0]))
+                .and_then(|program| {
+                    let mut specs = specs.clone();
+                    specs.push(format!("{name} =={}", program.version()));
+
+                    pick(&specs).ok()
+                });
+            held.insert(
+                platform.to_owned(),
+                match kept {
+                    Some(programs) => programs,
+                    None => pick(&specs)?,
+                },
+            );
         }
         self.servers.insert(name.to_owned(), held);
 

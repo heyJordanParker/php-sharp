@@ -452,6 +452,10 @@ pub struct SettingRead {
     pub required: bool,
     /// The server whose address the text reaches, none for any other setting.
     pub server: Option<Server>,
+    /// Each user a connection to this address is given, where the call writes it as a text.
+    pub users: Vec<Word>,
+    /// Each setting a connection to this address takes its password from.
+    pub passwords: Vec<Word>,
 }
 
 /// A server a PHP# program reaches at an address, spec section 29.

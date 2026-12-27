@@ -4821,14 +4821,20 @@ fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_i
 
 /// The [`SERVERS`] list of the accepted files of the last analysis, none when none of them reaches a server.
 fn server_list(server: &Server, accepted: &HashSet<FileId>) -> Result<Option<Vec<u8>>, Error> {
-    let servers: BTreeMap<String, _> = server
-        .settings()
-        .into_iter()
-        .filter(|(file_id, _)| accepted.contains(file_id))
-        .filter_map(|(_, setting)| {
-            Some((String::from_utf8_lossy(setting.name.as_bytes()).into_owned(), setting.server?))
-        })
-        .collect();
+    let text = |word: &Word| String::from_utf8_lossy(word.as_bytes()).into_owned();
+    let mut servers: BTreeMap<String, settings::Reached> = BTreeMap::new();
+    for (file_id, setting) in server.settings() {
+        let Some(reached) = setting.server.filter(|_| accepted.contains(&file_id)) else {
+            continue;
+        };
+        let held = servers.entry(text(&setting.name)).or_insert_with(|| settings::Reached {
+            server: reached,
+            users: BTreeSet::new(),
+            passwords: BTreeSet::new(),
+        });
+        held.users.extend(setting.users.iter().map(text));
+        held.passwords.extend(setting.passwords.iter().map(text));
+    }
     if servers.is_empty() {
         return Ok(None);
     }
