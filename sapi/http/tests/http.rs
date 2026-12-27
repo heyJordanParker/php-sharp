@@ -1674,16 +1674,31 @@ final class Legacy
         return $work->run();
     }
 
+    /** How the front controller calls the member: `timeout`, `parallel`, or `plain` with neither. */
+    public static function way(): string
+    {
+        return (string) ($_GET['way'] ?? '');
+    }
+
+    public static function log(string $line): void
+    {
+        error_log($line . ' ' . self::way() . '.');
+    }
+
     public static function end(): string
     {
         if (isset($_GET['leave'])) {
             file_get_contents((string) $_GET['leave']);
             // The write that finds the client gone ends the request.
-            for ($written = 0; $written < 200; $written++) {
-                self::$context->response->write(str_repeat('x', 65536));
-                self::$context->response->flush();
+            try {
+                for ($written = 0; $written < 200; $written++) {
+                    self::$context->response->write(str_repeat('x', 65536));
+                    self::$context->response->flush();
+                }
+                error_log('the request ran on');
+            } finally {
+                self::log('plain finally, aborted ' . connection_aborted());
             }
-            error_log('the request ran on');
         }
         if (isset($_GET['fatal'])) {
             trigger_error('a fatal error inside the call', E_USER_ERROR);
@@ -1709,14 +1724,56 @@ final class Legacy
 
 /// The app whose front controller runs ENDS_IN_A_CALL, compiled with `server`, its `extra.sharp.server`.
 fn project_ending_in_a_call(name: &str, server: &str) -> Project {
-    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
-               await this.work.outer(context);\n    }\n}\n";
+    let web = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+extern Legacy uses none;
+
+internal class Held : Disposable
+{
+    public void dispose()
+    {
+        Legacy.log("disposed");
+    }
+}
+
+public class Web
+{
+    public Web(private Work work, private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        const way = Legacy.way();
+
+        try {
+            using held = new Held();
+
+            if (way == "timeout") {
+                await this.clock.timeout(Duration.ofSeconds(60), this.work.outer(context));
+            } else if (way == "parallel") {
+                await Async.parallel(this.work.outer(context), this.work.beside());
+            } else {
+                await this.work.outer(context);
+            }
+
+            Legacy.log("ran on");
+        } finally {
+            await this.clock.sleep(Duration.ofMilliseconds(1));
+            Legacy.log("finally");
+        }
+    }
+}
+"#;
     let work = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                 extern Legacy uses none;\n\ninternal class Work\n{\n    internal Work(private Clock clock) {}\n\n    \
                 internal async string run()\n    {\n        await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        \
                 return Legacy.end();\n    }\n\n    internal async string outer(HttpContext context)\n    {\n        \
-                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n}\n";
+                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n\n    \
+                internal async string beside()\n    {\n        try {\n            await this.clock.sleep(Duration.ofSeconds(60));\n\n            \
+                return \"beside\";\n        } finally {\n            Legacy.log(\"beside finally\");\n        }\n    }\n}\n";
     let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
                   transient Work(Clock clock) = new Work(clock);\n}\n";
     let project = Project::new(
@@ -1739,8 +1796,10 @@ fn project_ending_in_a_call(name: &str, server: &str) -> Project {
     project
 }
 
-/// A client can leave while its request writes inside a plain PHP call of an `async` member, which ends the request
-/// there. It ends alone: the next requests, which make the same call, are all answered.
+/// A client can leave while its request writes inside a plain PHP call of an `async` member. The write stops the
+/// request as a `timeout` stops a call: each `finally` runs and each `using` value is disposed, in the member's plain
+/// PHP and in every call that runs, and neither a `timeout` nor `Async.parallel` around the write takes the stop for its
+/// own end. The next requests, which make the same call, are all answered.
 #[test]
 fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_requests_answered() {
     let project = project_ending_in_a_call("leaves-in-a-call", "");
@@ -1750,7 +1809,7 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     let start = |parameter: &str| -> Vec<_> {
         (0..workers)
             .map(|worker| {
-                let fifo = Fifo::new(&format!("{parameter}-in-a-call-{worker}"));
+                let fifo = Fifo::new(&format!("{}-in-a-call-{worker}", parameter.replace(['=', '&'], "-")));
                 let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
                 let client = send(&server, head.as_bytes());
                 // The open returns once the request reads the FIFO.
@@ -1762,9 +1821,12 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
             })
             .collect()
     };
-    for (client, writer, _fifo) in start("leave") {
-        drop(client);
-        drop(writer);
+    let ways = ["plain", "timeout", "parallel"];
+    for way in ways {
+        for (client, writer, _fifo) in start(&format!("way={way}&leave")) {
+            drop(client);
+            drop(writer);
+        }
     }
 
     let answered: Vec<u16> = start("hold")
@@ -1778,6 +1840,15 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     let written = server.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!(answered, vec![200; workers], "{written}");
     assert!(!written.contains("the request ran on"), "a client's request ends at its write: {written}");
+    for way in ways {
+        assert!(!written.contains(&format!("ran on {way}.")), "the stop ends the program: {written}");
+        for line in ["plain finally, aborted 1", "disposed", "finally"] {
+            let ran = written.lines().filter(|written| written.ends_with(&format!("{line} {way}."))).count();
+            let expected = if line == "finally" && way == "parallel" { 2 * workers } else { workers };
+            assert_eq!(ran, expected, "`{line} {way}.`: {written}");
+        }
+    }
+    assert_eq!(written.matches("beside finally parallel.").count(), workers, "{written}");
 }
 
 /// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
