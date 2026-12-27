@@ -24,6 +24,7 @@ const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
 const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
 const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
 const STD_CLASS: &[u8] = include_bytes!("extended/std_class.php");
+const INTERVAL_BOUNDARY: &[u8] = include_bytes!("extended/interval_boundary.php");
 const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 const PROPERTY_HOOK_TYPE: &[u8] = include_bytes!("extended/property_hook_type.php");
 
@@ -68,14 +69,18 @@ fn is(name: &[u8], wanted: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(wanted)
 }
 
-/// The file of each built-in class that one of these classes extends, and of `DatePeriod` and `PropertyHookType`,
-/// which are PHP code whole, where one of the program's files names it.
+/// The file of each built-in class that one of these classes extends, and of `DatePeriod`, `PropertyHookType` and
+/// `Random\IntervalBoundary`, which are PHP code whole, where one of the program's files names it.
 pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Vec<&'static [u8]> {
     let extended = |names: &[&[u8]]| {
         names.iter().any(|name| classes.iter().any(|class| class.parent.is_some_and(|parent| is(parent, name))))
     };
 
-    let whole = [(b"DatePeriod".as_slice(), DATE_PERIOD), (b"PropertyHookType", PROPERTY_HOOK_TYPE)];
+    let whole = [
+        (b"DatePeriod".as_slice(), DATE_PERIOD),
+        (b"PropertyHookType", PROPERTY_HOOK_TYPE),
+        (b"IntervalBoundary", INTERVAL_BOUNDARY),
+    ];
     let named = whole.into_iter().filter(|(name, _)| {
         written.iter().any(|(_, source)| source.windows(name.len()).any(|word| word.eq_ignore_ascii_case(name)))
     });
@@ -108,6 +113,7 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
 /// Whether the class is PHP code that stands for a built-in class, which a text declares where no program compiled it.
 pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
     built_in_of(class).is_some() || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator" | b"PropertyHookType")
+        || class == b"Random\\IntervalBoundary"
 }
 
 impl Front<'_> {
