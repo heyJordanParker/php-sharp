@@ -85,7 +85,9 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
-        b"query" | b"rows" | b"first" | b"scalar" | b"execute" => statement(operation, id, rest).await,
+        b"query" | b"rows" | b"first" | b"scalar" | b"execute" => {
+            statement(operation, id, rest).await
+        }
         b"wait" => wait(id, rest).await,
         _ => {
             return Err(format!(
