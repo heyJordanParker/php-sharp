@@ -4617,6 +4617,18 @@ module
 
 Write `name: value` wherever a value is named: an argument, an initializer, a `with` or an attribute.
 
+<!-- example guide-named-values: statements -->
+```csharp
+public struct Price
+{
+    public int amount { get; init; }
+    public string currency { get; init; }
+}
+
+const price = new Price { amount: 500, currency: "USD" };
+const cheaper = price with { amount: 400 };
+```
+
 Every place that names a value uses `name: value`:
 
 - named arguments
@@ -9556,7 +9568,41 @@ An app signs in a second kind of user with its own cookie through a second `Auth
 
 Implement `SecurityStamps` to end a sign-in when a user's credentials change.
 
+<!-- example guide-security-stamps -->
+```csharp
+import Sharp.Data.Database;
+import Sharp.Net.SecurityStamps;
+
+public effect class UserStamps : SecurityStamps
+{
+    public UserStamps(private Database database) {}
+
+    public override async string? stamp(string user) =>
+        await this.database.scalar("SELECT security_stamp FROM users WHERE id = ?", [user]) as string;
+}
+```
+
 A sign-in can end when the user's credentials change, through `SecurityStamps`, in `Sharp.Net`, an effect whose `async stamp(user)` the app implements, over its database as any other lookup, to give each user's security stamp, a value it changes whenever the user's password changes, or null for a user that no longer exists. `new Authentication(clock, options, stamps)` takes it, and `signIn(context, user, properties, stamp: …)` puts the user's stamp in the cookie. Once `AuthenticationOptions.validationInterval`, 30 minutes by default, has passed since the cookie's last check, `user(context)` compares the cookie's stamp with the user's own: a different one, or none, reads as no user and deletes the cookie, and an equal one rewrites the cookie with the new check's time. An `Authentication` with no `SecurityStamps` never checks, and a `signIn` with a `stamp` on it throws `ArgumentException` naming `stamp`.
+
+#### Purpose tokens and bearer tokens
+
+Write `generate` to make the token of a link, and `validate` to check it when it comes back.
+
+<!-- example guide-purpose-token -->
+```csharp
+import Sharp.Net.TokenProvider;
+
+public class PasswordReset
+{
+    public PasswordReset(private TokenProvider tokens) {}
+
+    public string link(string user, string stamp) =>
+        `/reset?token=${this.tokens.generate("ResetPassword", user, stamp)}`;
+
+    public bool accepts(string token, string user, string stamp) =>
+        this.tokens.validate("ResetPassword", token, user, stamp);
+}
+```
 
 A password reset link or an email confirmation carries a purpose token from `TokenProvider`, in `Sharp.Net`, which a module binds `singleton TokenProvider(Clock clock) = new TokenProvider(clock)`. `generate(purpose, user, stamp)` protects the four values and the time it was made through `ProtectedCookie`, and `validate(purpose, token, user, stamp)` is true only while the token is younger than `tokenLifespan`, one day by default, and its purpose, user and stamp all match, so a link stops working once the user's stamp changes, as a password reset changes it.
 
@@ -10159,6 +10205,16 @@ A law the checker cannot prove is a compile error that names it (section 27).
 
 Call only pure code from a law.
 
+<!-- example guide-pure-law -->
+```csharp
+public class Till
+{
+    public static int doubled(int cents) => cents + cents;
+
+    law doubledIsTwice(int cents) => Till.doubled(cents) == 2 * cents;   // compiles
+}
+```
+
 **Laws hold only over pure code** (section 29). The checker translates pure PHP# code to Lean, and Lean's kernel checks the proofs. A law reaches the code it calls, and that code's own calls, and code no law reaches is never translated or refused:
 
 - **A method may call itself, or a method of its class that calls it back, only on a smaller value:** a list's rest from a list pattern, which no code assigns, or `n - 1` or `n + 1` towards a bound an `if`, `?:`, `&&`, `||` or `match` comparison tested. The bound is an int literal, tested with `<`, `<=`, `>` or `>=`, or another int parameter the call passes on unchanged, tested with `<` or `>`.
@@ -10438,6 +10494,15 @@ public class Stamper
 
 Name an effect class in `uses` by its class name alone, as `uses Database`, with no import.
 
+<!-- example guide-effect-classes -->
+```csharp
+public interface Reports
+{
+    async string daily() uses Database;
+    void print(string report) uses Console;
+}
+```
+
 **The standard library's fourteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
 
 - `Database`, in `Sharp.Data`, replaces PDO.
@@ -10577,6 +10642,34 @@ public class Members
 
 Declare each stored value as a property, and add an attribute where the database holds it another way.
 
+<!-- example guide-mapping -->
+```csharp
+import Sharp.Data.ComputedColumnSql;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+import Sharp.Data.NotMapped;
+import Sharp.Data.Table;
+
+[Table("transfers")]
+public class Transfer
+{
+    public late int id { get; private set; }
+    public late int amount { get; set; }
+    public late int fee { get; set; }
+
+    [ComputedColumnSql("amount - fee")]
+    public int net { get; private set; } = 0;
+
+    [NotMapped]
+    public string note { get; set; } = "";
+}
+
+public class Transfers : DbContext
+{
+    public late DbSet<Transfer> transfers { get; set; }
+}
+```
+
 **The classes of a family can share one table.** The abstract class that names the table with `[Table]` is marked `[Tag]`, and each class below it names its rows with `[Key]`, as in any family (section 10). A query of the family gives each row as its own class, a `DbSet` of one class reads that class's rows, and `row is Subclass` in a lambda keeps them. A row whose tag names no class throws `FormatException`: "The table integrations holds a row whose type is slack, which no class of Integration has." A column only some classes have holds null in the other rows. A query filter on the class that names the table holds for each class. A family class that no table can hold is a compile error: "`Mailgun` is a class of the table `integrations` and has no key. Name it: [Key("mailgun")].", "`Mailgun` names a table of its own, and `Integration` already names `integrations`. Remove one.", "`Stripe` and `Mailgun` both have the key `stripe`. Each class of a table has its own.", and "`Stripe.limit` is an `int` and `Mailgun.limit` a `string`, in one column. Name another: [Column("…")]."
 
 **A property of a struct with a backing type is one column, named as the property,** which holds the struct's `value`, so `Id<Domain> domainId` is the column `domainId`. It works as a key the database fills in, as a relation's key, in a query lambda and in `executeUpdate`.
@@ -10670,6 +10763,29 @@ public class Visits
 
 Write `isolation:` on a transaction for a weaker level, and pass an interceptor to the constructor to run code around the database's work.
 
+<!-- example guide-isolation -->
+```csharp
+import Sharp.Data.Database;
+import Sharp.Data.DbConnectionInterceptor;
+import Sharp.Data.IsolationLevel;
+
+public class ShopSchema : DbConnectionInterceptor
+{
+    public async void connectionOpened(Database database) =>
+        await database.execute("SET search_path TO shop");
+}
+
+public class Sales
+{
+    public Sales(private Database database) {}
+
+    public async int count() => await this.database.transaction(
+        () => this.database.scalar("SELECT count(*) FROM sales"),
+        isolation: IsolationLevel.ReadCommitted,
+    ) as int ?? 0;
+}
+```
+
 **A transaction is serializable, or `ReadCommitted` when asked,** as `database.transaction(body, isolation: IsolationLevel.ReadCommitted)`, where each statement sees what is committed when it starts. A `transaction` inside another runs in the open one, and one that names another isolation than the open one throws `InvalidOperationException`. SQLite runs each level as serializable.
 
 **`database.readTransaction(body)` reads one moment.** Each statement inside sees what was committed when it began, as `REPEATABLE READ, READ ONLY` of PostgreSQL and MySQL. Its body runs once and may have any effect, and `execute`, `saveChanges` and `transaction` inside it throw `InvalidOperationException`. Inside a serializable transaction it runs in that one, inside a `ReadCommitted` one it throws, and inside another `readTransaction` it goes on in the same moment.
@@ -10682,6 +10798,52 @@ Write `isolation:` on a transaction for a weaker level, and pass an interceptor 
 
 Write `include` to load a relation with its entity, and `entry` to give a tracked row a state.
 
+<!-- example guide-relations -->
+```csharp
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+import Sharp.Data.EntityState;
+import Sharp.Data.InverseProperty;
+import Sharp.Data.Table;
+
+[Table("authors")]
+public class Author
+{
+    public late int id { get; private set; }
+    public late string name { get; set; }
+
+    [InverseProperty(nameof(Book.author))]
+    public late List<Book> books { get; set; }
+}
+
+[Table("books")]
+public class Book
+{
+    public late int id { get; private set; }
+    public late Author author { get; set; }
+}
+
+public class Catalog : DbContext
+{
+    public late DbSet<Author> authors { get; set; }
+    public late DbSet<Book> books { get; set; }
+}
+
+public class Authors
+{
+    public Authors(private Catalog data) {}
+
+    public async List<Author> withBooks() => await this.data.authors.include(author => author.books).toList();
+
+    public async void rename(Author author, string name)
+    {
+        author.name = name;
+        this.data.entry(author).setState(EntityState.Modified);
+        await this.data.saveChanges();
+    }
+}
+```
+
 **`include` loads a relation in the same statement,** as Entity Framework Core's `Include` does in its single-query form. `include(user => user.posts)` takes a lambda that reads one relation of the entity, a list or an entity, and it is a compile error to pass a column: ``include` takes a relation: `user.email` is a column. Pass `user => user.posts`.` The set's filter, order, `take` and `skip` run in a subquery of the parent's rows, each included relation is `LEFT JOIN`ed to it, and the outer `ORDER BY` repeats the parent's order and then adds its key, so the rows of one parent arrive together and fold into one entity whose list holds each row. `take`, `skip`, `first`, `firstOrNull` and `page` count parents, `count` ignores `include`, and one query reads one statement. A query includes one list, since each list multiplies the rows: a second one is a compile error, ``This query already includes `user.posts`. Each list multiplies the rows: load `user.comments` with its own query.` Reading a relation the query did not load is section 6's `late` error, which names the property, and a list never reads as empty when it was not loaded. The context keeps each row once, so an entity it already tracks keeps its object and takes the loaded relation.
 
 **A tracked row takes a state, and is read again.** `data.entry(contact)` gives the entry of a row the context tracks, and throws for any other object. `data.entry(contact).setState(EntityState.Modified)` makes the next `saveChanges` run its rules for that row and write only the columns that differ, so a change another call stored since the read stays. `Unchanged` takes the row's values as stored, `Deleted` removes it, and `Added` adds it. `await data.entry(order).reload()` reads the row by its key into the same object, its loaded relations included, as after a lock. A row that is gone throws an `InvalidOperationException`, and an object that was only added stays as it is.
@@ -10689,6 +10851,24 @@ Write `include` to load a relation with its entity, and `entry` to give a tracke
 ### Writing migrations
 
 After you change an entity, run `sharp migrations add <Name>`. It writes the migration.
+
+<!-- example guide-migration -->
+```csharp
+// app/Migrations/M20261222000557_AddEmail.sharp
+namespace App.Migrations;
+
+import Sharp.Data.Migration;
+import Sharp.Data.MigrationBuilder;
+
+public class M20261222000557_AddEmail : Migration
+{
+    public override string id => "20261222000557_AddEmail";
+
+    public override void up(MigrationBuilder schema) => schema.addColumn<string?>("users", "email");
+
+    public override void down(MigrationBuilder schema) => schema.dropColumn("users", "email");
+}
+```
 
 ```sh
 sharp migrations add AddEmail
@@ -11553,6 +11733,27 @@ Int.tryParse(input);                         // compile error: Method `Int.tryPa
 ### Exceptions and `Error`
 
 Write `try` and `catch` where a plain PHP exception reaches your code.
+
+<!-- example guide-try-catch -->
+```csharp
+import PDOException;
+import Sharp.Data.Database;
+
+public class Signups
+{
+    public Signups(private Database database) {}
+
+    public async bool add(string email)
+    {
+        try {
+            await this.database.execute("INSERT INTO signups (email) VALUES (?)", [email]);
+            return true;
+        } catch (PDOException failure) {
+            return false;
+        }
+    }
+}
+```
 
 `try`/`catch` blocks remain for exceptions, which are now mostly limited to the edges, such as wrapping a plain PHP exception.
 
