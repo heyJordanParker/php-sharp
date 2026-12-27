@@ -8237,15 +8237,24 @@ Call `properties()` or `fields()` on a class value to read what a class declares
 
 <!-- example declared-types -->
 ```csharp
+// app/Shelf/Stored.sharp
+namespace App.Shelf;
+
+[Attribute]
+public class Stored
+{
+}
+```
+
+<!-- example declared-types -->
+```csharp
 // app/Shelf/Product.sharp
 namespace App.Shelf;
 
-import App.Field;
-
 public class Product
 {
-    [Field] List<string> tags = [];
-    [Field] int? stock = null;
+    [Stored] List<string> tags = [];
+    [Stored] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
 }
@@ -8253,8 +8262,8 @@ public class Product
 
 <!-- example declared-types: statements
 namespace App.Checkout;
-import App.Field;
 import App.Shelf.Product;
+import App.Shelf.Stored;
 -->
 ```csharp
 const properties = typeof(Product).properties();
@@ -8266,7 +8275,7 @@ fields.map(stored => stored.name);                          // ["tags", "stock",
 fields[0].type == typeof(List<string>);                     // true
 fields[0].type.typeArguments() == [typeof(string)];         // true
 fields[1].type == typeof(int?);                             // true
-fields[1].attributes<Field>().count();                      // 1
+fields[1].attributes<Stored>().count();                      // 1
 fields[1].declaringClass == typeof(Product);                // true
 fields[1].visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true

@@ -1,5 +1,6 @@
 use sharp_runtime::date::gmdate;
 use sharp_runtime::date::timezone_identifiers_list;
+use sharp_runtime::date::zone_of;
 
 const EVERY_LETTER: &[u8] =
     b"d D j l N S w z W F m M n t L o X x Y y|a A B g G h H i s u v|e I O P p T Z|c|r|U \\Y \\\\ q";
@@ -97,4 +98,21 @@ fn a_parsed_date_holds_what_the_text_says() {
     let relative = sharp_runtime::value::Key::Text(sharp_runtime::value::Text::new(b"relative".to_vec()));
     assert!(parsed.get(&relative).is_some());
     assert_eq!(sharp_runtime::date::parse(Some(b"Y"), b"x").len(), 12);
+}
+
+/// What PHP 8.5's `DateTimeZone` of each name answers at 2026-07-01.
+#[test]
+fn a_zone_answers_as_php_does() {
+    for (name, offset, rules, changes) in [
+        ("Europe/Sofia", 10800, true, true),
+        ("America/New_York", -14400, true, true),
+        ("UTC", 0, true, false),
+        ("+03:00", 10800, false, false),
+        ("-18:00", -64800, false, false),
+        ("EST", -18000, false, false),
+    ] {
+        let zone = zone_of(name.as_bytes(), 1_782_864_000).map(|zone| (zone.offset, zone.rules, zone.changes));
+        assert_eq!(zone, Some((offset, rules, changes)), "{name}");
+    }
+    assert_eq!(zone_of(b"Nowhere", 0), None);
 }

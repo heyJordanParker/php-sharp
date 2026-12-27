@@ -409,7 +409,7 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
-        let said = [output.stderr, output.stdout].concat();
+        let said = [output.stdout, output.stderr].concat();
 
         return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&said)).into());
     }
@@ -1549,6 +1549,70 @@ echo read('made');
     mago_native::eval::include(&main_file, false, &mut output)?;
 
     assert_eq!(String::from_utf8(output)?, "3 1,2,3 30 new0");
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints: a `global` in a block of a method reads and writes the script's variable.
+#[test]
+fn a_method_reads_and_writes_a_global_a_block_of_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        br#"<?php
+$said = '';
+$last = null;
+$count = 1;
+class Keeps
+{
+    public function __construct(private int $id) {}
+
+    public function __destruct()
+    {
+        global $said;
+        if ($this->id === 1) {
+            global $last;
+            $said .= var_export($last, true);
+            $last = "one";
+        }
+        switch ($this->id) {
+            case 2:
+                global $count;
+                $count++;
+                break;
+            case 3:
+                global $count;
+                $count += 10;
+                break;
+        }
+        $said .= " end {$this->id};";
+    }
+}
+
+class Reads
+{
+    public function __destruct()
+    {
+        global $never;
+        $seen = var_export($never, true);
+        global $last, $said;
+        $said .= " $seen $last;";
+    }
+}
+
+new Keeps(1);
+new Keeps(2);
+new Keeps(3);
+new Reads();
+echo "$said $last $count\n";
+"#,
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "NULL end 1; end 2; end 3; NULL one; one 12\n");
 
     Ok(())
 }
@@ -5468,6 +5532,188 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
     Ok(())
 }
 
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_array_keeps_a_variable_it_appends_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private array $arrays = [];
+
+    public function add(array &$array): void
+    {
+        $this->arrays[] = &$array;
+        $array[] = "marked";
+    }
+
+    public static function counted(): array
+    {
+        $held = new Held();
+        $one = [1];
+        $held->add($one);
+        $one[] = 2;
+
+        return [$one, $held->arrays];
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo json_encode(Held::counted()), " ", filled(), "\n";
+function filled(): string { $slot = 5; $list = [1]; $list[] = &$slot; $slot = 7; return json_encode($list); }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "[[1,\"marked\",2],[[1,\"marked\",2]]] [1,7]\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_reference_a_call_keeps_stays_the_caller_s_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Keeper
+{
+    public function keep(array &$values): void;
+}
+
+class Held implements Keeper
+{
+    private array $arrays = [];
+
+    public function keep(array &$values): void
+    {
+        $this->arrays["key"] = &$values;
+    }
+
+    public function through(array &$values): void
+    {
+        $this->keep($values);
+    }
+
+    public function later(array &$values): Closure
+    {
+        return function () use (&$values): string {
+            $values[] = "closure";
+
+            return json_encode($values);
+        };
+    }
+
+    public function add(string $mark): void
+    {
+        $this->arrays["key"][] = $mark;
+    }
+
+    public function kept(): string
+    {
+        return json_encode($this->arrays);
+    }
+
+    private static function by(Keeper $keeper): string
+    {
+        $one = [1];
+        $keeper->keep($one);
+        $one[] = 2;
+
+        return json_encode($one);
+    }
+
+    public static function counted(): array
+    {
+        $held = new Held();
+        $keyed = [1];
+        $held->keep($keyed);
+        $keyed[] = 2;
+        $held->add("kept");
+        $first = [json_encode($keyed), $held->kept()];
+
+        $nested = new Held();
+        $passed = [3];
+        $nested->through($passed);
+        $passed[] = 4;
+        $nested->add("kept");
+        $second = [json_encode($passed), $nested->kept()];
+
+        $closed = [5];
+        $call = $held->later($closed);
+        $closed[] = 6;
+        $third = [$call(), json_encode($closed)];
+
+        $entry = new Held();
+        $list = ["a" => [7]];
+        $entry->keep($list["a"]);
+        $list["a"][] = 8;
+        $entry->add("kept");
+
+        return [$first, $second, $third, self::by(new Held()), json_encode($list), $entry->kept()];
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo json_encode(Held::counted()), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected = concat!(
+        r#"[["[1,2,\"kept\"]","{\"key\":[1,2,\"kept\"]}"],"#,
+        r#"["[3,4,\"kept\"]","{\"key\":[3,4,\"kept\"]}"],"#,
+        r#"["[5,6,\"closure\"]","[5,6,\"closure\"]"],"#,
+        r#""[1,2]","{\"a\":[7,8,\"kept\"]}","{\"key\":[7,8,\"kept\"]}"]"#,
+        "\n0\n",
+    );
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_property_passed_to_a_call_that_keeps_its_reference_is_refused() {
+    let source = b"<?php
+
+class Held
+{
+    private array $list = [];
+    private array $arrays = [];
+
+    public function keep(array &$values): void
+    {
+        $this->arrays[] = &$values;
+    }
+
+    public static function counted(): void
+    {
+        $held = new Held();
+        $held->keep($held->list);
+    }
+}
+";
+    let refused =
+        mago_native::php::lower(&[("Held.php", source)], b"Held", b"counted", 1).err().map(|why| why.construct);
+
+    assert_eq!(refused, Some("A property passed by reference to a call that keeps the reference"));
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
@@ -8168,6 +8414,91 @@ echo $out;
     Ok(())
 }
 
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    mago_native::eval::run(include_bytes!("text/dates.php"), &mut output)?;
+    assert_eq!(String::from_utf8(output)?, include_str!("text/dates.out"));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line, beside its deprecation notices.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_function_that_asks_who_calls_it_answers_compiled_code_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Base
+{
+    private int $hidden = 1;
+    protected int $shared = 2;
+    public int $open = 3;
+
+    private function own(): void {}
+
+    protected function family(): void {}
+
+    private static function made(): void {}
+
+    public function asks(object $other): array
+    {
+        return [
+            is_callable([$this, "own"]),
+            is_callable([$other, "family"]),
+            is_callable("self::made"),
+            is_callable("static::extra"),
+            get_object_vars($other),
+            get_parent_class($other),
+        ];
+    }
+}
+
+class Child extends Base
+{
+    protected static function extra(): void {}
+}
+
+class Outside
+{
+    public static function ask(): array
+    {
+        $child = new Child();
+
+        return [
+            $child->asks($child),
+            is_callable([$child, "own"]),
+            is_callable([$child, "family"]),
+            get_object_vars($child),
+        ];
+    }
+
+    public static function counted(): array
+    {
+        return self::ask();
+    }
+
+    public static function start(int $none): int
+    {
+        echo json_encode(Outside::counted()), "\n";
+
+        return $none;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Base.php", source)], b"Outside", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let expected =
+        concat!(r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#, "\n0\n",);
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
+
 /// The lines PHP 8.5 prints for the same code.
 #[cfg(feature = "llvm")]
 #[test]
@@ -8216,16 +8547,6 @@ final class Making
         compiled(&program)?,
         "hidden Closure, shown, Failed to create closure from callable: cannot access private method Held::hidden()\n"
     );
-
-    Ok(())
-}
-
-/// The bytes PHP 8.5 prints for the same code.
-#[test]
-fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Error>> {
-    let mut output = Vec::new();
-    mago_native::eval::run(include_bytes!("text/dates.php"), &mut output)?;
-    assert_eq!(String::from_utf8(output)?, include_str!("text/dates.out"));
 
     Ok(())
 }

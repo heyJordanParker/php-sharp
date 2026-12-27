@@ -78,6 +78,7 @@ mod generator;
 mod hooks;
 mod included;
 mod interpolation;
+mod kept;
 mod lambda;
 mod library;
 mod magic;
@@ -163,6 +164,7 @@ pub fn lower(
         bound: 0,
         script: false,
         widened: HashSet::default(),
+        kept: HashSet::default(),
         counting: HashMap::default(),
         traced,
         later: Vec::new(),
@@ -471,6 +473,8 @@ struct Front<'program> {
     /// Whether the function being written is a script's, whose variables hold values of any type.
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
+    /// The variables of the function being written that it passes where the call keeps the reference.
+    kept: HashSet<Vec<u8>>,
     script: bool,
     /// Whether a function of each name asks for its arguments, once a call of the name is written.
     counting: HashMap<Vec<u8>, bool>,
@@ -535,6 +539,8 @@ struct Body {
     names: HashMap<Vec<u8>, mir::Local>,
     /// The variables every path to here has set. PHP reads one that is not set as null, which is not compiled.
     set: HashSet<Vec<u8>>,
+    /// The variables a `global` of a method's body names, which may be unset as a script's own.
+    globals: HashSet<Vec<u8>>,
     returns: Option<Kind>,
     /// The check the function's result runs, when it is held as a value of any type.
     checked: Option<u64>,
@@ -591,17 +597,20 @@ fn returns_static(method: &Method<'_>) -> bool {
     matches!(method.return_type_hint.as_ref().map(|hint| &hint.hint), Some(Hint::Static(_)))
 }
 
-/// Whether the code says `static`, or asks which class it was called on.
-fn names_static(node: Node<'_, '_>) -> bool {
+/// Whether the code says `static`, or asks which class it was called on. Where `callables` counts, so does a question
+/// of what it can call, which `static::` in a name decides.
+fn names_static(node: Node<'_, '_>, callables: bool) -> bool {
     let mut names = match node {
         Node::Expression(Expression::Static(_)) => true,
         Node::FunctionCall(call) => matches!(
             call.function,
-            Expression::Identifier(name) if name.value().ends_with(b"get_called_class")
+            Expression::Identifier(name)
+                if name.value().ends_with(b"get_called_class")
+                    || (callables && name.value().ends_with(b"is_callable"))
         ),
         _ => false,
     };
-    node.visit_children(&mut |child| names = names || names_static(child));
+    node.visit_children(&mut |child| names = names || names_static(child, callables));
 
     names
 }
@@ -2176,7 +2185,8 @@ impl<'program> Front<'program> {
         }
         seen.push((class, name.to_vec()));
         let node = Node::Method(method);
-        if names_static(node) || returns_static(method) || scope::runs_text(node) {
+        // A script's call asks by its name, and runs as the class its method is written for.
+        if names_static(node, !self.script) || returns_static(method) || scope::runs_text(node) {
             return true;
         }
         let mut passed = Vec::new();
@@ -2295,6 +2305,7 @@ impl<'program> Front<'program> {
         }
         if !self.scoped {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
+            reference::declare_kept(&mut body, &self.kept, &mut statements);
         }
         if !self.scoped && !self.script {
             let named = block.statements.iter().map(Node::Statement);
@@ -2731,6 +2742,11 @@ impl<'program> Front<'program> {
             Statement::Continue(on) => written.push(mir::Statement::Continue(self.loops_out(statement, on.level)?)),
             Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
             Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
+            // The body's start already holds it.
+            Statement::Global(global)
+                if global.variables.iter().all(
+                    |variable| matches!(variable, Variable::Direct(variable) if body.globals.contains(variable.name)),
+                ) => {}
             _ => return self.refuse(statement, "This statement"),
         }
 
@@ -3234,7 +3250,7 @@ impl<'program> Front<'program> {
     }
 
     /// `$one = &$array[$key]`, which makes the entry hold a shared value and gives it to `$one`, and
-    /// `$array[$key] = &$one`, which gives the entry the value `$one` holds.
+    /// `$array[$key] = &$one`, which gives the entry the value `$one` holds, as `$array[] = &$one` gives a new one.
     fn referenced_entry(
         &mut self,
         body: &mut Body,
@@ -3242,26 +3258,39 @@ impl<'program> Front<'program> {
         target: &Expression<'_>,
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
-        let (name, access, binds) = match (target, source) {
-            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => (one.name, access, false),
-            (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => (one.name, access, true),
+        let (name, array, index, binds) = match (target, source) {
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => {
+                (one.name, access.array, Some(access.index), false)
+            }
+            (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => {
+                (one.name, access.array, Some(access.index), true)
+            }
+            (Expression::ArrayAppend(append), Expression::Variable(Variable::Direct(one))) => {
+                (one.name, append.array, None, true)
+            }
             _ => return self.refuse(expression, "A reference of this form"),
         };
         let Some(&holder) = body.shared.get(name) else {
             return self.refuse(expression, "A reference of this form");
         };
-        let place = self.array_place(body, access.array)?;
+        let place = self.array_place(body, array)?;
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-        let key = self.value_of(body, access.index, Type::Mixed)?;
+        let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
         body.set.insert(name.to_vec());
 
         Ok(if binds {
-            let symbol = if any { "sharp_mixed_bind" } else { "sharp_array_bind" };
-            let given = vec![key, mir::Expression::Local(holder)];
+            let symbol = match (&key, any) {
+                (Some(_), true) => "sharp_mixed_bind",
+                (Some(_), false) => "sharp_array_bind",
+                (None, true) => "sharp_mixed_bind_next",
+                (None, false) => "sharp_array_bind_next",
+            };
+            let given = key.into_iter().chain([mir::Expression::Local(holder)]).collect();
             mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), given, None))
         } else {
             let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
-            let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object));
+            let given = key.into_iter().collect();
+            let shared = mir::Expression::Mutate(symbol, Box::new(place), given, Some(Type::Object));
             mir::Statement::Set(holder, shared)
         })
     }
@@ -3767,7 +3796,8 @@ impl<'program> Front<'program> {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
-                let set = self.dynamic() || body.set.contains(variable.name);
+                let global = body.globals.contains(variable.name);
+                let set = self.dynamic() || body.set.contains(variable.name) || global;
                 if let Some(&holder) = body.shared.get(variable.name)
                     && set
                 {
@@ -3777,7 +3807,7 @@ impl<'program> Front<'program> {
                 }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
-                    Some((local, _)) if self.interpreted() => Ok((defined(local), mir::Type::Mixed)),
+                    Some((local, _)) if self.interpreted() || global => Ok((defined(local), mir::Type::Mixed)),
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
                     // The code that runs a text may hold the variable.
                     None if self.dynamic() => {
@@ -4049,7 +4079,10 @@ impl<'program> Front<'program> {
         // on another object starts from that class.
         let forwards = match expression {
             Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
-            _ => matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+            // A static method holds no `$this`, so its first local is a variable like any other.
+            _ => {
+                matches!(receiver, Some(mir::Expression::Local(local)) if body.names.get(b"$this".as_slice()) == Some(&local))
+            }
         };
         let by_object = receiver.is_some()
             && !above
@@ -4251,7 +4284,12 @@ impl<'program> Front<'program> {
                 });
                 let told = told.as_deref().unwrap_or(UNTOLD);
                 values.push(match referenced {
-                    Some(parameter) => self.referenced_argument(body, parameter, argument, told)?,
+                    Some(parameter) => {
+                        let kept = method.is_some_and(|(class, method)| {
+                            self.keeps(self.reached_methods(class, method.name.value), position)
+                        });
+                        self.referenced_argument(body, parameter, argument, kept, told)?
+                    }
                     None => self.value_as(body, argument, *kind, told)?,
                 });
                 continue;

@@ -638,6 +638,8 @@ enum Instruction {
     Throw {
         from: Register,
     },
+    /// Throws what a `__destruct` threw as the statement before let its object go.
+    Pending,
     /// Opens a `try`: what is thrown until its end is held in `exception`, and goes on at `to`.
     Try {
         exception: Register,
@@ -672,7 +674,7 @@ enum Instruction {
     },
     BindEntry {
         array: Register,
-        key: Register,
+        key: Option<Register>,
         shared: Register,
     },
     SharedNew {
@@ -787,6 +789,8 @@ const FRAME: usize = 1 << 16;
 enum By {
     /// The function of a row of the library.
     Row,
+    /// The same, for one that reads which class calls it.
+    RowFrom,
     /// The closure of what `(...)` follows.
     Callable,
     /// What `Closure::fromCallable` gives.
@@ -1650,12 +1654,17 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
-                        (By::Row, [number, ..]) => {
+                        (By::Row | By::RowFrom, [number, rest @ ..]) => {
                             let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
                             let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            let number = number.ok_or(Fault::Form)?;
                             // SAFETY: the words hold one holder of each argument, which the call takes.
-                            let answered = unsafe {
-                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            let called_row =
+                                || unsafe { library::sharp_library_row(number, words.as_ptr(), words.len()) };
+                            let answered = match (by, rest) {
+                                (By::RowFrom, [class, called, ..]) => names::calling_from(class, called, called_row),
+                                (By::RowFrom, _) => return Err(Fault::Form),
+                                _ => called_row(),
                             };
 
                             // SAFETY: the call gives one holder of its result.
@@ -1757,6 +1766,11 @@ fn turns(
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
                 Instruction::Throw { from } => throw!(value!(from).clone()),
+                Instruction::Pending => {
+                    if let Some(raised) = sharp_runtime::cycles::sharp_pending_take() {
+                        throw!(Mixed::Object(raised));
+                    }
+                }
                 Instruction::Try { exception, to } => {
                     tries.push(Handler { depth: frames.len(), at: to as usize, exception });
                 }
@@ -1785,9 +1799,13 @@ fn turns(
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
-                    let key = compiled::key(&value!(key));
-                    let held = Shared::of_value(&value!(shared));
-                    array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
+                    let key = key.map(|key| compiled::key(&value!(key)));
+                    let held = Shared::of_value(&value!(shared)).ok_or(Fault::Form)?;
+                    let array = array_mut(&mut value!(array))?;
+                    match key {
+                        Some(key) => array.bind(key, held),
+                        None => array.bind_next(held),
+                    }
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();

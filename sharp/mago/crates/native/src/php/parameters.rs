@@ -54,20 +54,29 @@ impl Front<'_> {
     }
 
     /// The shared value a parameter by reference takes: the variable's own, or one that the variable is written back
-    /// from when the call ends.
+    /// from when the call ends. A call that keeps the reference takes the variable's own.
     pub(super) fn referenced_argument(
         &mut self,
         body: &mut Body,
         parameter: &FunctionLikeParameter<'_>,
         argument: &Expression<'_>,
+        kept: bool,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let Expression::Variable(Variable::Direct(variable)) = argument else {
-            return self.referenced_part(body, parameter, argument, told);
+            return if kept {
+                self.kept_part(body, parameter, argument, told)
+            } else {
+                self.referenced_part(body, parameter, argument, told)
+            };
         };
         if let Some(&holder) = body.shared.get(variable.name) {
             body.set.insert(variable.name.to_vec());
             return Ok(mir::Expression::Local(holder));
+        }
+        if kept {
+            self.kept.insert(variable.name.to_vec());
+            return self.refuse(argument, "A variable whose reference the call keeps");
         }
         // A text's function checks what it takes itself.
         let element = if self.script { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
@@ -135,6 +144,43 @@ impl Front<'_> {
         let made = mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![value]);
 
         Ok(mir::Expression::Assign(holder, Box::new(made)))
+    }
+
+    /// The entry's own shared value, for a call that keeps the reference.
+    fn kept_part(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        argument: &Expression<'_>,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        let Expression::ArrayAccess(access) = argument else {
+            return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
+        };
+        if !steady(argument) || reference::part_of_shared(body, argument).is_some() {
+            return self.refuse(argument, "An entry passed by reference to a call that keeps the reference");
+        }
+        let mut checked = None;
+        if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+            let Some(value) = self.quiet_read(body, argument)? else {
+                return self.refuse(argument, "A value passed by reference that is not a variable");
+            };
+            let mut value = self.check(mask, value, told);
+            if let mir::Expression::Checked(.., classes) = &mut value {
+                *classes = self.script_classes(parameter.hint.as_ref())?;
+            }
+            checked = Some(mir::Statement::Evaluate(value));
+        }
+        let place = self.array_place(body, access.array)?;
+        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+        let key = self.value_of(body, access.index, Type::Mixed)?;
+        let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+        let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object));
+
+        Ok(match checked {
+            Some(checked) => mir::Expression::Around(vec![checked], Box::new(shared), Vec::new()),
+            None => shared,
+        })
     }
 
     /// The shared value a parameter by reference takes when the call leaves it out, which starts as its default.

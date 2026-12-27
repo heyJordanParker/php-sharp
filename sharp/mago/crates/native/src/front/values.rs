@@ -10,12 +10,15 @@ use super::Front;
 use super::Instance;
 use super::Kind;
 use super::STARTED;
+use super::Specialization;
 use super::Tables;
 use super::Unsupported;
+use super::Use;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
 use super::methods::reaches;
+use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::setter;
 use super::type_of::type_text;
@@ -25,6 +28,8 @@ use crate::mir::Type;
 
 const READ: &str = "read";
 const WRITE: &str = "write";
+const HAS_DEFAULT: &str = "has default";
+const DEFAULT: &str = "default";
 const READ_ANY: &str = "readProperty";
 const FILL: &str = "fill";
 
@@ -262,6 +267,58 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Throw(error, Type::Bool))
     }
 
+    /// What `ClassMembers.hasDefaultValue(declaring, name)` gives of the values `read`, and `defaultValue` of them.
+    pub(super) fn initial_read(&self, tables: &Tables, read: Vec<mir::Expression>, value: bool) -> mir::Expression {
+        if value {
+            self.used.borrow_mut().insert(Specialization(Use::ReadsInitials));
+        }
+        let function = match tables.reflection(if value { DEFAULT } else { HAS_DEFAULT }) {
+            Some(function) => function,
+            None => self.initial_function(tables, value),
+        };
+
+        mir::Expression::Call(function, read)
+    }
+
+    /// The function that reads the initial value of the property the class it is given declares, by its name.
+    fn initial_function(&self, tables: &Tables, value: bool) -> mir::FunctionId {
+        let gives = if value { Type::Mixed } else { Type::Bool };
+        let [class, name] = [mir::Local(0), mir::Local(1)];
+        let locals = vec![Type::Text, Type::Text];
+        let failed = |exception: Exception, message: Vec<u8>| throws(exception, message, gives);
+        let none = |name: &[u8]| {
+            let message = [b"`defaultValue` reads a property that has a default, and `", name, b"` has none."].concat();
+
+            if value { failed(Exception::ArgumentOutOfRange, message) } else { mir::Expression::Bool(false) }
+        };
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some((members, _)) = listed(tables, &instance) else {
+                continue;
+            };
+            let declared = members.into_iter().filter(|(declaring, _)| *declaring == instance.class.as_slice());
+            let found = declared.map(|(_, member)| {
+                let does = match &member.initial {
+                    None => none(&member.name),
+                    Some(_) if !value => mir::Expression::Bool(true),
+                    // A pass that has not yet seen the program read initial values holds no function, and its code
+                    // is compiled again.
+                    Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
+                        let function = tables.initials.get(&(instance.clone(), member.name.clone()));
+
+                        function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
+                    }),
+                };
+
+                (member.name.clone(), does)
+            });
+            arms.push((text, by_text(found.collect(), name, &none(b""))));
+        }
+        let found = by_text(arms, class, &none(b""));
+
+        tables.reflecting(if value { DEFAULT } else { HAS_DEFAULT }, 2, locals, gives, found)
+    }
+
     fn access_function(&self, tables: &Tables, writes: bool, any_access: bool) -> mir::FunctionId {
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let unread = || {
@@ -269,6 +326,14 @@ impl<'program> Front<'program, '_> {
 
             throws(Exception::Error, format!("{what} of this property is not compiled yet.").into_bytes(), gives)
         };
+        let mut locals = vec![Type::Object, Type::Text, Type::Text];
+        if writes {
+            locals.push(Type::Mixed);
+        }
+        let parameters = locals.len();
+        // The hashes of the class's name and the property's, which the branches compare.
+        let [class_hash, name_hash] = [mir::Local(parameters), mir::Local(parameters + 1)];
+        locals.extend([Type::Int, Type::Int]);
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
             let Some((members, arguments)) = listed(tables, &instance) else {
@@ -293,12 +358,11 @@ impl<'program> Front<'program, '_> {
 
                 (member.name.clone(), found.unwrap_or_else(unread))
             });
-            arms.push((text, by_text(found.collect(), NAME, &unread())));
+            arms.push((text, by_hash(found.collect(), name_hash, NAME, &unread())));
         }
-        let found = by_text(arms, CLASS, &unread());
-        let mut locals = vec![Type::Object, Type::Text, Type::Text];
-        if writes {
-            locals.push(Type::Mixed);
+        let mut found = by_hash(arms, class_hash, CLASS, &unread());
+        for (held, text) in [(name_hash, NAME), (class_hash, CLASS)] {
+            found = hashed(held, text, found);
         }
         let what = match (writes, any_access) {
             (false, false) => READ,
@@ -307,7 +371,7 @@ impl<'program> Front<'program, '_> {
             (true, true) => FILL,
         };
 
-        tables.reflecting(what, locals.len(), locals, gives, found)
+        tables.reflecting(what, parameters, locals, gives, found)
     }
 
     /// The read of the member, `stored` for one a `Field` reads past its visibility and its accessors.
@@ -553,4 +617,57 @@ fn throws(exception: Exception, message: Vec<u8>, gives: Type) -> mir::Expressio
     let message = Box::new(mir::Expression::Text(message));
 
     mir::Expression::Throw(Box::new(mir::Expression::Exception(exception, message)), gives)
+}
+
+/// `then`, once the `held` local holds the hash of the text in `text`.
+fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Expression {
+    let hash = mir::Expression::Runtime("sharp_text_hash", Type::Int, vec![mir::Expression::Local(text)]);
+    let hash = mir::Expression::Assign(held, Box::new(hash));
+
+    mir::Expression::Then(Box::new(hash), Box::new(then))
+}
+
+/// What the arm of the name the `text` local holds does, found by its hash, which the `held` local holds, whose
+/// comparisons cost no more as a program gains names, as those of long names do.
+fn by_hash(
+    arms: Vec<(Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    text: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    let mut arms: Vec<(i64, Vec<u8>, mir::Expression)> =
+        arms.into_iter().map(|(name, does)| (mir::text_hash(&name).cast_signed(), name, does)).collect();
+    arms.sort_by_key(|(hash, _, _)| *hash);
+
+    halved(arms, held, text, none)
+}
+
+fn halved(
+    mut arms: Vec<(i64, Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    text: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    if arms.len() > 2 {
+        let middle = arms.get(arms.len() / 2).map_or(0, |(hash, _, _)| *hash);
+        let below = arms.partition_point(|(hash, _, _)| *hash < middle);
+        if below > 0 {
+            let upper = arms.split_off(below);
+            let hash = Box::new(mir::Expression::Local(held));
+            let middle = Box::new(mir::Expression::Int(middle));
+            let less = mir::Expression::Binary(mir::Binary::Less, Type::Int, hash, middle);
+            let lower = Box::new(halved(arms, held, text, none));
+
+            return mir::Expression::Conditional(Box::new(less), lower, Box::new(halved(upper, held, text, none)));
+        }
+    }
+
+    // Two names can share a hash, so each arm compares the names.
+    arms.into_iter().fold(none.clone(), |found, (_, name, does)| {
+        let name = Box::new(mir::Expression::Text(name));
+        let held = Box::new(mir::Expression::Local(text));
+        let same = mir::Expression::Binary(mir::Binary::Equal, Type::Text, held, name);
+
+        mir::Expression::Conditional(Box::new(same), Box::new(does), Box::new(found))
+    })
 }

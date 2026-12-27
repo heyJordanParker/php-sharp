@@ -1493,19 +1493,6 @@ fn object_vars(value: &Mixed, from: &[u8]) -> Array {
     held
 }
 
-/// `get_object_vars` as compiled code calls it, which says what class it stands in.
-///
-/// # Safety
-///
-/// `object` points at one value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_object_vars(object: *const Words, from: std::mem::ManuallyDrop<Text>) -> Words {
-    // SAFETY: the caller's contract above.
-    let object = unsafe { &*object }.lent();
-
-    Words::new(Mixed::Array(object_vars(&object, &from)))
-}
-
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
 #[must_use]
 pub fn reads_caller(name: &[u8]) -> bool {
@@ -1546,14 +1533,18 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
 static ROWS: LazyLock<Vec<Row>> =
     LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
 
-/// Each function's name in the order of its row, with the arguments it writes and those of them it reads first. The
-/// compiler reads them as it builds, from `rows.txt`.
+/// Each function's name in the order of its row.
+///
+/// Beside each stand the arguments it writes, those of them it reads first, and `caller` where it [`reads_caller`].
+/// The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
     let line = |row: &Row| {
         let (written, read) = writes(row.name.as_bytes());
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), "\n"].concat()
+        let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
+
+        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, "\n"].concat()
     };
 
     // ICU's rows come last, and only a program that links it has them.
@@ -1605,9 +1596,6 @@ pub fn row(name: &[u8]) -> Option<u32> {
     u32::try_from(place).ok().map(|place| place * 2 + u32::from(writing))
 }
 
-/// The bit of a row's number that says the two names before its arguments are the classes of the code that calls.
-const SCOPED_ROW: u32 = 1 << 30;
-
 /// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
 ///
 /// # Safety
@@ -1616,19 +1604,25 @@ const SCOPED_ROW: u32 = 1 << 30;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
     let writes = number % 2 == 1;
-    let row = &ROWS[((number & !SCOPED_ROW) / 2) as usize];
-    if number & SCOPED_ROW == 0 {
-        // SAFETY: the caller's contract.
-        return unsafe { ran(row, arguments, count, writes) };
-    }
-    // The class whose code makes the call, and the one `static` names there, come before the arguments.
-    // SAFETY: the caller's contract, of which these are the first two.
-    let scope = taken(unsafe { passed(arguments, 2) });
-    let (class, called) = (bytes(&scope[0]), bytes(&scope[1]));
-    // SAFETY: the caller's contract, of which the rest follows the two names.
-    let rest = unsafe { arguments.add(2) };
     // SAFETY: the caller's contract.
-    names::calling_in(&class, &called, || unsafe { ran(row, rest, count - 2, writes) })
+    unsafe { ran(&ROWS[(number / 2) as usize], arguments, count, writes) }
+}
+
+/// [`sharp_library_row`] for a function that [`reads_caller`], called by code of `class` where `static` means `called`.
+///
+/// # Safety
+///
+/// As [`sharp_library_row`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_library_row_from(
+    number: u32,
+    arguments: *const Words,
+    count: usize,
+    class: std::mem::ManuallyDrop<Text>,
+    called: std::mem::ManuallyDrop<Text>,
+) -> Words {
+    // SAFETY: the caller's contract above.
+    names::calling_from(&class, &called, || unsafe { sharp_library_row(number, arguments, count) })
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
