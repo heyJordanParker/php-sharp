@@ -577,8 +577,7 @@ public class DbContext
             const given = entries.map(entry => entry[2]);
             const writer = this.writer(query, qualifyRows: true);
             const unheld = entries[0][3];
-            const conflict =
-                this.conflict(query, model, writer, names, unheld, matched, targets, values, isDoNothing);
+            const conflict = this.conflict(query, model, writer, names, unheld, matched, targets, values, isDoNothing);
             const tail = conflict.clause;
             const counted = dialect == Dialect.MySql && conflict.changes;
             const keys = this.upsertKeys(model, dialect, matched);
