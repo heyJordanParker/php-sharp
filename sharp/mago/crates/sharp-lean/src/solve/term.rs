@@ -470,10 +470,10 @@ fn asked_keys(term: &Term, out: &mut Vec<(Term, Term)>) {
     }
 }
 
-/// The fact an induction over `call`, a filter of a map, gives of the key `key`: a filter keeps a key the map has whose
-/// value passes. `body` is `(ite past empty (let ((item …)) (ite passes (Map.mk …) (f …))))`, over the values, the keys
+/// The facts an induction over `call`, a filter of a map, gives of the key `key`: a filter keeps a key exactly where
+/// the map has it and its value passes. `body` is `(ite past empty (let ((item …)) (ite passes (Map.mk …) (f …))))`, over the values, the keys
 /// and the place.
-fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Option<Term> {
+fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Option<[Term; 2]> {
     let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
     let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
     let [list, keys, at, ..] = params.as_slice() else {
@@ -595,25 +595,62 @@ fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Optio
         ],
     ];
 
+    // What the other way round says: a key kept is one the map has, and its value passes.
+    let was = |at: &Term| {
+        call_of(
+            "=>",
+            vec![
+                has(call_of("Map.keys", vec![of(at)]), k.clone()),
+                call_of("and", vec![has(y.clone(), k.clone()), passing(&found, &x, &y, &captured)]),
+            ],
+        )
+    };
+    let lengths = holds(call_of("=", vec![length(&x), length(&y)]));
+    let back = vec![
+        vec![holds(call_of(">=", vec![i.clone(), length(&x)])), written(&i), fails(was(&i))],
+        vec![
+            holds(call_of(
+                "and",
+                vec![call_of("<=", vec![zero(), i.clone()]), call_of("<", vec![i.clone(), length(&x)])],
+            )),
+            lengths.clone(),
+            // A map's keys are distinct, so a place that holds the key is the one `seq.indexof` finds.
+            holds(call_of(
+                "=>",
+                vec![
+                    call_of("=", vec![call_of("seq.nth", vec![y.clone(), i.clone()]), k.clone()]),
+                    call_of("=", vec![i.clone(), found.clone()]),
+                ],
+            )),
+            written(&i),
+            holds(was(&ahead)),
+            fails(was(&i)),
+        ],
+    ];
+
     let (list_of, keys_of) = (items.get(1)?.clone(), items.get(2)?.clone());
     let place = place_of(&keys_of, key);
+    let passed = passing(&place, &list_of, &keys_of, &items[4..]);
+    let has_it = has(keys_of.clone(), key.clone());
+    let kept_it = has(call_of("Map.keys", vec![call.clone()]), key.clone());
     let fact = call_of(
         "=>",
         vec![
             call_of(
                 "and",
-                vec![
-                    has(keys_of.clone(), key.clone()),
-                    call_of("=", vec![length(&keys_of), length(&list_of)]),
-                    passing(&place, &list_of, &keys_of, &items[4..]),
-                ],
+                vec![has_it.clone(), call_of("=", vec![length(&keys_of), length(&list_of)]), passed.clone()],
             ),
-            has(call_of("Map.keys", vec![call.clone()]), key.clone()),
+            kept_it.clone(),
         ],
     );
-    let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
+    let fact_back = call_of("=>", vec![kept_it, call_of("and", vec![has_it, passed])]);
+    let lemma = |fact: Term, steps: Vec<Vec<Term>>| {
+        let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
 
-    Some(call_of("lemma", [vec![fact], checks.collect()].concat()))
+        call_of("lemma", [vec![fact], checks.collect()].concat())
+    };
+
+    Some([lemma(fact, steps), lemma(fact_back, back)])
 }
 
 fn step(name: &str) -> Term {
@@ -746,7 +783,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 }
                 if let Some((rows, sort, body)) = written.get(head) {
                     let of_call = asked.iter().filter(|(keys, _)| items.get(2) == Some(keys));
-                    out.extend(of_call.filter_map(|(_, key)| kept(call, rows, sort, body, key)));
+                    out.extend(of_call.filter_map(|(_, key)| kept(call, rows, sort, body, key)).flatten());
                 }
                 if let Some((params, body)) = recursive.get(head) {
                     let scope = params.iter().cloned().zip(items[1..].iter().cloned()).collect();
