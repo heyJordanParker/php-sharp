@@ -6028,7 +6028,7 @@ public int grace()
 {
     let days = 5;
     if (true) { days += 1; }                                   // compile error: a written literal decides the test
-    if (days > 3) { return Example.TRIAL_DAYS > 7 ? 3 : 1; }   // compiles: a local and a constant are read by their type
+    if (days > 3) { days = Example.TRIAL_DAYS > 7 ? 3 : 1; }    // compiles: a local and a constant are read by their type
     return days;
 }
 ```
