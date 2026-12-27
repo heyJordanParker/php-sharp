@@ -10050,6 +10050,204 @@ OUTPUT
 echo "The native program of commands ran as expected."
 }
 
+# A class, a struct and an interface as a pattern's type, in `is` and `match`, over unions and a sealed interface. PHP's
+# engine prints the same lines.
+kinds() {
+cd "$project"
+"$sharp" new console kinds-app
+cd kinds-app
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal sealed interface Shape {}
+SHARP
+cat > app/Circle.sharp <<'SHARP'
+namespace App;
+
+internal class Circle : Shape
+{
+    internal Circle(
+        internal int radius { get; },
+    ) {}
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal struct Square : Shape
+{
+    internal Square(
+        internal int side { get; },
+    ) {}
+}
+SHARP
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note
+{
+    internal Note(
+        internal string text { get; },
+    ) {}
+}
+SHARP
+cat > app/Signal.sharp <<'SHARP'
+namespace App;
+
+internal enum Signal
+{
+    case Stop;
+    case Go(int speed);
+}
+SHARP
+cat > app/Report.sharp <<'SHARP'
+namespace App;
+
+internal class Report
+{
+    internal List<string> lines()
+    {
+        List<string> said = [];
+        for (const at of [0, 1, 2, 3]) {
+            const one = this.either(at);
+            const some = this.maybe(at);
+            const shape = this.shape(at);
+            said.add(match (one) {
+                Circle circle => `circle ${circle.radius}`,
+                Square square => `square ${square.side}`,
+                Note note => `note ${note.text}`,
+            });
+            said.add(match (some) {
+                Note note => `some note ${note.text}`,
+                null => "nothing",
+                Square => "some square",
+                Circle circle => `some circle ${circle.radius}`,
+            });
+            said.add(match (shape) {
+                Circle circle => `shape circle ${circle.radius}`,
+                Square square => `shape square ${square.side}`,
+            });
+            said.add(match (one) {
+                Shape found => this.name(found),
+                default => "no shape",
+            });
+            if (one is Circle|Square both) {
+                said.add(this.name(both));
+            }
+            if (some is Shape drawn) {
+                said.add(`drawn ${this.name(drawn)}`);
+            }
+            if (some is Square|Note other) {
+                said.add(match (other) { Square square => `other ${square.side}`, Note note => note.text });
+            }
+            said.add(`${one is Note} ${one is not Shape} ${some is null} ${shape is Square}`);
+            said.add(match (this.signal(at)) {
+                Signal.Stop => "stop",
+                Signal.Go(int speed) => `go ${speed}`,
+                null => "no signal",
+            });
+            said.add(match (this.found(at)) {
+                null => "found nothing",
+                Circle circle => `found circle ${circle.radius}`,
+                Square => "found square",
+            });
+            Any? any = some;
+            said.add(match (any) {
+                Shape drawn => this.name(drawn),
+                null => "any nothing",
+                default => "any note",
+            });
+            said.add(`${any is Shape} ${any is Circle|Note}`);
+        }
+
+        return said;
+    }
+
+    private Circle|Square|Note either(int at) =>
+        at == 0 ? new Circle(1) : (at == 1 ? new Square(2) : new Note("three"));
+
+    private (Circle|Square|Note)? maybe(int at) => at == 3 ? null : this.either(at);
+
+    private Signal? signal(int at) => at == 0 ? null : (at == 1 ? Signal.Stop : Signal.Go(at));
+
+    private Shape? found(int at) => at == 3 ? null : this.shape(at);
+
+    private Shape shape(int at) => at == 0 ? new Circle(4) : new Square(5);
+
+    private string name(Shape shape) => match (shape) {
+        Circle => "a circle",
+        Square => "a square",
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        for (const line of new Report().lines()) {
+            this.console.writeLine(line);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/kinds" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/kinds" > kinds.out
+diff - kinds.out <<'OUTPUT'
+circle 1
+some circle 1
+shape circle 4
+a circle
+a circle
+drawn a circle
+false false false false
+no signal
+found circle 4
+a circle
+true true
+square 2
+some square
+shape square 5
+a square
+a square
+drawn a square
+other 2
+false false false true
+stop
+found square
+a square
+true false
+note three
+some note three
+shape square 5
+no shape
+three
+true true false true
+go 2
+found square
+any note
+false true
+note three
+nothing
+shape square 5
+no shape
+true true true true
+go 3
+found nothing
+any nothing
+false false
+OUTPUT
+echo "The native program's patterns of classes, structs and interfaces ran as expected."
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -10062,7 +10260,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes command_lines secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes command_lines kinds secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
