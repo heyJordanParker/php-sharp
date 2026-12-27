@@ -67,7 +67,7 @@ pub fn filter(name: &[u8], params: Mixed, stream: &Resource) -> Option<Mixed> {
     if throw::throwing() {
         return None;
     }
-    let set = |property: &[u8], value| std_class::set_property(&made, &Text::new(property.to_vec()), value);
+    let set = |property: &[u8], value| std_class::fill_property(&made, property, value);
     set(b"filtername", Mixed::String(Text::new(name.to_vec())));
     set(b"params", params);
     set(b"stream", Mixed::Resource(stream.clone()));
@@ -81,7 +81,7 @@ pub fn filter(name: &[u8], params: Mixed, stream: &Resource) -> Option<Mixed> {
 pub fn bucket(data: &[u8]) -> Mixed {
     // SAFETY: a call gives one holder of its result.
     let made = unsafe { names::new(b"StreamBucket", &[]).take() };
-    let set = |property: &[u8], value| std_class::set_property(&made, &Text::new(property.to_vec()), value);
+    let set = |property: &[u8], value| std_class::fill_property(&made, property, value);
     set(b"data", Mixed::String(Text::new(data.to_vec())));
     set(b"datalen", Mixed::Int(i64::try_from(data.len()).unwrap_or(i64::MAX)));
 

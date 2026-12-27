@@ -552,11 +552,6 @@ fn place(query: &Query, name: &Key) -> Option<i64> {
         Key::Text(name) => query.statement.parameter(&[b":".as_slice(), name].concat()),
     };
 
-    let named = match name {
-        Key::Word(word) => word.to_string(),
-        Key::Text(name) => String::from_utf8_lossy(name).into_owned(),
-    };
-    names::warn(&format!("PLACE {named} {found} of {}", query.statement.parameters()));
     (found > 0 && usize::try_from(found).is_ok_and(|found| found <= query.statement.parameters())).then_some(found)
 }
 
@@ -748,7 +743,7 @@ fn entries(query: &Query, mode: i64, first: usize) -> Array {
 fn assign(object: &Mixed, query: &Query, first: usize) {
     for column in first..query.statement.columns() {
         let value = value_of(query, column);
-        std_class::set_property(object, &Text::new(name_of(query, column)), value);
+        std_class::fill_property(object, &name_of(query, column), value);
     }
 }
 

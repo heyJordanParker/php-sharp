@@ -111,6 +111,21 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
     }
 }
 
+/// Writes the property as the object's own class would, as a built-in that fills an object does, whether the class
+/// is compiled or a text's.
+pub(crate) fn fill_property(object: &Mixed, name: &[u8], value: Mixed) {
+    let value = match object {
+        Mixed::Object(held) => {
+            let class = names::class_of(object, b"");
+            names::write_field(held, name, value, &class)
+        }
+        _ => Some(value),
+    };
+    if let Some(value) = value {
+        set_property(object, &Text::new(name.to_vec()), value);
+    }
+}
+
 /// Whether PHP's `isset` of `$object->name` holds.
 #[must_use]
 pub fn isset(object: &Mixed, name: &Text, kept: &AtomicUsize) -> bool {
