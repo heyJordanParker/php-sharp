@@ -1513,7 +1513,11 @@ impl Effects {
         let constructor = matches!(body, Body::Method(_, method) if method.as_bytes() == b"__construct");
 
         self.first_item(body, |item| match item {
-            Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) | Item::Changed(Changed::Captured(_)) => false,
+            Item::Opaque(..)
+            | Item::Abstract(..)
+            | Item::Uncopied(..)
+            | Item::Outside
+            | Item::Changed(Changed::Captured(_)) => false,
             Item::Changed(root) => !(constructor && root.is_reached_from_this()),
             _ => true,
         })
