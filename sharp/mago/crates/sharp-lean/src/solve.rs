@@ -388,7 +388,8 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
     if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
-        let name = format!("{:03}-{:03}.smt2", job.file, job.laws.first().copied().unwrap_or_default());
+        let again_of = if job.split.is_empty() { "-again" } else { "" };
+        let name = format!("{:03}-{:03}{again_of}.smt2", job.file, job.laws.first().copied().unwrap_or_default());
         let list = |of: &[String]| of.join(",");
         let mut text = format!(
             "; {} {}\n",
@@ -424,7 +425,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
 
     // A law not proven whole is asked case by case, which names each case that fails.
     let again: Vec<usize> = (0..solved.laws.len())
-        .filter(|&at| job.split[at].is_some() && !matches!(solved.laws[at], ask::Ended::Proven))
+        .filter(|&at| job.split.get(at).is_some_and(Option::is_some) && !matches!(solved.laws[at], ask::Ended::Proven))
         .collect();
     if !again.is_empty() {
         let rest = Job {
@@ -432,9 +433,9 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
             laws: again.iter().map(|&at| job.laws[at]).collect(),
             questions: again
                 .iter()
-                .filter_map(|&at| Some((job.questions[at].0.clone(), job.split[at].clone()?)))
+                .filter_map(|&at| Some((job.questions[at].0.clone(), job.split.get(at)?.clone()?)))
                 .collect(),
-            split: vec![None; again.len()],
+            split: Vec::new(),
             order: job.order.clone(),
             missing: job.missing.clone(),
             cases: job.cases,
