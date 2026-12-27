@@ -3191,7 +3191,7 @@ impl IncrementalAnalysisService {
                 method.return_type_metadata.clone_from(&analyzed.return_type_metadata);
             }
         }
-        let effect_summaries = {
+        let effect_summaries: Vec<EffectSummary> = {
             let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let objects = store.as_ref().map(|store| &store.objects);
             let mut library: Vec<(&FileId, &Arc<[EffectSummary]>)> = self
