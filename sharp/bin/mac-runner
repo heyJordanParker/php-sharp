@@ -525,6 +525,8 @@ place-1() {
 
 place-2() {
   place 2
+  # Each place holds its own image now, so the machine they were made from goes.
+  "$tart" delete "$next"
 }
 
 if [[ $# -eq 2 ]]; then
