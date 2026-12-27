@@ -7740,6 +7740,15 @@ impl<'program, 'check> Front<'program, 'check> {
             })
     }
 
+    /// The function of sharp/runtime that a call of a member of `Console` runs, which a compiled program has no object
+    /// of. `writeLine` is a statement of its own, which builds no `string`.
+    fn console_call(&self, expression: &Expression<'_>) -> Option<builtins::Builtin> {
+        let target = self.checked.types().call_target(expression).filter(|_| !self.tests)?;
+
+        builtins::console(target.name.as_bytes())
+            .filter(|_| target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes()))
+    }
+
     /// The parts of a `string` that is written out, which builds no `string` for a literal or an interpolation.
     fn text(
         &self,
@@ -9589,6 +9598,15 @@ impl<'program, 'check> Front<'program, 'check> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
+        if let Some(builtin) = self.console_call(expression) {
+            if !matches!(object, Some(Expression::Access(Access::Property(_)))) {
+                return self.refuse(expression, "A `Console` that is no property");
+            }
+            self.system_console(expression.span().start.offset)?;
+            let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
+
+            return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
+        }
         if let Some(Expression::GenericClass(generic)) = object
             && name.value == b"parse"
             && self.names_collection(generic.class)
