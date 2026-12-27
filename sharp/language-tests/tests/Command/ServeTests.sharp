@@ -128,12 +128,12 @@ public class Web
         if (server == null) {
             return this.environment.variable("SHARP_TEST_MYSQL") == null;
         }
-        const busy = BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64))
-            .map(sql => `            await this.database.execute("${sql}");`)
-            .join("\n");
-        const project = await this.projects.create(
-            "run-web-database",
-            [
+        const busy =
+            BusyPostgres.busy(server, Math.min(3 * this.environment.processorCount(), 64)).map(
+                sql => `            await this.database.execute("${sql}");`,
+            ).join("\n");
+        const project =
+            await this.projects.create("run-web-database", [
                 "app/Module.sharp": `namespace App;
 
 import Sharp.Data.Database;
@@ -171,8 +171,7 @@ ${busy}
     }
 }
 `,
-            ],
-        );
+            ]);
         const url = this.server.url(3);
         const running = project.startStoppable(["run", "--urls", url]);
 
@@ -181,16 +180,19 @@ ${busy}
         Expect.that(await project.stop(running) == 0);
 
         // Each line's words are its name, the work of all cores, of the slowest one, the waits and the time.
-        const words = (await running.readError()).split("\n")
-            .filter(line => line.startsWith("  "))
-            .flatMap(line => line.split(" ").filter(word => word != ""));
+        const words =
+            (await running.readError())
+                .split("\n")
+                .filter(line => line.startsWith("  "))
+                .flatMap(line => line.split(" ").filter(word => word != ""));
         const works = words.indexOf("works") ?? 0;
         const sleeps = words.indexOf("sleeps") ?? 0;
         await project.remove();
 
-
-        return words[works + 1].startsWith("1.") && words[works + 3].startsWith("0.")
-            && words[sleeps + 1].startsWith("0.") && words[sleeps + 3].startsWith("1.");
+        return words[works + 1].startsWith("1.")
+        && words[works + 3].startsWith("0.")
+        && words[sleeps + 1].startsWith("0.")
+        && words[sleeps + 3].startsWith("1.");
     }
 
     private static string replying(string reply) =>
