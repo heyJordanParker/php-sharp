@@ -302,6 +302,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         bound: top,
         script: true,
         widened: HashSet::default(),
+        kept: HashSet::default(),
         counting: HashMap::default(),
         traced: false,
         hook: None,
@@ -776,7 +777,7 @@ impl<'program> Front<'program> {
         for (place, parameter) in parameters.iter().enumerate() {
             let referenced = parameter.ampersand.is_some();
             passed.push(match (arguments.get(place), parameter.default_value.as_ref()) {
-                (Some(argument), _) if referenced => self.referenced_argument(body, parameter, argument, UNTOLD)?,
+                (Some(argument), _) if referenced => self.referenced_argument(body, parameter, argument, false, UNTOLD)?,
                 (Some(argument), _) => self.value_of(body, argument, mir::Type::Mixed)?,
                 (None, Some(default)) => {
                     let value = self.value_of(body, default.value, mir::Type::Mixed)?;
