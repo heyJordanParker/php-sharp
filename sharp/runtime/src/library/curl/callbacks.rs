@@ -59,8 +59,8 @@ pub(super) struct Calls {
     fnmatch: Option<Mixed>,
     prereq: Option<Mixed>,
     ssh_hostkey: Option<Mixed>,
-    /// The `FILE` of `CURLOPT_STDERR`'s stream, which libcurl writes until the last handle that has it goes.
-    stderr: Option<Rc<File>>,
+    /// `CURLOPT_STDERR`'s stream, and its `FILE`, which libcurl writes until the last handle that has it goes.
+    stderr: Option<(Mixed, Rc<File>)>,
 }
 
 struct File(*mut libc::FILE);
@@ -147,11 +147,49 @@ pub(super) fn stderr(held: &Held, stream: Option<&Mixed>) -> c_int {
 
         Some(Rc::new(File(file)))
     });
-    let given = file.as_ref().map_or(std::ptr::null_mut(), |file| file.0);
+    let file = stream.cloned().zip(file);
+    let given = file.as_ref().map_or(std::ptr::null_mut(), |(_, file)| file.0);
     let code = held.set_pointer(SET_STDERR, given.cast());
     held.settings.borrow_mut().calls.stderr = file;
 
     code
+}
+
+/// Takes from the handle each stream the program has closed since it gave it, with PHP's warning where `function` says
+/// which call found it, as ext/curl/interface.c's `_php_curl_verify_handlers` does.
+pub(super) fn verify(held: &Held, function: Option<&str>) {
+    let gone = |stream: &Mixed| matches!(stream, Mixed::Resource(resource) if !resource.is_open());
+    let sink_gone = |sink: &Sink| matches!(sink, Sink::Stream(stream) if gone(stream));
+    let warn = |option: &str, to: &str| {
+        if let Some(function) = function {
+            names::warn(&format!("{function}(): {option} resource has gone away, resetting to {to}"));
+        }
+    };
+    let (std_err, read, header, write) = {
+        let settings = held.settings.borrow();
+        (
+            settings.calls.stderr.as_ref().is_some_and(|(stream, _)| gone(stream)),
+            settings.read.as_ref().is_some_and(gone),
+            sink_gone(&settings.header),
+            sink_gone(&settings.write),
+        )
+    };
+    if std_err {
+        warn("CURLOPT_STDERR", "stderr");
+        stderr(held, None);
+    }
+    if read {
+        warn("CURLOPT_INFILE", "default");
+        held.settings.borrow_mut().read = None;
+    }
+    if header {
+        warn("CURLOPT_WRITEHEADER", "default");
+        held.settings.borrow_mut().header = Sink::Ignored;
+    }
+    if write {
+        warn("CURLOPT_FILE", "default");
+        held.settings.borrow_mut().write = Sink::Printed;
+    }
 }
 
 /// Calls a function of the program's for a transfer, and gives what it returned, or none where it threw, or one before
@@ -167,8 +205,9 @@ pub(super) fn invoke(transfer: &Transfer, callable: &Mixed, arguments: Vec<Mixed
     let answered = call(&callable, arguments);
     drop(callable);
     transfer.held.calling.set(was);
-    if answered.is_err() {
-        transfer.held.threw.set(true);
+    match answered {
+        Err(_) => transfer.held.threw.set(true),
+        Ok(_) => verify(transfer.held, Some(transfer.function)),
     }
 
     answered.ok()

@@ -283,17 +283,19 @@ struct Transfer {
     /// What `object` holds, so it lives as long as this does.
     held: &'static Held,
     object: Mixed,
+    /// The function of PHP's that runs the transfer, which a warning of it names.
+    function: &'static str,
 }
 
 impl Transfer {
     /// Has the callbacks of the handle `object` holds give their data to it, for as long as what it gives back lives.
-    fn connected(object: &Mixed) -> Option<Box<Self>> {
+    fn connected(object: &Mixed, function: &'static str) -> Option<Box<Self>> {
         let Mixed::Object(reference) = object else {
             return None;
         };
         // SAFETY: the object is held beside the borrow, which ends with it.
         let held = unsafe { &*std::ptr::from_ref(reference.held_by::<Held>(&TABLE)?) };
-        let transfer = Box::new(Self { held, object: object.clone() });
+        let transfer = Box::new(Self { held, object: object.clone(), function });
         transfer.connect(std::ptr::from_ref(&*transfer).cast());
 
         Some(transfer)
@@ -399,8 +401,9 @@ unsafe extern "C" fn header(data: *const c_char, size: usize, count: usize, cont
 
 fn exec(a: &[Mixed]) -> Given {
     let held = held(a, "curl_exec")?;
+    callbacks::verify(held, Some("curl_exec"));
     held.clear();
-    let _transfer = Transfer::connected(at(a, 0));
+    let _transfer = Transfer::connected(at(a, 0), "curl_exec");
     // SAFETY: the handle is open, and each context outlives the transfer.
     let code = unsafe { (held.curl.perform)(held.easy) };
     held.code.set(code);

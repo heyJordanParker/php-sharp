@@ -14,6 +14,7 @@ use super::Refused;
 use super::Sink;
 use super::TABLE;
 use super::Transfer;
+use super::callbacks;
 use super::held;
 use super::library;
 use super::made;
@@ -118,6 +119,7 @@ fn held_of(object: &Mixed) -> Option<&Held> {
 fn add(a: &[Mixed]) -> Given {
     let multi = multi(a, "curl_multi_add_handle")?;
     let held = easy(a, "curl_multi_add_handle")?;
+    callbacks::verify(held, Some("curl_multi_add_handle"));
     held.clear();
     held.code.set(0);
     // SAFETY: both handles are open, and `added` keeps the object while libcurl has it.
@@ -152,7 +154,10 @@ fn remove(a: &[Mixed]) -> Given {
 fn exec(a: &mut [Mixed]) -> Given {
     let multi = multi(a, "curl_multi_exec")?;
     let added = multi.added.borrow().clone();
-    let transfers: Vec<_> = added.iter().filter_map(Transfer::connected).collect();
+    for held in added.iter().filter_map(held_of) {
+        callbacks::verify(held, Some("curl_multi_exec"));
+    }
+    let transfers: Vec<_> = added.iter().filter_map(|object| Transfer::connected(object, "curl_multi_exec")).collect();
     for transfer in &transfers {
         transfer.held.threw.set(false);
     }
@@ -252,7 +257,7 @@ unsafe extern "C" fn push(
     };
     let settings = held.settings.borrow().clone();
     let object = made(multi.curl, easy, settings);
-    let (Some(new), Some(transfer)) = (held_of(&object), Transfer::connected(&object)) else {
+    let (Some(new), Some(transfer)) = (held_of(&object), Transfer::connected(&object, "curl_multi_exec")) else {
         return PUSH_DENY;
     };
     new.set_pointer(super::SET_ERROR_BUFFER, new.error.as_ptr().cast());
@@ -291,7 +296,7 @@ fn set(a: &[Mixed]) -> Given {
         // SAFETY: the handle is open, and the option takes a number of 64 bits.
         unsafe { (multi.curl.multi_set)(multi.handle, option as c_int, number as c_long) }
     } else if option == PUSH_FUNCTION {
-        super::callbacks::checked(value, "curl_multi_setopt(): Argument #3 ($value)", "CURLMOPT_PUSHFUNCTION")?;
+        callbacks::checked(value, "curl_multi_setopt(): Argument #3 ($value)", "CURLMOPT_PUSHFUNCTION")?;
         *multi.push.borrow_mut() = Some(value.clone());
         let context = std::ptr::from_ref(multi).cast::<c_char>();
         // SAFETY: the handle is open, and the option takes a function of this shape.
@@ -313,6 +318,7 @@ fn close(a: &[Mixed]) -> Given {
     let multi = multi(a, "curl_multi_close")?;
     let added = multi.added.take();
     for held in added.iter().filter_map(held_of) {
+        callbacks::verify(held, Some("curl_multi_close"));
         // SAFETY: both handles are open.
         unsafe { (multi.curl.multi_remove)(multi.handle, held.easy) };
     }
