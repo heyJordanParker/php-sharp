@@ -723,7 +723,9 @@ impl Front<'_, '_> {
                 Box::new(local(index)),
                 Box::new(mir::Expression::Count(Box::new(local(listed)))),
             ),
-            body: vec![mir::Statement::Evaluate(put), mir::Statement::Set(index, next)],
+            body: vec![mir::Statement::Evaluate(put)],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
         });
         written.body.push(give(local(out)));
 
