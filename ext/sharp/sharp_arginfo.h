@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: c1577e706f88879536fb9f4ccc0edb37b5f83726 */
+ * Stub hash: f960b4ca909d282a5229a624eb2adb408ff4c3f8 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -97,6 +97,10 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_setActivity, 0, 1, IS_VOID, 0)
 	ZEND_ARG_TYPE_INFO(0, activity, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_watchActivities, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, check, IS_CALLABLE, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_directoryEntries, 0, 1, IS_ARRAY, 1)
@@ -773,6 +777,7 @@ ZEND_FUNCTION(Sharp_Internal_processorCount);
 ZEND_FUNCTION(Sharp_Internal_timeInLine);
 ZEND_FUNCTION(Sharp_Internal_activity);
 ZEND_FUNCTION(Sharp_Internal_setActivity);
+ZEND_FUNCTION(Sharp_Internal_watchActivities);
 ZEND_FUNCTION(Sharp_Internal_directoryEntries);
 ZEND_FUNCTION(Sharp_Internal_compare);
 ZEND_FUNCTION(Sharp_Internal_readGlobal);
@@ -950,6 +955,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "timeInLine"), zif_Sharp_Internal_timeInLine, arginfo_Sharp_Internal_timeInLine, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "activity"), zif_Sharp_Internal_activity, arginfo_Sharp_Internal_activity, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "setActivity"), zif_Sharp_Internal_setActivity, arginfo_Sharp_Internal_setActivity, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "watchActivities"), zif_Sharp_Internal_watchActivities, arginfo_Sharp_Internal_watchActivities, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "directoryEntries"), zif_Sharp_Internal_directoryEntries, arginfo_Sharp_Internal_directoryEntries, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "compare"), zif_Sharp_Internal_compare, arginfo_Sharp_Internal_compare, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "readGlobal"), zif_Sharp_Internal_readGlobal, arginfo_Sharp_Internal_readGlobal, 0, NULL, NULL)
