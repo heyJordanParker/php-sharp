@@ -10,6 +10,7 @@ extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
 extern Internal.closeGroup uses none;
 extern Internal.callEndpoint uses any;
+extern Internal.tool uses none;
 
 public final class Routes
 {
@@ -18,7 +19,7 @@ public final class Routes
     private bool elsewhere = false;
     private string prefix = "";
     private bool antiforgeryDisabled = false;
-    private Object? tools = null;
+    private RouteScope? serving = null;
     private string requestPath;
     private List<string> requestSegments;
     private int refused = 0;
@@ -45,21 +46,37 @@ public final class Routes
             );
         }
         this.opened.add(path.pattern);
-        if (!this.answered && !this.outside && path.values(this.requestSegments) is not null) {
-            if (this.context.request.method != HttpMethod.Get) {
-                this.elsewhere = true;
-                this.refuse();
-
-                return this;
-            }
-            this.answered = true;
+        if (this.matches(path, HttpMethod.Get)) {
             this.describing = true;
-            this.context.endpoint = path;
             Internal.endpoint(this.document, path);
         }
         // Only a request for a file lists routes, so no other request notes which lines cover them.
         if (this.describing) {
             this.scope.cover(path.pattern);
+        }
+
+        return this;
+    }
+
+    public Routes mcp<TRoute : Object>(RoutePath<TRoute> path)
+    {
+        this.under(path.pattern);
+        if (this.matches(path, HttpMethod.Post)) {
+            this.serving = this.scope;
+            const refused = !this.antiforgeryDisabled && this.forged();
+            Internal.endpoint(
+                refused ? null : this.answerMcp,
+                refused ? Routes.problem(400, "The antiforgery token is missing or invalid.", null) : path,
+            );
+        }
+
+        return this;
+    }
+
+    public Routes tool<TArgument : Object, TAnswer>(Function<TAnswer(TArgument)> handler)
+    {
+        if (this.serving == this.scope) {
+            this.serve(Internal.tool(handler), typeof(TAnswer), [:]);
         }
 
         return this;
@@ -106,15 +123,6 @@ public final class Routes
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route(methods, path, handler, defaults, disableAntiforgery);
-
-    public Routes mcp<TRoute : Object, TTools : Object>(RoutePath<TRoute> path, TTools tools)
-    {
-        if (!this.answered && !this.outside) {
-            this.tools = tools;
-        }
-
-        return this.route([HttpMethod.Post], path, this.answerMcp, [:]);
-    }
 
     public void fallback(Function<HttpResponse|Async<HttpResponse>(HttpContext)> handler)
     {
@@ -171,10 +179,9 @@ public final class Routes
         Map<string, Any?> defaults,
         bool disableAntiforgery = false,
     ) {
-        if (this.prefix != "" && !path.pattern.startsWith(this.prefix)) {
-            throw new ArgumentException(
-                `RoutePath \`${path.pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
-            );
+        this.under(path.pattern);
+        if (this.serving == this.scope) {
+            this.serve(Internal.tool(handler), typeof(TAnswer), defaults);
         }
         if (this.describing) {
             this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
@@ -215,6 +222,41 @@ public final class Routes
         }
 
         return this;
+    }
+
+    private void under(string pattern)
+    {
+        if (this.prefix != "" && !pattern.startsWith(this.prefix)) {
+            throw new ArgumentException(
+                `RoutePath \`${pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
+            );
+        }
+    }
+
+    /// Whether this line answers the request, which it then does: one for another method is refused.
+    private bool matches(Endpoint path, HttpMethod method)
+    {
+        if (this.answered || this.outside || path.values(this.requestSegments) is null) {
+            return false;
+        }
+        if (this.context.request.method != method) {
+            this.elsewhere = true;
+            this.refuse();
+
+            return false;
+        }
+        this.answered = true;
+        this.context.endpoint = path;
+
+        return true;
+    }
+
+    /// Keeps the tool a handler beside `.mcp` is, when its method is marked `[McpTool]`.
+    private void serve(McpToolRow? row, Class<Any?> answer, Map<string, Any?> defaults)
+    {
+        if (row is McpToolRow tool) {
+            this.scope.serve(new ServedTool(tool, answer, defaults));
+        }
     }
 
     private void refuse()
@@ -278,7 +320,7 @@ public final class Routes
     }
 
     private async HttpResponse answerMcp(Object route) =>
-        await Mcp.answer(this.context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
+        await Mcp.answer(this.context, this.serving?.tools ?? []);
 
     private async HttpResponse document(Object path) =>
         HttpResponse.json(OpenApi.document(this.context.scopes, path as Endpoint ?? throw new InvalidOperationException("OpenApi: no path")));
@@ -362,7 +404,7 @@ public final class Routes
         );
     }
 
-    private static HttpResponse problem(int status, string title, Map<string, string>? errors)
+    internal static HttpResponse problem(int status, string title, Map<string, string>? errors)
     {
         Map<string, Any?> details =
             [

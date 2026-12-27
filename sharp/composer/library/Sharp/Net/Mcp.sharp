@@ -1,58 +1,113 @@
 namespace Sharp.Net;
 
 import Sharp.Async;
+import Sharp.Encoding.Base64;
 import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
 import Sharp.JsonSchema;
 
-extern Internal.mcpTools uses none;
 extern Internal.callTool uses none;
 extern Internal.reportException uses none;
 
+/// A server of the Model Context Protocol, over Streamable HTTP: the protocol of 2026-07-28, whose requests each name
+/// their version, and that of 2025-06-18, which starts with `initialize`.
 internal static class Mcp
 {
-    internal static async HttpResponse answer(HttpContext context, Object tools)
+    private const string version = "2026-07-28";
+    private const string versionKey = "io.modelcontextprotocol/protocolVersion";
+
+    internal static async HttpResponse answer(HttpContext context, List<ServedTool> tools)
     {
         const parsed = Json.parse<JsonValue>(context.request.body?.toText() ?? "").ok()?.value;
         if (parsed is not Map<string, Any?> message) {
-            return Mcp.error(null, -32700, "Parse error", null);
+            return Mcp.error(200, null, -32700, "Parse error", null);
         }
         const id = message.get("id");
         if (id == null) {
             return HttpResponse.statusCode(202);
         }
         const parameters = message.get("params") as Map<string, Any?> ?? [:];
-
-        if (message.get("method") == "tools/call") {
-            return await Mcp.call(id, tools, parameters);
+        const meta = parameters.get("_meta") as Map<string, Any?> ?? [:];
+        const method = message.get("method") as string ?? "";
+        const modern = meta.has(Mcp.versionKey) || context.request.headers["mcp-protocol-version"] == Mcp.version;
+        if (modern) {
+            const refused = Mcp.refused(context, id, method, parameters, meta);
+            if (refused != null) {
+                return refused;
+            }
         }
 
-        return match (message.get("method")) {
+        if (method == "tools/call") {
+            return await Mcp.call(context, id, tools, parameters, modern);
+        }
+        if (method == "tools/list") {
+            return Mcp.result(id, Mcp.cached(["tools": tools.map((ServedTool tool) => Mcp.listed(tool))], modern), modern);
+        }
+        if (modern) {
+            return method == "server/discover"
+                ? Mcp.result(id, Mcp.cached([
+                    "supportedVersions": [Mcp.version, "2025-06-18"],
+                    "capabilities": ["tools" : new JsonValue([:])],
+                ], true), true)
+                : Mcp.error(404, id, -32601, "Method not found", null);
+        }
+
+        return match (method) {
             "initialize" => Mcp.result(id, [
                 "protocolVersion": parameters.get("protocolVersion") as string ?? "2025-06-18",
                 "capabilities": ["tools" : new JsonValue([:])],
-                "serverInfo": ["name": Class.of(tools).name(), "version": "1.0.0"],
-            ]),
-            "ping" => Mcp.result(id, new JsonValue([:])),
-            "tools/list" => Mcp.result(id, [
-                "tools": Internal.mcpTools(tools).map((McpToolRow row) => Mcp.listed(tools, row)),
-            ]),
-            default => Mcp.error(id, -32601, "Method not found", null),
+                "serverInfo": Mcp.server(),
+            ], false),
+            "ping" => Mcp.result(id, [:], false),
+            default => Mcp.error(200, id, -32601, "Method not found", null),
         };
     }
 
     internal static async Any? ready(Any? value) => value;
 
-    private static Map<string, Any?> listed(Object tools, McpToolRow row)
+    /// What refuses a request of 2026-07-28: a header that differs from its body, a version this server doesn't speak,
+    /// or no client capabilities.
+    private static HttpResponse? refused(
+        HttpContext context,
+        Any? id,
+        string method,
+        Map<string, Any?> parameters,
+        Map<string, Any?> meta,
+    ) {
+        const asked = meta.get(Mcp.versionKey) as string;
+        const headers = context.request.headers;
+        if (asked == null) {
+            return Mcp.error(400, id, -32602, "Invalid params", null);
+        }
+        if (
+            headers["mcp-protocol-version"] != asked
+            || headers["mcp-method"] != method
+            || (method == "tools/call" && headers["mcp-name"] != parameters.get("name") as string)
+        ) {
+            return Mcp.error(400, id, -32020, "Header mismatch", null);
+        }
+        if (asked != Mcp.version) {
+            return Mcp.error(400, id, -32022, "Unsupported protocol version", [
+                "supported": [Mcp.version, "2025-06-18"],
+                "requested": asked,
+            ]);
+        }
+
+        return meta.has("io.modelcontextprotocol/clientCapabilities")
+            ? null
+            : Mcp.error(400, id, -32602, "Invalid params", null);
+    }
+
+    private static Map<string, Any?> listed(ServedTool tool)
     {
         Map<string, Any?> listed =
             [
-                "name": row.name,
-                "description": row.description,
-                "inputSchema": JsonSchema.of(row.argument),
+                "name": tool.row.name,
+                "description": tool.row.description,
+                "inputSchema": JsonSchema.of(tool.row.argument),
             ];
-        const output = Mcp.structured(tools, row);
+        const output = Mcp.structured(tool.answer);
         if (output != null) {
             listed["outputSchema"] = JsonSchema.of(output);
         }
@@ -60,76 +115,134 @@ internal static class Mcp
         return listed;
     }
 
-    private static Class<Any?>? structured(Object tools, McpToolRow row)
+    /// The struct a tool's answer is, once awaited and out of its `Result` or `Created`, or null for any other answer.
+    private static Class<Any?>? structured(Class<Any?> answer)
     {
-        const method =
-            Class.of(tools).method(row.method) ?? throw new InvalidOperationException(
-                `${row.method} is no method of the MCP tools`,
-            );
-        Class<Any?> type = method.type;
+        Class<Any?> type = answer;
         if (type.genericDefinition() == typeof(Async)) {
             type = type.typeArguments()[0];
         }
         if (type.genericDefinition() == typeof(Result)) {
             type = type.typeArguments()[0];
         }
+        if (type.genericDefinition() == typeof(Created)) {
+            type = type.typeArguments()[0];
+        }
+        if (type == typeof(FileContent)) {
+            return null;
+        }
 
         return type.isStruct() && Internal.backingType(type) == null ? type : null;
     }
 
-    private static async HttpResponse call(Any? id, Object tools, Map<string, Any?> parameters)
-    {
+    private static async HttpResponse call(
+        HttpContext context,
+        Any? id,
+        List<ServedTool> tools,
+        Map<string, Any?> parameters,
+        bool modern,
+    ) {
         const name = parameters.get("name") as string ?? "";
-        const row = Internal.mcpTools(tools).firstOrNull((McpToolRow each) => each.name == name);
-        if (row is null) {
-            return Mcp.error(id, -32602, `Unknown tool: ${name}`, null);
+        const tool = tools.firstOrNull((ServedTool each) => each.row.name == name);
+        if (tool is null) {
+            return Mcp.error(200, id, -32602, `Unknown tool: ${name}`, null);
         }
-        const read = Internal.parseAs(row.argument, parameters.get("arguments") ?? [:], false);
+        Map<string, Any?> arguments = parameters.get("arguments") as Map<string, Any?> ?? [:];
+        for (const [field, value] of tool.defaults) {
+            arguments[field] = value;
+        }
+        const read = Internal.parseAs(tool.row.argument, arguments, false);
         if (read is Result.Err(ParseError problem)) {
-            return Mcp.error(id, -32602, "Invalid params", ["errors": problem.fields]);
+            return Mcp.error(200, id, -32602, "Invalid params", ["errors": problem.fields]);
         }
         Any? returned = null;
         try {
-            returned = await Internal.callTool(tools, name, read.ok());
+            returned = await Internal.callTool(tool.row.handler, read.ok());
         } catch (Throwable thrown) {
             Internal.reportException(thrown);
 
-            return Mcp.content(id, `An error occurred invoking '${name}'.`, true, null);
+            return Mcp.content(id, Mcp.text(`An error occurred invoking '${name}'.`), true, null, modern);
         }
         if (returned is Result<Any?, Error> outcome) {
             if (outcome is Result.Err(Error error)) {
-                return Mcp.content(id, error.message, true, null);
+                // A client acts on these three itself, so they answer as their HTTP status.
+                if (error is StatusError stated && [401, 403, 429].contains(stated.status)) {
+                    return Routes.problem(stated.status, error.message, null);
+                }
+
+                return Mcp.content(id, Mcp.text(error.message), true, null, modern);
             }
             returned = outcome.ok();
         }
+        if (returned is CreatedAnswer created) {
+            returned = created.body;
+        }
+        if (returned is FileContent file) {
+            return Mcp.content(id, [
+                "type": "resource",
+                "resource": [
+                    "uri": `file:///${Url.encode(file.downloadName ?? name)}`,
+                    "mimeType": file.contentType,
+                    "blob": Base64.encode(file.bytes),
+                ],
+            ], false, null, modern);
+        }
         const text = returned is string written ? written : Json.encode(returned, escapeHtml: false);
 
-        return Mcp.content(id, text, false, Mcp.structured(tools, row) == null ? null : returned);
+        return Mcp.content(id, Mcp.text(text), false, Mcp.structured(tool.answer) == null ? null : returned, modern);
     }
 
-    private static HttpResponse content(Any? id, string text, bool isError, Any? structured)
+    private static Map<string, Any?> text(string text) => ["type": "text", "text": text];
+
+    private static HttpResponse content(Any? id, Map<string, Any?> block, bool isError, Any? structured, bool modern)
     {
-        Map<string, Any?> result = ["content": [["type": "text", "text": text]], "isError": isError];
+        Map<string, Any?> result = ["content": [block], "isError": isError];
         if (structured != null) {
             result["structuredContent"] = structured;
         }
 
-        return Mcp.result(id, result);
+        return Mcp.result(id, result, modern);
     }
 
-    private static HttpResponse result(Any? id, Any? result) =>
-        Mcp.json(["jsonrpc": "2.0", "id": id, "result": result]);
+    /// A list a client of 2026-07-28 may keep, which says for how long: not at all.
+    private static Map<string, Any?> cached(Map<string, Any?> result, bool modern)
+    {
+        Map<string, Any?> cached = result;
+        if (modern) {
+            cached["ttlMs"] = 0;
+            cached["cacheScope"] = "private";
+        }
 
-    private static HttpResponse error(Any? id, int code, string message, Any? data)
+        return cached;
+    }
+
+    private static Map<string, Any?> server() => ["name": "PHP#", "version": "1.0.0"];
+
+    private static HttpResponse result(Any? id, Map<string, Any?> result, bool modern)
+    {
+        Map<string, Any?> full = result;
+        if (modern) {
+            full["resultType"] = "complete";
+            full["_meta"] = ["io.modelcontextprotocol/serverInfo": Mcp.server()];
+        }
+
+        return Mcp.json(200, ["jsonrpc": "2.0", "id": id, "result": full.isEmpty() ? new JsonValue([:]) : full]);
+    }
+
+    private static HttpResponse error(int status, Any? id, int code, string message, Any? data)
     {
         Map<string, Any?> error = ["code": code, "message": message];
         if (data != null) {
             error["data"] = data;
         }
 
-        return Mcp.json(["jsonrpc": "2.0", "id": id, "error": error]);
+        return Mcp.json(status, ["jsonrpc": "2.0", "id": id, "error": error]);
     }
 
-    private static HttpResponse json(Map<string, Any?> body) =>
-        new HttpResponse(200, ["content-type" : ["application/json"]], Json.encode(body, escapeHtml: false).toBytes());
+    private static HttpResponse json(int status, Map<string, Any?> body) =>
+        new HttpResponse(
+            status,
+            ["content-type" : ["application/json"]],
+            Json.encode(body, escapeHtml: false).toBytes(),
+        );
 }

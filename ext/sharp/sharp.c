@@ -19607,18 +19607,28 @@ static HashTable *sharp_tool_rows(const zend_class_entry *tools)
 	return rows ? Z_ARRVAL_P(rows) : NULL;
 }
 
-/* Spec section 29: Mcp's list of the tools of `tools`' class, each a `Sharp\Net\McpToolRow` of its name, its
- * description and the class of the struct it takes. A table that names a class that doesn't load is one a compile
- * before the class's last change wrote, so the list throws that it is out of date. */
-ZEND_FUNCTION(Sharp_Internal_mcpTools)
+/* Spec section 29: Routes' record of a handler beside `.mcp`, a `Sharp\Net\McpToolRow` of the tool its method is: its
+ * name, description, the class of the struct it takes, its method as `Class::name`, and the handler. Null for a lambda
+ * and for a method with no `[McpTool]`. A table that names a class that doesn't load is one a compile before the
+ * class's last change wrote, so it throws that it is out of date. */
+ZEND_FUNCTION(Sharp_Internal_tool)
 {
-	zend_object *tools;
+	zend_object *handler;
 
 	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_OBJ(tools)
+		Z_PARAM_OBJ_OF_CLASS(handler, zend_ce_closure)
 	ZEND_PARSE_PARAMETERS_END();
 
-	HashTable *rows = sharp_tool_rows(tools->ce);
+	const zend_function *function = zend_get_closure_method_def(handler);
+	if (!function->common.scope || !(function->common.fn_flags & ZEND_ACC_FAKE_CLOSURE) || !function->common.attributes
+		|| !zend_get_attribute_str(function->common.attributes, ZEND_STRL("sharp\\net\\mcptool"))) {
+		RETURN_NULL();
+	}
+	zval closure;
+	ZVAL_OBJ(&closure, handler);
+	zval *receiver = zend_get_closure_this_ptr(&closure);
+	const zend_class_entry *tools = Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJCE_P(receiver) : function->common.scope;
+	HashTable *rows = sharp_tool_rows(tools);
 	zend_class_entry *row_class = rows ? sharp_library_class(ZEND_STRL("Sharp\\Net\\McpToolRow")) : NULL;
 	if (!row_class) {
 		if (rows && !EG(exception)) {
@@ -19626,77 +19636,64 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 		}
 		RETURN_THROWS();
 	}
-	array_init_size(return_value, zend_hash_num_elements(rows));
 	zval *row;
 	ZEND_HASH_FOREACH_VAL(rows, row) {
+		if (!zend_string_equals_ci(Z_STR_P(sharp_element(row, 1, IS_STRING)), function->common.function_name)) {
+			continue;
+		}
 		zend_string *argument = Z_STR_P(sharp_element(row, 3, IS_STRING));
 		zend_class_entry *argument_class = zend_lookup_class(argument);
 		if (!argument_class) {
 			if (!EG(exception)) {
 				zend_throw_exception_ex(zend_ce_compile_error, 0,
 					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run sharp build.",
-					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->ce->name), ZSTR_VAL(argument));
+					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->name), ZSTR_VAL(argument));
 			}
 			RETURN_THROWS();
 		}
-		zval slots[4], tool;
+		zval slots[5], tool;
 		ZVAL_STR_COPY(&slots[0], Z_STR_P(sharp_element(row, 0, IS_STRING)));
 		ZVAL_STR_COPY(&slots[1], Z_STR_P(sharp_element(row, 2, IS_STRING)));
 		ZVAL_STR_COPY(&slots[2], argument_class->name);
-		ZVAL_STR_COPY(&slots[3], Z_STR_P(sharp_element(row, 1, IS_STRING)));
-		if (!sharp_reflection_value(&tool, row_class, slots, 4)) {
+		ZVAL_STR(&slots[3], zend_strpprintf(0, "%s::%s", ZSTR_VAL(tools->name), ZSTR_VAL(function->common.function_name)));
+		ZVAL_OBJ_COPY(&slots[4], handler);
+		if (!sharp_reflection_value(&tool, row_class, slots, 5)) {
 			RETURN_THROWS();
 		}
-		add_next_index_zval(return_value, &tool);
+		RETURN_COPY_VALUE(&tool);
 	} ZEND_HASH_FOREACH_END();
+	sharp_throw_invalid_operation("%s has no MCP tool %s in " SHARP_LISTENER_TABLE ". Run sharp build.",
+		ZSTR_VAL(tools->name), ZSTR_VAL(function->common.function_name));
 }
 
-/* Spec section 29: Mcp's call of the tool `name` of `tools`, a direct call of the method the listener table names for
- * it, with `argument`: an `async` method's call, which Mcp awaits, and else what the method gave, as a call to await. */
+/* Spec section 29: Mcp's call of a tool's handler with `argument`: an `async` method's call, which Mcp awaits, and else
+ * what the method gave, as a call to await. */
 ZEND_FUNCTION(Sharp_Internal_callTool)
 {
-	zend_object *tools;
-	zend_string *name;
+	zend_object *handler;
 	zval *argument;
 
-	ZEND_PARSE_PARAMETERS_START(3, 3)
-		Z_PARAM_OBJ(tools)
-		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJ_OF_CLASS(handler, zend_ce_closure)
 		Z_PARAM_ZVAL(argument)
 	ZEND_PARSE_PARAMETERS_END();
 
-	HashTable *rows = sharp_tool_rows(tools->ce);
-	zval *row;
-	if (!rows) {
+	zval closure, returned;
+	ZVAL_OBJ(&closure, handler);
+	ZVAL_UNDEF(&returned);
+	if (call_user_function(NULL, NULL, &closure, &returned, 1, argument) != SUCCESS || EG(exception)) {
+		zval_ptr_dtor(&returned);
 		RETURN_THROWS();
 	}
-	ZEND_HASH_FOREACH_VAL(rows, row) {
-		if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
-			continue;
-		}
-		zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
-		zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
-		if (function) {
-			zval returned;
-			ZVAL_UNDEF(&returned);
-			zend_call_known_instance_method(function, tools, &returned, 1, argument);
-			if (EG(exception)) {
-				zval_ptr_dtor(&returned);
-				RETURN_THROWS();
-			}
-			if (Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
-				RETURN_COPY_VALUE(&returned);
-			}
-			zend_class_entry *mcp = sharp_library_class(ZEND_STRL("Sharp\\Net\\Mcp"));
-			zend_function *ready = mcp ? zend_hash_str_find_ptr(&mcp->function_table, ZEND_STRL("ready")) : NULL;
-			if (ready) {
-				zend_call_known_function(ready, NULL, mcp, return_value, 1, &returned, NULL);
-			}
-			zval_ptr_dtor(&returned);
-			return;
-		}
-	} ZEND_HASH_FOREACH_END();
-	sharp_throw_invalid_operation("%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
+	if (Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+		RETURN_COPY_VALUE(&returned);
+	}
+	zend_class_entry *mcp = sharp_library_class(ZEND_STRL("Sharp\\Net\\Mcp"));
+	zend_function *ready = mcp ? zend_hash_str_find_ptr(&mcp->function_table, ZEND_STRL("ready")) : NULL;
+	if (ready) {
+		zend_call_known_function(ready, NULL, mcp, return_value, 1, &returned, NULL);
+	}
+	zval_ptr_dtor(&returned);
 }
 
 /* Spec section 29: [the receiver, the method's name] of `function_value`, a closure of a method, as a route's handler
