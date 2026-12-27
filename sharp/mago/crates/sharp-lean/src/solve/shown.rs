@@ -128,6 +128,7 @@ impl Shown {
         };
         let open: Vec<Term> =
             conjuncts(&goal).into_iter().filter(|part| !known.iter().any(|(held, so)| *so && held == part)).collect();
+        eprintln!("OPEN {:.1500}", format!("{open:?}"));
         let written: Option<Vec<String>> = open.iter().map(|part| self.write(part).map(|part| part.at(AND))).collect();
         let written = written?.join(" && ");
 
