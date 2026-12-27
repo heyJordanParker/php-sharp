@@ -178,15 +178,12 @@ impl<'program> Front<'program, '_> {
                 let mut found = missing(b"", method);
                 for ((name, default), position) in parameters.into_iter().zip(0..) {
                     let value = match default {
-                        Some(Some(default)) => match boxed_default(default) {
-                            Some(value) => value,
-                            None => return self.refuse(node, "This default value as an `Any`"),
-                        },
-                        Some(None) => {
+                        // A default this build holds as no value fails where it is read, and no other parameter's does.
+                        Some(default) => default.and_then(boxed_default).unwrap_or_else(|| {
                             let message = [b"`defaultValue` of `".as_slice(), name, b"` is not compiled yet."];
 
                             thrown(mir::Exception::Error, message.concat())
-                        }
+                        }),
                         None => missing(name, method),
                     };
                     let same = mir::Expression::Binary(
