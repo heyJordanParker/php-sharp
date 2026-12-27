@@ -152,6 +152,10 @@ pub fn isset(object: &Mixed, name: &Text, kept: &AtomicUsize) -> bool {
 }
 
 /// Runs PHP's `unset` of `$object->name` as code of the class `from` does, or of none.
+///
+/// # Panics
+///
+/// Panics for a property of a built-in class, which no value of any type unsets.
 pub fn unset(object: &Mixed, name: &Text, from: &[u8]) {
     let Mixed::Object(held) = object else {
         return;
