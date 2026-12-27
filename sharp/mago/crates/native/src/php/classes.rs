@@ -516,8 +516,19 @@ impl Front<'_> {
         let held = self.named_property(body, access)?;
 
         Ok(held.map(|passed| {
-            let unset = mir::Expression::Runtime("sharp_property_unset", Type::Mixed, passed.into());
-            mir::Statement::Evaluate(unset)
+            let mut passed = Vec::from(passed);
+            // Compiled code says which class it stands in, which decides what may be unset.
+            let symbol = if self.script {
+                "sharp_property_unset"
+            } else {
+                let class = &self.classes[self.class];
+                let scope = if class.name.is_empty() { &[] } else { class.full };
+                passed.push(mir::Expression::Text(scope.to_vec()));
+
+                "sharp_property_remove"
+            };
+            let unset = mir::Expression::Runtime(symbol, Type::Mixed, passed);
+            mir::Statement::Evaluate(self.located(access, unset))
         }))
     }
 

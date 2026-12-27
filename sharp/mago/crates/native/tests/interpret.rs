@@ -10113,3 +10113,66 @@ class Three
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_unset_a_class_refuses_throws_php_s_error() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Locked
+{
+    private int $hidden = 1;
+    protected int $kin = 2;
+    public private(set) int $seen = 3;
+    public readonly int $at;
+    private readonly int $deep;
+    public int $open = 4;
+    public function __construct() { $this->at = 1; $this->deep = 1; }
+}
+class Unsetter
+{
+    public static function run(): string
+    {
+        $any = [new Locked()];
+        $seen = [];
+        foreach (['hidden', 'kin', 'seen', 'at', 'deep', 'nothing'] as $name) {
+            try {
+                unset($any[0]->$name);
+                $seen[] = $name . ' unset';
+            } catch (Error $thrown) {
+                $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+            }
+        }
+        try {
+            unset($any[0]->hidden);
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+        }
+
+        return implode(';', $seen);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Unsetter.php", source)], b"Unsetter", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "21 Cannot access private property Locked::$hidden;21 Cannot access protected property Locked::$kin;21 Cannot unset private(set) property Locked::$seen from scope Unsetter;21 Cannot unset readonly property Locked::$at;21 Cannot access private property Locked::$deep;nothing unset;28 Cannot access private property Locked::$hidden\n"
+    );
+
+    Ok(())
+}
