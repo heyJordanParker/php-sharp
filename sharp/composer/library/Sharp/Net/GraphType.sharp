@@ -15,7 +15,7 @@ internal final class GraphType
     /// Each case of an enum, by name, with the value JSON writes for it.
     internal Map<string, Any?> values { get; set; } = [:];
 
-    /// Each variant of a union, by the tag JSON writes under `tagKey`.
+    /// Each variant of a union, by the tag JSON writes under `tagKey`, and each case's tag of a oneOf input, by its field.
     internal Map<string, string> variants { get; set; } = [:];
     internal string tagKey { get; set; } = "";
 

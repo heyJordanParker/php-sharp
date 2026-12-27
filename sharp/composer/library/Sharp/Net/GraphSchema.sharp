@@ -98,9 +98,14 @@ internal final class GraphSchema
                     ? `Cannot query field "${selection.name}" on type "${owner.name}".`
                     : `Cannot query field "${selection.name}" of "${of}".`;
             }
-            for (const argument of selection.arguments.keys()) {
-                if (!member.arguments.has(argument)) {
+            for (const [argument, given] of selection.arguments) {
+                const taken = member.arguments.get(argument);
+                if (taken == null) {
                     return `Unknown argument "${argument}" on field "${owner.name}.${selection.name}".`;
+                }
+                const refused = this.refusal(taken.type, given);
+                if (refused != null) {
+                    return refused;
                 }
             }
             const type = this.named(member.type.named());
@@ -114,6 +119,58 @@ internal final class GraphSchema
                 return `Field "${selection.name}" must have a selection of subfields.`;
             }
             const problem = this.problem(type, selection.fields, selection.name);
+            if (problem != null) {
+                return problem;
+            }
+        }
+
+        return null;
+    }
+
+    /// Why `value` is no argument of the type `type`: an input of a family sets exactly one of its cases.
+    private string? refusal(GraphRef type, Any? value)
+    {
+        if (value == null) {
+            return null;
+        }
+        if (type.kind == "NON_NULL") {
+            return this.refusal(type.nullable(), value);
+        }
+        if (type.kind == "LIST") {
+            const item = type.of ?? type;
+            for (const each of value as List<Any?> ?? [value]) {
+                const problem = this.refusal(item, each);
+                if (problem != null) {
+                    return problem;
+                }
+            }
+
+            return null;
+        }
+        const named = this.named(type.name);
+        if (named.kind != "INPUT_OBJECT" || value is not Map<string, Any?> object) {
+            return null;
+        }
+        if (named.variants.isNotEmpty()) {
+            let set = 0;
+            for (const [field, given] of object) {
+                if (!named.variants.has(field)) {
+                    set = 2;
+                    break;
+                }
+                if (given != null) {
+                    set++;
+                }
+            }
+            if (set != 1) {
+                const cases = named.variants.keys().toList().join("`, `");
+
+                return `"${named.name}" takes exactly one of \`${cases}\`.`;
+            }
+        }
+        for (const [field, given] of object) {
+            const member = named.fields.get(field);
+            const problem = member == null ? null : this.refusal(member.type, given);
             if (problem != null) {
                 return problem;
             }
@@ -204,7 +261,21 @@ internal final class GraphSchema
             return named.values.get(name);
         }
         if (named.kind == "INPUT_OBJECT" && value is Map<string, Any?> object) {
-            return this.arguments(named.fields, object);
+            const written = this.arguments(named.fields, object);
+            if (named.variants.isEmpty()) {
+                return written;
+            }
+            // The one case that is set, as JSON writes it, under its tag.
+            for (const [field, fields] of written) {
+                if (fields is Map<string, Any?> own) {
+                    Map<string, Any?> tagged = [named.tagKey : named.variants.get(field) ?? ""];
+                    for (const [key, each] of own) {
+                        tagged[key] = each;
+                    }
+
+                    return tagged;
+                }
+            }
         }
 
         return value;
@@ -262,8 +333,8 @@ internal final class GraphSchema
             );
         }
         if (JsonSchema.variantsOf(type).isNotEmpty()) {
-            // GraphQL takes no union as an argument.
-            return input ? this.scalar("JSON") : this.union(type);
+            // GraphQL takes no union as an argument, but an input object in which one field is set.
+            return input ? this.oneOf(type) : this.union(type);
         }
 
         return this.object(type, input);
@@ -317,6 +388,22 @@ internal final class GraphSchema
                 declared.variants[variant.tag() ?? ""] = member;
                 const object = this.named(member);
                 object.unions = [...object.unions, name];
+            }
+        }
+
+        return new GraphRef("NAMED", name, null);
+    }
+
+    private GraphRef oneOf(Class<Any?> type)
+    {
+        const name = `${GraphSchema.short(type)}Input`;
+        if (!this.declared(name, type)) {
+            const declared = this.declare("INPUT_OBJECT", name, type);
+            declared.tagKey = JsonSchema.keyOf(type.attributeData<Tag>(), "type");
+            for (const variant of JsonSchema.variantsOf(type)) {
+                const field = global.lcfirst(GraphSchema.short(variant));
+                declared.variants[field] = variant.tag() ?? "";
+                declared.fields[field] = new GraphMember(field, this.object(variant, true), [:], null);
             }
         }
 

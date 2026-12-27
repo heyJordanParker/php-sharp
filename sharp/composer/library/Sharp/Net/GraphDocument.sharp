@@ -4,8 +4,7 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Text.Regex;
 
-/// The one operation a GraphQL request's document writes, with each fragment in the place it is spread. Block strings
-/// aren't read yet.
+/// The one operation a GraphQL request's document writes, with each fragment in the place it is spread.
 internal final class GraphDocument
 {
     private int at = 0;
@@ -30,7 +29,8 @@ internal final class GraphDocument
     {
         const tokens =
             Regex.parse(
-                "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?" + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
+                "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?" + "|\"\"\"(?:\\\\\"\"\"|(?!\"\"\")[\\s\\S])*\"\"\""
+                + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
             ).ok() ?? throw new InvalidOperationException("GraphQL: the tokens' pattern does not compile");
         List<string> read = [];
         for (const found of tokens.matchAll(source)) {
@@ -246,6 +246,9 @@ internal final class GraphDocument
             return fields;
         }
         const token = this.next();
+        if (token.startsWith(`"""`)) {
+            return GraphDocument.block(token);
+        }
         const literal = Json.parse<JsonValue>(token).ok();
         if (literal != null) {
             return literal.value;
@@ -253,6 +256,36 @@ internal final class GraphDocument
 
         // What is no JSON literal and reads as a name is an enum's case.
         return GraphDocument.named(token) ? token : throw new FormatException(`Unexpected "${token}".`);
+    }
+
+    /// A block string's text: without the indent its later lines share, or the blank lines around it.
+    private static string block(string token)
+    {
+        const lines = token.substring(3, token.length() - 3)
+            .replace(`\\"""`, `"""`)
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split("\n");
+        let indent = -1;
+        for (let i = 1; i < lines.count(); i++) {
+            const text = global.ltrim(lines[i], " \t");
+            const own = lines[i].length() - text.length();
+            if (text != "" && (indent < 0 || own < indent)) {
+                indent = own;
+            }
+        }
+        List<string> read = [lines[0]];
+        for (let i = 1; i < lines.count(); i++) {
+            read.add(indent > 0 ? global.substr(lines[i], indent) : lines[i]);
+        }
+        while (read.isNotEmpty() && global.trim(read[0], " \t") == "") {
+            read.removeFirst();
+        }
+        while (read.isNotEmpty() && global.trim(read[read.count() - 1], " \t") == "") {
+            read.removeLast();
+        }
+
+        return read.join("\n");
     }
 
     private static bool named(string token) => global.preg_match("/\\A[_A-Za-z]\\w*\\z/", token) == 1;

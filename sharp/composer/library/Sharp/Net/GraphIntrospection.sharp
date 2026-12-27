@@ -123,7 +123,7 @@ internal final class GraphIntrospection
             return null;
         }
         if (field.name == "isOneOf") {
-            return false;
+            return named != null && named.kind == "INPUT_OBJECT" && named.variants.isNotEmpty();
         }
         throw new FormatException(`Cannot query field "${field.name}" of "__Type".`);
     }
