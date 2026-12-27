@@ -6298,9 +6298,13 @@ impl<'program, 'check> Front<'program, 'check> {
             b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
             _ => None,
         };
-        let zone = zone.filter(|_| self.checked.file().is_standard_library && owner == b"TimeZone");
+        let zone = zone.filter(|_| owner == b"TimeZone");
+        // What `Query` asks PHP's `parse_str`.
+        let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
+        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
+        let native = native.filter(|_| self.checked.file().is_standard_library);
         let statements = match method.body {
-            _ if let Some((symbol, gives)) = zone => {
+            _ if let Some((symbol, gives)) = native => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
 
                 vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
@@ -9704,20 +9708,17 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         if let Some(Expression::GenericClass(generic)) = object
             && name.value == b"parse"
-            && self.names_collection(generic.class)
+            && (self.names_collection(generic.class) || self.parses_itself(body.tables, generic.class))
         {
             return self.parsed(body, expression, arguments);
         }
         // A struct or a class that declares no `parse` has the one the language gives it.
-        if let Some(Expression::ConstantAccess(class)) = object
+        if let Some(class) = object
             && name.value == b"parse"
-            && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
+            && matches!(class, Expression::ConstantAccess(_))
+            && self.parses_itself(body.tables, class)
         {
-            let class = self.checked.names().get(&class.name).to_ascii_lowercase();
-            let template = body.tables.templates.get(&class);
-            if template.is_some_and(|template| template.methods.iter().all(|method| method.name != b"parse")) {
-                return self.parsed(body, expression, arguments);
-            }
+            return self.parsed(body, expression, arguments);
         }
         // `Self` is no value, so a call on it is the call of a static method.
         let on_self = matches!(object, Some(Expression::Self_(_)));

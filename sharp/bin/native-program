@@ -4014,6 +4014,123 @@ OUTPUT
 echo "The native program's parsed collections ran as expected."
 }
 
+# `Query.parse` reads numbers and bools from text, a generic struct parses with its type arguments, and a `parse` takes
+# its value by name. Each line is what PHP's engine prints.
+text_parse() {
+cd "$project"
+"$sharp" new console text-parse-app
+cd text-parse-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Encoding.Query;
+
+public class Commands
+{
+    public Commands(private Console console { get; }) {}
+
+    public void main()
+    {
+        this.show("q=shoes&page=2&price=3&sale=true&level=2&ids[]=4&ids[]=5&seen[]=6&rates[a]=1.5&note=");
+        this.show("q=1&page=x&price=1e3&sale=1&level=9&ids[]=a&seen=7&rates[a]=b&note=+5");
+        this.show("q=a&page=%202%20&price=.5&sale=false&level=1&ids=3&seen[]=x&rates=1&note=-0");
+        this.show("page=99999999999999999999&price=nan&level=x&seen[k]=2");
+        Map<string, Any?> row = ["value": 3];
+        this.console.writeLine(`${List<int>.parse(value: [1, 2]).unwrap().count()}`);
+        this.console.writeLine(`${Box<int>.parse(row).unwrap().value}`);
+        this.console.writeLine(Box<string>.parse(row).ok() == null ? "none" : "some");
+        match (Box<List<int>>.parse(row)) {
+            Result.Ok(Box<List<int>> box) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        match (Query.parse<Box<int>>("value=8")) {
+            Result.Ok(Box<int> box) => this.console.writeLine(`${box.value + 1}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        match (Pair<string, Box<int>>.parse(["first": "a", "second": 4])) {
+            Result.Ok(Pair<string, Box<int>> pair) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+
+    private void show(string query)
+    {
+        match (Query.parse<Search>(query)) {
+            Result.Ok(Search found) => {
+                this.console.writeLine(`${found.q} ${found.page + 1} ${found.price > 1.0} ${found.sale}`);
+                this.console.writeLine(`${found.level.value} ${found.ids.count()} ${found.seen.count()}`);
+                for (const [name, rate] of found.rates) {
+                    this.console.writeLine(`${name} ${rate > 1.0} [${found.note ?? "null"}]`);
+                }
+            },
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Search.sharp <<'SHARP'
+namespace App;
+
+internal struct Search
+{
+    internal Search(
+        internal string q { get; },
+        internal int page { get; },
+        internal float price { get; },
+        internal bool sale { get; },
+        internal Level level { get; },
+        internal List<int> ids { get; },
+        internal Set<int> seen { get; },
+        internal Map<string, float> rates { get; },
+        internal string? note { get; },
+    ) {}
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : int
+{
+    case Low = 1;
+    case High = 2;
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal struct Box<T>
+{
+    internal Box(internal T value { get; }) {}
+}
+SHARP
+cat > app/Pair.sharp <<'SHARP'
+namespace App;
+
+internal struct Pair<A, B>
+{
+    internal Pair(internal A first { get; }, internal B second { get; }) {}
+}
+SHARP
+"$sharp" debug native "$project/text-parse" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/text-parse" > text-parse.out
+diff - text-parse.out <<'OUTPUT'
+shoes 3 true true
+2 2 1
+a true []
+page: expected int, got string 'x'; sale: expected bool, got string '1'; level: expected 1 or 2, got int 9; ids[0]: expected int, got string 'a'; seen: expected Set<int>, got string '7'; rates["a"]: expected float, got string 'b'
+ids: expected List<int>, got string '3'; seen[0]: expected int, got string 'x'; rates: expected Map<string, float>, got string '1'
+q: missing; page: expected int, got string '99999999999999999999'; price: expected float, got string 'nan'; sale: missing; level: expected 1 or 2, got string 'x'; ids: missing; rates: missing
+2
+3
+none
+value: expected List<int>, got int 3
+9
+second: expected App.Box<int>, got int 4
+OUTPUT
+echo "The native program's parse of text ran as expected."
+}
+
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
 getters() {
@@ -9679,7 +9796,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
