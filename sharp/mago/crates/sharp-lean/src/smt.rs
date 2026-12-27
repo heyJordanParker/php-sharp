@@ -85,6 +85,21 @@ pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &st
     if sort.starts_with("(Seq ") || sort.starts_with("(Map ") {
         let kept = format!("(let ((given ({raw} {parameter}))) {range})");
         let read_value = format!("({read} {parameter})");
+        let variant = std::env::var("SHARP_Z3_VARIANT").unwrap_or_default();
+        if variant == "none" {
+            return define(read, &binder, sort, &format!("({raw} {parameter})"), false);
+        }
+        if variant == "ite" {
+            let term = format!("(let ((given ({raw} {parameter}))) (ite {range} given {empty}))");
+
+            return define(read, &binder, sort, &term, false);
+        }
+        if variant == "nolink" {
+            return format!(
+                "(declare-fun {read} ({domain}) {sort})\n\
+                 (assert (forall ({binder}) (! (let ((given {read_value})) {range}) :pattern ({read_value}))))"
+            );
+        }
 
         return format!(
             "(declare-fun {read} ({domain}) {sort})\n\
