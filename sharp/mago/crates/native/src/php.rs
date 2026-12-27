@@ -930,6 +930,20 @@ impl<'program> Front<'program> {
                     mir::Property { name, visibility, declared_by, written, takes, state, writers, word: None }
                 });
                 let mut properties: Vec<_> = properties.collect();
+                let mut fields = fields;
+                if let Some(name) = self.added_properties(used.declared) {
+                    fields.push(Type::Mixed);
+                    properties.push(mir::Property {
+                        name,
+                        visibility: 0,
+                        declared_by: self.classes[used.declared].full.to_vec(),
+                        written: Vec::new(),
+                        takes: Vec::new(),
+                        state: 0,
+                        writers: 0,
+                        word: None,
+                    });
+                }
                 if !self.script {
                     properties.extend(self.case_properties(used.declared));
                 }
@@ -1841,6 +1855,34 @@ impl<'program> Front<'program> {
         }
 
         words
+    }
+
+    /// The name of the property that holds what a program adds to an object of the class, which the runtime reads: a
+    /// zero byte, and a `!` after it where adding one is deprecated. None for a class whose objects take none.
+    fn added_properties(&self, declared: usize) -> Option<Vec<u8>> {
+        let readonly = |modifier: &Modifier<'_>| matches!(modifier, Modifier::Readonly(_));
+        let node = self.classes[declared].class?;
+        if node.modifiers.iter().any(readonly) {
+            return None;
+        }
+        let mut at = Some(declared);
+        while let Some(held) = at {
+            let allows = self.classes[held].class.is_some_and(|node| {
+                let mut attributes = node.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+
+                attributes.any(|attribute| {
+                    let name = attribute.name.value();
+
+                    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"AllowDynamicProperties")
+                })
+            });
+            if allows {
+                return Some(b"\0".to_vec());
+            }
+            at = self.parent_of(held).ok().flatten();
+        }
+
+        Some(b"\0!".to_vec())
     }
 
     /// The properties of a case of the class, which its functions give.

@@ -103,8 +103,11 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
     let Some(value) = names::set_field(held, name, value) else {
         return;
     };
-    let written = held.edit_properties(|properties| properties.insert(Key::Text(name.clone()), value));
-    assert!(written, "a property of a declared class is written on a value of any type");
+    if held.properties().is_some() {
+        held.edit_properties(|properties| properties.insert(Key::Text(name.clone()), value));
+    } else {
+        assert!(names::add(held, name, value), "a property of a built-in class is written on a value of any type");
+    }
 }
 
 /// Whether PHP's `isset` of `$object->name` holds.
@@ -131,7 +134,7 @@ pub fn unset(object: &Mixed, name: &Text) {
     let removed = held.edit_properties(|properties| {
         properties.remove(&Key::Text(name.clone()));
     });
-    assert!(removed, "a property of a declared class is unset on a value of any type");
+    assert!(removed || names::remove_added(held, name), "a property of a built-in class is unset on a value of any type");
 }
 
 /// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.

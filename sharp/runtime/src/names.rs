@@ -247,6 +247,58 @@ struct Declaration {
     writers: Writers,
 }
 
+/// The array of the properties a program adds to an object of a class. The compiler declares it as one more property,
+/// whose name starts with a zero byte, and with a `!` after it where adding one is deprecated.
+#[derive(Clone, Copy)]
+struct Added {
+    place: AddedPlace,
+    deprecated: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AddedPlace {
+    /// The field of an object the interpreter made.
+    Slot(usize),
+    /// The field of a compiled object.
+    Field(Read, Call),
+}
+
+impl Added {
+    fn read(self, object: &Reference) -> Option<Array> {
+        let held = match self.place {
+            AddedPlace::Slot(at) => object.field(at)?,
+            AddedPlace::Field(of, _) => read(of, object.object()),
+        };
+        match held {
+            Mixed::Array(properties) => Some(properties),
+            _ => None,
+        }
+    }
+
+    fn write(self, object: &Reference, value: Mixed) {
+        match self.place {
+            AddedPlace::Slot(at) => {
+                let _ = object.set_field(at, value);
+            }
+            AddedPlace::Field(_, write) => {
+                let passed = [Words::new(Mixed::Object(object.clone())), Words::new(value)];
+                // SAFETY: a field's write was declared for objects of this class, and takes a holder of each of the two.
+                let given = unsafe { write(std::ptr::null(), passed.as_ptr(), passed.len()) };
+                // SAFETY: a call gives one holder of its result.
+                drop(unsafe { given.take() });
+            }
+        }
+    }
+
+    /// Changes the array, whose only holder is this for the change, so a long run of additions copies it never.
+    fn edit(self, object: &Reference, edit: impl FnOnce(&mut Array)) {
+        let mut properties = self.read(object).unwrap_or_else(Array::new);
+        self.write(object, Mixed::Null);
+        edit(&mut properties);
+        self.write(object, Mixed::Array(properties));
+    }
+}
+
 /// A method as it was declared, and who may call it.
 struct Method {
     /// The name as it was declared.
@@ -311,6 +363,8 @@ struct Class {
     fields: Vec<Declaration>,
     /// The properties of a class the interpreter runs, whose objects hold each at its place here.
     slots: Vec<Slot>,
+    /// Where an object holds the properties no class declares, for a class that takes them.
+    added: Option<Added>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
     /// Whether a method runs a hook of one of its properties.
@@ -623,11 +677,24 @@ pub fn declare_method(
 /// Declares the properties of a class the interpreter runs, in the order its objects hold them.
 pub fn declare_slots(class: &[u8], slots: Vec<Slot>) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    names.classes.entry(folded(class)).or_default().slots = slots;
+    let mut slots = slots;
+    let added = slots.last().filter(|slot| slot.name.starts_with(b"\0"));
+    let added = added.map(|slot| Added { deprecated: slot.name.len() > 1, place: AddedPlace::Slot(slots.len() - 1) });
+    if added.is_some() {
+        slots.pop();
+    }
+    let held = names.classes.entry(folded(class)).or_default();
+    held.slots = slots;
+    held.added = added;
 }
 
 /// Declares the properties of a declared class, in PHP's order.
 pub fn declare_fields(class: &[u8], fields: &[Field]) {
+    let (added, fields): (Vec<&Field>, Vec<&Field>) = fields.iter().partition(|field| field.name.starts_with(b"\0"));
+    let added = added.first().map(|field| Added {
+        deprecated: field.name.len() > 1,
+        place: AddedPlace::Field(field.read, field.write),
+    });
     let declarations = fields.iter().map(|field| Declaration {
         name: field.name.to_vec(),
         declared_by: field.declared_by.to_vec(),
@@ -640,7 +707,63 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
         writers: field.writers,
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    names.classes.entry(folded(class)).or_default().fields = declarations.collect();
+    let held = names.classes.entry(folded(class)).or_default();
+    held.fields = declarations.collect();
+    held.added = added;
+}
+
+/// The object's class, and where it holds the properties no class declares, where it is a declared one.
+fn added_of(object: &Reference) -> Option<(Vec<u8>, Option<Added>)> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let class = match names.interpreted_class(object) {
+        Some((_, class)) => class,
+        None => names.classes.get(names.tables.get(&table(object.object()))?)?,
+    };
+
+    Some((class.name.clone(), class.added))
+}
+
+/// The value of the property a program added to the object.
+fn added_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    let (_, added) = added_of(object)?;
+
+    added?.read(object)?.get(&crate::mixed::key_of(&Text::new(name.to_vec())))
+}
+
+/// Writes a property no class declares, or throws PHP's `Error` for a class that takes none. Gives false where the
+/// object's class is not a declared one.
+pub(crate) fn add(object: &Reference, name: &[u8], value: Mixed) -> bool {
+    let Some((class, added)) = added_of(object) else {
+        return false;
+    };
+    let shown = format!("{}::${}", String::from_utf8_lossy(&class), String::from_utf8_lossy(name));
+    let Some(added) = added else {
+        assert!(raise(b"error", &format!("Cannot create dynamic property {shown}")), "{shown}");
+
+        return true;
+    };
+    let key = crate::mixed::key_of(&Text::new(name.to_vec()));
+    if added.deprecated && added.read(object).and_then(|held| held.get(&key)).is_none() {
+        warn(&format!("{DEPRECATION}Creation of dynamic property {shown} is deprecated"));
+    }
+    added.edit(object, |properties| properties.insert(key, value));
+
+    true
+}
+
+/// Removes a property a program added to the object. Gives false where the object's class is not a declared one.
+pub(crate) fn remove_added(object: &Reference, name: &[u8]) -> bool {
+    let Some((_, added)) = added_of(object) else {
+        return false;
+    };
+    if let Some(added) = added {
+        let key = crate::mixed::key_of(&Text::new(name.to_vec()));
+        added.edit(object, |properties| {
+            properties.remove(&key);
+        });
+    }
+
+    true
 }
 
 /// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
@@ -855,9 +978,11 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
                 unwritten: None,
             })
         });
+        let properties = properties.chain(added_properties(class, object));
 
         return Some(Shape { class: class.name.clone(), properties: properties.collect() });
     }
+    let added = object;
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     let properties = class.fields.iter().map(|field| {
@@ -875,8 +1000,16 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
             unwritten,
         }
     });
+    let properties = properties.chain(added_properties(class, added));
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
+}
+
+/// The properties a program added to the object, which stand after those its class declares.
+fn added_properties(class: &Class, object: &Reference) -> Vec<Property> {
+    let added = class.added.and_then(|added| added.read(object));
+
+    added.map_or_else(Vec::new, |properties| dynamic_shape(&properties).properties)
 }
 
 /// How a property was declared, as reflection describes it.
@@ -939,7 +1072,10 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
-        let at = class.slots.iter().rposition(|slot| slot.name == name)?;
+        let Some(at) = class.slots.iter().rposition(|slot| slot.name == name) else {
+            drop(names);
+            return added_value(object, name);
+        };
         if class.hooked {
             let (hook, held) = (class.hook(name, "get"), class.name.clone());
             let written_only = class.hook(name, "virtual").is_some() && class.hook(name, "set").is_some();
@@ -954,12 +1090,14 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
         }
         return object.field(at);
     }
-    let object = object.object();
-    let class = names.classes.get(names.tables.get(&table(object))?)?;
+    let class = names.classes.get(names.tables.get(&table(object.object()))?)?;
     // A parent's private property of the name stands before the class's own.
-    let field = class.fields.iter().rev().find(|field| field.name == name)?;
+    let Some(field) = class.fields.iter().rev().find(|field| field.name == name) else {
+        drop(names);
+        return added_value(object, name);
+    };
 
-    Some(read(field.read, object))
+    Some(read(field.read, object.object()))
 }
 
 /// The class that declares the property of the name, where the object's class is a compiled one and nothing has written
@@ -1059,14 +1197,7 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     };
     let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let Some(place) = places.iter().rev().find(|place| place.name == name) else {
-        let message = format!(
-            "A write of the property {}::${}, which no class declares, is not answered yet",
-            shown(&class),
-            shown(name)
-        );
-        assert!(raise(b"error", &message), "{message}");
-
-        return None;
+        return Some(value);
     };
     // PHP's words for why code of the class `from` may not write a property that it reads.
     let narrowed = match place.writers {
@@ -1583,7 +1714,8 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
         return Some(Mixed::Object(copy));
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let fields = names.interpreted_class(object)?.1.slots.len();
+    let class = names.interpreted_class(object)?.1;
+    let fields = class.slots.len() + usize::from(class.added.is_some());
     drop(names);
     let copy = Reference::instance(object.class()?, object.declared()?, fields);
     for at in 0..fields {
