@@ -134,7 +134,10 @@ pub fn unset(object: &Mixed, name: &Text) {
     let removed = held.edit_properties(|properties| {
         properties.remove(&Key::Text(name.clone()));
     });
-    assert!(removed || names::remove_added(held, name), "a property of a built-in class is unset on a value of any type");
+    assert!(
+        removed || names::remove_added(held, name),
+        "a property of a built-in class is unset on a value of any type"
+    );
 }
 
 /// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.

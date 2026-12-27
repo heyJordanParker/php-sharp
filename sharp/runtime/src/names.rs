@@ -691,10 +691,9 @@ pub fn declare_slots(class: &[u8], slots: Vec<Slot>) {
 /// Declares the properties of a declared class, in PHP's order.
 pub fn declare_fields(class: &[u8], fields: &[Field]) {
     let (added, fields): (Vec<&Field>, Vec<&Field>) = fields.iter().partition(|field| field.name.starts_with(b"\0"));
-    let added = added.first().map(|field| Added {
-        deprecated: field.name.len() > 1,
-        place: AddedPlace::Field(field.read, field.write),
-    });
+    let added = added
+        .first()
+        .map(|field| Added { deprecated: field.name.len() > 1, place: AddedPlace::Field(field.read, field.write) });
     let declarations = fields.iter().map(|field| Declaration {
         name: field.name.to_vec(),
         declared_by: field.declared_by.to_vec(),
