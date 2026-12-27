@@ -1097,8 +1097,8 @@ struct Layout<'context> {
     /// How many slots come before the first field.
     header: u32,
     fields: Vec<Type>,
-    /// The place of each `late` field, with what a read of it throws before its first write.
-    late: Vec<(usize, String)>,
+    /// [`mir::Class::late`].
+    late: Vec<(usize, Option<usize>, String)>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -3101,6 +3101,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
+                if let Some(&(_, Some(flag), _)) = self.classes[class.0].late.iter().find(|(field, ..)| field == index)
+                {
+                    let slot = self.slot(object.into_pointer_value(), *class, flag)?;
+                    self.builder.build_store(slot, self.context.bool_type().const_int(1, false))?;
+                }
                 self.let_go(object, lent)?;
                 value
             }
@@ -4229,7 +4234,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok((object, lent, slot, kind))
     }
 
-    /// Throws when `value`, read from the field `index` of `object`, is that of a `late` field no code has written.
+    /// Throws when `value`, read from the field `index` of `object`, is that of a field of [`mir::Class::late`] no code
+    /// has written.
     fn written(
         &self,
         object: BasicValueEnum<'context>,
@@ -4239,10 +4245,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: usize,
     ) -> Result<(), Failure> {
         let classes = self.classes;
-        let Some((_, message)) = classes[class.0].late.iter().find(|(slot, _)| *slot == index) else {
+        let Some((_, flag, message)) = classes[class.0].late.iter().find(|(slot, ..)| *slot == index) else {
             return Ok(());
         };
-        let unset = self.builder.build_is_null(value.into_pointer_value(), "")?;
+        let unset = match flag {
+            Some(flag) => {
+                let slot = self.slot(object.into_pointer_value(), class, *flag)?;
+                let kind = self.context.bool_type();
+                let set = self.builder.build_load(kind, slot, "")?.into_int_value();
+
+                self.builder.build_not(set, "")?
+            }
+            None => self.builder.build_is_null(value.into_pointer_value(), "")?,
+        };
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
