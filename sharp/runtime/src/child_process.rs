@@ -236,14 +236,13 @@ pub extern "C" fn sharp_process_signal_catch(signal: i64) -> bool {
         return false;
     };
     ARRIVED.fetch_and(!(1 << (number & 63)), Ordering::SeqCst);
-    // SAFETY: a zeroed `sigaction` is one with no flags and an empty mask, the handler only sets a bit, and both
-    // calls read the structure they are given.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = arrived as extern "C" fn(libc::c_int) as usize;
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigaction(number, &raw const action, std::ptr::null_mut()) == 0
-    }
+    let mut held = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a zeroed `sigaction` is valid.
+    let action = unsafe { held.assume_init_mut() };
+    action.sa_sigaction = arrived as *const () as libc::sighandler_t;
+    action.sa_flags = libc::SA_RESTART;
+    // SAFETY: the action is whole, and the handler only sets a bit.
+    unsafe { libc::sigaction(number, action, std::ptr::null_mut()) == 0 }
 }
 
 /// Whether the signal arrived, and otherwise has the next sleep end soon, to ask again.
@@ -288,7 +287,7 @@ impl Started {
         let Some(output) = &mut self.output else {
             return;
         };
-        let mut piece = [0_u8; 0x4000];
+        let mut piece = [0u8; 0x4000];
         match output.read(&mut piece) {
             Ok(0) => self.output = None,
             Ok(read) => self.received.extend(piece.iter().take(read)),
