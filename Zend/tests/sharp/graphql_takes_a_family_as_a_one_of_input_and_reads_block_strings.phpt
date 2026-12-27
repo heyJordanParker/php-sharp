@@ -75,7 +75,9 @@ public class Desk
 {
     internal string pay(Payment payment)
     {
-        const paid = payment.tender is Card card ? `card ${card.last4}` : "cash";
+        const paid = payment.tender is Card card
+            ? `card ${card.last4}`
+            : payment.tender is Cash cash ? `cash ${cash.cents}` : "none";
 
         return `${paid}|${payment.note}`;
     }
@@ -167,7 +169,7 @@ remove_project($root);
 --EXPECT--
 php app/Console/Client.sharp
   {"data":{"deskPay":"card 4242|"}}
-  {"data":{"deskPay":"cash|Two\n  lines, \"quoted\""}}
+  {"data":{"deskPay":"cash 500|Two\n  lines, \"quoted\""}}
   {"errors":[{"message":"\"TenderInput\" takes exactly one of `card`, `cash`."}]}
   {"errors":[{"message":"\"TenderInput\" takes exactly one of `card`, `cash`."}]}
   {"data":{"__type":{"kind":"INPUT_OBJECT","isOneOf":true,"inputFields":[{"name":"card","type":{"name":"CardInput"}},{"name":"cash","type":{"name":"CashInput"}}]}}}
