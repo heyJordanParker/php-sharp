@@ -3,9 +3,7 @@ namespace Sharp.IO;
 import Sharp.Internal;
 import Sharp.System.TerminalSize;
 
-extern Internal.consoleScreen uses Console;
 extern Internal.consoleDraw uses Console;
-extern Internal.consoleReady uses Console;
 extern Internal.consoleResized uses Console;
 
 internal class SystemScreen : Screen
