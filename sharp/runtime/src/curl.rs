@@ -37,6 +37,35 @@ pub(crate) struct Curl {
     pub multi_set: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int,
     pub multi_error_text: unsafe extern "C" fn(c_int) -> *const c_char,
     pub push_header: unsafe extern "C" fn(*mut c_void, usize) -> *const c_char,
+    pub share_init: unsafe extern "C" fn() -> *mut c_void,
+    pub share_cleanup: unsafe extern "C" fn(*mut c_void) -> c_int,
+    pub share_set: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int,
+    pub share_error_text: unsafe extern "C" fn(c_int) -> *const c_char,
+    pub version: unsafe extern "C" fn() -> *const Version,
+    pub upkeep: unsafe extern "C" fn(*mut c_void) -> c_int,
+    pub pause: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+}
+
+/// libcurl's `curl_version_info_data`, as far as PHP reads it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Version {
+    pub age: c_int,
+    pub version: *const c_char,
+    pub version_number: u32,
+    pub host: *const c_char,
+    pub features: c_int,
+    pub ssl_version: *const c_char,
+    pub ssl_version_number: c_long,
+    pub libz_version: *const c_char,
+    pub protocols: *const *const c_char,
+    pub ares: *const c_char,
+    pub ares_number: c_int,
+    pub libidn: *const c_char,
+    pub iconv_version_number: c_int,
+    pub libssh_version: *const c_char,
+    pub brotli_version_number: u32,
+    pub brotli_version: *const c_char,
 }
 
 /// libcurl's `CURLMsg`.

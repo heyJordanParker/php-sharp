@@ -2,6 +2,11 @@
  * archive of its own, so no other program links libcurl. The runtime's struct src/curl.rs `Curl` reads this table. */
 #include <curl/curl.h>
 
+static curl_version_info_data *version(void)
+{
+	return curl_version_info(CURLVERSION_NOW);
+}
+
 static const struct {
 	void (*global_init)(void);
 	void (*init)(void);
@@ -32,6 +37,13 @@ static const struct {
 	void (*multi_set)(void);
 	void (*multi_error_text)(void);
 	void (*push_header)(void);
+	void (*share_init)(void);
+	void (*share_cleanup)(void);
+	void (*share_set)(void);
+	void (*share_error_text)(void);
+	void (*version)(void);
+	void (*upkeep)(void);
+	void (*pause)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(curl_global_init),
@@ -63,6 +75,13 @@ static const struct {
 	FUNCTION((curl_multi_setopt)),
 	FUNCTION(curl_multi_strerror),
 	FUNCTION(curl_pushheader_bynum),
+	FUNCTION(curl_share_init),
+	FUNCTION(curl_share_cleanup),
+	FUNCTION((curl_share_setopt)),
+	FUNCTION(curl_share_strerror),
+	FUNCTION(version),
+	FUNCTION(curl_easy_upkeep),
+	FUNCTION(curl_easy_pause),
 };
 
 const void *sharp_curl(void)

@@ -23,3 +23,11 @@ curl_multi_strerror
 curl_multi_setopt
 curl_multi_close
 curl_multi_get_handles
+curl_version
+curl_upkeep
+curl_pause
+curl_share_init
+curl_share_close
+curl_share_setopt
+curl_share_errno
+curl_share_strerror
