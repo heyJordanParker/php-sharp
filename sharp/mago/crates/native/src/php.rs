@@ -677,17 +677,20 @@ fn returns_static(method: &Method<'_>) -> bool {
     matches!(method.return_type_hint.as_ref().map(|hint| &hint.hint), Some(Hint::Static(_)))
 }
 
-/// Whether the code says `static`, or asks which class it was called on.
-fn names_static(node: Node<'_, '_>) -> bool {
+/// Whether the code says `static`, or asks which class it was called on. Where `callables` counts, so does a question
+/// of what it can call, which `static::` in a name decides.
+fn names_static(node: Node<'_, '_>, callables: bool) -> bool {
     let mut names = match node {
         Node::Expression(Expression::Static(_)) => true,
         Node::FunctionCall(call) => matches!(
             call.function,
-            Expression::Identifier(name) if name.value().ends_with(b"get_called_class")
+            Expression::Identifier(name)
+                if name.value().ends_with(b"get_called_class")
+                    || (callables && name.value().ends_with(b"is_callable"))
         ),
         _ => false,
     };
-    node.visit_children(&mut |child| names = names || names_static(child));
+    node.visit_children(&mut |child| names = names || names_static(child, callables));
 
     names
 }
@@ -2295,7 +2298,8 @@ impl<'program> Front<'program> {
         }
         seen.push((class, name.to_vec()));
         let node = Node::Method(method);
-        if names_static(node) || returns_static(method) || scope::runs_text(node) {
+        // A script's call asks by its name, and runs as the class its method is written for.
+        if names_static(node, !self.script) || returns_static(method) || scope::runs_text(node) {
             return true;
         }
         let mut passed = Vec::new();
@@ -4305,7 +4309,10 @@ impl<'program> Front<'program> {
         // on another object starts from that class.
         let forwards = match expression {
             Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
-            _ => on_this || matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+            // A static method holds no `$this`, so its first local is a variable like any other.
+            _ => {
+                matches!(receiver, Some(mir::Expression::Local(local)) if body.names.get(b"$this".as_slice()) == Some(&local))
+            }
         };
         let by_object = receiver.is_some()
             && !above
