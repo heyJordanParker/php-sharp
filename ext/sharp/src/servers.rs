@@ -3,21 +3,33 @@
 //! it comes back to its pool.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::thread::ThreadId;
 
 use crate::driver::lock;
 
+tokio::task_local! {
+    /// The thread that started the call the I/O thread runs: a web server's request, or a program.
+    pub static OWNER: ThreadId;
+}
+
 static COUNTING: AtomicBool = AtomicBool::new(false);
 static SWITCHING_ON: AtomicBool = AtomicBool::new(false);
-static WORK: AtomicU64 = AtomicU64::new(0);
-static IN_LINE: AtomicU64 = AtomicU64::new(0);
+/// The totals of each thread's connections, so a web server's requests don't count each other's.
+static TOTALS: LazyLock<Mutex<HashMap<ThreadId, Spent>>> = LazyLock::new(Mutex::default);
 static UNSEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+/// The thread a connection is borrowed for.
+pub fn owner() -> ThreadId {
+    OWNER.try_with(|owner| *owner).unwrap_or_else(|_| std::thread::current().id())
+}
+
 /// What a server has done for one connection since a start of its own, in nanoseconds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Spent {
     pub work: u64,
     pub in_line: u64,
@@ -33,11 +45,13 @@ impl Meter {
         *lock(&self.0) = None;
     }
 
-    /// Adds what the server did since the last reading to the process's totals.
-    pub fn read(&self, now: Spent) {
+    /// Adds what the server did since the last reading to the totals of `owner`.
+    pub fn read(&self, owner: ThreadId, now: Spent) {
         if let Some(last) = lock(&self.0).replace(now) {
-            WORK.fetch_add(now.work.saturating_sub(last.work), Ordering::Relaxed);
-            IN_LINE.fetch_add(now.in_line.saturating_sub(last.in_line), Ordering::Relaxed);
+            let mut totals = lock(&TOTALS);
+            let total = totals.entry(owner).or_default();
+            total.work += now.work.saturating_sub(last.work);
+            total.in_line += now.in_line.saturating_sub(last.in_line);
         }
     }
 }
@@ -65,13 +79,10 @@ pub fn unseen(why: String) {
     lock(&UNSEEN).insert(why);
 }
 
-/// The totals as "<work> <in line>", then a line for each server that doesn't tell them.
-pub fn totals() -> String {
-    let mut totals = format!(
-        "{} {}",
-        WORK.load(Ordering::Relaxed),
-        IN_LINE.load(Ordering::Relaxed)
-    );
+/// The totals of `owner` as "<work> <in line>", then a line for each server that doesn't tell them.
+pub fn totals(owner: ThreadId) -> String {
+    let total = lock(&TOTALS).get(&owner).copied().unwrap_or_default();
+    let mut totals = format!("{} {}", total.work, total.in_line);
     for why in lock(&UNSEEN).iter() {
         totals.push('\n');
         totals.push_str(why);

@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 8d386f06faf1b239390c0cd0103a6cf3716c28e9 */
+ * Stub hash: 84f21ff71806c3aaf20f5aba69880edaa8f18005 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -93,8 +93,9 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_timeInLine arginfo_Sharp_Internal_processorCount
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_serversUsed, 0, 1, IS_STRING, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_serversUsed, 0, 2, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, switchOn, _IS_BOOL, 0)
+	ZEND_ARG_TYPE_INFO(0, running, _IS_BOOL, 0)
 ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_activity arginfo_Sharp_Internal_processorCount

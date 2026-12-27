@@ -446,7 +446,10 @@ pub unsafe extern "C" fn sharp_io_start(
         let runtime = runtime().map_err(str::to_owned)?;
         let task = Arc::clone(&exchange);
         // A call that panics answers with the panic's message, so the request thread that waits on its pipe ends.
-        let call = runtime.handle.spawn(run(&runtime.client, payload));
+        let owner = std::thread::current().id();
+        let call = runtime
+            .handle
+            .spawn(crate::servers::OWNER.scope(owner, run(&runtime.client, payload)));
         let abort = call.abort_handle();
         runtime.handle.spawn(async move {
             let answer = match call.await {
@@ -484,19 +487,26 @@ pub unsafe extern "C" fn sharp_io_start(
     Arc::into_raw(exchange)
 }
 
-/// What the database servers did for this process, as `servers::totals` writes it, after reading each borrowed
-/// connection. Counting starts here.
+/// What the database servers did for this thread's connections, as `servers::totals` writes it, after reading each. With
+/// `running`, one a statement runs on is read through a second connection. Counting starts here.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_servers_used(switch_on: bool) -> sharp_native_str {
+pub extern "C" fn sharp_servers_used(switch_on: bool, running: bool) -> sharp_native_str {
     crate::servers::count(switch_on);
+    let owner = std::thread::current().id();
     if let Some(runtime) = own_runtime() {
-        runtime.handle.block_on(async {
-            crate::postgres::count().await;
-            crate::mysql::count().await;
+        // Waited for on a channel, not with `block_on`, which panics on a web server's thread, itself a runtime's.
+        let (done, counted) = std::sync::mpsc::sync_channel(1);
+        runtime.handle.spawn(async move {
+            crate::postgres::count(owner, running).await;
+            crate::mysql::count(owner, running).await;
+            // The caller below waits until this arrives.
+            let _ = done.send(());
         });
+        // A count that panicked drops the sender, and the totals stay as they were.
+        let _ = counted.recv();
     }
 
-    crate::servers::totals().into_bytes().into()
+    crate::servers::totals(owner).into_bytes().into()
 }
 
 /// The answer of the exchange, whether it is one the server gave, and frees the exchange. A failure is its message.
