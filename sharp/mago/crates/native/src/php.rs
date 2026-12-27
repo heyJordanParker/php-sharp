@@ -80,6 +80,7 @@ mod included;
 mod interpolation;
 mod lambda;
 mod library;
+mod listed;
 mod loaded;
 mod magic;
 mod matching;
@@ -2375,6 +2376,7 @@ impl<'program> Front<'program> {
             body.named = method.name.value.to_vec();
         }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
+        self.unsettle_listed(Node::Method(method));
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
         }
@@ -4465,6 +4467,12 @@ impl<'program> Front<'program> {
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
+        }
+        if !self.script && name == b"extract" {
+            return self.extract_variables(body, expression, &arguments);
+        }
+        if !self.script && name == b"compact" {
+            return self.compact_variables(body, expression, &arguments);
         }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
             return Ok((self.defined_variables(body), Type::Mixed));

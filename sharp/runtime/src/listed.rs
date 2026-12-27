@@ -1,0 +1,136 @@
+//! PHP's `extract` and `compact` as compiled code calls them: it passes the variables of the method that calls, and
+//! takes back what each one holds.
+
+use std::mem::ManuallyDrop;
+
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::mixed::key_of;
+use crate::names;
+use crate::names::Words;
+use crate::value::Key;
+use crate::value::Text;
+
+const OVERWRITE: i64 = 0;
+const SKIP: i64 = 1;
+const PREFIX_SAME: i64 = 2;
+const PREFIX_ALL: i64 = 3;
+const PREFIX_INVALID: i64 = 4;
+const PREFIX_IF_EXISTS: i64 = 5;
+const IF_EXISTS: i64 = 6;
+/// `EXTR_REFS`, which binds each variable to its entry by reference.
+const REFS: i64 = 0x100;
+
+/// Adds the variable to the array of those that hold something, where it does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_held(mut held: Array, name: Text, word: u64, tag: u64) -> Array {
+    let words = Words::from_slot([word, tag]);
+    if words.is_written() {
+        // SAFETY: the words are the one holder passed to this call.
+        held.insert(key_of(&name), unsafe { words.take() });
+    }
+
+    held
+}
+
+fn may_name(name: &[u8]) -> bool {
+    let letter = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80;
+
+    name.first().copied().is_some_and(letter) && name.iter().all(|&byte| letter(byte) || byte.is_ascii_digit())
+}
+
+/// What PHP's `extract` writes: each value under the name of the variable it goes to.
+///
+/// # Panics
+///
+/// Panics for flags that no `extract` here takes, and for a key that names `$this`, as PHP's `Error` does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_extract(data: Array, held: Array, flags: i64, prefix: Text) -> Array {
+    let mut written = Array::new();
+    if flags & REFS != 0 || !(OVERWRITE..=IF_EXISTS).contains(&flags) {
+        let message = format!("extract() with the flags {flags} is not answered yet");
+        assert!(names::raise(b"error", &message), "{message}");
+        return written;
+    }
+    for (key, value) in data.iter() {
+        let (name, numbered) = match &key {
+            Key::Text(name) => (name.to_vec(), false),
+            Key::Word(number) => (number.to_string().into_bytes(), true),
+        };
+        let exists = !numbered && held.get(&key).is_some();
+        let prefixed = || [&*prefix, b"_", &name].concat();
+        let target = match flags {
+            _ if numbered && !matches!(flags, PREFIX_ALL | PREFIX_INVALID) => None,
+            SKIP => (!exists).then(|| name.clone()),
+            IF_EXISTS => exists.then(|| name.clone()),
+            PREFIX_SAME if exists || name == b"this" => Some(prefixed()),
+            PREFIX_ALL => Some(prefixed()),
+            PREFIX_INVALID if numbered || !may_name(&name) => Some(prefixed()),
+            PREFIX_IF_EXISTS => exists.then(prefixed),
+            _ => Some(name.clone()),
+        };
+        let Some(target) = target.filter(|target| may_name(target) && target != b"GLOBALS") else {
+            continue;
+        };
+        if target == b"this" {
+            let message = "Cannot re-assign $this";
+            assert!(names::raise(b"error", message), "{message}");
+            break;
+        }
+        written.insert(key_of(&Text::new(target)), value);
+    }
+
+    written
+}
+
+/// What the variable holds after an `extract` that writes `written`: its value there, or what it held.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_extract_into(written: ManuallyDrop<Array>, name: Text, word: u64, tag: u64) -> Words {
+    match written.get(&key_of(&name)) {
+        Some(value) => {
+            // The call owns what the variable held, which the new value takes the place of.
+            let old = Words::from_slot([word, tag]);
+            if old.is_written() {
+                // SAFETY: the words are the one holder passed to this call.
+                drop(unsafe { old.take() });
+            }
+            Words::new(value)
+        }
+        None => Words::from_slot([word, tag]),
+    }
+}
+
+/// PHP's `compact` of the names, each a name or an array of names, with its warning for one that no variable has.
+///
+/// # Panics
+///
+/// Panics for a value that names nothing, as PHP's `TypeError` does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_compact(held: Array, named: Array, file: Text, line: i64) -> Array {
+    let mut found = Array::new();
+    let mut waiting: Vec<Mixed> = named.iter().map(|(_, value)| value).collect();
+    waiting.reverse();
+    while let Some(value) = waiting.pop() {
+        match value {
+            Mixed::String(name) => match held.get(&key_of(&name)) {
+                Some(value) => found.insert(key_of(&name), value),
+                None => {
+                    let message = format!("compact(): Undefined variable ${}", String::from_utf8_lossy(&name));
+                    names::calling_at(&file, line, b"", b"", || names::warn(&message));
+                }
+            },
+            Mixed::Array(inner) => {
+                let from = waiting.len();
+                waiting.extend(inner.iter().map(|(_, value)| value));
+                waiting[from..].reverse();
+            }
+            value => {
+                let given = names::type_name(&value);
+                let message = format!("compact(): Argument must be string or array of strings, {given} given");
+                assert!(names::raise(b"TypeError", &message), "{message}");
+            }
+        }
+    }
+
+    found
+}

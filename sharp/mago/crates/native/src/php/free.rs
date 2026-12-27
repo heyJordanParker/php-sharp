@@ -249,6 +249,7 @@ impl Front<'_> {
             body.told = told_return(full, hint);
         }
         self.scoped = scope::runs_text(Node::Function(function));
+        self.unsettle_listed(Node::Function(function));
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
         } else {

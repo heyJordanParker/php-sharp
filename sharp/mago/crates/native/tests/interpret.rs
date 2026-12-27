@@ -9154,3 +9154,67 @@ class Emptied
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_method_extracts_and_compacts_its_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Listed
+{
+    private static function options(): array
+    {
+        return ['short' => true, 'parts' => 3, 'other' => 'x', 0 => 'zero', 'bad name' => 1];
+    }
+
+    private static function read(int $parts = 1, $short = null)
+    {
+        $join = 'kept';
+        $count = extract(self::options());
+        $seen = \"$count;$parts;\" . ($short ? 'y' : 'n') . \";$join;\";
+        $count = extract(['parts' => 9, 'late' => 'l', 'join' => 'j'], EXTR_SKIP);
+        $seen .= \"$count;$parts;$late;$join;\";
+        $seen .= extract(['short' => 'p', 7 => 's'], EXTR_PREFIX_ALL, 'pre') . \";$pre_short;$pre_7;\";
+        extract(['join' => 'o', 'nothing' => 1], EXTR_IF_EXISTS);
+        $seen .= \"$join;\" . (isset($nothing) ? 'set' : 'unset') . ';';
+        foreach (compact('join', ['parts', 'late'], 'missing') as $name => $value) {
+            $seen .= \"$name=$value,\";
+        }
+
+        return $seen;
+    }
+
+    public static function run(): string
+    {
+        set_error_handler(function (int $level, string $message) {
+            echo \"$message;\";
+
+            return true;
+        });
+
+        return self::read();
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Listed.php", source)], b"Listed", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "compact(): Undefined variable $missing;3;3;y;kept;1;3;l;kept;2;p;s;o;unset;join=o,parts=3,late=l,\n"
+    );
+
+    Ok(())
+}
