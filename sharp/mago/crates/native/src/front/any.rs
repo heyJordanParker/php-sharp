@@ -144,8 +144,11 @@ impl<'program> Front<'program, '_> {
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
         let class_value = matches!(hint, Hint::Generic(generic) if generic.name.value == b"Class");
+        // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
-            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text))) if !class_value => {
+            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)))
+                if !class_value || self.checked.file().is_standard_library =>
+            {
                 (mir::Expression::IsKind(kind, value.clone()), kind)
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
@@ -273,11 +276,12 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     Some(shape)
 }
 
-/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s and `string`s, keyed by `int`s or `string`s.
+/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s and `string`s, keyed by `int`s or `string`s, or a `List`
+/// of values of any type.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
     match kind {
-        Concrete::List(element) => built_in(element),
+        Concrete::List(element) => built_in(element) || element.kind() == Type::Mixed,
         Concrete::Map(key, value) => built_in(key) && built_in(value),
         _ => false,
     }

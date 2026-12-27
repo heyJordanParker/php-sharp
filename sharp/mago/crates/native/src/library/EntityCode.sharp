@@ -1,0 +1,13 @@
+namespace Sharp.Data;
+
+import Sharp.Internal;
+
+extern Internal.entityMapping uses none;
+extern Internal.entityRow uses none;
+
+internal static class EntityCode
+{
+    internal static Any? mapping(string written) => Internal.entityMapping(written);
+
+    internal static Any? row(string written, List<Any?> values) => Internal.entityRow(written, values);
+}
