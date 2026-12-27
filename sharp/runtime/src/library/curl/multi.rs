@@ -20,6 +20,7 @@ use super::library;
 use super::made;
 use crate::classes::reflection_class::passed;
 use crate::classes::reflection_class::taken;
+use crate::console;
 use crate::curl::Curl;
 use crate::library::Function;
 use crate::library::Given;
@@ -162,6 +163,7 @@ fn exec(a: &mut [Mixed]) -> Given {
         transfer.held.threw.set(false);
     }
     multi.threw.set(false);
+    console::write(|output| output.flush());
     let mut running = c_int::try_from(int(at(a, 1))).unwrap_or(0);
     // SAFETY: each handle is open, and each context outlives the call.
     let code = unsafe { (multi.curl.multi_perform)(multi.handle, &raw mut running) };
