@@ -48,7 +48,9 @@ impl WatchCommand {
         let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
         let mut running: Option<ForegroundProcess> = None;
         loop {
-            if changes.build()? {
+            if !changes.build()? {
+                eprintln!("error: the build failed. The app keeps running until the next save.");
+            } else if app.check_settings().is_ok() {
                 // Dropping the last app stops it, so the next one can listen where it did.
                 drop(running.take());
                 running = match ForegroundProcess::spawn(&mut app.command()) {
@@ -59,8 +61,6 @@ impl WatchCommand {
                         return Ok(ExitCode::FAILURE);
                     }
                 };
-            } else {
-                eprintln!("error: the build failed. The app keeps running until the next save.");
             }
             changes.follow_the_last_build();
             let changed = changes.wait()?;
