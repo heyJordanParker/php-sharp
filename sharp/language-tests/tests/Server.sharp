@@ -15,7 +15,7 @@ public class Server
     ) {}
 
     // A URL on this machine no other test of this run serves at.
-    internal string url(int test) => `http://127.0.0.1:${20000 + this.process.id() % 10000 * 3 + test}`;
+    internal string url(int test) => `http://127.0.0.1:${20000 + this.process.id() % 10000 * 4 + test}`;
 
     // The body of GET `url` once it holds `wanted`, asked again every 50 ms for at most 90 s, else null.
     internal async string? body(string url, string wanted)

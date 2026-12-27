@@ -4,9 +4,11 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::thread::ThreadId;
 
 use mysql_async::Column;
 use mysql_async::Conn;
+use mysql_async::Opts;
 use mysql_async::OptsBuilder;
 use mysql_async::Params;
 use mysql_async::Row;
@@ -19,6 +21,7 @@ use tokio::sync::OnceCell;
 use crate::driver::Failure;
 use crate::driver::Pool;
 use crate::driver::Pooled;
+use crate::driver::StopsStatement;
 use crate::driver::field;
 use crate::driver::line;
 use crate::driver::serialized_float;
@@ -30,13 +33,16 @@ use crate::servers::Spent;
 static CONNECTIONS: Pool<Connection> = Pool::new();
 
 /// Reads what the server of each borrowed connection has done.
-pub async fn count() {
-    CONNECTIONS.count().await;
+pub async fn count(owner: ThreadId, running: bool) {
+    CONNECTIONS.count(owner, running).await;
 }
 
 struct Connection {
     held: AsyncMutex<Conn>,
     meter: Meter,
+    /// What opened it, and its number there, so a second connection can stop its statement.
+    options: Opts,
+    number: u32,
     /// Whether its server keeps its numbers for this login, found on the first reading.
     tells: OnceCell<bool>,
 }
@@ -114,7 +120,7 @@ impl Pooled for Connection {
         self.meter.forget();
     }
 
-    async fn count(&self) {
+    async fn count(&self, owner: ThreadId) {
         let mut connection = self.lock().await;
         if !self.tells(&mut connection).await {
             return;
@@ -124,10 +130,13 @@ impl Pooled for Connection {
         {
             // What the server names neither as work nor as a wait, it spent in line for a processor.
             let in_line = statements.saturating_sub(work).saturating_sub(waits);
-            self.meter.read(Spent {
-                work: work / 1000,
-                in_line: in_line / 1000,
-            });
+            self.meter.read(
+                owner,
+                Spent {
+                    work: work / 1000,
+                    in_line: in_line / 1000,
+                },
+            );
         }
     }
 
@@ -163,9 +172,17 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             CONNECTIONS.close(id).await;
             Ok(Vec::new())
         }
-        b"batch" => batch(id, rest).await,
+        b"batch" => {
+            let stops = stops(id);
+            let answer = batch(id, rest).await;
+            stops.ended();
+            answer
+        }
         b"query" | b"rows" | b"first" | b"scalar" | b"execute" | b"upsert" => {
-            statement(operation, id, rest).await
+            let stops = stops(id);
+            let answer = statement(operation, id, rest).await;
+            stops.ended();
+            answer
         }
         _ => {
             return Err(format!(
@@ -226,10 +243,36 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
             _ => options,
         };
     }
+    let options = Opts::from(options);
+    let connection = Conn::new(options.clone()).await?;
+
     Ok(Connection {
-        held: AsyncMutex::new(Conn::new(options).await?),
+        number: connection.id(),
+        held: AsyncMutex::new(connection),
         meter: Meter::default(),
+        options,
         tells: OnceCell::new(),
+    })
+}
+
+/// Stops the statement the connection `id` runs, with `KILL QUERY` through a second connection, once its call is
+/// dropped.
+fn stops(id: u64) -> StopsStatement<impl FnOnce()> {
+    let running = CONNECTIONS
+        .get(id)
+        .ok()
+        .map(|connection| (connection.options.clone(), connection.number));
+
+    StopsStatement::new(move || {
+        if let Some((options, number)) = running {
+            tokio::spawn(async move {
+                // A server that can't be reached runs nothing this process could stop.
+                if let Ok(mut second) = Conn::new(options).await {
+                    let _ = second.query_drop(format!("KILL QUERY {number}")).await;
+                    let _ = second.disconnect().await;
+                }
+            });
+        }
     })
 }
 

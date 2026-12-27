@@ -38,6 +38,12 @@ const TEST_LIST: &str = "SHARP_TEST_LIST";
 /// one that was ended runs the rest.
 const TEST_FROM: &str = "SHARP_TEST_FROM";
 
+/// The environment variable that gives a test process its cases' limit, in nanoseconds.
+const TEST_LIMIT: &str = "SHARP_TEST_LIMIT";
+
+/// The shortest time between two questions to a case that said it runs on.
+const ASKED_AGAIN: Duration = Duration::from_millis(100);
+
 /// The environment variable that asks the runner for each value of a failed check in full.
 const TEST_DETAILED: &str = "SHARP_TEST_DETAILED";
 
@@ -70,6 +76,11 @@ struct Reported {
     /// Each database server that doesn't tell its work, and what ends that, so the case counts it by the clock.
     #[serde(default)]
     unseen: Vec<String>,
+    /// The case was asked where it was and runs on, since its database servers stood in line this long.
+    #[serde(default)]
+    still: bool,
+    #[serde(default)]
+    stood: u64,
 }
 
 /// The count of a case that did `work` and takes `time`. What its threads did side by side counts once in its time.
@@ -99,6 +110,10 @@ struct Limit {
     asked: Option<Instant>,
     /// When the process last said anything.
     heard: Instant,
+    /// The time its database servers stood in line, which its limit counts nowhere.
+    stood: Duration,
+    /// When it may be asked again, once it said it runs on.
+    again: Instant,
 }
 
 /// What a case's limit calls for.
@@ -114,13 +129,13 @@ enum Due {
 
 impl Limit {
     fn new(now: Instant, used: processes::Used) -> Self {
-        Self { started: now, used, taken: Counted::default(), asked: None, heard: now }
+        Self { started: now, used, taken: Counted::default(), asked: None, heard: now, stood: Duration::ZERO, again: now }
     }
 
     /// What the case has used so far, of a process that has used `used`.
     fn taken(&self, now: Instant, used: processes::Used) -> Counted {
         let in_line = used.in_line.saturating_sub(self.used.in_line);
-        let time = now.duration_since(self.started).saturating_sub(in_line);
+        let time = now.duration_since(self.started).saturating_sub(in_line + self.stood);
 
         counted(used.work.saturating_sub(self.used.work), time)
     }
@@ -128,7 +143,7 @@ impl Limit {
     /// What is due at `now`, of a case that has stood `in_line` for a processor, which its limit counts nowhere.
     fn due(&self, limit: Duration, now: Instant, in_line: Duration) -> Due {
         let (end, past) = match self.asked {
-            None => (self.started + limit + in_line, Due::Ask),
+            None => ((self.started + limit + in_line + self.stood).max(self.again), Due::Ask),
             Some(asked) => (asked.max(self.heard) + SILENCE, Due::Kill),
         };
         if now >= end { past } else { Due::Wait(end - now) }
@@ -358,6 +373,7 @@ impl Run<'_> {
             .current_dir(self.run.root)
             .env(TEST_LIST, &self.list)
             .env(TEST_FROM, self.workers[share].from.to_string())
+            .env(TEST_LIMIT, self.run.limit.as_nanos().to_string())
             .arg(&self.runner)
             .args(["run", &share.to_string(), &of.to_string()])
             .stdin(Stdio::null())
@@ -432,6 +448,13 @@ impl Run<'_> {
                     self.print_complete();
                 }
                 self.run_next(share, now);
+            }
+            Ok(Reported { still: true, stood, .. }) => {
+                if let Some((_, limit)) = worker.running.as_mut() {
+                    limit.asked = None;
+                    limit.stood = Duration::from_nanos(stood);
+                    limit.again = now + ASKED_AGAIN;
+                }
             }
             // The process that says where it was is ending, so no case of its own runs next.
             Ok(Reported { at: Some(at), stuck: Some(stuck), work, time, unseen, .. }) => {
