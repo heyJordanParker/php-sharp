@@ -104,6 +104,10 @@ fn easy<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Held, Refused
         .map_err(|(class, why)| (class, why.replace("Argument #1 ($handle)", "Argument #2 ($handle)")))
 }
 
+pub(super) fn is(object: &Reference) -> bool {
+    object.held_by::<Multi>(&MULTI_TABLE).is_some()
+}
+
 fn held_of(object: &Mixed) -> Option<&Held> {
     match object {
         Mixed::Object(object) => object.held_by::<Held>(&TABLE),
@@ -287,18 +291,7 @@ fn set(a: &[Mixed]) -> Given {
         // SAFETY: the handle is open, and the option takes a number of 64 bits.
         unsafe { (multi.curl.multi_set)(multi.handle, option as c_int, number as c_long) }
     } else if option == PUSH_FUNCTION {
-        if !names::is_callable(value) {
-            let why = match value {
-                Mixed::String(name) => {
-                    let name = String::from_utf8_lossy(name);
-                    format!("function \"{name}\" not found or invalid function name")
-                }
-                _ => "no array or string was given".to_owned(),
-            };
-            let said = "curl_multi_setopt(): Argument #3 ($value) must be a valid callback for option";
-
-            return Err((b"TypeError", format!("{said} CURLMOPT_PUSHFUNCTION, {why}")));
-        }
+        super::callbacks::checked(value, "curl_multi_setopt(): Argument #3 ($value)", "CURLMOPT_PUSHFUNCTION")?;
         *multi.push.borrow_mut() = Some(value.clone());
         let context = std::ptr::from_ref(multi).cast::<c_char>();
         // SAFETY: the handle is open, and the option takes a function of this shape.

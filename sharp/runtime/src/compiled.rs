@@ -224,7 +224,7 @@ pub fn int(value: &Mixed) -> i64 {
         }
         Mixed::Array(array) => i64::from(!array.is_empty()),
         Mixed::Map(table) | Mixed::Set(table) => i64::from(!table.is_empty()),
-        Mixed::Object(_) => 1,
+        Mixed::Object(object) => crate::library::curl::number(object).unwrap_or(1),
         Mixed::Resource(resource) => resource.id(),
     }
 }
