@@ -132,6 +132,9 @@ struct Held {
     sent: RefCell<Option<Vec<u8>>>,
     /// What a callback threw, which ends the transfer.
     threw: Cell<bool>,
+    /// The transfer that runs now, or null. The read callback finds it here, since libcurl keeps the context it was
+    /// started with for as long as the transfer lasts, across the calls of `curl_multi_exec`.
+    running: Cell<*const Transfer>,
     /// Whether a callback of this handle runs now.
     calling: Cell<bool>,
     /// Whether the handle frees `easy`, which libcurl frees itself where a server's push was refused.
@@ -189,6 +192,11 @@ impl Held {
         }
     }
 
+    /// Gives the read callback the handle itself, which stays where it is for as long as libcurl has it.
+    fn set_read_context(&self) {
+        self.set_pointer(SET_READ_DATA, std::ptr::from_ref(self).cast());
+    }
+
     /// Forgets what the last transfer gave.
     fn clear(&self) {
         self.returned.borrow_mut().clear();
@@ -204,6 +212,7 @@ impl Held {
         self.set_pointer(SET_WRITE, write as *const c_void);
         self.set_pointer(SET_HEADER, header as *const c_void);
         self.set_pointer(SET_READ, callbacks::read as *const c_void);
+        self.set_read_context();
         self.set_long(SET_DNS_CACHE_TIMEOUT, 120);
         self.set_long(SET_NO_SIGNAL, 1);
     }
@@ -232,6 +241,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         returned: RefCell::new(Vec::new()),
         sent: RefCell::new(None),
         threw: Cell::new(false),
+        running: Cell::new(std::ptr::null()),
         calling: Cell::new(false),
         owned: Cell::new(true),
     };
@@ -286,6 +296,7 @@ fn copy(held: &Held) -> Option<Mixed> {
         && let Some(copied) = object.held_by::<Held>(&TABLE)
     {
         copied.set_pointer(SET_ERROR_BUFFER, copied.error.as_ptr().cast());
+        copied.set_read_context();
         if let Some(shared) = held.share.borrow().clone() {
             copied.use_share(shared);
         }
@@ -312,14 +323,15 @@ impl Transfer {
         // SAFETY: the object is held beside the borrow, which ends with it.
         let held = unsafe { &*std::ptr::from_ref(reference.held_by::<Held>(&TABLE)?) };
         let transfer = Box::new(Self { held, object: object.clone(), function });
-        transfer.connect(std::ptr::from_ref(&*transfer).cast());
+        transfer.connect(std::ptr::from_ref(&*transfer));
 
         Some(transfer)
     }
 
-    fn connect(&self, context: *const c_void) {
+    fn connect(&self, transfer: *const Self) {
+        self.held.running.set(transfer);
         for option in CONTEXTS {
-            self.held.set_pointer(option, context);
+            self.held.set_pointer(option, transfer.cast());
         }
     }
 }
@@ -332,10 +344,9 @@ impl Drop for Transfer {
 }
 
 /// The options that hold the context a callback is given.
-const CONTEXTS: [c_int; 8] = [
+const CONTEXTS: [c_int; 7] = [
     SET_WRITE_DATA,
     SET_HEADER_DATA,
-    SET_READ_DATA,
     SET_DEBUG_DATA,
     callbacks::SET_PROGRESS_DATA,
     callbacks::SET_FNMATCH_DATA,
