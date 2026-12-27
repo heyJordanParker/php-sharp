@@ -421,11 +421,77 @@ impl<'body, 'program> Body<'body, 'program> {
     /// of the value a nullable type holds. A `Map` keeps its keys distinct, spec section 12, and each of its values keeps
     /// its own. `None` for a type whose values keep none.
     pub(crate) fn valid(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
-        let class = match hint? {
-            Hint::Parenthesized(parenthesized) => return self.valid(Some(parenthesized.hint), value),
+        let parts: Vec<String> = self.checks(hint, value).into_iter().chain(self.range(hint, value)).collect();
+
+        (!parts.is_empty()).then(|| smt::all(&parts))
+    }
+
+    /// That each int `value`, of the declared type `hint`, holds itself is in int's range, spec section 5: the value, or
+    /// one a nullable type, a `List` or a `Map` holds. None for a type that holds no int itself, since a value of a class
+    /// gives each of its ints through a read that keeps the range.
+    pub(crate) fn range(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
+        match hint? {
+            Hint::Parenthesized(parenthesized) => self.range(Some(parenthesized.hint), value),
+            Hint::Integer(_) => {
+                Some(format!("(and (<= (- 9223372036854775808) {value}) (<= {value} 9223372036854775807))"))
+            }
             Hint::Nullable(nullable) => {
                 let held = self.fresh();
-                let valid = self.valid(Some(nullable.hint), &held)?;
+                let range = self.range(Some(nullable.hint), &held)?;
+
+                Some(format!("(=> ((_ is some) {value}) (let (({held} (val {value}))) {range}))"))
+            }
+            Hint::Generic(generic) => {
+                let name = self.checked.names().resolve(&generic.name).unwrap_or(generic.name.value);
+                let sides = match (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice()) {
+                    ("List", [element]) => vec![(value.to_owned(), element)],
+                    ("Map", [key, element]) => {
+                        vec![(format!("(Map.keys {value})"), key), (format!("(Map.values {value})"), element)]
+                    }
+                    _ => return None,
+                };
+                let mut parts = Vec::new();
+                for (side, hint) in sides {
+                    let held = self.fresh();
+                    if let Some(range) = self.range(Some(hint), &held) {
+                        parts.push(all_elements(&held, &side, &range));
+                    }
+                }
+
+                (!parts.is_empty()).then(|| smt::all(&parts))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a read of the declared type `hint`, of the sort `sort`, gives in place of a value with an int out of range,
+    /// which no program makes.
+    pub(crate) fn empty(&mut self, hint: &Hint, sort: &str) -> String {
+        match hint {
+            Hint::Parenthesized(parenthesized) => self.empty(parenthesized.hint, sort),
+            Hint::Integer(_) => "0".to_owned(),
+            Hint::Nullable(_) => format!("(as none {sort})"),
+            Hint::Generic(generic) if generic.type_arguments.arguments.len() == 2 => {
+                let sides: Vec<String> = generic
+                    .type_arguments
+                    .arguments
+                    .iter()
+                    .map(|hint| format!("(as seq.empty (Seq {}))", self.r#type(hint)))
+                    .collect();
+
+                format!("(Map.mk {})", sides.join(" "))
+            }
+            _ => format!("(as seq.empty {sort})"),
+        }
+    }
+
+    /// The checks of each class-like's value `value`, of the declared type `hint`, holds.
+    pub(crate) fn checks(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
+        let class = match hint? {
+            Hint::Parenthesized(parenthesized) => return self.checks(Some(parenthesized.hint), value),
+            Hint::Nullable(nullable) => {
+                let held = self.fresh();
+                let valid = self.checks(Some(nullable.hint), &held)?;
                 return Some(format!("(=> ((_ is some) {value}) (let (({held} (val {value}))) {valid}))"));
             }
             Hint::Generic(generic) => {
@@ -433,14 +499,14 @@ impl<'body, 'program> Body<'body, 'program> {
                 return match (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice()) {
                     ("List", [element]) => {
                         let held = self.fresh();
-                        let valid = self.valid(Some(element), &held)?;
+                        let valid = self.checks(Some(element), &held)?;
                         Some(all_elements(&held, value, &valid))
                     }
                     ("Map", [key, element]) => {
                         let mut parts = vec![smt::map_distinct(value)];
                         for (side, hint) in [("Map.keys", key), ("Map.values", element)] {
                             let held = self.fresh();
-                            if let Some(valid) = self.valid(Some(hint), &held) {
+                            if let Some(valid) = self.checks(Some(hint), &held) {
                                 parts.push(all_elements(&held, &format!("({side} {value})"), &valid));
                             }
                         }
@@ -455,10 +521,6 @@ impl<'body, 'program> Body<'body, 'program> {
                 let class = word(self.checked.names().get(identifier));
                 self.case_enum(class).unwrap_or(class)
             }
-            Hint::Integer(_) => {
-                let range = format!("(<= (- 9223372036854775808) {value}) (<= {value} 9223372036854775807)");
-                return Some(format!("(and {range})"));
-            }
             _ => return None,
         };
         let read = self.read_as(class);
@@ -468,13 +530,6 @@ impl<'body, 'program> Body<'body, 'program> {
         let class_name = self.reached_name(read);
         let key = names::member(&names::full_name(class_name.as_bytes()), b"$valid");
         self.uses(read, &key, names::short_name(class_name.as_bytes()));
-        // The range of an int is its type's, so a law that reads nothing of a value needs no file of its class.
-        if !self.reach.is_checked(read)
-            && let Some(named) = self.uses.last_mut()
-        {
-            named.names_only = true;
-        }
-
         Some(format!("({key} {value})"))
     }
 

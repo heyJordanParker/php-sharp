@@ -661,6 +661,7 @@ impl Translator<'_, '_> {
         let mut types = Vec::new();
         let mut selectors = Vec::new();
         let mut held: Vec<Held> = parent.iter().map(|_| Held::Absent).collect();
+        let mut reads = Vec::new();
         for field in &fields {
             held.push(field.hint.map_or(Held::Absent, |hint| self.held(&mut body, hint, full)));
             let r#type = body.declared_type(field.hint, name.span);
@@ -671,7 +672,8 @@ impl Translator<'_, '_> {
                     issues::RESERVED_NAME,
                 );
             }
-            selectors.push(format!("({} {type})", names::member(&lean, field.name)));
+            let read = names::member(&lean, field.name);
+            selectors.push(kept_field(&mut body, field.hint, (&read, &lean, &r#type), &mut reads));
             types.push(r#type);
         }
         let constructor_name = if fields.iter().any(|field| field.name == b"mk") { "make" } else { "mk" };
@@ -682,6 +684,7 @@ impl Translator<'_, '_> {
             selectors.insert(0, format!("({} {type})", names::member(&lean, name.as_bytes())));
         }
         lines = vec![format!("(declare-datatype {lean} ((«mk».{lean} {})))", selectors.join(" "))];
+        lines.extend(reads);
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, inheritance));
         self.declare_type(body, (lean.clone(), Role::Structure), name.span, lines, coercions);
 
@@ -871,7 +874,7 @@ impl Translator<'_, '_> {
             });
         }
         for field in fields {
-            parts.extend(body.valid(field.hint, &format!("({} value)", names::member(lean, field.name))));
+            parts.extend(body.checks(field.hint, &format!("({} value)", names::member(lean, field.name))));
         }
         let (_, body_uses, unmodeled) = body.finish();
         uses.extend(body_uses);
@@ -905,6 +908,8 @@ impl Translator<'_, '_> {
         let mut cases = Vec::new();
         let mut fields = Vec::new();
         let mut held = Vec::new();
+        let mut selected = Vec::new();
+        let mut reads = Vec::new();
         for member in &r#enum.members {
             let ClassLikeMember::EnumCase(case) = member else {
                 continue;
@@ -931,6 +936,9 @@ impl Translator<'_, '_> {
                         if let Some((_, fields)) = held.last_mut() {
                             fields.push(holds);
                         }
+                        let case = names::member(&lean, name.value);
+                        let read = names::member(&case, field.variable.name);
+                        selected.push((case, kept_field(&mut body, field.hint.as_ref(), (&read, &lean, &r#type), &mut reads)));
                         fields.push((name.value, field.variable.name, place, count, r#type));
                     }
                     lines.push(constructor.join(" "));
@@ -946,16 +954,17 @@ impl Translator<'_, '_> {
         let constructors: Vec<String> = cases
             .iter()
             .map(|case| {
-                let selectors: String = fields
+                let selectors: String = selected
                     .iter()
-                    .filter(|(name, ..)| names::member(&lean, name) == *case)
-                    .map(|(_, field, _, _, r#type)| format!(" ({} {type})", names::member(case, field)))
+                    .filter(|(name, _)| name == case)
+                    .map(|(_, selector)| format!(" {selector}"))
                     .collect();
                 format!("({case}{selectors})")
             })
             .collect();
         lines = vec![format!("(declare-datatype {lean} ({}))", constructors.join(" "))];
         lines.extend(cases.iter().map(|case| format!("(define-sort {case} () {lean})")));
+        lines.extend(reads);
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, r#enum.inheritance.as_ref()));
         self.declare_type(body, (lean.clone(), Role::Inductive), r#enum.name.span, lines, coercions);
         self.class_values(full, &lean, &short, r#enum.name.span);
@@ -1018,7 +1027,7 @@ impl Translator<'_, '_> {
                     .filter_map(|field| {
                         let field_name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
 
-                        of_case.valid(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
+                        of_case.checks(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
                     })
                     .collect();
                 let of = of_case.class_type(r#enum.name.span, full);
@@ -1393,18 +1402,14 @@ impl Translator<'_, '_> {
         let receiver = body.class_type(variable.span, full);
         let r#type = body.declared_type(property.hint(), variable.span);
         self.translation.receivers.push((key.clone(), true));
-        // A property gives a value and never throws, so an int out of range or a list that holds one stands for the empty one.
-        let empty = match property.hint() {
-            Some(Hint::Integer(_)) => Some("0".to_owned()),
-            Some(Hint::Generic(_)) if r#type.starts_with("(Seq ") => Some(format!("(as seq.empty {type})")),
-            _ => None,
-        };
-        let text = match empty.and_then(|empty| Some((empty, body.valid(property.hint(), "given")?))) {
-            Some((empty, valid)) => {
+        // A property gives a value and never throws.
+        let text = match body.range(property.hint(), "given").zip(property.hint()) {
+            Some((range, hint)) => {
                 let raw = names::member(&key, b"$given");
-                format!(
-                    "(declare-fun {raw} ({receiver}) {type})\n(define-fun {key} ((this {receiver})) {type} (let ((given ({raw} this))) (ite {valid} given {empty})))"
-                )
+                let empty = body.empty(hint, &r#type);
+                let read = smt::kept_read(&key, ("this", &receiver), &r#type, &range, &empty);
+
+                format!("(declare-fun {raw} ({receiver}) {type})\n{read}")
             }
             None => format!("(declare-fun {key} ({receiver}) {type})"),
         };
@@ -1491,7 +1496,7 @@ impl Translator<'_, '_> {
                 // Spec section 28: an int an implementation gives is an int, so what it gives keeps its type's checks, and
                 // any other value stands for a call that throws.
                 let hint = method.return_type_hint.as_ref().map(|hint| &hint.hint);
-                let text = match body.valid(hint, "(got given)") {
+                let text = match body.range(hint, "(got given)") {
                     Some(valid) => {
                         let raw = names::member(&key, b"$given");
                         let names: Vec<&str> = parameters
@@ -2218,6 +2223,24 @@ fn definition(
 }
 
 /// The sorts of the binders `(name Sort)`.
+/// The field of a datatype that `read`, a read of a value of `domain`, gives, of the declared type `hint` and the sort
+/// `sort`. A field that holds an int is kept under `read.«$given»`, and `read` is added to `reads`, which keeps int's
+/// range where the value is read.
+fn kept_field(
+    body: &mut Body<'_, '_>,
+    hint: Option<&Hint>,
+    (read, domain, sort): (&str, &str, &str),
+    reads: &mut Vec<String>,
+) -> String {
+    let Some((range, hint)) = body.range(hint, "given").zip(hint) else {
+        return format!("({read} {sort})");
+    };
+    let empty = body.empty(hint, sort);
+    reads.push(smt::kept_read(read, ("value", domain), sort, &range, &empty));
+
+    format!("({} {sort})", names::member(read, b"$given"))
+}
+
 fn sorts_of(binders: &[String]) -> String {
     let sorts: Vec<&str> = binders
         .iter()

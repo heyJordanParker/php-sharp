@@ -30,8 +30,20 @@ impl Shown {
     pub(crate) fn new(commands: &[Term]) -> Shown {
         let mut shown = Shown { defines: HashMap::new(), recursive: HashMap::new(), fields: HashMap::new() };
         // A member an implementation gives is written as the member, never as the check around what it gives.
-        let given: HashSet<&str> =
-            commands.iter().filter_map(Term::declares).filter_map(|name| name.strip_suffix(".$given")).collect();
+        let fields = commands
+            .iter()
+            .filter(|command| command.head() == Some("declare-datatype"))
+            .filter_map(|command| command.items()?.get(2)?.items())
+            .flatten()
+            .filter_map(|constructor| constructor.items()?.get(1..))
+            .flatten()
+            .filter_map(|row| row.items()?.first()?.name());
+        let given: HashSet<&str> = commands
+            .iter()
+            .filter_map(Term::declares)
+            .chain(fields)
+            .filter_map(|name| name.strip_suffix(".$given"))
+            .collect();
         for command in commands {
             let Some(items) = command.items() else {
                 continue;
@@ -65,7 +77,11 @@ impl Shown {
             let Some([name, rows @ ..]) = constructor.items() else {
                 continue;
             };
-            let fields = rows.iter().filter_map(|row| row.items()?.first()?.name().map(str::to_owned)).collect();
+            let fields = rows
+                .iter()
+                .filter_map(|row| row.items()?.first()?.name())
+                .map(|name| name.strip_suffix(".$given").unwrap_or(name).to_owned())
+                .collect();
             if let Some(name) = name.name() {
                 self.fields.insert(name.to_owned(), fields);
             }

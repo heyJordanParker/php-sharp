@@ -217,17 +217,8 @@ fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, Str
         .filter(|key| !defined.contains(key.as_str()) && named.contains(key.as_str()))
         .map(|key| Term::list(vec![Term::atom("declare-sort"), Term::atom(key), Term::atom("0")]))
         .collect();
-    // A check no file states holds only the ranges of values the question never reads, so it says nothing.
-    let mut unstated = Vec::new();
-    for key in job.missing.iter().filter(|key| named.contains(key.as_str()) && !defined.contains(key.as_str())) {
-        if let Some(class) = key.strip_suffix(".$valid") {
-            unstated.extend(term::parse(&format!("(define-fun {key} ((value {class})) Bool true)"))?);
-        }
-    }
-
     let mut lambdas: HashSet<Term> = HashSet::new();
     commands.extend(unknown);
-    commands.extend(unstated);
     for command in declared {
         let lambda = matches!(command.head(), Some("define-fun-rec" | "declare-fun"))
             && command.declares().is_some_and(|name| name.starts_with("t.lambda."));

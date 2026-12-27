@@ -1,6 +1,7 @@
 //! PROTOTYPE, never for master: the translation's statements as cvc5 terms, and each law's questions, written to the
 //! folder `SHARP_SMT` names.
 
+use crate::names;
 use std::collections::HashSet;
 
 use crate::translate::Declaration;
@@ -74,11 +75,23 @@ pub(crate) fn define(key: &str, binders: &str, sort: &str, term: &str, recursive
     format!("({define} {key} ({binders}) {sort} {term})")
 }
 
+/// `read`, of a value of the sort `domain` named `parameter`: what `read.«$given»` gives of it, of the sort `sort`,
+/// where `range` holds of that as `given`, and `empty` elsewhere.
+pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &str, range: &str, empty: &str) -> String {
+    let raw = names::member(read, b"$given");
+    let term = format!("(let ((given ({raw} {parameter}))) (ite {range} given {empty}))");
+
+    define(read, &format!("({parameter} {domain})"), sort, &term, false)
+}
+
 pub(crate) fn list(elements: &[String], sort: &str) -> String {
     match elements {
         [] => format!("(as seq.empty {sort})"),
         [only] => format!("(seq.unit {only})"),
-        _ => format!("(seq.++ {})", elements.iter().map(|element| format!("(seq.unit {element})")).collect::<Vec<_>>().join(" ")),
+        _ => format!(
+            "(seq.++ {})",
+            elements.iter().map(|element| format!("(seq.unit {element})")).collect::<Vec<_>>().join(" ")
+        ),
     }
 }
 
@@ -257,7 +270,11 @@ pub(crate) fn opaque(name: &str, arguments: &[(String, String)], result: &str) -
     recursive(
         |function| format!("(declare-fun {function} ({}) {result}) ; {name}", sorts.join(" ")),
         |function| {
-            apply(&std::iter::once(function.to_owned()).chain(arguments.iter().map(|(_, term)| term.clone())).collect::<Vec<_>>())
+            apply(
+                &std::iter::once(function.to_owned())
+                    .chain(arguments.iter().map(|(_, term)| term.clone()))
+                    .collect::<Vec<_>>(),
+            )
         },
     )
 }
