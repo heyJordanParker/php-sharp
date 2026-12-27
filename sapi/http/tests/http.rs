@@ -1675,10 +1675,15 @@ final class Legacy
     {
         if (isset($_GET['leave'])) {
             file_get_contents((string) $_GET['leave']);
-            while (true) {
+            // The write that finds the client gone ends the request.
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+            for ($written = 0; $written < 1000; $written++) {
                 echo str_repeat('x', 65536);
                 flush();
             }
+            error_log('the request ran on');
         }
         if (isset($_GET['fatal'])) {
             trigger_error('a fatal error inside the call', E_USER_ERROR);
