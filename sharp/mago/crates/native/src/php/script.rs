@@ -616,7 +616,7 @@ impl<'program> Front<'program> {
                     continue;
                 };
                 let name = method.name.value;
-                if method.is_abstract() || name.eq_ignore_ascii_case(CONSTRUCTOR) {
+                if method.is_abstract() {
                     continue;
                 }
                 if !seen.insert(name.to_ascii_lowercase()) {
