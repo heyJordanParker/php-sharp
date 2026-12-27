@@ -817,6 +817,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("random_int(int $min, int $max)", |a| {
         random::random_int(int(at(a, 0)), int(at(a, 1))).map(Mixed::Int).map_err(value_error)
     }),
+    ("uniqid(string $prefix=, bool $more_entropy=)", |a| {
+        let prefix = optional(a, 0).unwrap_or_default();
+
+        Ok(written(random::uniqid(&prefix, a.get(1).is_some_and(Mixed::to_bool))))
+    }),
     ("hrtime(bool $as_number=)", |a| {
         let now = clock::hrtime();
         if a.first().is_some_and(Mixed::to_bool) {
