@@ -23,7 +23,7 @@ internal class SystemProgress : Progress
         this.open = false;
     }
 
-    internal static void draw(Console console, string label, int done, int? total) uses Console
+    internal static void draw(Console console, string label, int done, int? total)
     {
         if (console.isErrorRedirected()) {
             return;
