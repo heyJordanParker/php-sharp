@@ -25,6 +25,7 @@ thread_local! {
 }
 
 /// PHP's `stream_filter_register`, false where the name is taken.
+#[must_use]
 pub fn register(name: &[u8], class: &[u8]) -> bool {
     REGISTERED.with_borrow_mut(|registered| {
         let free = !registered.contains_key(name);
@@ -55,6 +56,7 @@ fn class_of(name: &[u8]) -> Option<Vec<u8>> {
 
 /// A new object of the filter's class, told its name, its parameters and its stream. None where no class answers for
 /// the name, or its `onCreate` refuses.
+#[must_use]
 pub fn filter(name: &[u8], params: Mixed, stream: &Resource) -> Option<Mixed> {
     let class = class_of(name)?;
     if !names::knows(&class) {
@@ -65,7 +67,7 @@ pub fn filter(name: &[u8], params: Mixed, stream: &Resource) -> Option<Mixed> {
     if throw::throwing() {
         return None;
     }
-    let mut set = |property: &[u8], value| std_class::set_property(&made, &Text::new(property.to_vec()), value);
+    let set = |property: &[u8], value| std_class::set_property(&made, &Text::new(property.to_vec()), value);
     set(b"filtername", Mixed::String(Text::new(name.to_vec())));
     set(b"params", params);
     set(b"stream", Mixed::Resource(stream.clone()));
@@ -75,6 +77,7 @@ pub fn filter(name: &[u8], params: Mixed, stream: &Resource) -> Option<Mixed> {
 }
 
 /// A new `StreamBucket` of the bytes.
+#[must_use]
 pub fn bucket(data: &[u8]) -> Mixed {
     // SAFETY: a call gives one holder of its result.
     let made = unsafe { names::new(b"StreamBucket", &[]).take() };
@@ -127,6 +130,7 @@ fn run(filter: &Mixed, data: Vec<u8>, closing: bool, function: &str) -> Option<V
 }
 
 /// The bytes after each filter in turn.
+#[must_use]
 pub fn through(filters: &[Mixed], data: Vec<u8>, closing: bool, function: &str) -> Option<Vec<u8>> {
     filters.iter().try_fold(data, |data, filter| run(filter, data, closing, function))
 }
@@ -144,6 +148,7 @@ pub(crate) fn same(one: &Mixed, other: &Reference) -> bool {
 }
 
 /// The bytes `php://filter/read=a|b/resource=path` reads, or `None` where the file or a filter fails.
+#[must_use]
 pub fn read_url(url: &[u8], function: &str) -> Option<Vec<u8>> {
     let spec = url.strip_prefix(b"php://filter/")?;
     let at = spec.windows(10).position(|part| part == b"/resource=")?;

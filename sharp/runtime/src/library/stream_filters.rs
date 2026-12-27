@@ -85,9 +85,9 @@ fn put(a: &[Mixed], function: &str, first: bool) -> Given {
 
 fn attached(a: &[Mixed], function: &str, first: bool) -> Given {
     let reads = streamed(a, function, |open| open.reads())?;
-    let mode = given(a, 2).map_or(0, int);
+    let which = given(a, 2).map_or(0, int);
     // A read passes through no filter yet, so none is attached to one that it would skip.
-    if mode & READ != 0 || (mode == 0 && reads) {
+    if which & READ != 0 || (which == 0 && reads) {
         return Err((b"Error", format!("{function}() of a filter for reading is not answered yet")));
     }
     let Mixed::Resource(stream) = at(a, 0) else {
@@ -101,7 +101,7 @@ fn attached(a: &[Mixed], function: &str, first: bool) -> Given {
 
         return Ok(Mixed::Bool(false));
     };
-    if mode == 0 || mode & WRITE != 0 {
+    if which == 0 || which & WRITE != 0 {
         stream.with(|open| {
             let at = if first { 0 } else { open.filters.len() };
             open.filters.insert(at, made.clone());
