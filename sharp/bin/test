@@ -1738,6 +1738,38 @@ if $projects; then
   ready_unit "$unit"
 fi
 
+# A server's address that passes through a method of the app is one sharp run can't trace to its variable, so it names the
+# missing setting and starts the app: the project sharp new console writes, with such an address for its database.
+check_untraced_address() {
+  local scratch="$TMPDIR/untraced-address" hello install output
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  hello="$scratch/hello"
+  install=$(lay_out_install "$scratch/install")
+  if ! (cd "$scratch" && "$install/bin/sharp" --no-version-check --colors never new console hello); then
+    failed+=("sharp new console hello")
+    return
+  fi
+  printf '%s\n' 'namespace App;' '' 'import Sharp.System.Environment;' '' 'public class Paths' '{' \
+    '    public static string database(Environment environment) => environment.require<string>("DATABASE_PATH");' '}' \
+    > "$hello/app/Paths.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemSqliteDatabase;' \
+    'import Sharp.System.Environment;' '' 'module' '{' \
+    '    singleton Database(Environment environment) = new SystemSqliteDatabase(Paths.database(environment));' '}' \
+    > "$hello/app/Module.sharp"
+  output="$(cd "$hello" && env -u DATABASE_PATH -u SHARP_ENV "$install/bin/sharp" --no-version-check --colors never run 2>&1)"
+  if [[ $output != *"note: DATABASE_PATH has no value. app/Paths.sharp:7 requires it. Write it in .env."* ||
+    $output != *"Hello from hello."* ]]; then
+    printf '%s\n' "$output" >&2
+    failed+=("sharp run names a setting whose server it can't trace, and starts the app")
+  fi
+}
+
+if $projects; then
+  add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
+  ready_unit "$unit"
+fi
+
 if $run_proof; then
   mkdir "$TMPDIR/convert" "$TMPDIR/convert/project"
   add_unit "${seconds[$proof]:-1}" "sharp convert on sharp/mago/crates/converter/tests/project" \
