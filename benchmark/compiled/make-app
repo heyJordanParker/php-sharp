@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Writes into the console project $1 the app that calls the loops of Natives.sharp, one type a file.
+# Writes into the console project $1 the app that calls the loops of Natives.sharp, one type a file, and $2 more
+# families of 10 variants, which no row reads.
 app=$1/app
 rm "$app"/*.sharp
 
@@ -24,6 +25,10 @@ family() {
 }
 family Few 2
 family Many 20
+crowd=${2:-0}
+for ((f = 0; f < crowd; f++)); do
+  family "Crowd$f" 10
+done
 
 cat > "$app/Commands.sharp" <<'SHARP'
 namespace App;
@@ -65,6 +70,7 @@ public class Commands
         if (variants.isEmpty()) {
             return;
         }
+        // $crowded
         this.console.writeLine(
             Natives.run(
                 new Short(),
@@ -78,3 +84,32 @@ public class Commands
     }
 }
 SHARP
+# Names each variant of the crowd, or the build refuses a class nothing uses, ten families a method, so that no method
+# is deeper than the compiler's stack takes.
+if ((crowd)); then
+  for ((g = 0; g * 10 < crowd; g++)); do
+    {
+      echo 'namespace App;'
+      echo
+      echo "class Named$g {"
+      echo '    public static bool all() {'
+      for ((f = g * 10; f < g * 10 + 10 && f < crowd; f++)); do
+        echo "        const family$f = ["
+        echo "            typeof(Crowd$f),"
+        for ((i = 0; i < 10; i++)); do
+          echo "            typeof(Crowd${f}Kind$i),"
+        done
+        echo '        ];'
+        echo "        if (family$f.isEmpty()) {"
+        echo '            return false;'
+        echo '        }'
+      done
+      echo '        return true;'
+      echo '    }'
+      echo '}'
+    } > "$app/Named$g.sharp"
+    printf '        if (!Named%s.all()) {\n            return;\n        }\n' "$g" >> "$app/crowded"
+  done
+  sed -i -e "/\/\/ \$crowded/r $app/crowded" "$app/Commands.sharp"
+  rm "$app/crowded"
+fi
