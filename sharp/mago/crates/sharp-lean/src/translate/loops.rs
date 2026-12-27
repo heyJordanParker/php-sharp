@@ -135,7 +135,7 @@ impl Body<'_, '_> {
             format!(
                 "(define-fun-rec {function} ((«$list» (Seq {sort})) («$at» Int) {}) Int \
                  (ite (>= «$at» (seq.len «$list»)) 0 (let (({element} (seq.nth «$list» «$at»))) \
-                 (+ {term} ({function} «$list» (+ «$at» 1){passed})))))",
+                 (+ (+ {term} «$at») ({function} «$list» (+ «$at» 1){passed})))))",
                 binders.join(" ")
             )
         };
