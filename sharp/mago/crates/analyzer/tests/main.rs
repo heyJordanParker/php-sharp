@@ -9,6 +9,7 @@ use mago_prelude::Prelude;
 static PRELUDE: LazyLock<Prelude> =
     LazyLock::new(|| Prelude::decode(mago_prelude::ENCODED).expect("mago-prelude encodes a prelude that decodes"));
 
+mod breaks;
 #[path = "mod.rs"]
 mod cases;
 mod context;
