@@ -814,7 +814,8 @@ fn a_failed_build_ends_with_the_pages_of_its_errors() {
     let directory =
         workspace("namespace Demo;\n\npublic class Report\n{\n    public int total() => strlen(\"a\");\n}\n");
 
-    let output = run(directory.path(), "build", &[]);
+    // A CI run prints its annotations, which name no page, so the test asks for the report a person reads.
+    let output = run(directory.path(), "build", &["--reporting-format", "rich"]);
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(1), "{said}");
