@@ -10,6 +10,7 @@ extern Internal.processRunCode uses any;
 extern Internal.processRunOutput uses any;
 extern Internal.processRunErrors uses any;
 extern Internal.processRunForget uses any;
+extern Internal.processExec uses any;
 extern Internal.processId uses any;
 extern Internal.processExit uses any;
 extern Internal.processSignalCatch uses any;
@@ -25,10 +26,24 @@ public effect class SystemProcess : Process
 
     public override int id() => Internal.processId();
 
-    public override async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null)
-    {
+    public override async ProcessResult run(
+        string program,
+        List<string> arguments = [],
+        Duration? timeout = null,
+        Stdio stdio = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
         const limit = timeout is Duration after ? (after.nanoseconds + 999_999) / 1_000_000 : -1;
-        const run = Internal.processRun(program, arguments, limit);
+        const run =
+            Internal.processRun(
+                program,
+                arguments,
+                limit,
+                SystemProcess.stream(stdio),
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
         Internal.processRunAwait(run);
         const status = Internal.processRunStatus(run);
         const code = Internal.processRunCode(run);
@@ -38,6 +53,9 @@ public effect class SystemProcess : Process
         if (status == 1) {
             throw new IOException(`Process.run: ${program} ran past its timeout`);
         }
+        if (status == 3) {
+            throw new IOException(`Process.run: the folder ${directory ?? ""} is not there`);
+        }
         if (status != 0) {
             throw new IOException(`Process.run: ${program} cannot start`);
         }
@@ -45,9 +63,23 @@ public effect class SystemProcess : Process
         return new ProcessResult(code, output, errors);
     }
 
-    public override ChildProcess start(string program, List<string> arguments = [])
-    {
-        const child = Internal.childStart(program, arguments);
+    public override ChildProcess start(
+        string program,
+        List<string> arguments = [],
+        Stdio stdin = Stdio.Piped,
+        Stdio stdout = Stdio.Piped,
+        Stdio stderr = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        const child =
+            Internal.childStart(
+                program,
+                arguments,
+                SystemProcess.stream(stdin) + 3 * SystemProcess.stream(stdout) + 9 * SystemProcess.stream(stderr),
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
         if (child is null) {
             throw new IOException(`Process.start: ${program} cannot start`);
         }
@@ -55,11 +87,39 @@ public effect class SystemProcess : Process
         return new ChildProcess(child);
     }
 
+    public override never exec(
+        string program,
+        List<string> arguments = [],
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        Internal.processExec(program, arguments, directory ?? "", SystemProcess.changes(environment));
+
+        throw new IOException(`Process.exec: ${program} cannot start`);
+    }
+
     public override async void waitForSignal(PosixSignal signal)
     {
         const number = SystemProcess.number(signal);
         Internal.processSignalCatch(number);
         Internal.processSignalAwait(number);
+    }
+
+    private static int stream(Stdio stdio) => match (stdio) {
+            Stdio.Piped => 0,
+            Stdio.Inherit => 1,
+            Stdio.Discard => 2,
+        };
+
+    // A variable to set is `name=value`, and one to remove is its name alone.
+    private static List<string> changes(Map<string, string?> environment)
+    {
+        List<string> changes = [];
+        for (const [name, value] of environment) {
+            changes.add(value is string set ? `${name}=${set}` : name);
+        }
+
+        return changes;
     }
 
     // Each system numbers these four the same.

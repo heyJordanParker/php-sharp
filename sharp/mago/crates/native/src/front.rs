@@ -122,8 +122,11 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
-/// The `Sharp.System.SystemProcess` and `Sharp.System.ChildProcess` a native program compiles in place of the library's,
-/// whose calls reach sharp/runtime's programs.
+/// The `Sharp.System.Process`, `Sharp.System.SystemProcess`, `Sharp.System.ChildProcess` and
+/// `Sharp.Testing.FakeProcess` a native program compiles in place of the library's, whose calls reach sharp/runtime's
+/// programs.
+pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
+pub const FAKE_PROCESS: &[u8] = include_bytes!("library/FakeProcess.sharp");
 pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
 pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");
 

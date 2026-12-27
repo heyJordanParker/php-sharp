@@ -9536,6 +9536,7 @@ import Sharp.IOException;
 import Sharp.System.ExitCode;
 import Sharp.System.PosixSignal;
 import Sharp.System.Process;
+import Sharp.System.Stdio;
 import Sharp.Time.Duration;
 
 public class Commands
@@ -9582,6 +9583,22 @@ public class Commands
         } catch (IOException error) {
             this.console.writeLine(error.getMessage());
         }
+        const placed = await this.process.run(
+            "sh",
+            ["-c", "pwd; echo \"${ADDED:-none} ${HOME:-no home}\""],
+            directory: "/",
+            environment: ["ADDED": "added", "HOME": null],
+        );
+        this.console.writeLine(placed.output);
+        try {
+            await this.process.run("true", directory: "/no-such-folder");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        await this.process.run("sh", ["-c", "echo inherited"], stdio: Stdio.Inherit);
+        await this.process.run("sh", ["-c", "echo dropped"], stdio: Stdio.Discard);
+        const shown = this.process.start("sh", ["-c", "echo shown"], stdout: Stdio.Inherit);
+        this.console.writeLine(`${await shown.wait()}`);
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
         this.console.writeLine(`killed ${await endless.wait()}`);
@@ -9613,6 +9630,13 @@ ChildProcess.wait: the program ran past its timeout
 whole
 0
 ChildProcess.writeInput: the input is closed
+/
+added no home
+
+Process.run: the folder /no-such-folder is not there
+inherited
+shown
+0
 killed -1
 told to stop
 OUTPUT

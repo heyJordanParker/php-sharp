@@ -1204,8 +1204,9 @@ function databaseScalar(int $call): mixed {}
  * `processRunAwait` pauses until it ends, and the rest of `processRun` read how it ended. A negative time sets no limit.
  *
  * @param list<string> $arguments
+ * @param list<string> $changes
  */
-function processRun(string $program, array $arguments, int $milliseconds): int {}
+function processRun(string $program, array $arguments, int $milliseconds, int $stream, string $directory, array $changes): int {}
 
 function processRunAwait(int $run): void {}
 
@@ -1223,14 +1224,21 @@ function processId(): int {}
 
 function processExit(int $code): never {}
 
+/**
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function processExec(string $program, array $arguments, string $directory, array $changes): bool {}
+
 function processSignalCatch(int $signal): bool {}
 
 function processSignalAwait(int $signal): void {}
 
 /**
  * @param list<string> $arguments
+ * @param list<string> $changes
  */
-function childStart(string $program, array $arguments): mixed {}
+function childStart(string $program, array $arguments, int $streams, string $directory, array $changes): mixed {}
 
 function childWrite(mixed $child, string $text): int {}
 

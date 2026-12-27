@@ -1,5 +1,6 @@
 //! The programs a native program runs, the body of `Sharp.System.SystemProcess` and `Sharp.System.ChildProcess`: each
-//! runs from an argument list, so no shell reads it, in a process group of its own.
+//! runs from an argument list, so no shell reads it. One that shares no stream with this program leads a process group
+//! of its own. One that does stays in this program's group, so it reads the person's terminal.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -48,6 +49,33 @@ enum Ended {
     Exited { code: i64, output: Vec<u8>, errors: Vec<u8> },
     TimedOut,
     NotStarted,
+    NoFolder,
+}
+
+/// Where one of a program's streams goes, numbered as `Stdio` is passed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Piped,
+    Inherit,
+    Discard,
+}
+
+impl Stream {
+    fn of(number: i64) -> Self {
+        match number {
+            1 => Self::Inherit,
+            2 => Self::Discard,
+            _ => Self::Piped,
+        }
+    }
+
+    fn stdio(self) -> Stdio {
+        match self {
+            Self::Piped => Stdio::piped(),
+            Self::Inherit => Stdio::inherit(),
+            Self::Discard => Stdio::null(),
+        }
+    }
 }
 
 enum Run {
@@ -63,8 +91,11 @@ pub(crate) struct Started {
     output: Option<ChildStdout>,
     /// What was read of its standard output and not yet given.
     received: Vec<u8>,
-    /// The file its error output goes to, so a program that writes a lot there never waits for a reader.
-    errors: File,
+    /// The file its error output goes to, where that is piped, so a program that writes a lot there never waits for a
+    /// reader.
+    errors: Option<File>,
+    /// Whether it leads a process group of its own.
+    group: bool,
     code: Option<i64>,
 }
 
@@ -77,11 +108,31 @@ fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn command(program: &[u8], arguments: &List<Text>) -> Command {
+/// The command for the program, in `directory` where one is given. Each change is `name=value`, which sets a variable,
+/// or a name, which removes it.
+fn command(program: &[u8], arguments: &List<Text>, directory: &[u8], changes: &List<Text>) -> Command {
     let mut command = Command::new(OsStr::from_bytes(program));
-    command.args(arguments.iter().map(|argument| OsStr::from_bytes(argument))).process_group(0);
+    command.args(arguments.iter().map(|argument| OsStr::from_bytes(argument)));
+    if !directory.is_empty() {
+        command.current_dir(OsStr::from_bytes(directory));
+    }
+    for change in changes.iter() {
+        match change.iter().position(|byte| *byte == b'=') {
+            Some(at) => {
+                let (name, value) = change.split_at(at);
+                command.env(OsStr::from_bytes(name), OsStr::from_bytes(value.get(1..).unwrap_or_default()));
+            }
+            None => {
+                command.env_remove(OsStr::from_bytes(change));
+            }
+        }
+    }
 
     command
+}
+
+fn lacks_folder(directory: &[u8]) -> bool {
+    !directory.is_empty() && !std::path::Path::new(OsStr::from_bytes(directory)).is_dir()
 }
 
 /// The exit code of a program, -1 for one a signal ended.
@@ -89,11 +140,25 @@ fn code_of(status: std::process::ExitStatus) -> i64 {
     status.code().map_or(-1, i64::from)
 }
 
-/// Ends the whole process group of `child`, so no program it started is left.
-fn end_group(child: &Child, signal: i32) {
-    if let Ok(group) = i32::try_from(child.id()) {
-        // SAFETY: the call only sends a signal to the process group the program leads.
-        unsafe { libc::kill(-group, signal) };
+/// Signals the whole process group `child` leads, so no program it started is left, or `child` alone where it leads
+/// none.
+fn end(child: &Child, group: bool, signal: i32) {
+    if let Ok(id) = i32::try_from(child.id()) {
+        // SAFETY: the call only sends a signal to the program, or to the group it leads.
+        unsafe { libc::kill(if group { -id } else { id }, signal) };
+    }
+}
+
+/// Ignores Ctrl+C and Ctrl+\\ while a program uses the person's terminal, as `sh` does, and gives what to restore.
+fn ignore_interrupts() -> [libc::sighandler_t; 2] {
+    // SAFETY: ignoring a signal installs no handler.
+    [libc::SIGINT, libc::SIGQUIT].map(|signal| unsafe { libc::signal(signal, libc::SIG_IGN) })
+}
+
+fn restore_interrupts(before: [libc::sighandler_t; 2]) {
+    for (signal, handler) in [libc::SIGINT, libc::SIGQUIT].into_iter().zip(before) {
+        // SAFETY: the handler is the one `signal` gave.
+        unsafe { libc::signal(signal, handler) };
     }
 }
 
@@ -109,10 +174,7 @@ fn reader(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     })
 }
 
-fn run_to_end(mut command: Command, timeout: Option<Duration>) -> Ended {
-    let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else {
-        return Ended::NotStarted;
-    };
+fn run_to_end(mut child: Child, group: bool, timeout: Option<Duration>) -> Ended {
     let output = reader(child.stdout.take());
     let errors = reader(child.stderr.take());
     let deadline = timeout.and_then(|limit| Instant::now().checked_add(limit));
@@ -121,7 +183,7 @@ fn run_to_end(mut command: Command, timeout: Option<Duration>) -> Ended {
             break Some(code_of(status));
         }
         if deadline.is_some_and(|end| Instant::now() > end) {
-            end_group(&child, libc::SIGTERM);
+            end(&child, group, libc::SIGTERM);
             drop(child.wait());
             break None;
         }
@@ -147,20 +209,80 @@ pub extern "C" fn sharp_process_exit(code: i64) -> bool {
     std::process::exit(i32::try_from(code).unwrap_or(1));
 }
 
-/// Starts a run of a program to its end, on a thread of its own, and gives its number. A negative `milliseconds` sets no
-/// limit.
+/// Starts a run of a program to its end, waited for on a thread of its own, and gives its number. A negative
+/// `milliseconds` sets no limit. With `stream` piped the program reads nothing and what it writes is kept, and
+/// otherwise all three of its streams are the one `stream` names.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_process_run(
     program: ManuallyDrop<Text>,
     arguments: ManuallyDrop<List<Text>>,
     milliseconds: i64,
+    stream: i64,
+    directory: ManuallyDrop<Text>,
+    changes: ManuallyDrop<List<Text>>,
 ) -> i64 {
-    let command = command(&program, &arguments);
-    let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
     let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
-    locked(&RUNS).insert(number, Run::Running(std::thread::spawn(move || run_to_end(command, timeout))));
+    let stream = Stream::of(stream);
+    let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
+    let run = if lacks_folder(&directory) {
+        Run::Over(Ended::NoFolder)
+    } else {
+        let mut command = command(&program, &arguments, &directory, &changes);
+        let input = if stream == Stream::Piped { Stream::Discard } else { stream };
+        command.stdin(input.stdio()).stdout(stream.stdio()).stderr(stream.stdio());
+        let interrupts = (stream == Stream::Inherit).then(|| {
+            console::flush();
+            let before = ignore_interrupts();
+            // The program answers them itself, unlike this one.
+            // SAFETY: `signal` may run between `fork` and `exec`.
+            unsafe {
+                command.pre_exec(move || {
+                    restore_interrupts(before);
+
+                    Ok(())
+                })
+            };
+
+            before
+        });
+        let group = interrupts.is_none();
+        if group {
+            command.process_group(0);
+        }
+        let restore = move || interrupts.into_iter().for_each(restore_interrupts);
+        match command.spawn() {
+            Ok(child) => Run::Running(std::thread::spawn(move || {
+                let ended = run_to_end(child, group, timeout);
+                restore();
+
+                ended
+            })),
+            Err(_) => {
+                restore();
+
+                Run::Over(Ended::NotStarted)
+            }
+        }
+    };
+    locked(&RUNS).insert(number, run);
 
     number
+}
+
+/// Turns this program into another, and returns only where that can't start.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_exec(
+    program: ManuallyDrop<Text>,
+    arguments: ManuallyDrop<List<Text>>,
+    directory: ManuallyDrop<Text>,
+    changes: ManuallyDrop<List<Text>>,
+) -> bool {
+    console::flush();
+    if !lacks_folder(&directory) {
+        drop(command(&program, &arguments, &directory, &changes).exec());
+    }
+
+    false
 }
 
 /// Whether the run ended, and otherwise has the next sleep end soon, to ask again.
@@ -195,13 +317,15 @@ fn of_run<T>(run: i64, read: impl FnOnce(&Ended) -> T) -> T {
     }
 }
 
-/// 0 for a run that exited, 1 for one past its timeout, 2 for a program that can't start.
+/// 0 for a run that exited, 1 for one past its timeout, 2 for a program that can't start, 3 for a folder that isn't
+/// there.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_process_run_status(run: i64) -> i64 {
     of_run(run, |ended| match ended {
         Ended::Exited { .. } => 0,
         Ended::TimedOut => 1,
         Ended::NotStarted => 2,
+        Ended::NoFolder => 3,
     })
 }
 
@@ -266,17 +390,28 @@ fn unnamed_file() -> std::io::Result<File> {
     Ok(file)
 }
 
-fn start(mut command: Command) -> std::io::Result<Started> {
-    let errors = unnamed_file()?;
-    let mut child =
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(errors.try_clone()?)).spawn()?;
+fn start(mut command: Command, streams: [Stream; 3]) -> std::io::Result<Started> {
+    let [input, output, errors] = streams;
+    let file = (errors == Stream::Piped).then(unnamed_file).transpose()?;
+    let written = match &file {
+        Some(file) => Stdio::from(file.try_clone()?),
+        None => errors.stdio(),
+    };
+    let group = !streams.contains(&Stream::Inherit);
+    if group {
+        command.process_group(0);
+    } else {
+        console::flush();
+    }
+    let mut child = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn()?;
 
     Ok(Started {
         input: child.stdin.take(),
         output: child.stdout.take(),
         child,
         received: Vec::new(),
-        errors,
+        errors: file,
+        group,
         code: None,
     })
 }
@@ -335,7 +470,7 @@ impl Started {
                 Err(_) => break Some(-1),
             }
             if deadline.is_some_and(|end| Instant::now() > end) {
-                end_group(&self.child, libc::SIGTERM);
+                end(&self.child, self.group, libc::SIGTERM);
                 break None;
             }
             match &self.output {
@@ -360,8 +495,10 @@ impl Started {
 
     fn errors(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        if self.errors.rewind().is_ok() {
-            drop(self.errors.read_to_end(&mut bytes));
+        if let Some(errors) = &mut self.errors
+            && errors.rewind().is_ok()
+        {
+            drop(errors.read_to_end(&mut bytes));
         }
 
         bytes
@@ -388,12 +525,22 @@ unsafe fn of_started<T>(child: *const Slot, ask: impl FnOnce(&mut Started) -> T)
     }
 }
 
-/// Starts a program and gives what holds it, or null for one that can't start.
+/// Starts a program and gives what holds it, or null for one that can't start. `streams` is its input's [`Stream`],
+/// plus 3 of its output's and 9 of its error output's.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> Words {
-    Words::new(
-        start(command(&program, &arguments)).map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))),
-    )
+pub extern "C" fn sharp_child_start(
+    program: ManuallyDrop<Text>,
+    arguments: ManuallyDrop<List<Text>>,
+    streams: i64,
+    directory: ManuallyDrop<Text>,
+    changes: ManuallyDrop<List<Text>>,
+) -> Words {
+    let streams = [streams, streams / 3, streams / 9].map(|number| Stream::of(number % 3));
+    let started = (!lacks_folder(&directory))
+        .then(|| start(command(&program, &arguments, &directory, &changes), streams).ok())
+        .flatten();
+
+    Words::new(started.map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))))
 }
 
 /// 0 once the text is written, 1 for an input that was closed, 2 for a program that closed it.

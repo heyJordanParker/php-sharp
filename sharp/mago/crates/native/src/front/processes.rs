@@ -21,8 +21,10 @@ impl Front<'_, '_> {
     ) -> Result<Option<mir::Expression>, Unsupported> {
         const INT: &[Type] = &[Type::Int];
         const CHILD: &[Type] = &[Type::Mixed];
-        const RUN: &[Type] = &[Type::Text, Type::List(Element::Counted), Type::Int];
-        const START: &[Type] = &[Type::Text, Type::List(Element::Counted)];
+        const TEXTS: Type = Type::List(Element::Counted);
+        const RUN: &[Type] = &[Type::Text, TEXTS, Type::Int, Type::Int, Type::Text, TEXTS];
+        const START: &[Type] = &[Type::Text, TEXTS, Type::Int, Type::Text, TEXTS];
+        const EXEC: &[Type] = &[Type::Text, TEXTS, Type::Text, TEXTS];
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
             b"processRun" => ("sharp_process_run", Type::Int, RUN),
             b"processRunAwait" => ("sharp_process_run_over", Type::Bool, INT),
@@ -31,6 +33,7 @@ impl Front<'_, '_> {
             b"processRunOutput" => ("sharp_process_run_output", Type::Text, INT),
             b"processRunErrors" => ("sharp_process_run_errors", Type::Text, INT),
             b"processRunForget" => ("sharp_process_run_forget", Type::Bool, INT),
+            b"processExec" => ("sharp_process_exec", Type::Bool, EXEC),
             b"processId" => ("sharp_process_id", Type::Int, &[]),
             b"processExit" => ("sharp_process_exit", Type::Bool, INT),
             b"processSignalCatch" => ("sharp_process_signal_catch", Type::Bool, INT),
