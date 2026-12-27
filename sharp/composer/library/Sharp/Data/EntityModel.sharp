@@ -30,6 +30,18 @@ internal final class EntityModel
     ) {
         this.isFamily = rowClasses.values().any(row => row.name() != type.name());
         this.keyPlaces = columns.map(column => column.isKey);
+        int width = 0;
+        int keyCount = 0;
+        int keyAt = -1;
+        for (const column of columns) {
+            if (column.isKey) {
+                keyCount++;
+                keyAt = width;
+            }
+            width += column.width;
+        }
+        this.width = width;
+        this.keyAt = keyCount == 1 ? keyAt : -1;
         this.isPlain = !columns.any(column => !column.isPlain);
     }
 
@@ -39,8 +51,11 @@ internal final class EntityModel
     /// Where each column of `variant` stands in a row of this class.
     private Map<string, List<int>> places = [:];
 
-    /// Where the tag stands in a row of this class: after its columns.
-    internal int width => this.columns.flatMap(column => column.columnNames()).count();
+    /// How many values a row of this class holds, and where the tag of a family stands in it: after its columns.
+    internal int width { get; }
+
+    /// Where the key stands in a row of this class, or -1 for a key of several properties.
+    internal int keyAt { get; }
 
     /// The class the row is read as, from the value of its tag's column.
     internal Class<Object> rowClass(Any? written) =>
@@ -72,6 +87,12 @@ internal final class EntityModel
     /// An object of the class, from the value of each column, by its place.
     internal Any? make(List<Any?> values) =>
         EntityCode.row(this.read, values) ?? throw new InvalidOperationException("A row function made no object.");
+
+    /// An object of the class, from a row of an answer whose columns are each a property's value as it arrives.
+    internal Any? makeAt(Any answer, int row) =>
+        EntityCode.rowAt(this.read, answer, row) ?? throw new InvalidOperationException(
+            "A row function made no object.",
+        );
 
     internal EntityColumn key => this.keys[0];
 
