@@ -8542,6 +8542,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let Some(value) = self.contains_value(body, access)? {
                     return Ok(value);
                 }
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(named) = self.named_class(body, access.object)
+                    && let Some(value) = self.static_reference(body, expression, &named, name.value)
+                {
+                    return Ok(value);
+                }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
