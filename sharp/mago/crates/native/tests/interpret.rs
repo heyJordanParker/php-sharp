@@ -8165,3 +8165,55 @@ echo $out;
 
     Ok(())
 }
+
+/// The lines PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_makes_a_closure_of_a_callable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Held
+{
+    private function hidden(): string { return 'hidden'; }
+    public function shown(): string { return 'shown'; }
+    public function inside(): string
+    {
+        $made = \Closure::fromCallable([$this, 'hidden']);
+
+        return $made() . ' ' . get_class($made);
+    }
+}
+final class Making
+{
+    private static function tried(mixed $value): string
+    {
+        try {
+            $made = \Closure::fromCallable($value);
+
+            return $made();
+        } catch (\TypeError $error) {
+            return $error->getMessage();
+        }
+    }
+    public static function run(int $turns): string
+    {
+        return (new Held())->inside() . ', ' . self::tried([new Held(), 'shown']) . ', ' . self::tried([new Held(), 'hidden']);
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Making.php", &source[..])], b"Making", b"run", 1)?;
+    let main = Function {
+        body: vec![Statement::WriteLine(vec![Part::Value(call)]), Statement::Return(Some(Expression::Int(0)))],
+        ..printing(Expression::Int(0))
+    };
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "hidden Closure, shown, Failed to create closure from callable: cannot access private method Held::hidden()\n"
+    );
+
+    Ok(())
+}
