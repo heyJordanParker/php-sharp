@@ -390,37 +390,36 @@ impl Front<'_> {
         arguments: &[Argument<'_>],
         told: impl Fn(usize) -> Vec<u8>,
     ) -> Result<mir::Expression, Unsupported> {
-        if let [Argument::Positional(one)] = arguments
-            && one.ellipsis.is_some()
-        {
-            if !matches!(one.value, Expression::Variable(Variable::Direct(_))) {
-                return self.refuse(parameter, "A spread value by reference that is not a variable");
-            }
-            let place = self.array_place(body, one.value)?;
-            let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-            let symbol = if any { "sharp_mixed_share_all" } else { "sharp_array_share_all" };
-            let shared = mir::Expression::Mutate(symbol, Box::new(place), Vec::new(), None);
-            let value = self.value_as(body, one.value, (Type::Array, None), &told(0))?;
-            let setup = vec![mir::Statement::Evaluate(shared)];
-
-            return Ok(mir::Expression::Around(setup, Box::new(value), Vec::new()));
-        }
-        if spreads(arguments) {
-            return self.refuse(parameter, "A spread argument beside others into a variadic parameter by reference");
-        }
         let list = body.temporary((Type::Array, None));
         let mut setup = vec![mir::Statement::Set(list, mir::Expression::ArrayOf(Vec::new()))];
+        let mut at = 0;
         for (position, argument) in arguments.iter().enumerate() {
             let Argument::Positional(one) = argument else {
                 return self.refuse(argument, "A named argument of a variadic parameter");
             };
-            let at = i64::try_from(position).map_err(|_| self.unsupported("This many arguments"))?;
+            let written = mir::Place::Local(list);
+            if one.ellipsis.is_some() {
+                if !matches!(one.value, Expression::Variable(Variable::Direct(_))) {
+                    return self.refuse(parameter, "A spread value by reference that is not a variable");
+                }
+                let place = self.array_place(body, one.value)?;
+                let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+                let symbol = if any { "sharp_mixed_share_all" } else { "sharp_array_share_all" };
+                let shared = mir::Expression::Mutate(symbol, Box::new(place), Vec::new(), None);
+                setup.push(mir::Statement::Evaluate(shared));
+                let value = self.value_as(body, one.value, (Type::Array, None), &told(position))?;
+                let value = vec![boxed(Type::Array, value)];
+                let added = mir::Expression::Mutate("sharp_array_bind_all", Box::new(written), value, None);
+                setup.push(mir::Statement::Evaluate(added));
+                continue;
+            }
             let passed = self.referenced_argument(body, parameter, one.value, &told(position))?;
             let held = body.temporary((Type::Object, None));
             setup.push(mir::Statement::Set(held, passed));
             let entry = vec![boxed(Type::Int, mir::Expression::Int(at)), mir::Expression::Local(held)];
-            let bound = mir::Expression::Mutate("sharp_array_bind", Box::new(mir::Place::Local(list)), entry, None);
+            let bound = mir::Expression::Mutate("sharp_array_bind", Box::new(written), entry, None);
             setup.push(mir::Statement::Evaluate(bound));
+            at += 1;
         }
 
         Ok(mir::Expression::Around(setup, Box::new(mir::Expression::Local(list)), Vec::new()))
