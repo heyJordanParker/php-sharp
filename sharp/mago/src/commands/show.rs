@@ -123,7 +123,11 @@ impl ShowCommand {
                     }
 
                     let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), name);
-                    let near = if near.is_empty() { near } else { format!(" The nearest names are {near}.") };
+                    let near = if near.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" The nearest names are {}.", listed(&near))
+                    };
                     eprintln!("error: nothing is named `{}`.{near}", self.name);
 
                     return Ok(ExitCode::FAILURE);
@@ -291,7 +295,7 @@ pub(crate) fn listed(names: &[String]) -> String {
 }
 
 /// The three names whose last part is nearest the last part of `name`, among those near enough to be a slip of it.
-pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> String {
+pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> Vec<String> {
     let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     let wanted = short(name);
     let most = (wanted.len() / 3).max(2);
@@ -305,7 +309,7 @@ pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> String
     near.sort();
     near.dedup();
 
-    listed(&near.into_iter().take(3).map(|(_, name)| name).collect::<Vec<_>>())
+    near.into_iter().take(3).map(|(_, name)| name).collect()
 }
 
 /// How many letters to add, remove or change to turn `from` into `to`.

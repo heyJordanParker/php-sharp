@@ -71,6 +71,7 @@ use mago_text_edit::ApplyResult;
 use mago_text_edit::Safety;
 use mago_text_edit::TextEditor;
 
+use crate::commands::guide;
 use crate::consts::ISSUE_URL;
 use crate::consts::VERSION;
 use crate::error::Error;
@@ -344,7 +345,18 @@ impl IssueProcessor {
         };
 
         let reporter = Reporter::new(read_database, reporter_configuration);
+        let to_read = guide::to_read(&issues_to_report).filter(|_| {
+            matches!(
+                self.reporting_format,
+                ReportingFormat::Rich | ReportingFormat::Medium | ReportingFormat::Short | ReportingFormat::Ariadne
+            )
+        });
         let status = reporter.report(issues_to_report)?;
+        match (&self.reporting_target, to_read) {
+            (ReportingTarget::Stdout, Some(line)) => println!("{line}"),
+            (ReportingTarget::Stderr, Some(line)) => eprintln!("{line}"),
+            _ => {}
+        }
 
         if let Some(highest_reported_level) = status.highest_reported_level
             && self.minimum_fail_level <= highest_reported_level
