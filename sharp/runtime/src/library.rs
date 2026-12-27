@@ -1,5 +1,8 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod arguments;
+mod contexts;
+pub(crate) mod curl;
 mod dates;
 mod filtering;
 mod hashing;
@@ -9,6 +12,7 @@ mod program;
 mod signals;
 mod standard;
 mod system;
+mod traces;
 mod writers;
 
 use std::borrow::Cow;
@@ -22,6 +26,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use self::writers::Writer;
+use crate::DEPRECATION;
 use crate::Scalar;
 use crate::array;
 use crate::base64;
@@ -56,7 +61,6 @@ use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
 use crate::names::Parameters;
-use crate::names::Visibility;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
@@ -269,7 +273,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(array::array_search(at(a, 0), &array_of(at(a, 1))?, strict).unwrap_or(Mixed::Bool(false)))
     }),
-    ("range(string|int|float $start, string|int|float $end, int|float $step=)", range),
+    ("range($start, $end, int|float $step=)", range),
     ("max(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Greater)),
     ("min(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Less)),
     ("abs(int|float $num)", |a| {
@@ -572,12 +576,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Null)
     }),
     ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
-        if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
-            let why = "fopen() with the include path or a context is not answered yet";
+        if a.get(2).is_some_and(Mixed::to_bool) {
+            let why = "fopen() with the include path is not answered yet";
 
             return Err((b"Error", why.to_owned()));
         }
-        let opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        let mut opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        // A file takes no option of a context, which the stream keeps.
+        if let (Some(opened), Some(Mixed::Resource(context))) = (&mut opened, given(a, 3)) {
+            opened.context = Some(context.clone());
+        }
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
@@ -851,35 +859,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
     }),
-    ("get_object_vars(object $object)", |a| {
-        let mut held = Array::default();
-        if let Mixed::Object(object) = at(a, 0)
-            && let Some(shape) = names::shape(object)
-        {
-            names::caller(|from, _| {
-                for property in shape.properties {
-                    if names::reaches(property.visibility, &property.declared_by, from) {
-                        held.insert(key(&written(property.name)), property.value);
-                    }
-                }
-            });
-        }
-
-        Ok(Mixed::Array(held))
-    }),
+    ("get_object_vars(object $object)", |a| Ok(Mixed::Array(names::caller(|from, _| object_vars(at(a, 0), from))))),
     ("get_mangled_object_vars(object $object)", |a| {
         let mut held = Array::default();
+        // A date and a zone have no property of their own to read.
         if let Mixed::Object(object) = at(a, 0)
             && let Some(shape) = names::shape(object)
+            && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
         {
-            for property in shape.properties {
-                let name = match property.visibility {
-                    Visibility::Public => property.name,
-                    Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
-                    Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
-                };
-                held.insert(key(&written(name)), property.value);
-            }
+            held = std_class::mangled(shape);
         }
 
         Ok(Mixed::Array(held))
@@ -965,7 +953,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    ("strtr(string $string, array|string $from, string $to=)", strtr),
+    ("strtr(string $string, array|string $from, ?string $to=)", strtr),
     ("round(int|float $num, int $precision=, int|RoundingMode $mode=)", |a| {
         let mode = match a.get(2).map_or(1, int) {
             1 => RoundingMode::HalfAwayFromZero,
@@ -1284,7 +1272,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(kept))
     }),
-    ("setlocale(int $category, string|array|null $locales, string ...$rest)", |a| {
+    ("setlocale(int $category, string|array|null $locales, ?string ...$rest)", |a| {
         let mut locales = Vec::new();
         for given in a.iter().skip(1) {
             match given {
@@ -1396,6 +1384,13 @@ impl Row {
                 break;
             };
             let value = std::mem::replace(argument, Mixed::Null);
+            if matches!(value, Mixed::Null) && compiled::reads_null(parameter.mask) {
+                let (position, held, written) = (place + 1, parameter.name, parameter.written);
+                names::warn(&format!(
+                    "{DEPRECATION}{name}(): Passing null to parameter #{position} ({held}) of type {written} is \
+                     deprecated"
+                ));
+            }
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
@@ -1452,6 +1447,7 @@ const READ_CALLER: &[&str] = &[
     "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
+    "curl_exec",
     "constant",
     "defined",
     "get_called_class",
@@ -1463,6 +1459,37 @@ const READ_CALLER: &[&str] = &[
     "register_shutdown_function",
     "spl_autoload_register",
 ];
+
+/// PHP's `get_object_vars` for code of the class `from`, or of no class.
+fn object_vars(value: &Mixed, from: &[u8]) -> Array {
+    let mut held = Array::default();
+    // A date and a zone have no property of their own to read.
+    if let Mixed::Object(object) = value
+        && let Some(shape) = names::shape(object)
+        && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
+    {
+        for property in shape.properties {
+            if names::reaches(property.visibility, &property.declared_by, from) {
+                held.insert(key(&written(property.name)), property.value);
+            }
+        }
+    }
+
+    held
+}
+
+/// `get_object_vars` as compiled code calls it, which says what class it stands in.
+///
+/// # Safety
+///
+/// `object` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_object_vars(object: *const Words, from: std::mem::ManuallyDrop<Text>) -> Words {
+    // SAFETY: the caller's contract above.
+    let object = unsafe { &*object }.lent();
+
+    Words::new(Mixed::Array(object_vars(&object, &from)))
+}
 
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
 #[must_use]
@@ -1478,9 +1505,12 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(program::PROGRAM)
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
+        .chain(curl::CURL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
+        .chain(contexts::CONTEXTS)
+        .chain(traces::TRACES)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
@@ -2162,7 +2192,7 @@ fn borrowed(value: &Mixed) -> Scalar<'_> {
 
 fn strtr(arguments: &[Mixed]) -> Given {
     let text = bytes(at(arguments, 0));
-    if let Some(to) = arguments.get(2) {
+    if let Some(to) = given(arguments, 2) {
         return Ok(written(string::strtr(&text, &bytes(at(arguments, 1)), &bytes(to))));
     }
     let Mixed::Array(pairs) = at(arguments, 1) else {
@@ -2565,9 +2595,6 @@ fn json_encode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 1, "json_encode", answered)?;
     let depth = usize::try_from(arguments.get(2).map_or(512, int)).unwrap_or(0);
     let value = at(arguments, 0);
-    if json::holds_object(value) {
-        return Err((b"Error", "json_encode() of an object is not answered yet".to_owned()));
-    }
     let encoded = json::json_encode(value, u32::try_from(flags & answered).unwrap_or(0), depth);
 
     json_given(encoded.map(written), flags, Mixed::Bool(false))

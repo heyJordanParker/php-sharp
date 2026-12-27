@@ -26,6 +26,9 @@ use crate::mir::Type;
 /// The class of the runtime whose `of` throws what PHP does for a read of an unset property.
 const THROWER: &[u8] = b"SharpUninitialized";
 
+/// The methods `unserialize` runs on an object before it is whole.
+const RESTORERS: [&[u8]; 2] = [b"__unserialize", b"__wakeup"];
+
 /// The name of the property the expression reads of `$this`.
 fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
     let Expression::Access(Access::Property(access)) = expression else {
@@ -54,16 +57,35 @@ impl<'program> Front<'program> {
         let Some(class) = self.class_named(field.declared_by) else {
             return false;
         };
-        let Some(constructor) = self.find_method(class, CONSTRUCTOR) else {
+
+        self.left_unset_by(class, CONSTRUCTOR, field) || self.restored_without(class, field)
+    }
+
+    /// Whether `__unserialize` or `__wakeup` of the class that declares the property, or of one below it, may leave it
+    /// unset: `unserialize` runs them on an object no constructor ran on.
+    fn restored_without(&self, declaring: usize, field: &Field<'_>) -> bool {
+        let below = (0..self.classes.len()).filter(|class| self.closure(*class).contains(&declaring));
+
+        below.into_iter().any(|class| {
+            RESTORERS
+                .iter()
+                .any(|name| self.find_method(class, name).is_some() && self.left_unset_by(class, name, field))
+        })
+    }
+
+    /// Whether the class's method of the name writes the property in no statement of its own, or hands `$this` to other
+    /// code before it does. A class with no constructor leaves every property unset.
+    fn left_unset_by(&self, class: usize, name: &[u8], field: &Field<'_>) -> bool {
+        let Some(method) = self.find_method(class, name) else {
             return true;
         };
         let promoted = |parameter: &&mago_syntax::cst::FunctionLikeParameter<'_>| {
             parameter.modifiers.iter().next().is_some() && parameter.variable.name.get(1..) == Some(field.name)
         };
-        if constructor.parameter_list.parameters.iter().any(|parameter| promoted(&parameter)) {
+        if method.parameter_list.parameters.iter().any(|parameter| promoted(&parameter)) {
             return false;
         }
-        let MethodBody::Concrete(block) = &constructor.body else {
+        let MethodBody::Concrete(block) = &method.body else {
             return true;
         };
 
@@ -92,6 +114,11 @@ impl<'program> Front<'program> {
     /// Whether such a property is held as a value of any type.
     pub(super) fn boxed_unset(&self, field: &Field<'_>) -> bool {
         !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
+    }
+
+    /// Whether the property's place holds [`unwritten`] until its first write. A text's number or array holds null.
+    pub(super) fn holds_unwritten(&self, field: &Field<'_>) -> bool {
+        self.storage(field) == Type::Mixed && self.may_be_unset(field) && (field.kind.0 == Type::Mixed || !self.script)
     }
 
     /// The type of the property's place in an object.
@@ -208,7 +235,7 @@ impl<'program> Front<'program> {
         };
         let field = &self.used[id.0].properties[index];
         let nothing =
-            if field.kind.0 == Type::Mixed { unwritten() } else { mir::Expression::Null(self.storage(field)) };
+            if self.holds_unwritten(field) { unwritten() } else { mir::Expression::Null(self.storage(field)) };
         let this = Box::new(mir::Expression::Local(body.this()));
         let unset = mir::Expression::SetField(this, id, index, Box::new(nothing));
 

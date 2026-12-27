@@ -3441,6 +3441,7 @@ impl IncrementalAnalysisService {
             symbol_references,
             &self.settings,
             &HashSet::default(),
+            &[],
             self.keeps_lowering_inputs,
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
@@ -4265,6 +4266,7 @@ impl IncrementalAnalysisService {
                 symbol_references,
                 &self.settings,
                 &files_to_skip,
+                &[],
                 self.keeps_lowering_inputs,
             )?;
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
@@ -4771,6 +4773,7 @@ impl IncrementalAnalysisService {
             symbol_references,
             &settings,
             &files_to_skip,
+            &asked.values().flat_map(|methods| methods.passed_over.iter().copied()).collect::<Vec<_>>(),
             self.keeps_lowering_inputs,
         )?;
         let mut per_file_call_targets = per_file_call_targets;
@@ -5299,6 +5302,7 @@ impl IncrementalAnalysisService {
         current_symbol_references: SymbolReferences,
         settings: &Settings,
         skip_files: &HashSet<FileId>,
+        passed_over: &[SymbolIdentifier],
         keep_lowering_inputs: bool,
     ) -> Result<SelectiveAnalysisOutput, OrchestratorError> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -5353,6 +5357,9 @@ impl IncrementalAnalysisService {
         };
         let references_changed = before.references != *self.external_symbol_references;
         let external_symbol_references = before.references;
+        // A class asked in part is judged on all its uses, so the check reads the kept ones of its skipped methods too.
+        let mut additional_symbol_references = external_symbol_references.clone();
+        additional_symbol_references.extend(current_symbol_references.made_by(passed_over));
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
         if external_session.is_some() {
             let project_files = self
@@ -5451,8 +5458,8 @@ impl IncrementalAnalysisService {
                 if let Some(session) = external_session.as_deref() {
                     analyzer = analyzer.with_external_analysis_session(session);
                 }
-                if !external_symbol_references.is_empty() {
-                    analyzer = analyzer.with_additional_symbol_references(&external_symbol_references);
+                if !additional_symbol_references.is_empty() {
+                    analyzer = analyzer.with_additional_symbol_references(&additional_symbol_references);
                 }
                 if caller_files.contains(&file_id) {
                     let mut artifacts = analyzer.analyze_with_artifacts(program, &mut analysis_result)?;

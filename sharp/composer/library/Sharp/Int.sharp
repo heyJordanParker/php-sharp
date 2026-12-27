@@ -44,14 +44,13 @@ public static class Int
             throw new ArgumentException(`Int.fromBytes: an int is 8 bytes, and the bytes hold ${bytes.length()}`);
         }
 
-        return Int.unpacked(order.value, bytes.data);
+        const written = bytes.toList();
+        let value = 0;
+        for (const byte of order == ByteOrder.Big ? written : written.reversed()) {
+            value = value << 8 | byte;
+        }
+        return value;
     }
-
-    // What PHP reads of 8 bytes. A native program reads them itself.
-    private static int unpacked(string format, string data) =>
-        global.unpack(format, data) is [int value]
-            ? value
-            : throw new ArgumentException("Int.fromBytes: the bytes write no int");
 
     private static void checkRadix(int radix, string member)
     {

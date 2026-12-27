@@ -5,10 +5,13 @@ use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
+use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
+use crate::names;
+use crate::names::Visibility;
 use crate::number;
 use crate::secret;
 use crate::secret::Refusal;
@@ -18,6 +21,7 @@ use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::var;
 
 pub const HEX_TAG: u32 = 1;
 pub const HEX_AMP: u32 = 2;
@@ -42,6 +46,8 @@ pub enum JsonError {
     Utf8,
     InfOrNan,
     UnsupportedType,
+    Recursion,
+    NonBackedEnum,
     Utf16,
     /// A `Secret` that was not encrypted.
     Secret(Refusal),
@@ -59,6 +65,8 @@ impl JsonError {
             JsonError::InfOrNan => 7,
             JsonError::UnsupportedType | JsonError::Secret(_) => 8,
             JsonError::Utf16 => 10,
+            JsonError::Recursion => 6,
+            JsonError::NonBackedEnum => 11,
         }
     }
 
@@ -68,6 +76,8 @@ impl JsonError {
         match self {
             JsonError::Depth => "Maximum stack depth exceeded",
             JsonError::UnsupportedType | JsonError::Secret(_) => "Type is not supported",
+            JsonError::Recursion => "Recursion detected",
+            JsonError::NonBackedEnum => "Non-backed enums have no default serialization",
             JsonError::ControlCharacter => "Control character error, possibly incorrectly encoded",
             JsonError::Syntax => "Syntax error",
             JsonError::Utf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
@@ -85,7 +95,8 @@ impl JsonError {
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
     let out = Vec::with_capacity(128);
-    let mut encoder = Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None };
+    let mut encoder =
+        Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None, open: Vec::new() };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -95,7 +106,8 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
     let out = Vec::with_capacity(128);
-    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, seal: None };
+    let mut encoder =
+        Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, seal: None, open: Vec::new() };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -109,23 +121,18 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
 /// As [`json_encode`].
 pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
     let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
-    let mut encoder =
-        Encoder { out: Vec::new(), flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal: None };
+    let mut encoder = Encoder {
+        out: Vec::new(),
+        flags,
+        indent: 0,
+        depth: DEPTH,
+        level: 0,
+        nonfinite_null: true,
+        seal: None,
+        open: Vec::new(),
+    };
 
     encoder.stored(value)
-}
-
-/// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
-pub(crate) fn holds_object(value: &Mixed) -> bool {
-    match value {
-        Mixed::Object(object) => match std_class::properties(object) {
-            Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
-            None => object.described().is_none(),
-        },
-        Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
-        Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
-        _ => false,
-    }
 }
 
 /// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
@@ -188,6 +195,7 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
         level: 0,
         nonfinite_null: true,
         seal: None,
+        open: Vec::new(),
     };
     encoder.canonical(value);
 
@@ -402,6 +410,8 @@ struct Encoder {
     nonfinite_null: bool,
     /// The name of the field a `Secret` is encrypted for, while one that holds it is written.
     seal: Option<&'static [u8]>,
+    /// The objects of PHP classes being written, which none of them is written inside again.
+    open: Vec<Reference>,
 }
 
 impl Encoder {
@@ -544,7 +554,7 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held) {
+            Mixed::Object(held) => match std_class::properties(held).or_else(|| date_time::array(held)) {
                 Some(properties) => self.entries(false, properties.len(), properties.iter())?,
                 None => self.object_of(held)?,
             },
@@ -555,7 +565,7 @@ impl Encoder {
     }
 
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
-        let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        let Some(class) = object.described() else { return self.declared(object) };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         if let Some(writes) = class.writes {
@@ -622,11 +632,53 @@ impl Encoder {
         let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
         let out = Vec::with_capacity(128);
         let seal = self.seal;
-        let mut stored = Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal };
+        let mut stored =
+            Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal, open: Vec::new() };
         stored.value(value)?;
         let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
 
         Ok((Key::Text(Text::new(b"encrypted".to_vec())), Mixed::String(Text::new(sealed))))
+    }
+
+    /// PHP's `json_encode` of an object of a PHP class: what its `jsonSerialize` gives, the value of a backed enum's
+    /// case, or its public properties.
+    fn declared(&mut self, object: &Reference) -> Result<(), JsonError> {
+        if self.open.iter().any(|held| held.same(object)) {
+            return Err(JsonError::Recursion);
+        }
+        self.open.push(object.clone());
+        let value = Mixed::Object(object.clone());
+        let written = self.open_object(object, &value);
+        self.open.pop();
+
+        written
+    }
+
+    fn open_object(&mut self, object: &Reference, value: &Mixed) -> Result<(), JsonError> {
+        if names::is_a(value, b"JsonSerializable") {
+            let class = names::class_of(value, b"");
+            let given = names::invoke_method(b"jsonSerialize", vec![value.clone()], &class);
+            // An object that gives itself writes its properties.
+            if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+                return self.value(&given);
+            }
+        }
+        let shape = var::shape(object);
+        if names::is_a(value, b"UnitEnum") {
+            let properties = shape.map_or_else(Vec::new, |shape| shape.properties);
+            let backed = properties.into_iter().find(|held| held.name == b"value");
+
+            return backed.map_or(Err(JsonError::NonBackedEnum), |held| self.value(&held.value));
+        }
+        // A closure and a generator have no property to write.
+        let properties = shape.map_or_else(Vec::new, |shape| shape.properties);
+        let public: Vec<(Key, Mixed)> = properties
+            .into_iter()
+            .filter(|held| held.visibility == Visibility::Public)
+            .map(|held| (key_of(&Text::new(held.name)), held.value))
+            .collect();
+
+        self.entries(false, public.len(), public.into_iter())
     }
 
     /// Starts the member of a JSON object under `key`.

@@ -65,6 +65,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"base64_encode" => ("sharp_base64_encode", TEXT, Type::Text),
         b"bin2hex" => ("sharp_bin2hex", TEXT, Type::Text),
         b"crc32" => ("sharp_crc32", TEXT, Type::Int),
+        b"levenshtein" if arguments == 2 => ("sharp_levenshtein", TEXTS, Type::Int),
         b"intval" if arguments == 1 => ("sharp_intval", TEXT, Type::Int),
         // Only the standard library names them, with lists that hold a value.
         b"max" if arguments == 1 => ("sharp_max", INTS, Type::Int),
@@ -126,6 +127,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"implode" => ("sharp_implode", &[TEXT, TEXTS], TEXT, false),
         b"explode" => ("sharp_explode", &[TEXT, TEXT, INT], TEXTS, false),
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
+        b"strcspn" if arguments == 3 => ("sharp_strcspn", &[TEXT, TEXT, INT], INT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         // The third argument takes the groups, which the call writes after it.
@@ -139,6 +142,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"preg_quote" if arguments == 2 => ("sharp_preg_quote_texts", &[TEXT, TEXT], TEXT, false),
         b"preg_last_error_msg" if arguments == 0 => ("sharp_preg_last_error_msg_texts", &[], TEXT, false),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
+        b"json_encode" if arguments == 1 => ("sharp_json_encode_value", &[Type::Mixed], TEXT, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
         b"ltrim" if arguments == 2 => ("sharp_ltrim_characters", &[TEXT, TEXT], TEXT, false),

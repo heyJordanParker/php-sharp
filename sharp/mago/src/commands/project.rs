@@ -16,6 +16,7 @@ use clap::Subcommand;
 
 use mago_database::clock::SystemClock;
 
+use crate::commands::build;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
@@ -374,6 +375,10 @@ pub struct TestCommand {
     #[arg(long)]
     pub all: bool,
 
+    /// Run the tests again each time a file changes.
+    #[arg(long)]
+    pub watch: bool,
+
     /// Run only the tests whose name matches.
     #[arg(long, value_name = "NAME")]
     pub filter: Option<String>,
@@ -395,6 +400,21 @@ pub struct TestCommand {
     pub output: TestOutput,
 }
 
+/// The settings `sharp test --no-run` compiles under. The tests are sources of `sharp test` alone, as only `cargo test`
+/// builds a crate's tests.
+fn of_a_test_build(configuration: &mut Configuration) {
+    configuration.include_tests();
+}
+
+/// The settings `sharp test` compiles under before it runs the tests, which read the installed packages.
+fn of_a_test_run(configuration: &mut Configuration) {
+    of_a_test_build(configuration);
+    let installed = configuration.source.workspace.join("vendor").is_dir();
+    if installed && !configuration.source.includes.iter().any(|include| include == "vendor") {
+        configuration.source.includes.insert(0, "vendor".to_owned());
+    }
+}
+
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TestOutput {
     #[default]
@@ -404,9 +424,12 @@ pub enum TestOutput {
 
 impl TestCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let set_up = if self.no_run { of_a_test_build } else { of_a_test_run };
+        if self.watch {
+            return Ok(build::watch(&configuration, set_up, build::without_watch())?.exit_code);
+        }
         let root: PathBuf = configuration.source.workspace.clone();
-        // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
-        configuration.include_tests();
+        set_up(&mut configuration);
         if self.no_run {
             return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
         }
@@ -418,9 +441,6 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        if root.join("vendor").is_dir() && !configuration.source.includes.iter().any(|include| include == "vendor") {
-            configuration.source.includes.insert(0, "vendor".to_owned());
-        }
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
         let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };

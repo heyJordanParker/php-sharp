@@ -178,7 +178,7 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
     // A program run from a command line takes no request's input.
     ("mb_http_input(?string $type=)", |a| {
         let Some(kind) = given(a, 0).map(bytes) else {
-            return Ok(Mixed::Bool(false));
+            return Ok(mbstring::mb_http_input().map_or(Mixed::Bool(false), Mixed::text));
         };
         let unlisted = || {
             let why = "mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"";
@@ -196,6 +196,21 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
             _ => Err(unlisted()),
         }
     }),
+    (
+        "mb_encode_mimeheader(string $string, ?string $charset=, ?string $transfer_encoding=, string $newline=, \
+         int $indent=)",
+        |a| {
+            let charset = given(a, 1).map(bytes);
+            let transfer = given(a, 2).map_or_else(Vec::new, bytes);
+            let linefeed = a.get(3).map_or_else(|| b"\r\n".to_vec(), bytes);
+            let indent = a.get(4).map_or(0, int);
+            let text = bytes(at(a, 0));
+            let warn = &mut names::warn;
+            let header = mbstring::mb_encode_mimeheader(&text, charset.as_deref(), &transfer, &linefeed, indent, warn);
+
+            header.map(written).map_err(thrown)
+        },
+    ),
     ("mb_decode_mimeheader(string $string)", |a| Ok(written(mbstring::mb_decode_mimeheader(&bytes(at(a, 0)))))),
     ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
         let Some(substitute) = given(a, 0) else {

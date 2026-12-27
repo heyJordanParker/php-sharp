@@ -153,10 +153,10 @@ fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
 }
 
 fn slots(class: &mir::Class) -> Vec<Slot> {
-    let slot = |((name, visibility, declared_by), kind): (&(Vec<u8>, u8, Vec<u8>), &Type)| Slot {
-        name: name.clone(),
-        visibility: visibility_of(*visibility),
-        declared_by: declared_by.clone(),
+    let slot = |(property, kind): (&mir::Property, &Type)| Slot {
+        name: property.name.clone(),
+        visibility: visibility_of(property.visibility),
+        declared_by: property.declared_by.clone(),
         kind: match kind {
             Type::Mixed => Kind::Any,
             Type::Bool => Kind::Bool,

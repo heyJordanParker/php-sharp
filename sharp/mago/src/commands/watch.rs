@@ -1,6 +1,7 @@
 //! `sharp watch` follows `dotnet watch`: it builds and starts the app as `sharp run` does, and on each change to what
 //! the build read, or under `public/`, it builds again, stops the app and starts it again.
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -37,7 +38,13 @@ impl WatchCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let mut changes = Changes::of(&configuration, &["public"])?;
+        // `sharp build` with the options given before `watch`.
+        let build = std::env::args_os()
+            .skip(1)
+            .take_while(|argument| argument != "watch")
+            .chain([OsString::from("build")])
+            .collect();
+        let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
         let mut running: Option<ForegroundProcess> = None;
         loop {
             if changes.build()? {

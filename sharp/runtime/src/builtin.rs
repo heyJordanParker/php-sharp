@@ -116,6 +116,11 @@ int_of_a_string! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_levenshtein(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    string::levenshtein(&first, &second, 1, 1, 1)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
     number::intval(&text, 10)
 }
@@ -326,6 +331,17 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
         hash::password_verify(&stored, &hashed)
+    }
+
+    /// PHP's `json_encode` of `value`, or null where PHP gives `false`.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_value(value: *const Slot) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        json::json_encode(&Mixed::of_slot(unsafe { &*value }), 0, 512).ok().map(Text::new)
     }
 
     /// PHP's `json_encode` of `value` with `flags`, or null where PHP gives `false`.
@@ -619,20 +635,22 @@ mod text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
     }
 
-    // What `Sharp.Int.fromBytes` asks PHP's `unpack`: the int 8 bytes write in the format `J`, big-endian, or `P`.
-
-    #[unsafe(no_mangle)]
-    #[allow(clippy::big_endian_bytes, clippy::little_endian_bytes, reason = "the format names the byte order")]
-    pub extern "C" fn sharp_unpack_int(format: Taken, data: Taken) -> i64 {
-        let bytes = data.first_chunk().copied().unwrap_or_default();
-
-        if format.first() == Some(&b'P') { i64::from_le_bytes(bytes) } else { i64::from_be_bytes(bytes) }
-    }
-
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_pad(text: Taken, length: i64, pad: Taken) -> Text {
         // `STR_PAD_RIGHT`.
         Text::new(string::str_pad(&text, length, &pad, 1).unwrap_or_default())
+    }
+
+    /// Where `needle` starts at or after `offset`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_at(text: Taken, needle: Taken, offset: i64) -> i64 {
+        string::strpos(&text, &needle, offset).ok().flatten().unwrap_or(-1)
+    }
+
+    /// PHP's `strcspn` from `offset` to the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strcspn(text: Taken, characters: Taken, offset: i64) -> i64 {
+        string::strcspn(&text, &characters, offset, None)
     }
 
     #[unsafe(no_mangle)]

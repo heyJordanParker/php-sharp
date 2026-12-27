@@ -332,11 +332,14 @@ impl Mixed {
                 one.len() == two.len()
                     && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.same_value(&two.1))
             }
-            (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
+            (Mixed::Map(one), Mixed::Map(two)) => {
                 one.len() == two.len()
                     && one.iter().all(|(key, one)| {
                         two.find(&key).is_some_and(|two| Mixed::of_slot(one).same_value(&Mixed::of_slot(two)))
                     })
+            }
+            (Mixed::Set(one), Mixed::Set(two)) => {
+                one.len() == two.len() && one.iter().all(|(key, _)| two.find(&key).is_some())
             }
             _ => self.identical(other),
         }

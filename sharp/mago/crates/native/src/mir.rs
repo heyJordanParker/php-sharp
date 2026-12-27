@@ -122,6 +122,26 @@ pub struct Late {
     pub message: String,
 }
 
+/// A field of a PHP class as the program finds it by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: Vec<u8>,
+    /// Who reads it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it.
+    pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
+    /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
+    pub word: Option<FunctionId>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
+    /// Who may write it, as `sharp/runtime`'s writers number them.
+    pub writers: u8,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -138,6 +158,8 @@ pub struct Class {
     pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether the class has a `__destruct`, which an object runs before it is freed.
+    pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
@@ -147,9 +169,8 @@ pub struct Class {
     pub writes: Option<FunctionId>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each field of a PHP class, in the order of the fields.
+    pub properties: Vec<Property>,
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
@@ -341,6 +362,12 @@ pub enum Statement {
     Goto(Vec<u8>),
     /// Where the statement after it is written, which what that statement throws says.
     Line(Site),
+    /// The function is a method of an object, as a trace writes it with `->`.
+    Instance,
+    /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
+    Frame(Expression, Expression),
+    /// Keeps the arguments again, after a parameter was written to.
+    Reframe(Expression),
     Set(Local, Expression),
     /// The locals of a PHP function or script that are the globals of these names, until it returns.
     Global(Vec<(Vec<u8>, Local)>),
@@ -415,6 +442,8 @@ pub enum Place {
     Local(Local),
     /// The field of an object of the class, by its index.
     Field(Expression, ClassId, usize),
+    /// The slot of the `List` at the index of the `List` of `List`s at the place, which the index is inside.
+    Element(Box<Place>, Box<Expression>),
 }
 
 /// One `catch` of a `try`.
@@ -443,6 +472,10 @@ pub enum Exception {
     Error,
     /// PHP's `TypeError`.
     Type,
+    /// PHP's `ArgumentCountError`.
+    ArgumentCount,
+    /// PHP's `PDOException`, which a database's driver throws.
+    Database,
 }
 
 impl Exception {
@@ -458,7 +491,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 10] = [
+    pub const ALL: [Exception; 12] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -469,6 +502,8 @@ impl Exception {
         Exception::Base,
         Exception::Error,
         Exception::Type,
+        Exception::ArgumentCount,
+        Exception::Database,
     ];
 
     #[must_use]
@@ -484,6 +519,8 @@ impl Exception {
             Exception::Base => "Exception",
             Exception::Error => "Error",
             Exception::Type => "TypeError",
+            Exception::ArgumentCount => "ArgumentCountError",
+            Exception::Database => "PDOException",
         }
     }
 }
@@ -574,6 +611,20 @@ pub enum Expression {
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
+    /// Pauses the running call until the time sharp/runtime's clock reads has come.
+    Wait(Box<Expression>),
+    /// Pauses the running call until some call can go on. Gives `true`.
+    Pause,
+    /// Marks the `Async` as running, and throws `InvalidOperationException` for one that has run. Gives `true`.
+    Begin(Box<Expression>),
+    /// Runs a begun `Async` to its next pause, and gives whether it is at its end.
+    Poll(Box<Expression>),
+    /// Whether an `Async` at its end threw.
+    Failed(Box<Expression>),
+    /// The value of the type an `Async` at its end gave, or none. Throws what it threw.
+    Taken(Box<Expression>, Option<Type>),
+    /// Stops a paused `Async` where it stands, which runs its `finally` blocks. Gives `true`.
+    Cancel(Box<Expression>),
     /// Whether the paused body the local holds stands at a value.
     Valid(Local),
     /// The value of the type the paused body the local holds stands at.

@@ -1716,7 +1716,7 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
     for (name, contents) in [("src/Shop/Cart.sharp", cart.to_owned()), ("src/Web/Page.sharp", page("0"))] {
         let mut file =
             File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
-        file.is_project = true;
+        file.is_application = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
@@ -2434,7 +2434,7 @@ fn test_watch_an_edit_of_a_method_of_a_plain_class_with_exact_names_drops_the_us
     ] {
         let mut file =
             File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
-        file.is_project = true;
+        file.is_application = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
@@ -5447,4 +5447,36 @@ fn a_when_added_kept_or_removed_on_a_save_checks_its_calls_as_a_clean_compile_do
         assert_eq!(errors(&service), expected, "{step}");
         assert_matches_full(&service, &db, step);
     }
+}
+
+#[test]
+fn a_class_asked_in_part_keeps_the_uses_of_the_methods_a_recheck_passes_over() {
+    let settings = Settings { find_unused_definitions: true, diff: true, ..Default::default() };
+    let spent = "namespace App;\n\npublic class Spent\n{\n    public int count(int n) => n;\n}\n";
+    let stores = concat!(
+        "namespace App;\n\n",
+        "public class Stores\n{\n",
+        "    private List<int> seen = [];\n\n",
+        "    public int open(int n) => this.owner(n) + new Spent().count(n);\n\n",
+        "    public int close(int n) => this.owner(n) + 2;\n\n",
+        "    private int owner(int n)\n    {\n        this.seen.add(n);\n        return this.seen.count();\n    }\n",
+        "}\n",
+    );
+
+    let mut db = make_database(vec![("src/Spent.sharp", spent), ("src/Stores.sharp", stores)]);
+    let mut service = make_service_with_settings(&db, settings.clone());
+    service.analyze().expect("Initial analysis failed.");
+
+    let widened = "namespace App;\n\npublic class Spent\n{\n    public int count(int n, int by = 2) => n * by;\n}\n";
+    db.update(FileId::new(b"src/Spent.sharp"), Cow::Owned(widened.as_bytes().to_vec()));
+    service.update_database(db.read_only());
+    let incremental = service.analyze_incremental(None).expect("Incremental analysis failed.");
+
+    let full = make_service_with_settings(&db, settings).analyze().expect("Full analysis failed.");
+
+    let (only_incremental, only_full) = diff_issues(&incremental.issues, &full.issues);
+    assert!(
+        only_incremental.is_empty() && only_full.is_empty(),
+        "The recheck differs from a first build.\n  Only in the recheck: {only_incremental:?}\n  Only in the first build: {only_full:?}"
+    );
 }

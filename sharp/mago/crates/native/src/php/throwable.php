@@ -13,6 +13,10 @@ interface Throwable
     public function getFile(): string;
 
     public function getLine(): int;
+
+    public function getTrace(): array;
+
+    public function getTraceAsString(): string;
 }
 
 class Exception implements Throwable
@@ -22,6 +26,7 @@ class Exception implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -57,6 +62,16 @@ class Exception implements Throwable
     public function getLine(): int
     {
         return $this->line;
+    }
+
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
     }
 
     public function __sharpSite(string $file, int $line): void
@@ -126,6 +141,7 @@ class Error implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -161,6 +177,16 @@ class Error implements Throwable
     public function getLine(): int
     {
         return $this->line;
+    }
+
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
     }
 
     public function __sharpSite(string $file, int $line): void

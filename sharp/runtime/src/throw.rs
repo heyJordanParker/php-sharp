@@ -152,6 +152,24 @@ pub fn throwing() -> bool {
     !THROWN.get().is_null()
 }
 
+/// What is on its way out of a call by name, which is out of the way until [`put_back`].
+pub(crate) fn taken_aside() -> *const std::ffi::c_void {
+    THROWN.replace(std::ptr::null())
+}
+
+/// Sets what [`taken_aside`] gave on its way again.
+pub(crate) fn put_back(exception: *const std::ffi::c_void) {
+    THROWN.set(exception);
+}
+
+/// Ends the program as for an exception no code catches, where one is on its way out of a call by name.
+pub(crate) fn end_on_a_throw() {
+    if throwing() {
+        // SAFETY: what is thrown is an exception object.
+        unsafe { sharp_uncaught(sharp_thrown().cast()) };
+    }
+}
+
 /// Reports `exception` as the one that left `main`, and ends the process.
 ///
 /// # Safety
@@ -166,6 +184,8 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     });
     // What the program's handler threw is the one no code catches then.
     let exception = if throwing() { sharp_thrown().cast() } else { exception };
+    // PHP runs no `__destruct` once an exception no code catches ends it.
+    crate::destructors::forget();
     // SAFETY: the caller's contract above, and what compiled code raised is an exception object.
     let exception = unsafe { &*exception };
     // A PHP class's exception keeps its file and line in properties.
@@ -214,6 +234,21 @@ unsafe fn report(exception: &Exception) -> String {
     let line = exception.line;
 
     format!("{name}: {message}\n  at {file}:{line}")
+}
+
+/// Gives an exception with no place of its own the file and line of a call it left.
+///
+/// # Safety
+///
+/// `exception` is an exception object, and `file` points at `length` bytes the program always holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const u8, length: usize, line: i64) {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &mut *exception };
+    if exception.line == 0 {
+        exception.file = Text { bytes: file, length };
+        exception.line = line;
+    }
 }
 
 /// Ends the process when it has no memory left, which no code catches.

@@ -21,6 +21,7 @@ use mago_word::word;
 use super::Body;
 use super::CONSTRUCTOR;
 use super::Concrete;
+use super::Declared;
 use super::Fallback;
 use super::Front;
 use super::Instance;
@@ -53,16 +54,18 @@ pub(super) struct Member {
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
     pub(super) writer: Option<&'static [u8]>,
     is_init: bool,
-    is_static: bool,
+    pub(super) is_static: bool,
     is_extern: bool,
     is_virtual: bool,
     is_abstract: bool,
     is_override: bool,
     is_field: bool,
     /// Whether it is storage a `Field` reads.
-    stored: bool,
+    pub(super) stored: bool,
     /// The text of the class value of its type, where its type names no type parameter.
     spelled: Option<Vec<u8>>,
+    /// The name of each element of its tuple type, empty for a type with no named element.
+    names: Vec<Option<Vec<u8>>>,
     /// The type it is written with, none for one that is not compiled.
     pub(super) written: Option<Written>,
     /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
@@ -203,6 +206,7 @@ impl<'program> Front<'program, '_> {
         let stored = is_field || (!is_extern && !declared.runs_accessor && !is_abstract && !is_virtual);
         let written = declared.hint.and_then(|hint| self.written(hint, type_parameters).ok());
         let spelled = declared.hint.and_then(|hint| self.hint_text(hint));
+        let names = declared.hint.map_or_else(Vec::new, element_names);
 
         // Which accessors the other kinds run is not followed.
         let accessors = (!is_abstract && !is_static && !is_extern).then_some(declared.hooks);
@@ -224,6 +228,7 @@ impl<'program> Front<'program, '_> {
             is_field,
             stored,
             spelled,
+            names,
             written,
         })
     }
@@ -527,7 +532,14 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
             continue;
         };
         let types = members.into_iter().filter(|(_, member)| !member.is_field).map(|(_, member)| {
-            let kind = member_type(tables, member, &arguments);
+            let read = || {
+                let declared = tables.templates.get(&instance.class)?;
+                let text = |written: &Written| definition_text(tables, declared, written);
+                let written = member.written.as_ref()?;
+
+                if member.names.is_empty() { text(written) } else { tuple_text(&member.names, written, &text) }
+            };
+            let kind = member_type(tables, member, &arguments).or_else(|| instance.arguments.is_empty().then(read)?);
 
             (member.name.clone(), kind.map_or_else(unread, mir::Expression::Text))
         });
@@ -540,9 +552,74 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
 
 /// The text of the class value of the type of `member`, with `arguments` for its class's type parameters.
 fn member_type(tables: &Tables, member: &Member, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
-    let read = || declared_text(tables, &member.written.as_ref()?.with(arguments)?);
+    let text = |written: &Written| declared_text(tables, &written.with(arguments)?);
+    // The checker's text leaves out the names of a tuple's elements, which the class value keeps.
+    if !member.names.is_empty() {
+        return tuple_text(&member.names, member.written.as_ref()?, &text);
+    }
 
-    member.spelled.clone().or_else(read)
+    member.spelled.clone().or_else(|| text(member.written.as_ref()?))
+}
+
+/// The names of the elements of the tuple type `hint` writes, empty where it names none.
+fn element_names(hint: &Hint<'_>) -> Vec<Option<Vec<u8>>> {
+    match hint {
+        Hint::Nullable(nullable) => element_names(nullable.hint),
+        Hint::Tuple(tuple) if tuple.elements.iter().any(|element| element.name.is_some()) => {
+            tuple.elements.iter().map(|element| element.name.as_ref().map(|name| name.value.to_vec())).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The text of the class value of a tuple type whose elements have these names, each element's type as `text` gives it.
+fn tuple_text(
+    names: &[Option<Vec<u8>>],
+    written: &Written,
+    text: &impl Fn(&Written) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    match written {
+        Written::Nullable(held) => Some([tuple_text(names, held, text)?.as_slice(), b"?"].concat()),
+        Written::Tuple(elements) => {
+            let elements = elements.iter().zip(names).map(|(element, name)| {
+                let suffix = name.as_ref().map(|name| [b" ".as_slice(), name].concat());
+
+                Some([text(element)?, suffix.unwrap_or_default()].concat())
+            });
+            let elements = elements.collect::<Option<Vec<_>>>()?;
+
+            Some([b"[".as_slice(), &elements.join(&b", "[..]), b"]"].concat())
+        }
+        _ => None,
+    }
+}
+
+/// The text of the class value of a type as `declared`, a generic class named without its arguments, writes it: each
+/// type parameter by its name and its bound. None for a type that is not compiled.
+fn definition_text(tables: &Tables, declared: &Declared, written: &Written) -> Option<Vec<u8>> {
+    let text = |written: &Written| definition_text(tables, declared, written);
+    let wrapped = |name: &[u8], arguments: &[&Written]| {
+        let arguments = arguments.iter().copied().map(text).collect::<Option<Vec<_>>>()?;
+
+        Some([name, b"<", &arguments.join(&b", "[..]), b">"].concat())
+    };
+
+    match written {
+        Written::Parameter(name) => {
+            let at = declared.type_parameters.iter().position(|parameter| parameter == name)?;
+            let bound = declared.bounds.get(at)?.as_ref()?.with(&[])?;
+            let bound = type_text(&tables.templates, &tables.interfaces, &bound)?;
+
+            Some([name.as_slice(), b" : ", &bound].concat())
+        }
+        Written::Nullable(held) if matches!(**held, Written::Parameter(_)) => {
+            Some([b"(", text(held)?.as_slice(), b")?"].concat())
+        }
+        Written::List(element) => wrapped(b"List", &[element]),
+        Written::Set(element) => wrapped(b"Set", &[element]),
+        Written::Map(key, value) => wrapped(b"Map", &[key, value]),
+        written => declared_text(tables, &written.with(&[])?),
+    }
 }
 
 /// The text of the class value of a type that names a type parameter, or none for one that holds a value of any type,
@@ -573,10 +650,11 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 }
 
 /// The members of the class of `instance`, its own first and then those it inherits, or none for a class whose members
-/// are not compiled yet: an interface's, and those of a generic class named without its arguments.
+/// are not compiled yet: an interface's. A generic class named without its arguments gives none for its parameters.
 pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
-    let arguments = bound(&template.type_parameters, &instance.arguments)?;
+    let arguments =
+        if instance.arguments.is_empty() { Vec::new() } else { bound(&template.type_parameters, &instance.arguments)? };
     let mut members: Vec<(&[u8], &Member)> = Vec::new();
     let mut class = template;
     loop {

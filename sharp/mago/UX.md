@@ -132,6 +132,10 @@ Goes to: the shell.
 Sees: after 60 seconds, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it ran past 60 seconds and was ended." The other tests run on, and the exit code is 1.
 Goes to: the shell.
 
+## Run the tests on each save
+Sees: `sharp test --watch` prints what `sharp test` prints, then "Watching for changes. Press Ctrl+C to stop.". A save prints "app/Till.sharp changed.", then the run of the tests it reaches. With `--no-run` it prints what `sharp test --no-run` prints and runs none.
+Goes to: stays, until the developer stops it.
+
 ## Run every test
 Sees: `sharp test --all` prints "Test run with 10,001 tests passed after 0.482 seconds.", and exits 0.
 Goes to: the shell.

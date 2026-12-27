@@ -23,8 +23,10 @@ use super::Instance;
 use super::Signature;
 use super::Signatures;
 use super::Slot;
+use super::Specialization;
 use super::Tables;
 use super::Unsupported;
+use super::Use;
 use super::signature;
 use crate::mir;
 
@@ -95,13 +97,23 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
         let declares = |name: &[u8]| {
             lineage(templates, &above.key).iter().any(|above| above.methods.iter().any(|method| method.name == name))
         };
-        // Every class of a family with a `didSet` marks an object as built in the one field.
-        let own: Vec<_> = class.fields.iter().filter(|(name, _)| !(name == BUILT && stored(name))).cloned().collect();
+        // Every class of a family with a `didSet` marks an object as built in the one field, and a property that takes
+        // the place of an `abstract` one is held in its field.
+        let taken = |name: &Vec<u8>| above.abstract_fields.contains(name) && !class.abstract_fields.contains(name);
+        let own: Vec<_> = class
+            .fields
+            .iter()
+            .filter(|(name, _)| !((name == BUILT && stored(name)) || (stored(name) && taken(name))))
+            .cloned()
+            .collect();
         if own.iter().any(|(name, _)| stored(name) || declares(name))
             || class.methods.iter().any(|method| stored(&method.name))
         {
             return refused(class, "a class whose stored property it declares again");
         }
+        let still = |name: &&Vec<u8>| !class.fields.iter().any(|(field, _)| field == *name);
+        let abstracts: Vec<_> =
+            above.abstract_fields.iter().filter(still).chain(&class.abstract_fields).cloned().collect();
         let fields = [above.fields.as_slice(), &own].concat();
         let mut implements = class.implements.clone();
         let named = |held: &[u8]| class.implements.iter().any(|(own, _)| own == held);
@@ -110,6 +122,7 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
         let reflected = above.reflected.clone();
         if let Some(class) = templates.get_mut(&key) {
             class.fields = fields;
+            class.abstract_fields = abstracts;
             class.implements = implements;
             if !class.constructs {
                 class.methods.retain(|method| method.name != CONSTRUCTOR);
@@ -139,7 +152,11 @@ pub(super) fn slots(
                     continue;
                 }
                 let unknown = || format!("`{}` is not compiled yet.", String::from_utf8_lossy(&method.name));
-                if !method.type_parameters.is_empty() || method.variadic {
+                // A generic method has no slot: its call runs the one method `only_implementation` finds.
+                if !method.type_parameters.is_empty() {
+                    continue;
+                }
+                if method.variadic {
                     return Err(unknown());
                 }
                 let first =
@@ -180,6 +197,27 @@ pub(super) fn implementation<'signatures>(
 
         signatures.get(&(instance, name.to_vec(), Vec::new()))
     })
+}
+
+/// The class whose method a call of `name` on `class` runs when the method is generic and `virtual` or `abstract`:
+/// the one class that has a body for it, among `class` and those that extend it. It is `class` for any other method,
+/// and none when more than one class has a body the call may run.
+pub(super) fn only_implementation(
+    templates: &HashMap<Vec<u8>, Declared>,
+    class: &[u8],
+    name: &[u8],
+) -> Option<Vec<u8>> {
+    let dispatched = declaration(templates, class, name)
+        .is_some_and(|(_, method)| method.is_virtual && !method.type_parameters.is_empty());
+    if !dispatched {
+        return Some(class.to_vec());
+    }
+    let mut bodies = templates.keys().filter(|key| is_a(templates, key, class)).filter_map(|key| {
+        declaration(templates, key, name).filter(|(_, method)| !method.is_abstract).map(|(found, _)| found.key.clone())
+    });
+    let first = bodies.next()?;
+
+    bodies.all(|other| other == first).then_some(first)
 }
 
 /// Whether `key` is `class` or extends it.
@@ -262,6 +300,8 @@ impl<'program> Front<'program, '_> {
         let interface = tables.interfaces.contains_key(class);
         if !interface {
             if let Some(slot) = virtual_slot(tables, class, name) {
+                self.dispatched(tables, class, name);
+
                 return Some(slot.clone());
             }
             if declaration(&tables.templates, class, name).is_some() {
@@ -274,6 +314,21 @@ impl<'program> Front<'program, '_> {
             .into_iter()
             .filter(|found| !interface || found.class == class)
             .find_map(|found| self.slot(tables, &found, name))
+    }
+
+    /// Marks as called each method a call of `class`'s slot `name` may run that is compiled only where it is called.
+    fn dispatched(&self, tables: &Tables, class: &[u8], name: &[u8]) {
+        let overrides = |template: &Declared| {
+            template.methods.iter().any(|method| {
+                method.name == name && method.when_used && !method.is_static && method.type_parameters.is_empty()
+            })
+        };
+        for (key, template) in &tables.templates {
+            if overrides(template) && is_a(&tables.templates, key, class) {
+                let instance = Instance { class: key.clone(), arguments: Vec::new() };
+                self.used.borrow_mut().insert(Specialization(Use::Method(instance, name.to_vec(), Vec::new())));
+            }
+        }
     }
 
     /// The object of the running method, as an object of the class its class extends.
@@ -321,8 +376,15 @@ impl<'program> Front<'program, '_> {
             }
             None => values.extend(passed.iter().map(|local| mir::Expression::Local(*local))),
         }
-        if values.len() != constructor.parameters.len() + 1 {
-            return self.refuse(node, "A call that leaves arguments out");
+        let required = constructor.parameters.len().saturating_sub(constructor.optional.len());
+        for index in values.len() - 1..constructor.parameters.len() {
+            let fallback = index.checked_sub(required).and_then(|at| constructor.optional.get(at));
+            let Some(value) =
+                fallback.and_then(|fallback| self.filled_default(tables, fallback, constructor.parameters[index]))
+            else {
+                return self.refuse(node, "A call that leaves arguments out");
+            };
+            values.push(value);
         }
 
         Ok(mir::Statement::Evaluate(mir::Expression::Call(constructor.id, values)))

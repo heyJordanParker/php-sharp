@@ -16,6 +16,7 @@ use super::Kind;
 use super::Unsupported;
 use super::inheritance;
 use super::shape_of;
+use super::tuple_type;
 use crate::mir;
 use crate::mir::Type;
 
@@ -59,6 +60,10 @@ impl<'program> Front<'program, '_> {
             Type::Mixed => {
                 let keyed =
                     array.colon.is_some() || array.elements.iter().any(|it| matches!(it, ArrayElement::KeyValue(_)));
+                // A literal that is a `Set` stays one.
+                if !keyed && self.table_of(body, expression)?.is_some() {
+                    return Ok(Some(self.boxed(body, expression)?));
+                }
                 let (inner, shape): (_, &[u8]) = match array.elements.iter().next() {
                     _ if !keyed => (Type::List(mir::Element::Mixed), b"La"),
                     Some(ArrayElement::KeyValue(first)) if self.type_of(body, first.key)? == Type::Int => {
@@ -88,9 +93,14 @@ impl<'program> Front<'program, '_> {
         let written = self.expression(body, expression)?;
         match kind {
             Type::Mixed => Ok(written),
-            Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
-                Ok(mir::Expression::Boxed(kind, Box::new(written)))
-            }
+            Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::Text
+            | Type::Object
+            | Type::MaybeInt
+            | Type::MaybeFloat
+            | Type::MaybeBool => Ok(mir::Expression::Boxed(kind, Box::new(written))),
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
                 let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
@@ -135,12 +145,23 @@ impl<'program> Front<'program, '_> {
         held: mir::Local,
         hint: &Hint<'_>,
     ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
+        // A union takes a value that one of its types takes, and gives it as it is held.
+        if let Hint::Union(union) = hint {
+            let (left, ..) = self.type_test(body, held, union.left)?;
+            let (right, ..) = self.type_test(body, held, union.right)?;
+            let test = mir::Expression::Or(Box::new(left), Box::new(right));
+
+            return Ok((test, mir::Expression::Local(held), Type::Mixed));
+        }
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
         let class_value = matches!(hint, Hint::Generic(generic) if generic.name.value == b"Class");
+        // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
-            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text))) if !class_value => {
+            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)))
+                if !class_value || self.checked.file().is_standard_library =>
+            {
                 (mir::Expression::IsKind(kind, value.clone()), kind)
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
@@ -158,16 +179,70 @@ impl<'program> Front<'program, '_> {
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
+            Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
             _ => return self.refuse(hint, "A type test of an `Any` for this type"),
         };
 
         Ok((test, mir::Expression::Unboxed(kind, value), kind))
     }
 
+    /// Whether the value of any type `held` holds is a `List` of one value of each of the `elements`, and what reads it
+    /// as that tuple.
+    fn tuple_test(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        hint: &Hint<'_>,
+        elements: &[Concrete],
+    ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
+        let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
+        if !kinds.iter().all(|kind| matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text)) {
+            return self.refuse(hint, "A type test of an `Any` for this type");
+        }
+        let any = Concrete::List(Box::new(Concrete::Value(Type::Mixed)));
+        let Some(shape) = any_shape(&any) else {
+            return self.refuse(hint, "A type test of an `Any` for this type");
+        };
+        let read = body.temporary(any.kind());
+        let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
+        let list = || Box::new(mir::Expression::Local(read));
+        let at = |index: i64| mir::Expression::Index(list(), Box::new(mir::Expression::Int(index)), Type::Mixed);
+        let count = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Int,
+            Box::new(mir::Expression::Count(list())),
+            Box::new(mir::Expression::Int(i64::try_from(kinds.len()).unwrap_or(i64::MAX))),
+        );
+        let fits = (0..).zip(&kinds).fold(count, |fits, (index, kind)| {
+            let is = mir::Expression::IsKind(*kind, Box::new(at(index)));
+            mir::Expression::And(Box::new(fits), Box::new(is))
+        });
+        let value = Box::new(mir::Expression::Local(held));
+        let listed = mir::Expression::Parsed(shape, value, read, problems);
+        let test = mir::Expression::And(Box::new(listed), Box::new(fits));
+        let values = (0..).zip(&kinds).map(|(index, kind)| mir::Expression::Unboxed(*kind, Box::new(at(index))));
+        let values = values.collect();
+        let tuple = self.tuple(body, &kinds, values);
+
+        Ok((test, tuple, tuple_type(kinds)))
+    }
+
     /// The class and each class that extends it.
-    fn classes_of(&self, body: &Body<'_>, hint: &Hint<'_>, class: &[u8]) -> Result<Vec<mir::ClassId>, Unsupported> {
+    pub(super) fn classes_of(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        class: &[u8],
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
         let templates = &body.tables.templates;
-        if !templates.get(class).is_some_and(|template| template.kind == Kind::Class) {
+        // A library class the program never compiles has no object, so no value is one.
+        if class.starts_with(b"sharp\\")
+            && !templates.contains_key(class)
+            && !body.tables.interfaces.contains_key(class)
+        {
+            return Ok(Vec::new());
+        }
+        if !templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
         let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
@@ -239,6 +314,8 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     let (mut shape, held) = match kind {
         Concrete::Object(_) => return Some(b"o".to_vec()),
         Concrete::Value(Type::Mixed) => return Some(b"a".to_vec()),
+        // A list of a `T?` holds each element as a value of any type.
+        Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();

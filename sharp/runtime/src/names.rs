@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::DEPRECATION;
 use crate::class_constants::CLASS_CONSTANTS;
 use crate::class_constants::CLASS_TEXT_CONSTANTS;
 use crate::classes::append_iterator;
@@ -22,8 +23,10 @@ use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
+use crate::classes::hash_context;
 use crate::classes::heap;
 use crate::classes::linked_list;
+use crate::classes::locale;
 use crate::classes::object_storage;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
@@ -37,6 +40,7 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
+use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -74,6 +78,11 @@ impl Words {
     /// The words of the object `header` starts.
     pub(crate) fn object(header: *const c_void) -> Self {
         Self { word: header as u64, tag: crate::mixed::OBJECT }
+    }
+
+    /// The value these words hold, whose holder stays theirs.
+    pub(crate) fn lent(&self) -> std::mem::ManuallyDrop<Mixed> {
+        crate::mixed::borrowed(&[self.word, self.tag])
     }
 
     /// The value, with the holder these words had.
@@ -176,6 +185,37 @@ pub struct Field {
     declared_by: Text,
     visibility: Visibility,
     read: Read,
+    written: Text,
+    write: Call,
+    takes: Text,
+    state: State,
+    writers: Writers,
+}
+
+/// Who may write a property, where that is fewer than may read it.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writers {
+    /// Whoever reaches it.
+    Readers = 0,
+    /// Its class and those below, as `protected(set)`.
+    Protected = 1,
+    /// Its class alone, as `private(set)`.
+    Private = 2,
+    /// Nobody after its first write, as `readonly`.
+    Once = 3,
+}
+
+/// How an object no constructor ran on holds a property.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Its default, or null where it has no type.
+    Held = 0,
+    /// Nothing, which a read of it says.
+    Checked = 1,
+    /// Nothing, which compiled code reads with no check, so it is filled before anything reads it.
+    Unchecked = 2,
 }
 
 /// An object's class and properties, in PHP's order.
@@ -189,6 +229,8 @@ pub struct Property {
     pub visibility: Visibility,
     pub declared_by: Vec<u8>,
     pub value: Mixed,
+    /// The type a property that holds nothing yet was declared with, as PHP writes it.
+    pub unwritten: Option<Vec<u8>>,
 }
 
 struct Declaration {
@@ -196,6 +238,13 @@ struct Declaration {
     declared_by: Vec<u8>,
     visibility: Visibility,
     read: Read,
+    /// The type of a property that may hold nothing, as PHP writes it, and empty for any other.
+    written: Vec<u8>,
+    write: Call,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    takes: Vec<u8>,
+    state: State,
+    writers: Writers,
 }
 
 /// A method as it was declared, and who may call it.
@@ -254,8 +303,6 @@ struct Listed {
 #[derive(Default)]
 struct Class {
     declares: Declares,
-    /// What [`declare_members`] gave, which only a text's classes have so far.
-    listed: Option<Listed>,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -294,6 +341,8 @@ const INTERFACES: [&str; 12] = [
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
     classes: HashMap<Vec<u8>, Class>,
+    /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
+    members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
@@ -341,12 +390,15 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     }
     names.declare_built_in(&date_time::ZONE_CLASS);
     names.declare_built_in(&date_time::INTERVAL_CLASS);
+    names.declare_built_in(&locale::CLASS);
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
     names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
         folded(reflection_class::CLASS.name);
     names.declare_built_in(&sensitive_parameter_value::CLASS);
+    names.declare_built_in(&hash_context::CLASS);
+    names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
@@ -581,6 +633,11 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
         declared_by: field.declared_by.to_vec(),
         visibility: field.visibility,
         read: field.read,
+        written: field.written.to_vec(),
+        write: field.write,
+        takes: field.takes.to_vec(),
+        state: field.state,
+        writers: field.writers,
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
@@ -589,21 +646,18 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
 /// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
 pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.entry(folded(class)).or_default();
-    if held.name.is_empty() {
-        held.name = class.to_vec();
-    }
-    held.listed = Some(Listed { methods, statics });
+    names.members.insert(folded(class), Listed { methods, statics });
 }
 
 /// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
 /// declared without its members, and an inner nothing where no class has the name.
 pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let Some(held) = names.classes.get(&names.named(class)) else {
+    let key = names.named(class);
+    if !names.classes.contains_key(&key) {
         return Some(None);
-    };
-    let methods = &held.listed.as_ref()?.methods;
+    }
+    let methods = &names.members.get(&key)?.methods;
     let reached = methods.iter().filter(|method| reached_by(&names, method, from));
 
     Some(Some(reached.map(|method| method.name.clone()).collect()))
@@ -635,7 +689,7 @@ pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
     if held.above.iter().any(|above| above == b"closure" || above == b"Closure") {
         return Some(false);
     }
-    let statics = &held.listed.as_ref()?.statics;
+    let statics = &names.members.get(&key)?.statics;
 
     Some(statics.iter().any(|property| {
         property.name == name && (property.visibility != Visibility::Private || folded(&property.declared_by) == key)
@@ -768,18 +822,27 @@ pub fn form(declared: u32) -> Option<Form> {
 /// The class and the properties of an object of a declared class, none for any other.
 #[must_use]
 pub fn shape(object: &Reference) -> Option<Shape> {
+    let mut shape = slots(object)?;
+    shape.properties.retain(|property| property.unwritten.is_none());
+
+    Some(shape)
+}
+
+/// As `shape`, with each property that holds nothing yet, which keeps its place.
+pub(crate) fn slots(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
-    if let Some(properties) = date_time::interval_properties(object) {
+    if let Some((class, properties)) = date_time::properties(object) {
         let properties = properties.into_iter().map(|(name, value)| Property {
             name: name.to_vec(),
             visibility: Visibility::Public,
             declared_by: Vec::new(),
             value,
+            unwritten: None,
         });
 
-        return Some(Shape { class: date_time::INTERVAL_CLASS.name.to_vec(), properties: properties.collect() });
+        return Some(Shape { class: class.to_vec(), properties: properties.collect() });
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
@@ -789,6 +852,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
                 visibility: slot.visibility,
                 declared_by: slot.declared_by.clone(),
                 value: object.field(at)?,
+                unwritten: None,
             })
         });
 
@@ -796,11 +860,20 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     }
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
-    let properties = class.fields.iter().map(|field| Property {
-        name: field.name.clone(),
-        visibility: field.visibility,
-        declared_by: field.declared_by.clone(),
-        value: read(field.read, object),
+    let properties = class.fields.iter().map(|field| {
+        // SAFETY: the field was declared for objects of this class.
+        let words = unsafe { (field.read)(object) };
+        let unwritten = (!words.is_written()).then(|| field.written.clone());
+        // SAFETY: reading a property gives one holder of its value.
+        let value = unsafe { words.take() };
+
+        Property {
+            name: field.name.clone(),
+            visibility: field.visibility,
+            declared_by: field.declared_by.clone(),
+            value,
+            unwritten,
+        }
     });
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
@@ -889,6 +962,24 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     Some(read(field.read, object))
 }
 
+/// The class that declares the property of the name, where the object's class is a compiled one and nothing has written
+/// the property.
+pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let object = object.object();
+    let class = names.classes.get(names.tables.get(&table(object))?)?;
+    let field = class.fields.iter().rev().find(|field| field.name == name)?;
+    // SAFETY: the field was declared for objects of this class.
+    let words = unsafe { (field.read)(object) };
+    if !words.is_written() {
+        return Some(field.declared_by.clone());
+    }
+    // SAFETY: reading a property gives one holder of its value.
+    drop(unsafe { words.take() });
+
+    None
+}
+
 impl Class {
     /// The name of the method that runs the property's hook, where there is one.
     fn hook(&self, property: &[u8], hook: &str) -> Option<Vec<u8>> {
@@ -903,6 +994,198 @@ fn refuse_hooked(class: &[u8], name: &[u8], only: &str) {
     let class = String::from_utf8_lossy(class);
     let message = format!("Property {class}::${} is {only}", String::from_utf8_lossy(name));
     assert!(raise(b"error", &message), "{message}");
+}
+
+/// A property of a compiled class as a write by name finds it.
+struct Place {
+    name: Vec<u8>,
+    declared_by: Vec<u8>,
+    visibility: Visibility,
+    write: Call,
+    takes: Vec<u8>,
+    state: State,
+    writers: Writers,
+}
+
+/// The properties of the object's class, where it is a compiled one.
+fn places(object: &Reference) -> Option<(Vec<u8>, Vec<Place>)> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if names.interpreted_class(object).is_some() {
+        return None;
+    }
+    let class = names.classes.get(names.tables.get(&table(object.object()))?)?;
+    let places = class.fields.iter().map(|field| Place {
+        name: field.name.clone(),
+        declared_by: field.declared_by.clone(),
+        visibility: field.visibility,
+        write: field.write,
+        takes: field.takes.clone(),
+        state: field.state,
+        writers: field.writers,
+    });
+
+    Some((class.name.clone(), places.collect()))
+}
+
+/// Writes the value to the property, and gives false where it throws PHP's `TypeError`.
+fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
+    if !place.takes.is_empty() && !is_a(&value, &place.takes) {
+        let message = format!(
+            "Cannot assign {} to property {}::${} of type {}",
+            type_name(&value),
+            String::from_utf8_lossy(class),
+            String::from_utf8_lossy(&place.name),
+            String::from_utf8_lossy(&place.takes)
+        );
+        assert!(raise(b"typeerror", &message), "{message}");
+
+        return false;
+    }
+    let passed = [Words::new(Mixed::Object(object.clone())), Words::new(value)];
+    // SAFETY: a field's write was declared for objects of this class, and takes a holder of each of the two.
+    let given = unsafe { (place.write)(std::ptr::null(), passed.as_ptr(), passed.len()) };
+    // SAFETY: a call gives one holder of its result.
+    drop(unsafe { given.take() });
+
+    true
+}
+
+/// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
+/// one. Gives the value back where it is not.
+pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
+    let value = date_time::set_interval_property(object, name, value)?;
+    let Some((class, places)) = places(object) else {
+        return Some(value);
+    };
+    let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let Some(place) = places.iter().rev().find(|place| place.name == name) else {
+        let message = format!(
+            "A write of the property {}::${}, which no class declares, is not answered yet",
+            shown(&class),
+            shown(name)
+        );
+        assert!(raise(b"error", &message), "{message}");
+
+        return None;
+    };
+    // PHP's words for why code of the class `from` may not write a property that it reads.
+    let narrowed = match place.writers {
+        Writers::Readers => None,
+        Writers::Protected => (!reaches(Visibility::Protected, &place.declared_by, from)).then_some("protected(set)"),
+        Writers::Private => (!reaches(Visibility::Private, &place.declared_by, from)).then_some("private(set)"),
+        Writers::Once => Some("readonly"),
+    };
+    if let Some(narrowed) = narrowed {
+        // A `readonly` property's message names no scope.
+        let scope = match place.writers {
+            Writers::Once => String::new(),
+            _ if from.is_empty() => " from global scope".to_owned(),
+            _ => format!(" from scope {}", shown(from)),
+        };
+        let message = format!("Cannot modify {narrowed} property {}::${}{scope}", shown(&class), shown(name));
+        assert!(raise(b"error", &message), "{message}");
+
+        return None;
+    }
+    if is_a(&Mixed::Object(object.clone()), b"UnitEnum") {
+        let message = format!("Cannot modify readonly property {}::${}", shown(&class), shown(name));
+        assert!(raise(b"error", &message), "{message}");
+
+        return None;
+    }
+    if !reaches(place.visibility, &place.declared_by, from) {
+        let kind = if place.visibility == Visibility::Private { "private" } else { "protected" };
+        let message = format!("Cannot modify {kind} property {}::${}", shown(&class), shown(name));
+        assert!(raise(b"error", &message), "{message}");
+
+        return None;
+    }
+    put(object, &class, place, value);
+
+    None
+}
+
+/// An object of the class with no constructor run, where the program compiled it.
+fn bare(class: &[u8]) -> Option<Mixed> {
+    has_method(class, BARE).then(|| invoke_static(class, BARE, Vec::new(), class))
+}
+
+/// The first property compiled code reads with no check, which nothing has written on an object no constructor ran on.
+pub(crate) fn unchecked_property(class: &[u8]) -> Option<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(class))?;
+
+    held.fields.iter().find(|field| field.state == State::Unchecked).map(|field| field.name.clone())
+}
+
+/// PHP's `unserialize` of an object of the class, whose properties are `data`: it makes the object with no constructor
+/// run, then fills it, or hands the data to its `__unserialize`. None where the program compiled no such class.
+pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
+    handlers::load_class(class);
+    let value = bare(class)?;
+    let Mixed::Object(object) = &value else {
+        return Some(value);
+    };
+    let (name, places) = places(object)?;
+    if has_method(&name, b"__unserialize") {
+        drop(invoke_method(b"__unserialize", vec![value.clone(), Mixed::Array(data.clone())], &name));
+
+        return Some(value);
+    }
+    let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let keys: Vec<[Vec<u8>; 2]> = places
+        .iter()
+        .map(|place| {
+            let mangled = match place.visibility {
+                Visibility::Public => place.name.clone(),
+                Visibility::Protected => [b"\0*\0".as_slice(), &place.name].concat(),
+                Visibility::Private => [b"\0", place.declared_by.as_slice(), b"\0", &place.name].concat(),
+            };
+
+            [mangled, place.name.clone()]
+        })
+        .collect();
+    let mut filled = vec![false; places.len()];
+    for (key, held) in data.iter() {
+        let key = match key {
+            Key::Text(text) => text.to_vec(),
+            Key::Word(word) => word.to_string().into_bytes(),
+        };
+        // A key names a property as the data was written, or by its plain name.
+        let at = (0..2).find_map(|form| keys.iter().rposition(|forms| forms[form] == key));
+        let Some(at) = at else {
+            let message = format!(
+                "unserialize() of the property {}::${}, which no class declares, is not answered yet",
+                shown(&name),
+                shown(&key)
+            );
+            assert!(raise(b"error", &message), "{message}");
+
+            return Some(Mixed::Null);
+        };
+        if !put(object, &name, &places[at], held) {
+            return Some(Mixed::Null);
+        }
+        filled[at] = true;
+    }
+    if has_method(&name, b"__wakeup") {
+        drop(invoke_method(b"__wakeup", vec![value.clone()], &name));
+
+        return Some(value);
+    }
+    let missing = places.iter().zip(&filled).find(|(place, filled)| place.state != State::Held && !**filled);
+    if let Some((place, _)) = missing {
+        let message = format!(
+            "Typed property {}::${} must not be accessed before initialization",
+            shown(&place.declared_by),
+            shown(&place.name)
+        );
+        assert!(raise(b"error", &message), "{message}");
+
+        return Some(Mixed::Null);
+    }
+
+    Some(value)
 }
 
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
@@ -965,6 +1248,7 @@ fn dynamic_shape(properties: &Array) -> Shape {
         visibility: Visibility::Public,
         declared_by: Vec::new(),
         value,
+        unwritten: None,
     });
 
     Shape { class: std_class::NAME.to_vec(), properties: properties.collect() }
@@ -1279,7 +1563,9 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) = date_time::cloned(object) {
+    if let Some(copy) =
+        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+    {
         return Some(copy);
     }
     if let Some(properties) = object.properties() {
@@ -1430,7 +1716,10 @@ pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool 
 /// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
 /// `error_reporting` asks for warnings.
 pub fn warn(message: &str) {
-    raise_error(handlers::E_WARNING, message);
+    match message.strip_prefix(DEPRECATION) {
+        Some(message) => raise_error(handlers::E_DEPRECATED, message),
+        None => raise_error(handlers::E_WARNING, message),
+    }
 }
 
 /// Raises an error of `level` at the text's call.
@@ -1847,6 +2136,9 @@ pub fn rethrow(exception: Mixed) {
     crate::throw::sharp_raise(Words::new(exception).word as *const c_void);
 }
 
+/// The method a compiled class declares to make an object no constructor runs on, which no code can spell.
+pub const BARE: &[u8] = b"bare object";
+
 /// A new object of PHP's class of the name, where the program has it compiled.
 #[must_use]
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
@@ -2125,6 +2417,40 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
     Words::new(value).word as *const c_void
 }
 
+/// What PHP says of a method called on a value that is no object.
+fn no_object(method: &[u8], value: &Mixed) -> String {
+    let given = match value {
+        Mixed::Bool(_) => "bool".to_owned(),
+        value => type_name(value),
+    };
+
+    format!("Call to a member function {}() on {given}", String::from_utf8_lossy(method))
+}
+
+/// The object a method is called on, which PHP refuses where it is none before it works out the call's arguments.
+///
+/// # Safety
+///
+/// `object` points at one value.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_method_target(method: Text, object: *const Words) -> Words {
+    let method = std::mem::ManuallyDrop::new(method);
+    // SAFETY: the caller's contract above.
+    let object = unsafe { &*object }.lent();
+    if !matches!(*object, Mixed::Object(_)) {
+        let why = no_object(&method, &object);
+        assert!(raise(b"error", &why), "{why}");
+
+        return Words::new(Mixed::Null);
+    }
+
+    Words::new((*object).clone())
+}
+
 /// Calls the method of the class of the object, the first argument, from code of the class `from`, or of no class.
 ///
 /// # Panics
@@ -2132,9 +2458,12 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
 /// Panics where the first argument is no object of a declared class, or its class has no such method the caller reaches,
 /// nor `__call`.
 pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
-    let Some((object, rest)) = arguments.split_first().filter(|(first, _)| first.tag == crate::mixed::OBJECT) else {
+    let Some((object, rest)) = arguments.split_first() else {
         return failed(&missing("method", method), arguments);
     };
+    if object.tag != crate::mixed::OBJECT {
+        return failed(&no_object(method, &object.lent()), arguments);
+    }
     let slot = [object.word, object.tag];
     let interpreted = match &*crate::mixed::borrowed(&slot) {
         Mixed::Object(object) => object.declared(),
@@ -2404,6 +2733,89 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
 
         Mixed::Null
     }))
+}
+
+/// A call of a value whose arguments spread an array: in order, and by name for a string key.
+///
+/// # Safety
+///
+/// `callee` and `arguments` each point at one value.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *const Words, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let [callee, arguments] = [callee, arguments].map(|held| unsafe { &*held });
+    let callee = (*callee.lent()).clone();
+    let Mixed::Array(arguments) = (*arguments.lent()).clone() else {
+        return Words::new(Mixed::Null);
+    };
+    crate::library::declare();
+    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
+        arguments.iter().map(|(_, value)| value).collect()
+    } else {
+        match by_name(&callee, &arguments) {
+            Some(passed) => passed,
+            None => return Words::new(Mixed::Null),
+        }
+    };
+
+    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+        assert!(raise(b"error", "Value not callable"), "Value not callable");
+
+        Mixed::Null
+    }))
+}
+
+/// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
+fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
+    let text = |value: &Mixed| text_of(value, &mut |_| {}).to_vec();
+    let (mut class, method) = match callee {
+        Mixed::Object(_) => (class_of(callee, b""), b"__invoke".to_vec()),
+        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+            Some(at) => (name[..at].to_vec(), name[at + 2..].to_vec()),
+            None => (Vec::new(), name.to_vec()),
+        },
+        Mixed::Array(pair) => {
+            let holder = pair.get(&Key::Word(0))?;
+            let class = match &holder {
+                Mixed::Object(_) => class_of(&holder, b""),
+                class => text(class),
+            };
+            (class, text(&pair.get(&Key::Word(1))?))
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    let signature = loop {
+        let key = [folded(&class), folded(&method)].join(b"::".as_slice());
+        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(signature) = names.signatures.get(&key) {
+            break Some(signature.clone());
+        }
+        let parent = names.classes.get(&folded(&class)).map(|held| held.parent.clone());
+        match parent.filter(|parent| !parent.is_empty()) {
+            Some(parent) => class = parent,
+            None => break None,
+        }
+    };
+    let signature = signature.unwrap_or_else(|| method.clone());
+    let ordered = crate::spread::ordered(&signature, arguments)?;
+    let mut passed = Vec::with_capacity(ordered.len());
+    for at in 0..ordered.len() {
+        // A call by name has no place for a default before an argument it gives.
+        let Some(value) = i64::try_from(at).ok().and_then(|at| ordered.get(&Key::Word(at))) else {
+            let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
+            assert!(raise(b"argumentcounterror", &why), "{why}");
+
+            return None;
+        };
+        passed.push(value);
+    }
+
+    Some(passed)
 }
 
 /// # Safety
