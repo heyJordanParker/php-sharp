@@ -524,7 +524,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         if a.get(1).is_some_and(Mixed::to_bool) {
             return Err((b"Error", "unserialize() with options is not answered yet".to_owned()));
         }
-        var::unserialize(&bytes(at(a, 0)), &mut names::warn).map_err(|why| (b"Error".as_slice(), why.to_owned()))
+        var::unserialize(&bytes(at(a, 0)), &mut names::warn)
     }),
     ("strrev(string $string)", |a| Ok(written(string::strrev(&bytes(at(a, 0)))))),
     ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
