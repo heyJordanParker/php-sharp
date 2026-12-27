@@ -26,6 +26,7 @@ pub use init::init;
 pub use services::Program;
 pub use services::RunsOn;
 pub use services::Service;
+pub use services::Source;
 pub use services::read_runs_on;
 
 /// The file that holds a PHP# project's settings.

@@ -25,8 +25,16 @@ pub struct Service {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub name: String,
-    /// The versions it takes, as `1.4.*`, or `*`.
-    pub range: String,
+    pub source: Source,
+}
+
+/// Where a program comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// conda-forge, at one of these versions, as `1.4.*`, or `*`.
+    Range(String),
+    /// The archive its maker publishes for the platform, as a `.tar.gz`.
+    Url(String),
 }
 
 /// What a project runs on besides what its code names.
@@ -149,10 +157,17 @@ fn add_programs(
     listed: &mut Vec<(Option<String>, Program)>,
 ) -> Result<(), String> {
     for (name, value) in section(value, table)?.into_iter().flatten() {
-        let Some(range) = value.as_str() else {
-            return Err(format!("{FILE}'s {table} {name} is a range of versions, as \"1.4.*\"."));
+        let url = value.as_table().filter(|keys| keys.len() == 1).and_then(|keys| keys.get("url"));
+        let source = match (value.as_str(), url.and_then(toml::Value::as_str)) {
+            (Some(range), _) => Source::Range(range.to_owned()),
+            (None, Some(url)) if url.ends_with(".tar.gz") => Source::Url(url.to_owned()),
+            _ => {
+                return Err(format!(
+                    "{FILE}'s {table} {name} is a range of versions, as \"1.4.*\", or `{{ url = }}` of a .tar.gz."
+                ));
+            }
         };
-        listed.push((selector.map(str::to_owned), Program { name: name.clone(), range: range.to_owned() }));
+        listed.push((selector.map(str::to_owned), Program { name: name.clone(), source }));
     }
 
     Ok(())
@@ -181,7 +196,8 @@ mod tests {
             bun = "1.4.*"
             nodejs = "*"
             [target.linux.conda-dependencies]
-            nodejs = "26.*""#,
+            nodejs = "26.*"
+            mercure = { url = "https://example.com/mercure.tar.gz" }"#,
         );
 
         let found = runs_on(&table, "linux-64");
@@ -193,13 +209,20 @@ mod tests {
                 .map(|(name, service)| (name.as_str(), service.for_tests, service.provides.len()))
                 .collect();
             let programs: Vec<_> =
-                found.programs.iter().map(|program| format!("{} {}", program.name, program.range)).collect();
+                found.programs.iter().map(|program| (program.name.clone(), program.source.clone())).collect();
 
             (services, programs)
         });
         assert_eq!(
             found,
-            Ok((vec![("stripe", true, 0), ("vite", false, 1)], vec!["bun 1.4.*".to_owned(), "nodejs 26.*".to_owned()]))
+            Ok((
+                vec![("stripe", true, 0), ("vite", false, 1)],
+                vec![
+                    ("bun".to_owned(), Source::Range("1.4.*".to_owned())),
+                    ("mercure".to_owned(), Source::Url("https://example.com/mercure.tar.gz".to_owned())),
+                    ("nodejs".to_owned(), Source::Range("26.*".to_owned())),
+                ]
+            ))
         );
     }
 

@@ -24,10 +24,10 @@ use mago_session::service::Definition;
 
 use crate::commands::task;
 
-/// The services a run of a project starts, and the folder their programs are installed in.
+/// The services a run of a project starts, and the folders their programs are installed in.
 pub struct Services {
     listed: Vec<(String, Service)>,
-    programs: Option<PathBuf>,
+    programs: Vec<PathBuf>,
 }
 
 impl Services {
@@ -35,7 +35,7 @@ impl Services {
     /// somebody gave, which `set` reads.
     pub fn of(
         services: BTreeMap<String, Service>,
-        programs: Option<PathBuf>,
+        programs: Vec<PathBuf>,
         set: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let listed = services
@@ -65,11 +65,7 @@ impl Services {
                     (&task.command, &task.env, &task.cwd, &task.args, &service.provides, &self.programs)
                 );
 
-                Wanted {
-                    server: format!("services/{name}"),
-                    programs: self.programs.clone().unwrap_or_default(),
-                    service: Some(digest(&written)),
-                }
+                Wanted { server: format!("services/{name}"), programs: PathBuf::new(), service: Some(digest(&written)) }
             })
             .collect()
     }
@@ -129,8 +125,8 @@ impl Services {
             for (variable, value) in &service.task.env {
                 environment.push((variable.clone(), template.render(value, port)?));
             }
-            if let Some(programs) = &self.programs {
-                environment.push(("PATH".to_owned(), task::path_with(&programs.join("bin"))?));
+            if !self.programs.is_empty() {
+                environment.push(("PATH".to_owned(), task::path_with(&self.programs)?));
             }
             let line = match &service.task.command {
                 Some(TaskCommandLine::Line(line)) => template.render(line, port)?,
@@ -156,7 +152,7 @@ impl Services {
             .iter()
             .flat_map(|(_, service)| service.task.depends_on.iter().map(|dependency| dependency.task.as_str()))
             .collect();
-        task::run_first(root, &first, &variables, self.programs.as_deref())?;
+        task::run_first(root, &first, &variables, &self.programs)?;
 
         Ok(variables)
     }

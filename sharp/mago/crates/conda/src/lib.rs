@@ -117,6 +117,20 @@ fn assumed(platform: Subdir) -> Result<Vec<GenericVirtualPackage>, CondaError> {
         .collect()
 }
 
+/// The bytes at `url`, fetched as a channel's packages are.
+///
+/// # Errors
+///
+/// When it can't be reached, or answers with no success.
+pub fn download(url: &str) -> Result<Vec<u8>, CondaError> {
+    runtime()?.block_on(async {
+        let answer = client()?.get(url).send().await.and_then(reqwest::Response::error_for_status);
+        let bytes = answer.map_err(CondaError::from_display)?.bytes().await.map_err(CondaError::from_display)?;
+
+        Ok(bytes.to_vec())
+    })
+}
+
 /// What downloads from a channel. It trusts Mozilla's roots beside the system's, since a container often holds none of
 /// its own, as a clean Debian does.
 fn client() -> Result<reqwest::Client, CondaError> {

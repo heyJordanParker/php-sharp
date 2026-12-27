@@ -12,7 +12,9 @@ use std::process::Command;
 use mago_analyzer::effects::Server;
 use mago_conda::Program;
 use mago_database::project;
+use mago_database::project::Source;
 use mago_database::workspace::Scope;
+use mago_packages::lock;
 use mago_packages::lock::Lock;
 use mago_session::folder;
 use mago_session::folder::Wanted;
@@ -75,8 +77,7 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     }
     let failed = |error: String| format!("error: {error}");
     let runs_on = project::read_runs_on(root, project::this_platform()).map_err(failed)?;
-    let programs = if runs_on.programs.is_empty() { None } else { Some(programs(root, &runs_on.programs)?) };
-    let services = Services::of(runs_on.services, programs, set);
+    let services = Services::of(runs_on.services, programs(root)?, set);
     let (mut servers, mut mysql, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, reached) in read(root)? {
         match reached.server {
@@ -195,14 +196,90 @@ fn start_servers(
     Ok(())
 }
 
-/// The folder the programs of `[conda-dependencies]` are installed in, at the versions `sharp.lock` pins, which it
-/// does now when it pins none that fit.
-fn programs(root: &Path, listed: &[project::Program]) -> Result<PathBuf, String> {
-    let names: Vec<&str> = listed.iter().map(|program| program.name.as_str()).collect();
-    let ranges: Vec<(String, String)> =
-        listed.iter().map(|program| (program.name.clone(), program.range.clone())).collect();
+/// The folders that hold the programs of `[conda-dependencies]`, at what `sharp.lock` pins, which it does now when it
+/// pins none that fit: conda-forge's in one folder, and each archive's in its own.
+fn programs(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut ranged = BTreeMap::new();
+    let mut archives: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
+    for platform in project::PLATFORMS {
+        let runs_on = project::read_runs_on(root, platform).map_err(|error| format!("error: {error}"))?;
+        let mut names = Vec::new();
+        for program in runs_on.programs {
+            match program.source {
+                Source::Range(range) => names.push((program.name, (range != "*").then_some(range))),
+                Source::Url(url) => {
+                    archives.entry(program.name).or_default().insert(platform, url);
+                }
+            }
+        }
+        if !names.is_empty() {
+            ranged.insert(platform, names);
+        }
+    }
 
-    locked(root, "conda-dependencies", &names, ranges)
+    let mut folders = Vec::new();
+    if let Some(names) = ranged.get(project::this_platform()) {
+        let roots: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+        let pin = |lock: &mut Lock, constraints: &[(String, String)], cache: &Path| {
+            lock.pin_programs("conda-dependencies", &ranged, constraints, CHANNEL, cache)
+        };
+        folders.push(locked(root, "conda-dependencies", &roots, pin)?.join("bin"));
+    }
+    for (name, urls) in archives {
+        if urls.contains_key(project::this_platform()) {
+            folders.push(archive(root, &name, &urls)?);
+        }
+    }
+
+    Ok(folders)
+}
+
+/// The folder the archive of `name` for this platform is unpacked in, or its `bin` when it has one.
+fn archive(root: &Path, name: &str, urls: &BTreeMap<&str, String>) -> Result<PathBuf, String> {
+    let cache = cache()?;
+    let downloads = cache.join("archives");
+    let failed = |error: std::io::Error| format!("error: {} can't be written: {error}.", downloads.display());
+    std::fs::create_dir_all(&downloads).map_err(failed)?;
+    let mut fetched = BTreeMap::new();
+    let held = pinned(root, |lock, _| {
+        lock.pin_archive(name, urls, |url| {
+            let bytes = mago_conda::download(url).map_err(|error| format!("{name} can't be downloaded: {error}"))?;
+            fetched.insert(url.to_owned(), bytes.clone());
+
+            Ok(bytes)
+        })
+    })?;
+    let archive = held
+        .archives
+        .get(name)
+        .and_then(|archives| archives.get(project::this_platform()))
+        .ok_or_else(|| format!("error: sharp.lock pins no {name} here."))?;
+
+    let shared = programs_folder(&cache);
+    let folder = shared.join(&archive.sha256);
+    into_place(&shared, &archive.sha256, || {
+        let bytes = match fetched.remove(&archive.url) {
+            Some(bytes) => bytes,
+            None => mago_conda::download(&archive.url)
+                .map_err(|error| format!("error: {name} can't be downloaded: {error}"))?,
+        };
+        let got = lock::sha256(&bytes);
+        if got != archive.sha256 {
+            return Err(format!(
+                "error: {} has the SHA-256 {got}, and sharp.lock pins {}.",
+                archive.url, archive.sha256
+            ));
+        }
+        tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()))
+            .unpack(&folder)
+            .map_err(|error| format!("error: {name} can't be unpacked: {error}."))?;
+        println!("Installed {name}.");
+
+        Ok(())
+    })?;
+    let bin = folder.join("bin");
+
+    Ok(if bin.is_dir() { bin } else { folder })
 }
 
 /// The settings that reach a server's address, as the last build listed them.
@@ -310,16 +387,42 @@ fn extensions_in(source: &str) -> Vec<String> {
 fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, String> {
     let names: Vec<&str> = std::iter::once(name).chain(extensions.iter().map(String::as_str)).collect();
 
-    locked(root, name, &names, Vec::new())
+    let pin = |lock: &mut Lock, constraints: &[(String, String)], cache: &Path| {
+        lock.pin_server(name, extensions, constraints, CHANNEL, cache)
+    };
+
+    locked(root, name, &names, pin)
 }
 
-/// The folder the programs `names` are installed in, which `sharp.lock` pins under `key`. `ranges` limits the versions
-/// of each, beside `[constraints]`.
-fn locked(root: &Path, key: &str, names: &[&str], ranges: Vec<(String, String)>) -> Result<PathBuf, String> {
+/// The folder the programs `names` are installed in, which `pin` pins in `sharp.lock` under `key`.
+fn locked(
+    root: &Path,
+    key: &str,
+    names: &[&str],
+    pin: impl FnOnce(&mut Lock, &[(String, String)], &Path) -> Result<bool, String>,
+) -> Result<PathBuf, String> {
+    let cache = cache()?;
+    let lock = pinned(root, |lock, constraints| pin(lock, constraints, &cache.join("conda")))?;
+    let platform = project::this_platform();
+    let programs = lock.server(key, platform).ok_or_else(|| format!("error: sharp.lock pins no {key} here."))?;
+
+    install(names, programs, platform, &cache)
+}
+
+fn cache() -> Result<PathBuf, String> {
+    mago_sharp_lean::cache_root(&crate::config::process_environment())
+        .map_err(|error| format!("error: no cache: {error}."))
+}
+
+/// The `sharp.lock` of the project at `root` after `pin`, written when `pin` changed it. `pin` gets the versions
+/// `[constraints]` limits.
+fn pinned(
+    root: &Path,
+    pin: impl FnOnce(&mut Lock, &[(String, String)]) -> Result<bool, String>,
+) -> Result<Lock, String> {
     let failed = |error: String| format!("error: {error}");
-    let mut constraints =
+    let constraints =
         project::read_packages(root).map_err(failed)?.map(|packages| packages.constraints).unwrap_or_default();
-    constraints.extend(ranges);
     let shared = match mago_database::workspace::find(root).map_err(failed)? {
         Some(Scope::Member(workspace, _)) => workspace.root,
         _ => root.to_path_buf(),
@@ -330,45 +433,57 @@ fn locked(root: &Path, key: &str, names: &[&str], ranges: Vec<(String, String)>)
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Lock::new(Vec::new()),
         Err(error) => return Err(format!("error: {} can't be read: {error}.", path.display())),
     };
-    let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())
-        .map_err(|error| format!("error: no cache: {error}."))?;
-    if lock.pin_programs(key, names, &constraints, CHANNEL, &cache.join("conda")).map_err(failed)? {
+    if pin(&mut lock, &constraints).map_err(failed)? {
         let text = lock.text().map_err(failed)?;
         std::fs::write(&path, text).map_err(|error| format!("error: {} can't be written: {error}.", path.display()))?;
     }
-    let platform = project::this_platform();
-    let programs = lock.server(key, platform).ok_or_else(|| format!("error: sharp.lock pins no {key} here."))?;
 
-    install(names, programs, platform, &cache)
+    Ok(lock)
+}
+
+/// Where every project's programs are unpacked. As root a server's programs run as `nobody`, which can't enter root's
+/// own home.
+fn programs_folder(cache: &Path) -> PathBuf {
+    if runs_as_root() { PathBuf::from("/var/cache/sharp/programs") } else { cache.join("programs") }
+}
+
+/// Fills the folder `name` of `shared` by `fill`, once: a whole one stays as it is.
+fn into_place(shared: &Path, name: &str, fill: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let folder = shared.join(name);
+    let written = |error: std::io::Error| format!("error: {} can't be written: {error}.", folder.display());
+    std::fs::create_dir_all(shared).map_err(written)?;
+    // Held while it installs, so two runs never write one folder at once.
+    let lock = File::options().create(true).truncate(false).write(true).open(shared.join(format!("{name}.lock")));
+    let lock = lock.map_err(written)?;
+    lock.lock().map_err(written)?;
+    // Written last, so an interrupted install is made again.
+    let whole = shared.join(format!("{name}.installed"));
+    if whole.is_file() && folder.is_dir() {
+        return Ok(());
+    }
+    if folder.is_dir() {
+        std::fs::remove_dir_all(&folder).map_err(written)?;
+    }
+    fill()?;
+
+    std::fs::write(whole, "").map_err(written)
 }
 
 fn install(names: &[&str], programs: &[Program], platform: &str, cache: &Path) -> Result<PathBuf, String> {
     let pinned = serde_json::to_vec(programs).map_err(|error| format!("error: {error}."))?;
     let hash: String = unit::source_hash(&pinned).iter().map(|byte| format!("{byte:02x}")).collect();
-    // As root a server's programs run as `nobody`, which can't enter root's own home.
-    let shared = if runs_as_root() { PathBuf::from("/var/cache/sharp/programs") } else { cache.join("programs") };
+    let shared = programs_folder(cache);
     let folder = shared.join(&hash);
-    let written = |error: std::io::Error| format!("error: {} can't be written: {error}.", folder.display());
-    std::fs::create_dir_all(&shared).map_err(written)?;
-    // Held while it installs, so two runs never write one folder at once.
-    let lock = File::options().create(true).truncate(false).write(true).open(shared.join(format!("{hash}.lock")));
-    let lock = lock.map_err(written)?;
-    lock.lock().map_err(written)?;
-    // Written last, so an interrupted install is made again.
-    let whole = shared.join(format!("{hash}.installed"));
-    if whole.is_file() && folder.is_dir() {
-        return Ok(folder);
-    }
-    if folder.is_dir() {
-        std::fs::remove_dir_all(&folder).map_err(written)?;
-    }
-    // Into its own place, since a conda package writes the folder's path into its programs.
-    mago_conda::install(programs, platform, &folder, &cache.join("conda"))
-        .map_err(|error| format!("error: {} can't be installed: {error}", names.join(", ")))?;
-    std::fs::write(whole, "").map_err(written)?;
-    for program in programs.iter().filter(|program| names.contains(&program.name())) {
-        println!("Installed {} {}.", program.name(), program.version());
-    }
+    into_place(&shared, &hash, || {
+        // Into its own place, since a conda package writes the folder's path into its programs.
+        mago_conda::install(programs, platform, &folder, &cache.join("conda"))
+            .map_err(|error| format!("error: {} can't be installed: {error}", names.join(", ")))?;
+        for program in programs.iter().filter(|program| names.contains(&program.name())) {
+            println!("Installed {} {}.", program.name(), program.version());
+        }
+
+        Ok(())
+    })?;
 
     Ok(folder)
 }

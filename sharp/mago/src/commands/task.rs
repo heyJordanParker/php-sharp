@@ -68,8 +68,8 @@ struct Project<'folder> {
     started_in: PathBuf,
     /// The variables `sharp` supplies, which each task gets.
     variables: &'folder [(String, String)],
-    /// The folder `[conda-dependencies]` are installed in, whose programs each task finds first.
-    programs: Option<&'folder Path>,
+    /// The folders of the programs of `[conda-dependencies]`, which each task finds first.
+    programs: &'folder [PathBuf],
 }
 
 impl TaskCommand {
@@ -101,7 +101,7 @@ impl TaskCommand {
             });
         };
         let started_in = std::env::current_dir().map_err(|error| error.to_string())?;
-        let project = Project { root, started_in, variables: &[], programs: None };
+        let project = Project { root, started_in, variables: &[], programs: &[] };
         let mut steps = Vec::new();
         order(&project, &tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
         for step in &steps {
@@ -121,7 +121,7 @@ pub(crate) fn run_first(
     root: &Path,
     names: &[&str],
     variables: &[(String, String)],
-    programs: Option<&Path>,
+    programs: &[PathBuf],
 ) -> Result<(), String> {
     if names.is_empty() {
         return Ok(());
@@ -145,10 +145,10 @@ pub(crate) fn run_first(
     Ok(())
 }
 
-/// The `PATH` of this process with `folder` before it.
-pub(crate) fn path_with(folder: &Path) -> Result<String, String> {
+/// The `PATH` of this process with `first` before it.
+pub(crate) fn path_with(first: &[PathBuf]) -> Result<String, String> {
     let inherited = std::env::var_os("PATH").unwrap_or_else(|| SYSTEM_PATH.into());
-    let folders = std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&inherited));
+    let folders = first.iter().cloned().chain(std::env::split_paths(&inherited));
     let path = std::env::join_paths(folders).map_err(|error| format!("error: PATH can't be set: {error}."))?;
 
     Ok(path.to_string_lossy().into_owned())
@@ -383,8 +383,8 @@ impl Project<'_> {
         }
         let programs = self
             .programs
-            .map(|programs| programs.join("bin"))
-            .into_iter()
+            .iter()
+            .cloned()
             .chain(executable.parent().map(Path::to_path_buf))
             .chain([self.root.join("vendor/bin")])
             .chain(std::env::split_paths(&inherited));
