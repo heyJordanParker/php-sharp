@@ -9476,6 +9476,8 @@ echo "The native program's places of lists of null ran as expected."
 }
 
 # Console reads standard input line by line and writes standard output and error, with what ends each line taken off.
+# Each read after the input ended gives null, as readLine's `string?` says. The engine's SystemConsole throws "Cannot
+# read from file php://stdin" at the second one, which is no fault of the native program.
 console_streams() {
 cd "$project"
 "$sharp" new console streams-app
@@ -9521,6 +9523,74 @@ OUTPUT
 echo "The native program of the console ran as expected."
 }
 
+# Process runs a program to its end or in the background, with its input, output, exit code and timeout.
+child_processes() {
+cd "$project"
+"$sharp" new console processes-app
+cd processes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IOException;
+import Sharp.System.Process;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Process process,
+    ) {}
+
+    public async void main()
+    {
+        const ran = await this.process.run("sh", ["-c", "echo out; echo err >&2; exit 3"]);
+        this.console.write(`${ran.exitCode} ${ran.output}${ran.errorOutput}`);
+        try {
+            await this.process.run("sleep", ["30"], Duration.ofMilliseconds(100));
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            await this.process.run("no-such-program");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const child = this.process.start("sh", ["-c", "read a; echo got $a; read b; echo then $b >&2; printf end; exit 5"]);
+        await child.writeInput("one\n");
+        this.console.writeLine(await child.readOutputLine() ?? "nothing");
+        await child.writeInput("two\n");
+        this.console.writeLine(await child.readOutput());
+        this.console.write(await child.readError());
+        this.console.writeLine(`${await child.wait()}`);
+        const stuck = this.process.start("sleep", ["30"]);
+        try {
+            await stuck.wait(Duration.ofMilliseconds(100));
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(`${await stuck.wait()} ${this.process.id() > 0}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/processes" > processes.out
+diff - processes.out <<'OUTPUT'
+3 out
+err
+Process.run: sleep ran past its timeout
+Process.run: no-such-program cannot start
+got one
+end
+then two
+5
+ChildProcess.wait: the program ran past its timeout
+-1 true
+OUTPUT
+echo "The native program of processes ran as expected."
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -9533,7 +9603,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams secret regex keys web timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes secret regex keys web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then

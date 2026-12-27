@@ -1,0 +1,63 @@
+namespace Sharp.System;
+
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.childWrite uses any;
+extern Internal.childCloseInput uses any;
+extern Internal.childReadLine uses any;
+extern Internal.childReadOutput uses any;
+extern Internal.childReadErrors uses any;
+extern Internal.childWait uses any;
+extern Internal.childKill uses any;
+extern Internal.childDrop uses any;
+
+public synchronized class ChildProcess
+{
+    internal ChildProcess(
+        private int child,
+    ) {}
+
+    public async void writeInput(string text)
+    {
+        const written = Internal.childWrite(this.child, text);
+        if (written == 1) {
+            throw new IOException("ChildProcess.writeInput: the input is closed");
+        }
+        if (written != 0) {
+            throw new IOException("ChildProcess.writeInput: the program closed its input");
+        }
+    }
+
+    public async void closeInput()
+    {
+        Internal.childCloseInput(this.child);
+    }
+
+    public async string? readOutputLine() => Internal.childReadLine(this.child);
+
+    public async string readOutput() => Internal.childReadOutput(this.child);
+
+    public async string readError() => Internal.childReadErrors(this.child);
+
+    public async int wait(Duration? timeout = null)
+    {
+        const limit = timeout is Duration after ? global.intdiv(after.nanoseconds + 999_999, 1_000_000) : -1;
+        const code = Internal.childWait(this.child, limit);
+        if (code == global.PHP_INT_MIN) {
+            throw new IOException("ChildProcess.wait: the program ran past its timeout");
+        }
+
+        return code;
+    }
+
+    public void __destruct()
+    {
+        Internal.childDrop(this.child);
+    }
+
+    public async void kill()
+    {
+        Internal.childKill(this.child);
+    }
+}

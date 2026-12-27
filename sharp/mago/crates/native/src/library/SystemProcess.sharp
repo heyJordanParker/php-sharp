@@ -1,0 +1,71 @@
+namespace Sharp.System;
+
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.processRun uses any;
+extern Internal.processRunAwait uses any;
+extern Internal.processRunStatus uses any;
+extern Internal.processRunCode uses any;
+extern Internal.processRunOutput uses any;
+extern Internal.processRunErrors uses any;
+extern Internal.processRunForget uses any;
+extern Internal.processId uses any;
+extern Internal.processExit uses any;
+extern Internal.processSignalCatch uses any;
+extern Internal.processSignalAwait uses any;
+extern Internal.childStart uses any;
+
+public effect class SystemProcess : Process
+{
+    public override never exit(ExitCode code)
+    {
+        Internal.processExit(code.code);
+    }
+
+    public override int id() => Internal.processId();
+
+    public override async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null)
+    {
+        const limit = timeout is Duration after ? global.intdiv(after.nanoseconds + 999_999, 1_000_000) : -1;
+        const run = Internal.processRun(program, arguments, limit);
+        Internal.processRunAwait(run);
+        const status = Internal.processRunStatus(run);
+        const code = Internal.processRunCode(run);
+        const output = Internal.processRunOutput(run);
+        const errors = Internal.processRunErrors(run);
+        Internal.processRunForget(run);
+        if (status == 1) {
+            throw new IOException(`Process.run: ${program} ran past its timeout`);
+        }
+        if (status != 0) {
+            throw new IOException(`Process.run: ${program} cannot start`);
+        }
+
+        return new ProcessResult(code, output, errors);
+    }
+
+    public override ChildProcess start(string program, List<string> arguments = [])
+    {
+        const child = Internal.childStart(program, arguments);
+        if (child == 0) {
+            throw new IOException(`Process.start: ${program} cannot start`);
+        }
+
+        return new ChildProcess(child);
+    }
+
+    public override async void waitForSignal(PosixSignal signal)
+    {
+        const number = SystemProcess.number(signal);
+        Internal.processSignalCatch(number);
+        Internal.processSignalAwait(number);
+    }
+
+    private static int number(PosixSignal signal) => match (signal) {
+            PosixSignal.SIGINT => global.SIGINT,
+            PosixSignal.SIGTERM => global.SIGTERM,
+            PosixSignal.SIGHUP => global.SIGHUP,
+            PosixSignal.SIGQUIT => global.SIGQUIT,
+        };
+}

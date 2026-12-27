@@ -66,7 +66,10 @@ impl Front<'_, '_> {
             _ => {
                 return match self.request_native(body, expression, name, &taken)? {
                     Some(call) => Ok(Some(call)),
-                    None => self.database_native(body, expression, name, &taken),
+                    None => match self.process_native(body, expression, name, &taken)? {
+                        Some(call) => Ok(Some(call)),
+                        None => self.database_native(body, expression, name, &taken),
+                    },
                 };
             }
         }))

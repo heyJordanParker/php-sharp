@@ -14,6 +14,7 @@ pub mod bcmath;
 pub mod budget;
 pub mod builtin;
 pub mod child;
+pub mod child_process;
 mod class_constants;
 pub mod class_value;
 pub mod classes;

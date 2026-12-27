@@ -1200,6 +1200,55 @@ function databaseFirst(int $call): ?array {}
 function databaseScalar(int $call): mixed {}
 
 /**
+ * The calls a native program's `SystemProcess` and `ChildProcess` make. `processRun` starts a run and gives its number,
+ * `processRunAwait` pauses until it ends, and the rest of `processRun` read how it ended. A negative time sets no limit.
+ *
+ * @param list<string> $arguments
+ */
+function processRun(string $program, array $arguments, int $milliseconds): int {}
+
+function processRunAwait(int $run): void {}
+
+function processRunStatus(int $run): int {}
+
+function processRunCode(int $run): int {}
+
+function processRunOutput(int $run): string {}
+
+function processRunErrors(int $run): string {}
+
+function processRunForget(int $run): void {}
+
+function processId(): int {}
+
+function processExit(int $code): never {}
+
+function processSignalCatch(int $signal): bool {}
+
+function processSignalAwait(int $signal): void {}
+
+/**
+ * @param list<string> $arguments
+ */
+function childStart(string $program, array $arguments): int {}
+
+function childWrite(int $child, string $text): int {}
+
+function childCloseInput(int $child): void {}
+
+function childReadLine(int $child): ?string {}
+
+function childReadOutput(int $child): string {}
+
+function childReadErrors(int $child): string {}
+
+function childWait(int $child, int $milliseconds): int {}
+
+function childKill(int $child): void {}
+
+function childDrop(int $child): void {}
+
+/**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
  * into the static `$field`, as a direct write from the caller's code would reach it, with no accessor, no initializer of
  * a lazy object and no initial value of statics run, so a lazy object that has not loaded takes it without loading. The

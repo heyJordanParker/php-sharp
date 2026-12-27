@@ -1,0 +1,461 @@
+//! The programs a native program runs, the body of `Sharp.System.SystemProcess` and `Sharp.System.ChildProcess`: each
+//! runs from an argument list, so no shell reads it, in a process group of its own.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read;
+use std::io::Seek;
+use std::io::Write;
+use std::mem::ManuallyDrop;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::process::Child;
+use std::process::ChildStdin;
+use std::process::ChildStdout;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::clock::hrtime;
+use crate::console;
+use crate::value::List;
+use crate::value::Text;
+use crate::waits::sharp_wait_over;
+
+/// What a wait past its timeout gives in place of an exit code.
+const TIMED_OUT: i64 = i64::MIN;
+
+/// How often a paused call looks whether what it waits for has happened.
+const TURN: i64 = 1_000_000;
+
+/// How a run of `Process.run` ended.
+enum Ended {
+    Exited { code: i64, output: Vec<u8>, errors: Vec<u8> },
+    TimedOut,
+    NotStarted,
+}
+
+enum Run {
+    Running(JoinHandle<Ended>),
+    Over(Ended),
+}
+
+/// A program `Process.start` started.
+struct Started {
+    child: Child,
+    input: Option<ChildStdin>,
+    /// Its standard output until that ends.
+    output: Option<ChildStdout>,
+    /// What was read of its standard output and not yet given.
+    received: Vec<u8>,
+    /// The file its error output goes to, so a program that writes a lot there never waits for a reader.
+    errors: File,
+    code: Option<i64>,
+}
+
+static NUMBERS: AtomicI64 = AtomicI64::new(1);
+static RUNS: Mutex<BTreeMap<i64, Run>> = Mutex::new(BTreeMap::new());
+static STARTED: Mutex<BTreeMap<i64, Arc<Mutex<Started>>>> = Mutex::new(BTreeMap::new());
+/// A bit for each signal that arrived since a wait for it began.
+static ARRIVED: AtomicU64 = AtomicU64::new(0);
+
+fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn command(program: &[u8], arguments: &List<Text>) -> Command {
+    let mut command = Command::new(OsStr::from_bytes(program));
+    command.args(arguments.iter().map(|argument| OsStr::from_bytes(argument))).process_group(0);
+
+    command
+}
+
+/// The exit code of a program, -1 for one a signal ended.
+fn code_of(status: std::process::ExitStatus) -> i64 {
+    status.code().map_or(-1, i64::from)
+}
+
+/// Ends the whole process group of `child`, so no program it started is left.
+fn end_group(child: &Child, signal: i32) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: the call only sends a signal to the process group the program leads.
+        unsafe { libc::kill(-group, signal) };
+    }
+}
+
+fn reader(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            // What was read before an error is what the program wrote.
+            drop(pipe.read_to_end(&mut bytes));
+        }
+
+        bytes
+    })
+}
+
+fn run_to_end(mut command: Command, timeout: Option<Duration>) -> Ended {
+    let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else {
+        return Ended::NotStarted;
+    };
+    let output = reader(child.stdout.take());
+    let errors = reader(child.stderr.take());
+    let deadline = timeout.and_then(|limit| Instant::now().checked_add(limit));
+    let code = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break Some(code_of(status));
+        }
+        if deadline.is_some_and(|end| Instant::now() > end) {
+            end_group(&child, libc::SIGTERM);
+            drop(child.wait());
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let output = output.join().unwrap_or_default();
+    let errors = errors.join().unwrap_or_default();
+
+    code.map_or(Ended::TimedOut, |code| Ended::Exited { code, output, errors })
+}
+
+/// The process's id.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_id() -> i64 {
+    i64::from(std::process::id())
+}
+
+/// Ends the program with `code`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_exit(code: i64) -> bool {
+    console::flush();
+    #[expect(clippy::exit, reason = "`Process.exit` ends the program")]
+    std::process::exit(i32::try_from(code).unwrap_or(1));
+}
+
+/// Starts a run of a program to its end, on a thread of its own, and gives its number. A negative `milliseconds` sets no
+/// limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run(
+    program: ManuallyDrop<Text>,
+    arguments: ManuallyDrop<List<Text>>,
+    milliseconds: i64,
+) -> i64 {
+    let command = command(&program, &arguments);
+    let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
+    let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+    locked(&RUNS).insert(number, Run::Running(std::thread::spawn(move || run_to_end(command, timeout))));
+
+    number
+}
+
+/// Whether the run ended, and otherwise has the next sleep end soon, to ask again.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_over(run: i64) -> bool {
+    let mut runs = locked(&RUNS);
+    match runs.remove(&run) {
+        Some(Run::Running(thread)) if !thread.is_finished() => {
+            runs.insert(run, Run::Running(thread));
+            sharp_wait_over(hrtime().saturating_add(TURN));
+
+            false
+        }
+        Some(Run::Running(thread)) => {
+            runs.insert(run, Run::Over(thread.join().unwrap_or(Ended::NotStarted)));
+
+            true
+        }
+        Some(over) => {
+            runs.insert(run, over);
+
+            true
+        }
+        None => true,
+    }
+}
+
+fn of_run<T>(run: i64, read: impl FnOnce(&Ended) -> T) -> T {
+    match locked(&RUNS).get(&run) {
+        Some(Run::Over(ended)) => read(ended),
+        _ => read(&Ended::NotStarted),
+    }
+}
+
+/// 0 for a run that exited, 1 for one past its timeout, 2 for a program that can't start.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_status(run: i64) -> i64 {
+    of_run(run, |ended| match ended {
+        Ended::Exited { .. } => 0,
+        Ended::TimedOut => 1,
+        Ended::NotStarted => 2,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_code(run: i64) -> i64 {
+    of_run(run, |ended| if let Ended::Exited { code, .. } = ended { *code } else { -1 })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_output(run: i64) -> Text {
+    of_run(run, |ended| Text::new(if let Ended::Exited { output, .. } = ended { output.clone() } else { Vec::new() }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_errors(run: i64) -> Text {
+    of_run(run, |ended| Text::new(if let Ended::Exited { errors, .. } = ended { errors.clone() } else { Vec::new() }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_run_forget(run: i64) -> bool {
+    locked(&RUNS).remove(&run).is_some()
+}
+
+extern "C" fn arrived(signal: libc::c_int) {
+    ARRIVED.fetch_or(1 << (signal & 63), Ordering::SeqCst);
+}
+
+/// Catches the signal from now on, and forgets one that arrived before.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_signal_catch(signal: i64) -> bool {
+    let Ok(number) = libc::c_int::try_from(signal) else {
+        return false;
+    };
+    ARRIVED.fetch_and(!(1 << (number & 63)), Ordering::SeqCst);
+    // SAFETY: a zeroed `sigaction` is one with no flags and an empty mask, the handler only sets a bit, and both
+    // calls read the structure they are given.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = arrived as extern "C" fn(libc::c_int) as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigaction(number, &raw const action, std::ptr::null_mut()) == 0
+    }
+}
+
+/// Whether the signal arrived, and otherwise has the next sleep end soon, to ask again.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_process_signal_arrived(signal: i64) -> bool {
+    let over = ARRIVED.load(Ordering::SeqCst) & (1 << (signal & 63)) != 0;
+    if !over {
+        sharp_wait_over(hrtime().saturating_add(TURN.saturating_mul(10)));
+    }
+
+    over
+}
+
+/// A file with no name, which only this process and the programs it gives it to reach.
+fn unnamed_file() -> std::io::Result<File> {
+    let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("sharp-errors-{}-{number}", std::process::id()));
+    let file = File::options().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    std::fs::remove_file(&path)?;
+
+    Ok(file)
+}
+
+fn start(mut command: Command) -> std::io::Result<Started> {
+    let errors = unnamed_file()?;
+    let mut child =
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(errors.try_clone()?)).spawn()?;
+
+    Ok(Started {
+        input: child.stdin.take(),
+        output: child.stdout.take(),
+        child,
+        received: Vec::new(),
+        errors,
+        code: None,
+    })
+}
+
+impl Started {
+    /// Reads what the program wrote, waiting for some, and notes the end of its output.
+    fn read(&mut self) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        let mut piece = [0_u8; 0x4000];
+        match output.read(&mut piece) {
+            Ok(0) => self.output = None,
+            Ok(read) => self.received.extend(piece.iter().take(read)),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => self.output = None,
+        }
+    }
+
+    fn read_rest(&mut self) {
+        while self.output.is_some() {
+            self.read();
+        }
+    }
+
+    fn read_line(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(end) = self.received.iter().position(|byte| *byte == b'\n') {
+                let mut line: Vec<u8> = self.received.drain(..=end).collect();
+                line.pop();
+                while line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+
+                return Some(line);
+            }
+            if self.output.is_none() {
+                return (!self.received.is_empty()).then(|| std::mem::take(&mut self.received));
+            }
+            self.read();
+        }
+    }
+
+    /// The program's exit code once it ends, or none past `timeout`, which ends its process group. Its output is read
+    /// meanwhile, so it never waits for a reader.
+    fn wait(&mut self, timeout: Option<Duration>) -> Option<i64> {
+        if let Some(code) = self.code {
+            return Some(code);
+        }
+        self.input = None;
+        let deadline = timeout.and_then(|limit| Instant::now().checked_add(limit));
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(code_of(status)),
+                Ok(None) => {}
+                Err(_) => break Some(-1),
+            }
+            if deadline.is_some_and(|end| Instant::now() > end) {
+                end_group(&self.child, libc::SIGTERM);
+                break None;
+            }
+            match &self.output {
+                Some(output) => {
+                    let mut ready = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    // SAFETY: the call reads and writes the one structure it is given.
+                    if unsafe { libc::poll(&raw mut ready, 1, 1) } > 0 {
+                        self.read();
+                    }
+                }
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        self.read_rest();
+        if status.is_none() {
+            drop(self.child.wait());
+        }
+        self.code = Some(status.unwrap_or(-1));
+
+        status
+    }
+
+    fn errors(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if self.errors.rewind().is_ok() {
+            drop(self.errors.read_to_end(&mut bytes));
+        }
+
+        bytes
+    }
+}
+
+fn of_started<T>(child: i64, ask: impl FnOnce(&mut Started) -> T) -> Option<T> {
+    let started = locked(&STARTED).get(&child).cloned()?;
+
+    Some(ask(&mut locked(&started)))
+}
+
+/// Starts a program and gives its number, or 0 for one that can't start.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> i64 {
+    let Ok(started) = start(command(&program, &arguments)) else {
+        return 0;
+    };
+    let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+    locked(&STARTED).insert(number, Arc::new(Mutex::new(started)));
+
+    number
+}
+
+/// 0 once the text is written, 1 for an input that was closed, 2 for a program that closed it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_write(child: i64, text: ManuallyDrop<Text>) -> i64 {
+    // A program that closed its input refuses the write with a signal, unless it is ignored.
+    // SAFETY: ignoring a signal installs no handler.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+
+    of_started(child, |started| match &mut started.input {
+        None => 1,
+        Some(input) => input.write_all(&text).map_or(2, |()| 0),
+    })
+    .unwrap_or(1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_close_input(child: i64) -> bool {
+    of_started(child, |started| started.input = None).is_some()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_read_line(child: i64) -> Option<Text> {
+    of_started(child, Started::read_line).flatten().map(Text::new)
+}
+
+/// All the program wrote that was not read, once it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_read_output(child: i64) -> Text {
+    Text::new(
+        of_started(child, |started| {
+            started.input = None;
+            started.read_rest();
+            started.wait(None);
+
+            started.received.clone()
+        })
+        .unwrap_or_default(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_read_errors(child: i64) -> Text {
+    Text::new(
+        of_started(child, |started| {
+            started.wait(None);
+
+            started.errors()
+        })
+        .unwrap_or_default(),
+    )
+}
+
+/// The exit code, or [`TIMED_OUT`] past `milliseconds`, of which a negative number sets no limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_wait(child: i64, milliseconds: i64) -> i64 {
+    let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
+
+    of_started(child, |started| started.wait(timeout)).flatten().unwrap_or(TIMED_OUT)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_kill(child: i64) -> bool {
+    of_started(child, |started| started.code.is_some() || started.child.kill().is_ok()).unwrap_or(false)
+}
+
+/// Lets go of the program, which waits for one that was not waited for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_child_drop(child: i64) -> bool {
+    let started = locked(&STARTED).remove(&child);
+    if let Some(started) = &started {
+        locked(started).wait(None);
+    }
+
+    started.is_some()
+}

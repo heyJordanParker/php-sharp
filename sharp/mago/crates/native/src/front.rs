@@ -122,6 +122,11 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
+/// The `Sharp.System.SystemProcess` and `Sharp.System.ChildProcess` a native program compiles in place of the library's,
+/// whose calls reach sharp/runtime's programs.
+pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
+pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");
+
 mod any;
 mod assignable;
 mod attributes;
@@ -141,6 +146,7 @@ mod lists;
 mod members;
 mod methods;
 mod parse;
+mod processes;
 mod reflect;
 mod request;
 mod tasks;
