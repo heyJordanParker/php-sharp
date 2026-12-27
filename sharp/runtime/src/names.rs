@@ -292,7 +292,7 @@ impl Added {
 
     /// Changes the array, whose only holder is this for the change, so a long run of additions copies it never.
     fn edit(self, object: &Reference, edit: impl FnOnce(&mut Array)) {
-        let mut properties = self.read(object).unwrap_or_else(Array::new);
+        let mut properties = self.read(object).unwrap_or_default();
         self.write(object, Mixed::Null);
         edit(&mut properties);
         self.write(object, Mixed::Array(properties));
