@@ -10902,3 +10902,41 @@ class Held
 
     Ok(())
 }
+
+#[test]
+fn a_bare_return_leaves_a_closure_and_a_function_with_null() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = br#"<?php
+function until(int $limit) {
+    if ($limit < 1) {
+        return;
+    }
+
+    return $limit;
+}
+
+class Held
+{
+    public static function start(int $none): int
+    {
+        $seen = [];
+        $keep = function (int $value) use (&$seen): void {
+            if ($value < 1) {
+                return;
+            }
+            $seen[] = $value;
+        };
+        echo json_encode([$keep(0), $keep(2), until(0), until(3), $seen]), "\n";
+
+        return $none;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "[null,null,null,3,[2]]\n0\n");
+
+    Ok(())
+}

@@ -2813,7 +2813,7 @@ impl<'program> Front<'program> {
                         Some(value)
                     }
                     (None, None) => None,
-                    (None, Some((Type::Mixed, _))) if self.script => Some(mir::Expression::Null(Type::Mixed)),
+                    (None, Some((Type::Mixed, _))) => Some(mir::Expression::Null(Type::Mixed)),
                     _ => return self.refuse(statement, "This `return`"),
                 };
                 written.push(mir::Statement::Return(value));
