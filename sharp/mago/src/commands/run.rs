@@ -24,6 +24,7 @@ use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
+use crate::commands::supply;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
 use crate::config::Environment;
@@ -115,6 +116,15 @@ impl App {
             listen: None,
             environment: Vec::new(),
         }
+    }
+
+    /// Adds the address of a server for each one the code reads and nobody gave, as [`supply::servers`] does. The
+    /// error is what `sharp` prints before it exits 1.
+    pub fn supply_servers(&mut self) -> Result<(), String> {
+        let supplied = supply::servers(&self.root, &self.environment)?;
+        self.environment.extend(supplied);
+
+        Ok(())
     }
 
     /// Runs the project's settings check before the app starts. The error is the code the check exits with, after it
@@ -358,7 +368,7 @@ impl RunCommand {
                 !self.no_build,
             ),
         };
-        let app = match resolved {
+        let mut app = match resolved {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -370,6 +380,11 @@ impl RunCommand {
             let outcome = BuildCommand::default().execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
+            }
+            if let Err(message) = app.supply_servers() {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
             }
         }
 

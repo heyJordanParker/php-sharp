@@ -31,7 +31,7 @@ impl WatchCommand {
     pub fn execute(self, configuration: Configuration) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace.clone();
         let listen = configuration.server.listen.as_deref();
-        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), listen, true) {
+        let mut app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), listen, true) {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -50,6 +50,8 @@ impl WatchCommand {
         loop {
             if !changes.build()? {
                 eprintln!("error: the build failed. The app keeps running until the next save.");
+            } else if let Err(message) = app.supply_servers() {
+                eprintln!("{message}");
             } else if app.check_settings().is_ok() {
                 // Dropping the last app stops it, so the next one can listen where it did.
                 drop(running.take());
