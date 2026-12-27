@@ -4901,4 +4901,68 @@ fn a_blank_line_save_opens_the_changed_file_s_state_alone() {
     let messages: Vec<String> = result.issues.iter().map(|issue| issue.message.clone()).collect();
     assert_eq!(messages, Vec::<String>::new(), "the project has issues, so their files would open");
     assert_eq!(later.opened_states(), ["app/Shop/Line7.sharp"]);
+
+    let before = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+    let after = later.persist(b"key", 0, &objects).expect("the save is stored").expect("the service holds state");
+    assert_eq!(later.opened_states(), ["app/Shop/Line7.sharp"], "storing the save opened a state");
+    let parts = |root| -> std::collections::BTreeMap<Vec<u8>, mago_objects::ObjectId> {
+        let tree = objects.read_tree(root).expect("the stored tree reads");
+        tree.iter()
+            .filter(|(name, ..)| name.len() == 16 && name.iter().all(u8::is_ascii_hexdigit))
+            .map(|(name, _, id)| (name.to_vec(), id))
+            .collect()
+    };
+    let (before, after) = (parts(before), parts(after));
+    let written: Vec<&Vec<u8>> = after.keys().filter(|name| before.get(*name) != after.get(*name)).collect();
+    let changed = format!("{:016x}", FileId::new(b"app/Shop/Line7.sharp").as_u64()).into_bytes();
+    assert_eq!(written, [&changed], "the parts the save wrote");
+    assert_eq!(after.len(), before.len());
+}
+
+#[test]
+fn a_save_that_gives_up_a_name_stores_what_a_first_build_stores() {
+    let class = |name: &str| format!("namespace App.Shop;\n\ninternal class {name}\n{{\n}}\n");
+    let user = "namespace App.Shop;\n\ninternal class User\n{\n    internal Twin make() => new Twin();\n}\n";
+    let files = [
+        ("app/Shop/A.sharp", class("Twin")),
+        ("app/Shop/B.sharp", class("Twin")),
+        ("app/Shop/User.sharp", user.to_string()),
+    ];
+    let database = |files: &[(&str, String)]| {
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        wide_project_of(&files)
+    };
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let held = |service: &IncrementalAnalysisService, database: &Database<'static>| {
+        let mut again = restored(service, &objects, database);
+        let result = again.analyze_incremental(None).expect("the stored state rechecks");
+        let mut issues: Vec<String> = result.issues.iter().map(|issue| issue.message.clone()).collect();
+        issues.sort();
+
+        issues
+    };
+    let renamed = |at: usize| {
+        let mut files = files.clone();
+        files[at].1 = class("Other");
+        files.to_vec()
+    };
+    let without = |at: usize| {
+        let mut files = files.to_vec();
+        files.remove(at);
+        files
+    };
+
+    for (edit, saved) in [
+        ("the first owner gives the name up", renamed(0)),
+        ("the second declaration goes", renamed(1)),
+        ("the first owner is removed", without(0)),
+        ("the second declaring file is removed", without(1)),
+    ] {
+        let saved = database(&saved);
+        let mut later = restored(&analyzed(&database(&files)), &objects, &saved);
+        later.analyze_incremental(None).expect("the save's recheck runs");
+
+        assert_eq!(held(&later, &saved), held(&analyzed(&saved), &saved), "{edit}");
+    }
 }

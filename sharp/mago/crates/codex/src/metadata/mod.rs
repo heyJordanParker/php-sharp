@@ -3859,6 +3859,29 @@ impl CodebaseMetadata {
         }
     }
 
+    /// The keys of what this codebase, the part [`CodebaseParts::part`] gave of the file `file_id`, owns: what a
+    /// store needs of a file nothing wrote since, without its state.
+    #[must_use]
+    pub fn owned_keys(&self, file_id: FileId) -> CodebaseEntryKeys {
+        let class_like_names: WordSet =
+            self.class_likes.keys().chain(self.scanned_class_likes.keys()).copied().collect();
+        let mut file_ids = vec![file_id];
+        file_ids.extend(self.file_names.keys().copied().filter(|owned| *owned != file_id));
+
+        CodebaseEntryKeys {
+            class_like_names: class_like_names.into_iter().collect(),
+            class_like_aliases: self
+                .class_like_alias_declarations
+                .iter()
+                .map(|(alias, (original, span, _))| (*alias, *original, *span))
+                .collect(),
+            modules: Vec::new(),
+            function_like_keys: self.function_likes.keys().copied().collect(),
+            constant_names: self.constants.keys().copied().collect(),
+            file_ids,
+        }
+    }
+
     /// Puts `parts` back into this codebase, each a part [`CodebaseParts::part`] gave of a file or
     /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
     /// were taken from.

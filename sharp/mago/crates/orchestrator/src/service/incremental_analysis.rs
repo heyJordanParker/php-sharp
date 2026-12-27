@@ -528,7 +528,7 @@ fn compact(call_targets: HashMap<(u32, u32), Vec<CallTarget>>) -> CallTargets {
 /// the call's range in order, and a method of an interface's `Defaults` trait, which holds the interface's default
 /// bodies, as the interface's own, since PHP# code never names the trait.
 struct WrittenCallTargets<'state> {
-    state: &'state FileState,
+    state: &'state Shared<FileState>,
     codebase: &'state CodebaseMetadata,
 }
 
@@ -888,6 +888,8 @@ const HOLDS_ISSUES: u8 = 2;
 const HOLDS_LATE_REFERENCES: u8 = 4;
 /// The last project-wide passes found issues in the file.
 const HOLDS_PROJECT_ISSUES: u8 = 8;
+/// An extension's hook or provider read the codebase for the file.
+const HOLDS_EXTENSION_READS: u8 = 16;
 
 impl FileRow {
     fn of(state: &FileState) -> Self {
@@ -899,6 +901,7 @@ impl FileRow {
             (issues, HOLDS_ISSUES),
             (!state.late_symbol_references.is_empty(), HOLDS_LATE_REFERENCES),
             (!state.project_issues.is_empty(), HOLDS_PROJECT_ISSUES),
+            (!state.reads.extension.is_empty(), HOLDS_EXTENSION_READS),
         ];
 
         Self {
@@ -1291,6 +1294,8 @@ pub struct IncrementalAnalysisService {
     file_states: HashMap<FileId, Shared<FileState>>,
     /// Each restored file's row, which answers for a state nothing opened.
     rows: HashMap<FileId, FileRow>,
+    /// The keys of what each restored file's part owns, which a store takes for a file whose state nothing opened.
+    owned: HashMap<FileId, CodebaseEntryKeys>,
     /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
@@ -1426,6 +1431,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("parser_settings", &self.parser_settings)
             .field("file_states", &format_args!("{} tracked files", self.file_states.len()))
             .field("rows", &format_args!("{} file rows", self.rows.len()))
+            .field("owned", &format_args!("{} files' owned keys", self.owned.len()))
             .field("pass_reads", &self.pass_reads)
             .field("plugin_registry", &"<Arc<PluginRegistry>>")
             .field("initialized", &self.initialized)
@@ -1579,6 +1585,7 @@ impl IncrementalAnalysisService {
             parser_settings,
             file_states: HashMap::default(),
             rows: HashMap::default(),
+            owned: HashMap::default(),
             pass_reads: ExtensionReads::default(),
             plugin_registry,
             initialized: false,
@@ -1768,6 +1775,22 @@ impl IncrementalAnalysisService {
         Some(ServedFiles { marker, files })
     }
 
+    /// The keys of each of `owners`, without opening a state: an unopened file's are those its stored part owns when
+    /// `from_parts`. A recheck opens every file that declares a name another file gave up, so no unopened one can own it.
+    fn owner_keys<'keys>(
+        &'keys self,
+        from_parts: bool,
+        owners: &[(&FileId, &'keys Shared<FileState>)],
+    ) -> Vec<&'keys CodebaseEntryKeys> {
+        owners
+            .iter()
+            .map(|(file_id, state)| match self.owned.get(*file_id) {
+                Some(owned) if from_parts && !state.is_decoded() => owned,
+                _ => &state.entry_keys,
+            })
+            .collect()
+    }
+
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
     /// gives the tree's ID: each file's state with the codebase part it owns, and the part of the class-likes and
     /// function-likes no file owns, each in a blob of its own, and the rest of the state in the [`STATE`] blob after
@@ -1798,7 +1821,7 @@ impl IncrementalAnalysisService {
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
-        let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
+        let keys = self.owner_keys(plain.is_none(), &owners);
         let parts = codebase.parts(&keys);
         let mut rest = parts.part(keys.len());
         let mut shared = rest.split_off_shared_entries();
@@ -1839,7 +1862,10 @@ impl IncrementalAnalysisService {
         }
         let summaries: Vec<EffectSummaries> = owners
             .iter()
-            .map(|(_, state)| state.effect_summaries.clone())
+            .map(|(file_id, state)| match self.rows.get(file_id) {
+                Some(row) if !state.is_decoded() => EffectSummaries::from([row.summaries, row.summaries_shape]),
+                _ => state.effect_summaries.clone(),
+            })
             .chain(hosted_files.iter().flatten().filter_map(|file| file.effect_summaries.clone()))
             .chain(kept.iter().filter_map(|(_, part)| part.hosted.as_ref()?.effect_summaries.clone()))
             .chain(only.iter().map(|(_, state, _)| state.effect_summaries.clone()))
@@ -2285,6 +2311,7 @@ impl IncrementalAnalysisService {
         self.database.extend(autoloaded.iter().cloned());
         self.autoloaded = autoloaded;
         let mut file_states = HashMap::default();
+        let mut owned = HashMap::default();
         let mut stored = HashMap::default();
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
@@ -2293,6 +2320,7 @@ impl IncrementalAnalysisService {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, call_targets, mut state, hosted)) => {
+                    owned.insert(file_id, part.owned_keys(file_id));
                     state.after_decode(move |state| state.call_targets = call_targets);
                     file_states.insert(file_id, Shared::clone(&state));
                     if let Some(hosted) = &hosted {
@@ -2332,6 +2360,7 @@ impl IncrementalAnalysisService {
         self.hosted_alone = false;
         self.file_states = file_states;
         self.rows = rows.into_iter().collect();
+        self.owned = owned;
         let Ok(prelude) = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES) else {
             return Ok(false);
         };
@@ -4057,6 +4086,25 @@ impl IncrementalAnalysisService {
             &declared_class_likes,
         );
         naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| bounding.contains(file_id)));
+        // A file that declares a class-like name an edit or a removal gave up is scanned again, so the codebase holds
+        // its declaration as a first build does. Only such a save reads what every file declares.
+        let lowercase = |name: &Word| mago_word::ascii_lowercase_word(name.as_bytes());
+        let mut given_up = WordSet::default();
+        for ((file_id, metadata, _, _), _) in &scans {
+            if let Some(state) = self.file_states.get(file_id) {
+                let declared: WordSet = metadata.owned_keys(*file_id).class_like_names.iter().map(lowercase).collect();
+                let names = state.entry_keys.class_like_names.iter().map(lowercase);
+                given_up.extend(names.filter(|name| !declared.contains(name)));
+            }
+        }
+        given_up.extend(deleted.iter().flat_map(|(_, state)| state.entry_keys.class_like_names.iter().map(lowercase)));
+        if !given_up.is_empty() {
+            naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| {
+                self.file_states.get(file_id).is_some_and(|state| {
+                    state.declared_class_likes.iter().any(|(name, _)| given_up.contains(&lowercase(name)))
+                })
+            }));
+        }
         let rescanned: HashSet<FileId> = scans.iter().map(|((file_id, _, _, _), _)| *file_id).collect();
         // The names the namespaces hold change only when a scanned or a deleted file declares otherwise than its state
         // says, so an edit that declares the same opens no other file's state.
@@ -6421,12 +6469,27 @@ fn pass_reads(pass: &ExtensionReads) -> FileReads {
     reads
 }
 
+/// The states of the files whose rows say a hook or provider read the codebase for them.
+fn reading_states<'states>(
+    file_states: &'states HashMap<FileId, Shared<FileState>>,
+    rows: &'states HashMap<FileId, FileRow>,
+) -> impl Iterator<Item = &'states Shared<FileState>> {
+    file_states
+        .iter()
+        .filter(|(file_id, state)| may_hold(rows, **file_id, state, HOLDS_EXTENSION_READS))
+        .map(|(_, state)| state)
+}
+
 /// Every read the extension hooks, issue filters and providers made in the last analysis, the pass's and each file's
 /// together.
-fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, pass: &ExtensionReads) -> FileReads {
-    let mut reads = code_reads(file_states, pass);
+fn extension_reads(
+    file_states: &HashMap<FileId, Shared<FileState>>,
+    rows: &HashMap<FileId, FileRow>,
+    pass: &ExtensionReads,
+) -> FileReads {
+    let mut reads = code_reads(file_states, rows, pass);
     reads.extend(pass.issues.clone());
-    for state in file_states.values() {
+    for state in reading_states(file_states, rows) {
         reads.extend(state.reads.extension.issues.clone());
     }
 
@@ -6435,9 +6498,13 @@ fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, pass: &Exte
 
 /// Every read the plugins that register a provider made in the last analysis, in any callback, the pass's and each
 /// file's together, which can change the analyzed code.
-fn code_reads(file_states: &HashMap<FileId, Shared<FileState>>, pass: &ExtensionReads) -> FileReads {
+fn code_reads(
+    file_states: &HashMap<FileId, Shared<FileState>>,
+    rows: &HashMap<FileId, FileRow>,
+    pass: &ExtensionReads,
+) -> FileReads {
     let mut reads = pass.code.clone();
-    for state in file_states.values() {
+    for state in reading_states(file_states, rows) {
         reads.extend(state.reads.extension.code.clone());
     }
 
