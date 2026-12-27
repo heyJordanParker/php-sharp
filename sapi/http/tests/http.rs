@@ -1656,8 +1656,11 @@ namespace App;
 
 final class Legacy
 {
-    public static function call(Work $work): string
+    private static \Sharp\Net\HttpContext $context;
+
+    public static function call(Work $work, \Sharp\Net\HttpContext $context): string
     {
+        self::$context = $context;
         if (isset($_GET['hold'])) {
             file_get_contents((string) $_GET['hold']);
         }
@@ -1676,12 +1679,9 @@ final class Legacy
         if (isset($_GET['leave'])) {
             file_get_contents((string) $_GET['leave']);
             // The write that finds the client gone ends the request.
-            while (ob_get_level() > 0) {
-                ob_end_flush();
-            }
             for ($written = 0; $written < 1000; $written++) {
-                echo str_repeat('x', 65536);
-                flush();
+                self::$context->response->write(str_repeat('x', 65536));
+                self::$context->response->flush();
             }
             error_log('the request ran on');
         }
@@ -1709,12 +1709,12 @@ final class Legacy
 fn project_ending_in_a_call(name: &str, server: &str) -> Project {
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
                public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
-               await this.work.outer();\n    }\n}\n";
-    let work = "namespace App;\n\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+               await this.work.outer(context);\n    }\n}\n";
+    let work = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                 extern Legacy uses none;\n\ninternal class Work\n{\n    internal Work(private Clock clock) {}\n\n    \
                 internal async string run()\n    {\n        await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        \
-                return Legacy.end();\n    }\n\n    internal async string outer()\n    {\n        \
-                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this);\n    }\n}\n";
+                return Legacy.end();\n    }\n\n    internal async string outer(HttpContext context)\n    {\n        \
+                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n}\n";
     let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
                   transient Work(Clock clock) = new Work(clock);\n}\n";
     let project = Project::new(
