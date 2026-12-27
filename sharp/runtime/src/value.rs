@@ -1261,7 +1261,7 @@ impl Entry {
         (!self.is_gone()).then(|| (self.key(), &self.value))
     }
 
-    /// What picks the entry's chain, whose low bits are those of its key's hash.
+    /// What picks the entry's chain: its key's [`Entries::hash`].
     #[inline]
     fn chained(&self) -> u64 {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
@@ -1313,8 +1313,8 @@ struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Elements<Entry>,
-    /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
-    /// and none until the first entry.
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
+    /// entry.
     heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
@@ -1336,19 +1336,28 @@ pub const KEYED: Layout = Layout {
     size: None,
 };
 
+/// The chain of `chains`, none or a power of two of them past one, that a hash is in: the top bits of its product with
+/// 2^64 divided by the golden ratio, which every bit of the hash reaches. It is Fibonacci hashing, as the Linux kernel's
+/// `hash_64` does it.
+#[inline]
+fn chain_of(hash: u64, chains: usize) -> usize {
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+}
+
 impl Entries {
+    /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
     #[inline]
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
-            Key::Text(text) => text.key_hash(),
+            Key::Text(text) => u64::from(text.key_hash() as u32 | TEXT_KEY),
         }
     }
 
     /// The chain a hash is in, when the table has any.
     #[inline]
     fn chain(&self, hash: u64) -> usize {
-        hash as usize & self.heads.len().wrapping_sub(1)
+        chain_of(hash, self.heads.len())
     }
 
     #[inline]
@@ -1408,10 +1417,10 @@ impl Entries {
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
-        let mask = self.heads.len() - 1;
+        let chains = self.heads.len();
         for (place, entry) in self.listed.iter_mut().enumerate() {
             if !entry.is_gone() {
-                let head = &mut self.heads[entry.chained() as usize & mask];
+                let head = &mut self.heads[chain_of(entry.chained(), chains)];
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -2485,5 +2494,40 @@ impl<A: 'static, R: 'static> Closure<A, R> {
 impl<A, R> Clone for Closure<A, R> {
     fn clone(&self) -> Self {
         Self(self.0.clone(), PhantomData)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::END;
+    use super::Entries;
+    use super::Key;
+    use super::Keyed;
+
+    #[test]
+    fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
+        let keys: Vec<i64> = (0..4000).flat_map(|a| (0..40).map(move |b| a * 4096 + b)).collect();
+        let mut table = Keyed::new(false);
+        for &key in &keys {
+            table.put(Key::Word(key), [0; 2]);
+        }
+        let entries = table.entries();
+        let steps: usize = keys
+            .iter()
+            .map(|&key| {
+                let (key, hash) = (Key::Word(key), Entries::hash(&Key::Word(key)));
+                let mut place = entries.heads[entries.chain(hash)];
+                let mut steps = 1;
+                while !entries.listed[place as usize].is(hash, &key) {
+                    place = entries.listed[place as usize].next;
+                    assert_ne!(place, END);
+                    steps += 1;
+                }
+
+                steps
+            })
+            .sum();
+        assert!(steps <= keys.len() * 4, "{steps} steps to read {} keys", keys.len());
+        assert!(table.iter().map(|(key, _)| if let Key::Word(word) = *key { word } else { -1 }).eq(keys));
     }
 }
