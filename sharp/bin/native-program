@@ -10180,6 +10180,16 @@ console_questions() {
 cd "$project"
 "$sharp" new console asking-app
 cd asking-app
+cat > app/Shortcut.sharp <<'SHARP'
+namespace App;
+
+public enum Shortcut : string
+{
+    case Quit = "q";
+    case Down = "down";
+    case Stop = "ctrl+c";
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -10226,14 +10236,23 @@ public class Commands
         {
             using screen = this.console.openScreen();
             screen.draw("one\ntwo");
+            let row = 0;
             while (await screen.read() is KeyEvent|TerminalSize input) {
                 if (input is TerminalSize now) {
                     screen.draw(`now ${now.columns}x${now.rows}`);
                 } else if (input is KeyEvent key) {
-                    screen.draw(`key ${key.name ?? ""} ${key.bytes.length()}`);
-                    if (key.bytes == "q".toBytes()) {
-                        break;
+                    const shortcut = key.name is string name ? Shortcut.parse(name).ok() : null;
+                    if (shortcut is Shortcut known) {
+                        row += match (known) {
+                            Shortcut.Down => 1,
+                            Shortcut.Quit => 0,
+                            Shortcut.Stop => 0,
+                        };
+                        if (known != Shortcut.Down) {
+                            break;
+                        }
                     }
+                    screen.draw(`key ${key.name ?? ""} ${key.bytes.length()} row ${row}`);
                 }
             }
         }
@@ -10287,8 +10306,9 @@ then(b'> number 2', b'\x1b[B')
 then(b'> number 3', b'\r')
 then(b'picked 3', b'')
 then(b'4/4', b'')
-then(b'one', b'\x1b[1;5C')
-then(b'key ctrl+right 6', b'')
+then(b'one', b'\x1b[B')
+then(b'key down 3 row 1', b'\x1b[1;5C')
+then(b'key ctrl+right 6 row 1', b'')
 fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
 then(b'now 100x40', b'q')
 then(b'closed', b'')
