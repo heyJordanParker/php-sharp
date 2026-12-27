@@ -12,13 +12,13 @@ namespace App.$folder;
 import Acme.Kit.Journal;
 import Sharp.Data.Database;
 import Sharp.Data.Locks;
-import Sharp.Data.SystemLocks;
+import Sharp.Data.DatabaseLocks;
 import Sharp.Data.SystemSqliteDatabase;
 
 module
 {
     singleton Database = new SystemSqliteDatabase("$database");
-    singleton Locks = SystemLocks;
+    singleton Locks = DatabaseLocks;
     transient Journal = Journal;
 }
 

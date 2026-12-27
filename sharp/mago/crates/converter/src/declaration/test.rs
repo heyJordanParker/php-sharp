@@ -377,7 +377,11 @@ impl Converter<'_, '_> {
         };
         let resolved = self.input.names.get(identifier);
         let codebase = self.input.codebase;
-        let Some(effect) = codebase.get_class_like(word(resolved)).filter(|class| class.flags.is_effect_class()) else {
+        let Some(effect) = codebase.get_class_like(word(resolved)).filter(|class| {
+            std::iter::once(*class)
+                .chain(class.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
+                .any(|class| class.flags.is_abstract_effect())
+        }) else {
             let shown = String::from_utf8_lossy(resolved);
             self.refuse(
                 span,

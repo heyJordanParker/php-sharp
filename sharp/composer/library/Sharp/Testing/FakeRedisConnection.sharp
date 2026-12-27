@@ -1,0 +1,38 @@
+namespace Sharp.Testing;
+
+import Sharp.Data.RedisConnection;
+
+public class FakeRedisConnection : RedisConnection
+{
+    public List<List<string>> commands {
+        get;
+        private set;
+    } = [];
+
+    public FakeRedisConnection(
+        private List<Any?> replies,
+    ) {}
+
+    public override Any? command(List<string> command)
+    {
+        const answered = this.commands.count();
+        if (answered >= this.replies.count()) {
+            throw new InvalidOperationException(
+                `FakeRedisConnection.command: no reply is left for ${command.join(" ")}`,
+            );
+        }
+        this.commands.add(command);
+
+        return this.replies[answered];
+    }
+
+    public override List<Any?> transaction(List<List<string>> commands)
+    {
+        List<Any?> replies = [];
+        for (const command of commands) {
+            replies.add(this.command(command));
+        }
+
+        return replies;
+    }
+}

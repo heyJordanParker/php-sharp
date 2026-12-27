@@ -1684,7 +1684,7 @@ public class Receipt
 }
 ```
 
-- **PHP is reached only through the standard library.** A bare call names a local or nothing, so calling a built-in function by its bare name from `.sharp` code is the compile error a misspelled name gets. The fourteen effect classes of section 29 replace the functions for their effects, so `printf`, `time()` and `file_put_contents` are compile errors too.
+- **PHP is reached only through the standard library.** A bare call names a local or nothing, so calling a built-in function by its bare name from `.sharp` code is the compile error a misspelled name gets. The fifteen effect classes of section 29 replace the functions for their effects, so `printf`, `time()` and `file_put_contents` are compile errors too.
 - **A built-in the standard library has no member for is declared with `[Import]`,** a static method without a body whose PHP# types check each argument and the result (section 23).
 - **PHP's constants are reached the same way,** as `Int.MAX` gives the largest `int`. A bare `CURLOPT_TIMEOUT` is a compile error, because a bare uppercase name is always the code's own constant.
 
@@ -7217,7 +7217,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Http.send` takes an `HttpRequest`, whose last three arguments are optional. `connectTo`, an `IpAddress`, is where it connects in place of looking up the URL's host: TLS still checks the certificate against the URL's host, `Host` still names it, and the request opens a connection of its own. `connectTimeout` limits the connection alone, the name lookup, TCP and TLS, each redirect's from the start again, and counts a limit under 1 ms as 1 ms. A request on a kept connection connects to nothing, so the limit doesn't apply. `timeout` still limits the whole call. With `allowAutoRedirect`, `send` follows 300, 301, 302, 303, 307 and 308 with a `location`, which may be relative, up to 50 times, then returns the last answer. 300, 301 and 302 turn a POST into a GET, and 303 turns every method but HEAD into one, each with no body and no `Content-` header. 307 and 308 send the same method and body again. `Authorization` is dropped at the first redirect, and a redirect from https to http is returned, not followed. Without it, a 3xx is returned. `connectTo` with `allowAutoRedirect` throws `ArgumentException`, since it would follow a redirect to an address nobody checked.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
-- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `DatabaseLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, `RedisConnection`, which the Redis providers take, and its provider `SystemRedisConnection`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
@@ -9573,7 +9573,7 @@ Implement `SecurityStamps` to end a sign-in when a user's credentials change.
 import Sharp.Data.Database;
 import Sharp.Net.SecurityStamps;
 
-public effect class UserStamps : SecurityStamps
+public class UserStamps : SecurityStamps
 {
     public UserStamps(private Database database) {}
 
@@ -10490,7 +10490,7 @@ public class Stamper
 }
 ```
 
-### The fourteen effect classes
+### The fifteen effect classes
 
 Name an effect class in `uses` by its class name alone, as `uses Database`, with no import.
 
@@ -10503,7 +10503,7 @@ public interface Reports
 }
 ```
 
-**The standard library's fourteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
+**The standard library's fifteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
 
 - `Database`, in `Sharp.Data`, replaces PDO.
 - `Http`, in `Sharp.Net`, replaces curl.
@@ -10515,8 +10515,9 @@ public interface Reports
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
   - `Cache.set` and `Cache.getOrCreate` take `tags` after `expiresAfter`, as ASP.NET Core's `HybridCache` does, and `Cache.removeByTag(tag)` removes every entry set with the tag, and no error when the tag has none. An entry set again takes the tags of its last `set`.
   - `Cache.increment(key, by = 1, expiresAfter = null)` adds `by` to the number the key holds in one step no other process interleaves with, and gives the new value, as Redis' `INCRBY` does: `SystemCache` runs one SQLite statement, an upsert with `RETURNING`, so processes that share a cache file count one key exactly. A missing or expired key starts from 0 and takes `expiresAfter`, and a later increment keeps the expiry already set, as `EXPIRE … NX` does, so the first hit of a window sets the window's end, which makes a fixed-window rate limit. A key whose value is no number throws `UnexpectedValueException`. `FakeCache.increment` adds the same way, and no entry of a `FakeCache` expires.
-  - `RedisCache`, in `Sharp.Data`, keeps the cache in Redis, which every machine that reaches the server shares, as ASP.NET Core's Redis distributed cache does. A module binds `singleton Cache = new RedisCache(new RedisConnection(url))`, `url` a `redis://` or `rediss://` URL with its password and database number. When Redis closes the connection, as a restart of it does, the next command opens a new one, waiting within `syncTimeout` for a Redis that is down or still loading its data. A command Redis may already have read throws `IOException` and is never sent again. A tag is a Redis set of its keys, `increment` runs `INCRBY` and `PEXPIRE … NX` in one `MULTI`, and `set`, `remove` and `removeByTag` each run as one script.
-- `Locks`, in `Sharp.Data`, keeps named locks. An app binds its store, as it binds `Cache`: `singleton Locks = SystemLocks;` keeps them in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `SystemLocks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call SystemLocks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported. `RedisLocks` keeps them in Redis instead: a lock is the key `sharp:lock:<name>`, taken with `SET … NX PX` for `holdFor`, and released by a script that deletes the key only while it holds the run's owner.
+  - `RedisCache`, in `Sharp.Data`, keeps the cache in Redis, which every machine that reaches the server shares, as ASP.NET Core's Redis distributed cache does. A module binds `singleton RedisConnection = new SystemRedisConnection(url);`, `url` a `redis://` or `rediss://` URL with its password and database number, and `singleton Cache = RedisCache;`. When Redis closes the connection, as a restart of it does, the next command opens a new one, waiting within `syncTimeout` for a Redis that is down or still loading its data. A command Redis may already have read throws `IOException` and is never sent again. A tag is a Redis set of its keys, `increment` runs `INCRBY` and `PEXPIRE … NX` in one `MULTI`, and `set`, `remove` and `removeByTag` each run as one script.
+- `Locks`, in `Sharp.Data`, keeps named locks. An app binds its store, as it binds `Cache`: `singleton Locks = DatabaseLocks;` keeps them in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `DatabaseLocks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call DatabaseLocks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported. `RedisLocks` keeps them in Redis instead: a lock is the key `sharp:lock:<name>`, taken with `SET … NX PX` for `holdFor`, and released by a script that deletes the key only while it holds the run's owner.
+- `RedisConnection`, in `Sharp.Data`, sends a command to a Redis server: `SystemRedisConnection`, or a test's `FakeRedisConnection`, which gives each command the next reply and keeps it in `commands`.
 - `Mail`, in `Sharp.Net`, replaces `mail()`.
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
@@ -11053,7 +11054,7 @@ public class FileFormatter : Formatter
 
 ### Effects in tests
 
-To replace an effect in a test, declare an `effect abstract class`, give it a real `effect class` and a fake class without `effect`, and take the abstract class in the constructor.
+To replace an effect in a test, declare an `effect abstract class`, give it a real class and a fake class, and take the abstract class in the constructor.
 
 <!-- example guide-fake-effect -->
 ```csharp
@@ -11064,7 +11065,7 @@ public effect abstract class SessionStore
     public abstract string? get(string key);
 }
 
-public effect class RedisStore : SessionStore
+public class RedisStore : SessionStore
 {
     public override string? get(string key) => Redis.get(key);
 }
@@ -11077,10 +11078,11 @@ public class FakeStore : SessionStore
 
 **An effect is an `effect abstract` class, which turns the effect into an object** that code holds and passes on. It is optional. It declares the members every object of the effect gives, and code that holds one has that effect by the type it holds, whatever object is behind it, which `uses` can declare by the class's name:
 
-- **The real implementation is an `effect class` that extends it.** Its methods call plain PHP, like any other code, and only a module binding creates it (section 32). An `effect class` that isn't abstract extends an `effect abstract` class, so every effect has a boundary a test can fake.
-- **A fake is a class that extends it without `effect`.** It is ordinary code that any code creates with `new`, as a unit test does to run the real class that holds the effect without reaching outside the program.
+- **`effect` is written on the abstract class alone.** It has no code to read, so the word is its promise to every caller: what is behind it may reach outside the program. On a class that isn't abstract it is a compile error that `sharp build --fix` corrects, "`SystemClock` is not abstract, so it can't be an effect.", with "Write `public class SystemClock : Clock`." as the help. A method of a class behind an effect, one that extends it, may have any effect, and code that holds such a class by its own type has the effects of its methods' bodies.
+- **The code decides which class is real.** A class behind an effect is real when its own code uses PHP that has an effect: a call, a `new` or a property read whose `extern` line states anything but `uses none`, or an `[Import]` method with a `uses`. Its own code is that of the methods it declares and inherits, static ones included, and of each object it creates that is behind no effect, and it ends at a call on an object behind an effect, which answers for its own calls. So `RedisCache`, which only calls the `RedisConnection` it takes, is not real, and `SystemRedisConnection` is. A class of `tests/` or `Sharp.Testing` is never real. Only a module binding creates a real class (section 32), and any code creates any other.
+- **A fake is a class behind the effect that reaches nothing.** It is ordinary code that any code creates with `new`, as a unit test does to run the real class that holds the effect without reaching outside the program.
 
-A static method of an effect class holds no object of it, so it has the effects of its body, as any static method has. A static `extern` method has no PHP# body, so it has the class's effect.
+A static method of a class behind an effect holds no object of it, so it has the effects of its body, as any static method has. A static `extern` method has no PHP# body, so it has the class's effect.
 
 `effect` is a modifier only among a class's modifiers, so a parameter, a local or a property may be named `effect`.
 
@@ -11088,14 +11090,14 @@ A static method of an effect class holds no object of it, so it has the effects 
 ```csharp
 import Illuminate.Support.Facades.Redis;
 
-public effect class MemoryStore { … }       // compile error: MemoryStore is an effect class, so it extends an abstract effect class that declares its members
+public effect class MemoryStore { … }       // compile error: MemoryStore is not abstract, so it can't be an effect
 
 public effect abstract class SessionStore
 {
     public abstract string? get(string key);
 }
 
-public effect class RedisStore : SessionStore
+public class RedisStore : SessionStore
 {
     public override string? get(string key) => Redis.get(key);
 }
@@ -11106,7 +11108,7 @@ public class FakeStore : SessionStore
 }
 ```
 
-The standard library's fourteen effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the `effect class` `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `InvalidOperationException` that names the fake and the member. A project declares its own effects the same way.
+The standard library's fourteen effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the class `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `InvalidOperationException` that names the fake and the member. A project declares its own effects the same way.
 
 `Random` gives two values of its own, worked out from `nextBytes` and `nextInt`, so each real and fake implementation has them. `newGuid()` gives a version 4 UUID as a `string`, lowercase with hyphens. `getString(choices, length)` gives `length` characters, each one of `choices` and each as likely as the next, and throws `ArgumentException` when `choices` is empty or `length` is negative.
 
@@ -11241,7 +11243,7 @@ public class Stamp
 
 - **A class's effects** are the effects it holds, directly or through its fields, or that its methods take, the effects of the plain PHP its methods call, and the events its methods emit. A method that calls an effect object it takes has that effect, as when it calls one it holds, and a caller that uses one a method returns has the effect at that call. The checker works them out from field, constructor and parameter types and from method bodies. Nothing is written down.
 - **A `using` local carries its value's `dispose()`** (section 2). `Disposable.dispose()` lists no effects and an implementation may have any, so the method that declares `using transaction = new Transaction(connection);` has the effects of `Transaction`'s `dispose()`, as a written call of `dispose()` would, and a `using` of a pure `Disposable` adds none.
-- **An effect object**, an object of an `effect class`, is created in a module binding (section 32), as often as its binding's lifetime decides, and passed on through constructors, method parameters and return values. Creating one anywhere else in PHP# code, or storing one in a static, is a compile error. Plain PHP creates one as it creates any object. A fake is created anywhere.
+- **An effect object** is an object of a class behind an effect. A real one is created in a module binding (section 32), as often as its binding's lifetime decides, and passed on through constructors, method parameters and return values. Creating a real one anywhere else in PHP# code, or storing an effect object in a static, is a compile error. Plain PHP creates one as it creates any object. Any other is created anywhere.
 
 **Pure code** reaches no effect object, emits no event, and calls no plain PHP but what an `extern` line declares `uses none`. Pure limits only what code reaches outside the program, so a pure method may change its own object and its arguments. `readonly` after the parameters is what promises a method changes nothing, as in `T peek() readonly;`, and it holds every implementation to that (section 13). A `get` body has whatever effects its body has, and a read of the property carries them (section 6.1). Laws (section 28) reason only about pure code that changes nothing it was given, so a law that reaches a change is a compile error naming the method, and a law cannot see inside effect classes or plain PHP.
 
@@ -11823,7 +11825,7 @@ module
 - **A binding's value is a class or one expression.** A class, such as `SmtpMailer`, is built through its main constructor (section 9.1). A class binds to itself to be created, as `SendReceipt` does.
 - **A binding names the services it needs as parameters, and its value is one expression over them.** The container passes each parameter the service bound to its type, so the `SessionStore` above gets the app's `Environment`, which the standard library's module binds to `SystemEnvironment` for every namespace. An expression is for a value no binding gives, such as `RedisStore`'s URL.
 - **A module stays declarative:** one expression per binding, and no statements, loops or methods.
-- **An effect object is created in a module binding** (section 29). The binding's lifetime decides how often one is created, and the container passes it to classes through their constructors. A module binds an effect to its real implementation, as the standard library's binds `Http` to `SystemHttp`, and a test module binds a fake in its place, as `singleton Clock = new FakeClock(instant);`. A test module may bind a real effect instead, as `singleton Database = new SystemSqliteDatabase(":memory:");`, and its tests run on the real one. A test that reaches a real effect its test module doesn't bind is the compile error `real-effect-in-test`, whether it reaches it through a class it takes, `TestServer` or an event.
+- **A real effect object is created in a module binding** (section 29). The binding's lifetime decides how often one is created, and the container passes it to classes through their constructors. A module binds an effect to its real implementation, as the standard library's binds `Http` to `SystemHttp`, and a test module binds a fake in its place, as `singleton Clock = new FakeClock(instant);`. A test module may bind a real effect instead, as `singleton Database = new SystemSqliteDatabase(":memory:");`, and its tests run on the real one. A test that reaches a real effect its test module doesn't bind is the compile error `real-effect-in-test`, whether it reaches it through a class it takes, `TestServer` or an event.
 - **A module also states the laws that span its classes** (section 28), **and lists the namespaces its code imports from** (below).
 - **A class a module binds reaches code only through injection,** a constructor or a method parameter, or a value PHP# code returns. A plain PHP call, a function or a method of a plain PHP class, whose result is such a class, or whose result PHP# code narrows to one with `as` or `is`, is a compile error: "`StoreService` is bound in `App.Shop`'s module, so it reaches code through a constructor or a parameter." So a service locator, as Laravel's `app(StoreService::class)`, never hands PHP# code a bound class, and every one the code holds is the container's. The one exception is the expression of the binding that binds a plain PHP class, where a framework's object enters the container: `scoped Request = Foundation.request();` compiles, and the same call anywhere else stays an error.
 - **A namespace whose `Module.sharp` binds its children's classes is the app's composition root, so code its children share lives in a child namespace, never in the root,** because the root imports every child and no namespace may import it back. The root's module imports each class it binds, and no two namespaces import each other (section 23). So `Flags`, which `App.Mail.FlaggedMailer` takes and `App`'s module binds, is `App.Features.Flags`, never `App.Flags`:

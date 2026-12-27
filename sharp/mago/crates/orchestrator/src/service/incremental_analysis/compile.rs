@@ -3206,6 +3206,8 @@ impl IncrementalAnalysisService {
         };
 
         let translations = self.library_translations()?.into_iter().map(Arc::new).collect();
+        let solved = Effects::solve(&self.codebase, &effect_summaries.iter().collect::<Vec<_>>());
+        metadata.library_calls_out = solved.calls_out(&self.codebase);
 
         Ok(LibraryCodex::new(metadata, effect_summaries, forms, translations))
     }

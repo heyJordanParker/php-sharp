@@ -9,6 +9,8 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::BindingValueMetadata;
+use mago_codex::metadata::module::ModuleKind;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
@@ -60,6 +62,7 @@ use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Return;
 use mago_syntax::cst::Uses;
 use mago_syntax::walker::Walker;
+use mago_text_edit::TextEdit;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
@@ -80,12 +83,16 @@ use crate::effects::Runs;
 use crate::effects::events;
 use crate::effects::holding_declaration;
 use crate::effects::is_effect;
+use crate::effects::summary::effect_class;
 use crate::effects::summary::parameter_index;
 use crate::effects::written;
 use crate::expression::array::check_sharp_literal_kind;
 use crate::resolver::extension::collection_member_kind;
 use crate::statement::class_like::r#struct::data_enum;
 use crate::statement::function_like::FunctionLikeBody;
+use crate::statement::module::fake_of;
+use crate::statement::module::real_binding;
+use crate::statement::module::real_effect;
 use crate::utils::names::article;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_function_like_identifier;
@@ -1741,26 +1748,96 @@ impl<'ast, 'arena> Walker<'ast, 'arena, UsesNames<'ast, 'arena>> for UsesWalker 
     }
 }
 
-/// Spec section 29: an `effect` class that isn't abstract extends an `effect abstract` class, the effect that declares
-/// its members and that code holds, so a test passes a fake of it where the real class would go.
-pub(crate) fn check_effect_boundary(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
-    if !class.flags.is_effect_class()
-        || class.flags.is_abstract()
-        || class.all_parent_classes.iter().any(|parent| {
-            context.codebase.get_class_like(*parent).is_some_and(|parent| parent.flags.is_abstract_effect())
-        })
-    {
+/// Spec section 29: `effect` marks an abstract class alone, which has no code to read, so the word is its promise to
+/// every caller. The code of any other class says what it reaches, so the word there is an error `--fix` takes off.
+pub(crate) fn check_effect_modifier(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
+    if !class.flags.is_effect_class() || class.flags.is_abstract() {
         return;
     }
+    let Some(name_span) = class.name_span else {
+        return;
+    };
+    let source = context.source_file.sharp_source();
+    let header = source.get(class.span.start.offset as usize..name_span.start.offset as usize).unwrap_or_default();
+    let Some(word_start) = header.windows(b"effect ".len()).rposition(|bytes| bytes == b"effect ") else {
+        return;
+    };
+    let word_start = class.span.start.offset + u32::try_from(word_start).unwrap_or_default();
+
+    let line_start = source[..word_start as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    let line = source[line_start..].split(|byte| *byte == b'\n' || *byte == b'{').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(line).trim().replacen("effect ", "", 1);
 
     let name = sharp_class_like_name(context.codebase, &context.imported_names, class.original_name);
-    context.collector.report_with_code(
-        IssueCode::InvalidEffect,
-        Issue::error(format!(
-            "`{name}` is an effect class, so it extends an abstract effect class that declares its members. Declare `public effect abstract class` with its methods, and extend it."
-        ))
-        .with_annotation(Annotation::primary(class.name_span.unwrap_or(class.span))),
-    );
+    let issue = Issue::error(format!("`{name}` is not abstract, so it can't be an effect."))
+        .with_annotation(Annotation::primary(name_span))
+        .with_help(format!("Write `{line}`."));
+    context.collector.propose_with_code(IssueCode::InvalidEffect, issue, |edits| {
+        edits.push(TextEdit::delete(word_start..word_start + u32::try_from(b"effect ".len()).unwrap_or_default()));
+    });
+}
+
+/// Spec section 29: only a module binding creates a real effect, as often as its lifetime decides. The solve knows which
+/// classes behind an effect are real, so it reads each `new` of one the bodies make outside a binding.
+pub(crate) fn only_modules_create_real_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    let mut issues = IssueCollection::new();
+    if effects.creations().next().is_none() {
+        return issues;
+    }
+
+    let calls_out = effects.calls_out(codebase);
+    for (class, span, imports) in effects.creations() {
+        let Some(class) = codebase.get_class_like(class) else {
+            continue;
+        };
+        let Some(real) = real_effect(codebase, class, &calls_out) else {
+            continue;
+        };
+        let name = |class: Word| sharp_class_like_name(codebase, imports, class);
+        let created = name(class.original_name);
+        let issue = if codebase.is_test_file(span.file_id) {
+            let help = match fake_of(codebase, real) {
+                Some(fake) => format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`."),
+                None => {
+                    let bound = codebase
+                        .modules
+                        .iter()
+                        .filter(|module| module.kind != ModuleKind::Test)
+                        .flat_map(|module| &module.bindings)
+                        .find(|binding| {
+                            matches!(&binding.value, BindingValueMetadata::Class(class, _)
+                                if codebase.class_key(*class) == codebase.class_key(real.original_name))
+                        });
+                    let line = match bound {
+                        Some(binding) => real_binding(codebase, binding, real.name),
+                        None => format!("scoped {0} = {0};", name(real.original_name)),
+                    };
+
+                    format!("Bind it in the test module, as `{line}`, and take it through a constructor.")
+                }
+            };
+
+            Issue::error(format!("`{created}` is a real effect, and a test runs on fakes."))
+                .with_code(IssueCode::RealEffectInTest.as_str())
+                .with_annotation(Annotation::primary(span).with_message("A real effect."))
+                .with_help(help)
+        } else {
+            let what = if std::ptr::eq(real, class) {
+                "is a real effect".to_owned()
+            } else {
+                format!("extends the real effect `{}`", name(real.original_name))
+            };
+
+            Issue::error(format!("`{created}` {what}, so only a module binding creates it."))
+                .with_code(IssueCode::EffectObjectOutsideModule.as_str())
+                .with_annotation(Annotation::primary(span))
+                .with_note("A module binding decides how often an effect object is created.")
+                .with_help("Take it as a constructor or method parameter, and create it in a module binding.")
+        };
+        issues.push(issue);
+    }
+
+    issues
 }
 
 /// Spec section 29: a module binding's lifetime decides how often an effect object is created, and a static outlives
@@ -1811,7 +1888,7 @@ fn report_effect_object_in_static(
         TypeRef::Atomic(TAtomic::Object(object)) => object
             .get_name()
             .and_then(|name| context.codebase.get_class_like(name))
-            .filter(|held| held.flags.is_effect_class()),
+            .filter(|held| effect_class(context.codebase, held.name).is_some()),
         _ => None,
     });
     let Some(held) = held else {

@@ -2,7 +2,7 @@ namespace Sharp.IO;
 
 import SplFileObject;
 
-public effect class SystemConsole : Console
+public class SystemConsole : Console
 {
     private SplFileObject? input = null;
     private SplFileObject? output = null;
