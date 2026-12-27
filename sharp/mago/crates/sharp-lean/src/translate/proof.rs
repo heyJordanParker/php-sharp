@@ -87,6 +87,9 @@ pub(crate) struct Proof {
     /// order of the case's index, as written: `pay(cents)`. The trace search reports as the case after them. Empty for
     /// any other law.
     pub(crate) after: Vec<String>,
+    /// For a machine's invariant, the case of each value the entry point or move of each part takes, as PHP# writes
+    /// it: `status is Run.Open`.
+    pub(crate) splits: Vec<Vec<String>>,
     /// For a machine's invariant, the questions for a run of entry points and moves that breaks it, one for each length,
     /// shortest first.
     pub(crate) traces: Vec<String>,

@@ -675,12 +675,15 @@ pub(crate) fn check<'translation>(
                     (None, Some(case), _) => {
                         // What the claim's methods give says what to fix, until writing them out buries the claim:
                         // then the claim as written is what a developer reads.
-                        let written_out = goal
-                            .as_deref()
-                            .filter(|goal| ![" ? ", "lambda.", "App.", "$"].iter().any(|buried| goal.contains(buried)));
+                        let written_out =
+                            goal.as_deref().filter(|goal| !["lambda.", "$"].iter().any(|buried| goal.contains(buried)));
                         crate::issues::unproven_case(law, case, &[], written_out)
                     }
-                    (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),
+                    (None, None, Some(after)) => {
+                        let split = law.proof.splits.get(at).map_or(&[][..], Vec::as_slice);
+                        // The claim as written says what the call's value no longer keeps.
+                        crate::issues::unproven_invariant(law, after, split, None)
+                    }
                     (None, None, None) => unproven(law, &format!("still to show: {}", goal.unwrap_or_default())),
                 };
                 let issue = match ended {

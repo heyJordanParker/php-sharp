@@ -140,9 +140,21 @@ impl Translator<'_, '_> {
                 TraceParameter { name, r#type, facts }
             })
             .collect();
+        let takes_one = method
+            .parameter_list
+            .parameters
+            .iter()
+            .any(|parameter| !self.held_cases(machine, parameter.hint.as_ref()).is_empty());
         let from = from.map(|from| machine.constructor(from));
+        let starts = from.is_none() && !takes_one;
 
-        Some(TraceStep { from, method: String::from_utf8_lossy(method.name.value).into_owned(), parameters, call })
+        Some(TraceStep {
+            starts,
+            from,
+            method: String::from_utf8_lossy(method.name.value).into_owned(),
+            parameters,
+            call,
+        })
     }
 
     /// The questions for a run of `steps`, an entry point and then moves, that ends in a value of the case `given` the
@@ -156,7 +168,7 @@ impl Translator<'_, '_> {
                     lines.push(format!("(declare-const trace!state{at} {lean})"));
                     let mut ways = vec!["false".to_owned()];
                     for (place, step) in steps.iter().enumerate() {
-                        if step.from.is_none() != (at == 1) {
+                        if if at == 1 { !step.starts } else { step.from.is_none() } {
                             continue;
                         }
                         let mut facts = vec![format!("(= trace!pick{at} {place})")];
@@ -222,6 +234,7 @@ impl Translator<'_, '_> {
             let mut uses = vec![self.own_use(&claim, short.to_owned())];
             let mut closes = Vec::new();
             let mut after = Vec::new();
+            let mut splits = Vec::new();
             for (held, _) in &machine.invariants {
                 uses.push(self.own_use(&claim_of(&names::member(lean, held.name.value)), short.to_owned()));
             }
@@ -269,8 +282,34 @@ impl Translator<'_, '_> {
                 let kept = smt::holds(&format!("({claim} (got {made}))"), true);
                 lines
                     .push(format!("(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) {kept})))"));
-                closes.push(lines.join("\n"));
-                after.push(written_call(method));
+                // One question for each case of each value of the machine the call takes, so a refusal names it.
+                let mut parts: Vec<(Vec<String>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
+                for parameter in method.parameter_list.parameters.iter() {
+                    let cases = self.held_cases(&machine, parameter.hint.as_ref());
+                    if cases.len() < 2 {
+                        continue;
+                    }
+                    let value = parameter_name(parameter);
+                    let name = parameter.variable.name;
+                    let name = String::from_utf8_lossy(name.strip_prefix(b"$").unwrap_or(name)).into_owned();
+                    parts = parts
+                        .iter()
+                        .flat_map(|(tests, split)| {
+                            cases.iter().map(|case| {
+                                let test = machine.constructor(case.as_bytes());
+                                let test = format!("(assert ((_ is {test}) {value}))");
+                                let written = format!("{name} is {short}.{}", String::from_utf8_lossy(case.as_bytes()));
+
+                                ([tests.as_slice(), &[test]].concat(), [split.as_slice(), &[written]].concat())
+                            })
+                        })
+                        .collect();
+                }
+                for (tests, split) in parts {
+                    closes.push([lines.as_slice(), &tests].concat().join("\n"));
+                    after.push(written_call(method));
+                    splits.push(split);
+                }
             };
             for entry in machine.metadata.entry_points.iter().filter(|entry| entry.to.contains(case)) {
                 let Some(method) = machine.entry_point(entry.name) else {
@@ -312,7 +351,16 @@ impl Translator<'_, '_> {
                 name: String::from_utf8_lossy(law.name.value).into_owned(),
                 statement: key,
                 span: law.name.span,
-                proof: Proof { closes, uses, after, claim: self.written_claim(law), traces, steps, ..Proof::default() },
+                proof: Proof {
+                    closes,
+                    uses,
+                    after,
+                    splits,
+                    claim: self.written_claim(law),
+                    traces,
+                    steps,
+                    ..Proof::default()
+                },
                 breaking: None,
                 broken: None,
                 test: None,
@@ -749,6 +797,8 @@ impl Call {
 /// An entry point or a move as a trace takes it: the constructor it moves from, its method's name, its parameters and
 /// the call that makes the next value.
 struct TraceStep {
+    /// Whether a run may start with it: an entry point that takes no value of the machine.
+    starts: bool,
     from: Option<String>,
     method: String,
     parameters: Vec<TraceParameter>,
