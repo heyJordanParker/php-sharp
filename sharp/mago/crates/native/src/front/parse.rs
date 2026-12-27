@@ -630,14 +630,19 @@ impl Front<'_, '_> {
             }
         };
         let read = mir::Expression::Call(reader, vec![value, local(path), local(PROBLEMS), local(WALK)]);
+        // A collection of a `T?` that is no pointer holds each as a value of any type.
+        let kept_value = match held {
+            Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Boxed(held, Box::new(local(item))),
+            _ => local(item),
+        };
         let kept = match table {
             Some(_) => {
                 let place = Box::new(mir::Place::Local(out));
-                let value = Some(Box::new(local(item)));
+                let value = Some(Box::new(kept_value));
 
                 mir::Statement::Evaluate(mir::Expression::Put(place, Box::new(local(each)), value, Type::Text))
             }
-            None => mir::Statement::Append(mir::Place::Local(out), local(item)),
+            None => mir::Statement::Append(mir::Place::Local(out), kept_value),
         };
         let turn = vec![
             mir::Statement::Set(each, at),
