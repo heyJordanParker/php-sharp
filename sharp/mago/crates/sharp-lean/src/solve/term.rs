@@ -520,6 +520,9 @@ fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Optio
         constant(&k, &key_sort),
     ];
     declared.extend(captured.iter().zip(&sorts[3..]).map(|(name, sort)| constant(name, sort)));
+    // The keys before and after the one a list has, which the solver reads a list that has it as.
+    let (before, after) = (Term::atom("walk!before"), Term::atom("walk!after"));
+    declared.extend([constant(&before, &sorts[1]), constant(&after, &sorts[1])]);
     declared.push(call_of("declare-fun", vec![Term::atom(&function), Term::list(sorts.clone()), sort.clone()]));
 
     let of = |at: &Term| call_of(&function, [vec![x.clone(), y.clone(), at.clone()], captured.clone()].concat());
@@ -566,7 +569,16 @@ fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Optio
             holds(call_of("<", vec![i.clone(), p.clone()])),
             holds(passing(&p, &x, &y, &captured)),
             written(&i),
-            holds(kept_has(&ahead)),
+            holds(call_of(
+                "=",
+                vec![
+                    call_of("Map.keys", vec![of(&ahead)]),
+                    call_of(
+                        "seq.++",
+                        vec![before.clone(), unit(call_of("seq.nth", vec![y.clone(), p.clone()])), after.clone()],
+                    ),
+                ],
+            )),
             fails(kept_has(&i)),
         ],
         // A key a list has is at the place `seq.indexof` finds.
