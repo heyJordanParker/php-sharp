@@ -9711,7 +9711,7 @@ public class Commands
         const second = "a".repeat(262144);
         const third = "b".repeat(262144);
         const through = await new Relay(this.process.start("cat")).through(big, second, third);
-        this.console.writeLine(through == big + second + third ? "all of it in order" : `lost: ${through.length}`);
+        this.console.writeLine(through == big + second + third ? "all of it in order" : `lost: ${through.length()}`);
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
         this.console.writeLine(`killed ${await endless.wait()}`);
