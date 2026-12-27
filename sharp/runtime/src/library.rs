@@ -1502,6 +1502,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(hashing::HASHING)
         .chain(curl::CURL)
         .chain(curl::MULTI)
+        .chain(curl::SHARE_ROWS)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
