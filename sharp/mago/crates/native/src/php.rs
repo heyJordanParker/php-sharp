@@ -86,6 +86,7 @@ mod loaded;
 mod magic;
 mod matching;
 mod missing;
+mod named;
 mod nested;
 pub(crate) mod operators;
 mod overloaded;
@@ -195,6 +196,7 @@ pub fn lower_package(
         text: 0,
         reading: Vec::new(),
         classes,
+        by_name: named::Named::default(),
         names,
         newlines,
         used: Vec::new(),
@@ -507,6 +509,8 @@ struct Front<'program> {
     /// The constants whose values are being written, each by its class and its name.
     reading: Vec<(usize, Vec<u8>)>,
     classes: Vec<Declared<'program>>,
+    /// Where each class is in `classes`, by its name.
+    by_name: named::Named,
     /// The names each file's identifiers are.
     names: Vec<ResolvedNames<'program>>,
     /// Where each file's lines end.
@@ -1339,7 +1343,7 @@ impl<'program> Front<'program> {
     fn class_named(&self, full: &[u8]) -> Option<usize> {
         let full = full.strip_prefix(b"\\").unwrap_or(full);
 
-        self.classes.iter().position(|declared| declared.full.eq_ignore_ascii_case(full))
+        self.by_name.at(&self.classes, full)
     }
 
     /// The class an identifier of the class being written names.
@@ -1451,6 +1455,15 @@ impl<'program> Front<'program> {
 
     /// The class or interface itself, then each class it extends and each interface it implements, and theirs.
     fn closure(&self, declared: usize) -> Vec<usize> {
+        self.by_name.closure(declared, || self.walked_above(declared))
+    }
+
+    /// The classes of the class or below it, itself among them, in their order.
+    fn below(&self, declared: usize) -> Vec<usize> {
+        self.by_name.below(self.classes.len(), |at| self.closure(at), declared)
+    }
+
+    fn walked_above(&self, declared: usize) -> Vec<usize> {
         let mut found = vec![declared];
         let mut read = 0;
         while let Some(next) = found.get(read).copied() {
@@ -1646,9 +1659,7 @@ impl<'program> Front<'program> {
 
     /// Whether a class below this one declares the method again, so the object's class picks which runs.
     fn overridden(&self, declared: usize, name: &[u8]) -> bool {
-        (0..self.classes.len()).any(|below| {
-            below != declared && self.find_method(below, name).is_some() && self.closure(below).contains(&declared)
-        })
+        self.below(declared).into_iter().any(|below| below != declared && self.find_method(below, name).is_some())
     }
 
     /// The slot of a method the object's class picks.
@@ -4416,7 +4427,7 @@ impl<'program> Front<'program> {
 
     /// Whether some class extends this one.
     fn extended(&self, declared: usize) -> bool {
-        (0..self.classes.len()).any(|below| below != declared && self.closure(below).contains(&declared))
+        self.below(declared).into_iter().any(|below| below != declared)
     }
 
     /// The arguments of a call, then the default of each parameter the call leaves out.

@@ -11012,3 +11012,41 @@ class Held
 
     Ok(())
 }
+
+/// The processor time this thread has used.
+#[cfg(unix)]
+fn processor_time() -> std::time::Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `clock_gettime` writes one `timespec` at the pointer.
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) }, 0);
+
+    std::time::Duration::new(time.tv_sec.unsigned_abs(), u32::try_from(time.tv_nsec).unwrap_or_default())
+}
+
+/// A package declares thousands of classes, so none of them is found by reading all the others.
+#[cfg(unix)]
+#[test]
+fn a_package_of_a_thousand_classes_builds_within_seconds_of_processor_time() -> Result<(), Box<dyn std::error::Error>> {
+    let classes = 1000;
+    let mut source = String::from("<?php\n");
+    for at in 0..classes {
+        source.push_str(&format!(
+            "class C{at} extends Base {{ public static function take(Leaf $leaf): int {{ return {at}; }} }}\n"
+        ));
+    }
+    source.push_str("class Held { public static function start(int $none): int { $leaf = new Leaf(); $sum = $none;\n");
+    // A text may call any method by its name, so the program records what each method takes.
+    source.push_str("eval('');\n");
+    for at in 0..classes {
+        source.push_str(&format!("$sum += C{at}::take($leaf);\n"));
+    }
+    source.push_str("return $sum; } }\nclass Leaf extends Base {}\nclass Base {}\n");
+
+    let started = processor_time();
+    mago_native::php::lower(&[("Held.php", source.as_bytes())], b"Held", b"start", 1)?;
+    let used = processor_time() - started;
+
+    assert!(used < std::time::Duration::from_secs(5), "lowering used {used:?} of processor time");
+
+    Ok(())
+}

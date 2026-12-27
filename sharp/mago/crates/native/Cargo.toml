@@ -67,6 +67,8 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 cc = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The processor time of one thread, which a test reads of the compiler.
+libc = { workspace = true }
 mago-database = { workspace = true }
 sharp-runtime = { path = "../../../runtime" }
 tempfile = { workspace = true }

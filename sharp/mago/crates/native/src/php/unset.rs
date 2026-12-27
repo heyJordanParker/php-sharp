@@ -66,9 +66,7 @@ impl<'program> Front<'program> {
     /// Whether `__unserialize` or `__wakeup` of the class that declares the property, or of one below it, may leave it
     /// unset: `unserialize` runs them on an object no constructor ran on.
     fn restored_without(&self, declaring: usize, field: &Field<'_>) -> bool {
-        let below = (0..self.classes.len()).filter(|class| self.closure(*class).contains(&declaring));
-
-        below.into_iter().any(|class| {
+        self.below(declaring).into_iter().any(|class| {
             RESTORERS
                 .iter()
                 .any(|name| self.find_method(class, name).is_some() && self.left_unset_by(class, name, field))

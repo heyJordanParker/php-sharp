@@ -32,8 +32,8 @@ struct Passed<'arena> {
 impl<'program> Front<'program> {
     /// The class's method and each one that replaces or implements it below the class.
     pub(super) fn reached_methods(&self, class: usize, name: &[u8]) -> Vec<Reached<'program>> {
-        (0..self.classes.len())
-            .filter(|&below| below == class || self.closure(below).contains(&class))
+        self.below(class)
+            .into_iter()
             .filter_map(|below| self.declaring(below, name))
             .filter_map(|(_, method)| match &method.body {
                 MethodBody::Concrete(block) => Some((&method.parameter_list, block.statements.as_slice())),
