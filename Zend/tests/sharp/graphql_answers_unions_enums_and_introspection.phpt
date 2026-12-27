@@ -156,10 +156,18 @@ public class Client
         this.send(`{ __type(name: "Query") { fields { name args { name type { kind ofType { name kind } } } type { name kind } } } }`);
         this.send(`{ order: __type(name: "Order") { fields { name type { ...Ref } } } tender: __type(name: "Tender") { possibleTypes { name } } state: __type(name: "State") { enumValues { name } } } fragment Ref on __Type { kind name ofType { kind name ofType { kind name ofType { name } } } }`);
 
+        const standard = this.body(`query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { ...FullType } directives { name description locations args { ...InputValue } } } } fragment FullType on __Type { kind name description fields(includeDeprecated: true) { name description args { ...InputValue } type { ...TypeRef } isDeprecated deprecationReason } inputFields { ...InputValue } interfaces { ...TypeRef } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { ...TypeRef } } fragment InputValue on __InputValue { name description type { ...TypeRef } defaultValue } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }`);
+        this.console.writeLine(`${standard.startsWith(`{"data":{"__schema":`)} ${standard.contains(`"errors"`)}`);
+
         return ExitCode.success;
     }
 
     private void send(string query)
+    {
+        this.console.writeLine(this.body(query));
+    }
+
+    private string body(string query)
     {
         const answer = new TestServer<Web>().send(new HttpRequest(
             HttpMethod.Post,
@@ -167,7 +175,8 @@ public class Client
             ["content-type" : "application/json"],
             body: Json.encode(["query": query]).toBytes(),
         ));
-        this.console.writeLine(answer.body.toText());
+        
+        return answer.body.toText();
     }
 }
 
@@ -180,4 +189,10 @@ remove_project($root);
 ?>
 --EXPECT--
 php app/Console/Client.sharp
+  {"data":{"deskSearch":{"state":"Paid","paid":[{"__typename":"Card","last4":"4242"},{"__typename":"Cash","cents":500}]}}}
+  {"errors":[{"message":"Cannot query field \"last4\" of the union \"Tender\": spread a fragment on one of its types."}]}
+  {"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"types":[{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"RangeInput","kind":"INPUT_OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Long","kind":"SCALAR"},{"name":"Order","kind":"OBJECT"},{"name":"Tender","kind":"UNION"},{"name":"Card","kind":"OBJECT"},{"name":"Cash","kind":"OBJECT"}]}}}
+  {"data":{"__type":{"fields":[{"name":"deskSearch","args":[{"name":"range","type":{"kind":"NON_NULL","ofType":{"name":"RangeInput","kind":"INPUT_OBJECT"}}}],"type":{"name":"Order","kind":"OBJECT"}}]}}}
+  {"data":{"order":{"fields":[{"name":"state","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"State","ofType":null}}},{"name":"paid","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"name":"Tender"}}}}}]},"tender":{"possibleTypes":[{"name":"Card"},{"name":"Cash"}]},"state":{"enumValues":[{"name":"Open"},{"name":"Paid"}]}}}
+  true false
 exit 0
