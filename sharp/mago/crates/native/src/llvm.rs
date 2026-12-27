@@ -1962,6 +1962,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.keep(value);
                 }
                 if self.leave(0)? {
+                    // A `try` returns from within an expression, which may hold values the return ends.
+                    for held in self.kept[..mark].to_vec() {
+                        self.release(held)?;
+                    }
                     self.kept.truncate(mark);
                     self.give(value)?;
                 }

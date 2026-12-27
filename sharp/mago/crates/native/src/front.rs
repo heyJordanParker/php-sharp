@@ -4852,6 +4852,56 @@ impl<'program, 'check> Front<'program, 'check> {
         Some((self.info(body.tables, &Instance { class, arguments })?, template))
     }
 
+    /// `try operand`: the `Ok` value, or else a return of an `Err` of the function's `Result` with the same error.
+    fn propagated(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        operand: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        const REFUSED: &str = "This `try`";
+        let ok = self.data_case(body, operand, b"sharp\\result", b"Ok");
+        let err = self.data_case(body, operand, b"sharp\\result", b"Err");
+        let found = self.checked.types().inferred_type_arguments(expression).unwrap_or_default();
+        let types: Option<Vec<Concrete>> = found.iter().map(|found| self.concrete(found, body.arguments)).collect();
+        let returned = body.tables.templates.get(b"sharp\\result\\err".as_slice());
+        let (Some((ok, _)), Some((err, template)), Some(types), Some(returned)) = (ok, err, types, returned) else {
+            return self.refuse(expression, REFUSED);
+        };
+        let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
+            return self.refuse(expression, REFUSED);
+        };
+        let tag = *tag;
+        let instance = Instance {
+            class: b"sharp\\result\\err".to_vec(),
+            arguments: returned.type_parameters.iter().cloned().zip(types).collect(),
+        };
+        let thrown = self.info(body.tables, &instance);
+        let made = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new());
+        let value = ok.fields.get(b"value".as_slice()).copied();
+        let error = err.fields.get(b"error".as_slice()).copied();
+        let (Some(thrown), Some(made), Some((value, _)), Some((error, kind))) = (thrown, made, value, error) else {
+            return self.refuse(expression, REFUSED);
+        };
+        let held = body.temporary(Type::Object);
+        let read = |class, index| mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, index);
+        let error = match made.parameters.first() {
+            Some(taken) if *taken == kind => read(err.id, error),
+            Some(Type::Mixed) => mir::Expression::Boxed(kind, Box::new(read(err.id, error))),
+            Some(taken) if *taken == kind.maybe() => mir::Expression::Some(Box::new(read(err.id, error))),
+            _ => return self.refuse(expression, REFUSED),
+        };
+        let set = mir::Statement::Set(held, self.expression(body, operand)?);
+        let returns = mir::Statement::If {
+            condition: is_case(held, err.id, tag),
+            then: vec![mir::Statement::Return(Some(mir::Expression::New(thrown.id, made.id, vec![error])))],
+            otherwise: Vec::new(),
+        };
+        let value = read(ok.id, value);
+
+        Ok(mir::Expression::Around(vec![set, returns], Box::new(value), Vec::new()))
+    }
+
     /// The call that works out the computed property `property` of `object`, when it reads one. `receiver` is the
     /// object a `?.` has tested.
     fn computed(
@@ -9039,6 +9089,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 self.narrowed(body, expression, element, read)
             }
             Expression::PatternMatch(found) => self.matched(body, expression, found)?,
+            Expression::Propagate(propagate) => self.propagated(body, expression, propagate.value)?,
             Expression::Call(Call::NullSafeMethod(call)) => self.safe_call(body, expression, call.object)?,
             Expression::Call(Call::NullSafeFunction(call)) => {
                 let (tested, held) = self.tested(body, call.function)?;
