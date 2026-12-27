@@ -908,6 +908,14 @@ impl<'body, 'program> Body<'body, 'program> {
                     self.upcast(Span::dummy(0, 0), term, class, parent)
                 }
                 (Some(_), Some(_)) => {
+                    // Spec section 20.1: an implementer of a sealed interface is held by the interface's constructor.
+                    let class = self.named.borrow().get(from).copied();
+                    if let Some(class) = class
+                        && let Some((interface, constructor)) = self.sealed(Span::dummy(0, 0), class)
+                        && interface == to
+                    {
+                        return format!("({constructor} {term})");
+                    }
                     let view = format!("{from}.«as {}»", to.replace(['«', '»'], ""));
                     let answers = self.answers(&view, from, to);
                     format!("{answers}({view} {term})")
