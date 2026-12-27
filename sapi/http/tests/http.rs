@@ -1764,7 +1764,9 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
 
     let answered: Vec<u16> = server.get_each(&["/"; 8]).iter().map(|reply| reply.status).collect();
 
-    assert_eq!(answered, [200; 8], "{}", server.stderr.lock().expect("the stderr buffer"));
+    let written = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(answered, [200; 8], "{written}");
+    assert!(!written.contains("the request ran on"), "the client's request ends at its write: {written}");
     for (mut reader, writer) in held {
         drop(writer);
         assert_eq!(read_reply(&mut reader).status, 200);
