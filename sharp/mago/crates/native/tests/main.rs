@@ -4110,7 +4110,7 @@ final class Asking
 /// PHP 8.5 frees each object here once its variable is written over.
 #[test]
 fn a_compiled_package_lets_go_of_an_object_it_casts_or_compares() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 final class Made {}
 final class Casting
