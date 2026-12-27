@@ -12,6 +12,7 @@ import Sharp.Net.RoutePath;
 
 internal static class Paths
 {
+    internal static RoutePath<NoRoute> openapi => new RoutePath<NoRoute>("/openapi");
     internal static RoutePath<NoRoute> graphql => new RoutePath<NoRoute>("/graphql");
     internal static RoutePath<NoRoute> products => new RoutePath<NoRoute>("/products");
     internal static RoutePath<NoRoute> search => new RoutePath<NoRoute>("/desk/orders");
@@ -74,9 +75,14 @@ public class Web
     public void main(HttpContext context)
     {
         new Routes(context)
+            .openapi(Paths.openapi)
             .graphql(Paths.graphql)
             .get(Paths.products, this.desk.products)
-            .group("/desk", this.staff, (Routes desk) => desk
+            .group(
+                "/desk",
+                async (HttpContext request, Function<Async<HttpResponse>(HttpContext)> next) =>
+                    request.request.headers["x-staff"] == null ? HttpResponse.statusCode(401) : await next(request),
+                (Routes desk) => desk
                 .graphql(Paths.graphql)
                 .get(Paths.search, this.desk.search)
                 .post(Paths.pay, this.desk.pay))
@@ -113,6 +119,9 @@ public class Client
         this.send(`mutation { deskPay }`, ["content-type" : "application/json", "x-staff" : "1"]);
         this.send(`{ deskRefunds }`, ["content-type" : "application/json", "x-staff" : "1"]);
 
+        const file = new TestServer<Web>().send(new HttpRequest(HttpMethod.Get, "http://localhost/openapi"));
+        this.console.writeLine(`${file.status} ${file.body.toText().contains("/products")}`);
+
         return ExitCode.success;
     }
 
@@ -143,4 +152,5 @@ php app/Console/Client.sharp
   paid
   200 {"data":{"deskPay":null}}
   200 {"errors":[{"message":"Cannot query field \"deskRefunds\" on type \"Query\"."}]}
+  200 true
 exit 0

@@ -78,27 +78,27 @@ internal final class GraphIntrospection
             return of == null ? null : this.type(of, field);
         }
         if (field.name == "fields") {
-            return named?.kind == "OBJECT"
+            return named != null && named.kind == "OBJECT"
                 ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__Field", field))
                 : null;
         }
         if (field.name == "inputFields") {
-            return named?.kind == "INPUT_OBJECT"
+            return named != null && named.kind == "INPUT_OBJECT"
                 ? named.fields.values().toList().map((GraphMember each) => this.member(each, "__InputValue", field))
                 : null;
         }
         if (field.name == "interfaces") {
-            return named?.kind == "OBJECT" ? [] : null;
+            return named != null && named.kind == "OBJECT" ? [] : null;
         }
         if (field.name == "possibleTypes") {
-            return named?.kind == "UNION"
+            return named != null && named.kind == "UNION"
                 ? named.variants.values().toList().map(
                     (string name) => this.type(new GraphRef("NAMED", name, null), field),
                 )
                 : null;
         }
         if (field.name == "enumValues") {
-            return named?.kind == "ENUM"
+            return named != null && named.kind == "ENUM"
                 ? named.values.keys().toList().map((string name) => this.named("__EnumValue", name, field))
                 : null;
         }
