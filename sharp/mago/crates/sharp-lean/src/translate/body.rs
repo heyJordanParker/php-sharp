@@ -1817,7 +1817,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 if let Expression::Literal(Literal::Integer(integer)) = unary.operand
                     && let Some(value) = integer.value.and_then(|value| i64::try_from(value).ok())
                 {
-                    return format!("({} : int)", -value);
+                    return smt::int(-value);
                 }
                 let r#type = self.checked.types().expression_type(unary.operand);
                 match self.kind(r#type) {
