@@ -1,6 +1,8 @@
 //! main/streams' plain files and pipes, as `fopen`, `tmpfile` and `proc_open` give them. PHP's `fclose` drops the
 //! stream.
 
+pub(crate) mod data;
+
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -54,6 +56,8 @@ struct Opened {
     kind: &'static str,
     mode: Vec<u8>,
     uri: Option<Vec<u8>>,
+    /// What a `data:` address says of itself.
+    told: Vec<(Vec<u8>, Mixed)>,
 }
 
 /// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
@@ -64,6 +68,16 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
         return held(path, mode);
     }
     let said = |why: &str| format!("fopen({}): Failed to open stream: {why}", String::from_utf8_lossy(path));
+    if let Some(data) = data::decoded(path) {
+        return match data {
+            Ok(data) => held_data(path, mode, data),
+            Err(why) => {
+                warn(&said(why));
+
+                None
+            }
+        };
+    }
     let mut options = OpenOptions::new();
     let both = mode.contains(&b'+');
     match mode.first() {
@@ -91,8 +105,8 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
             let echoed = matches!(path, b"php://stdout" | b"php://stderr");
 
             let wrapper = if path.starts_with(b"php://") { "PHP" } else { "plainfile" };
-            let opened =
-                Opened { wrapper: Some(wrapper), kind: "STDIO", mode: mode.to_vec(), uri: Some(path.to_vec()) };
+            let (kind, uri) = ("STDIO", Some(path.to_vec()));
+            let opened = Opened { wrapper: Some(wrapper), kind, mode: mode.to_vec(), uri, told: Vec::new() };
 
             Some(Stream { echoed, opened, ..Stream::of(file) })
         }
@@ -114,9 +128,20 @@ fn held(path: &[u8], mode: &[u8]) -> Option<Stream> {
     } else {
         b"rb"
     };
-    let opened = Opened { wrapper: Some("PHP"), kind, mode: mode.to_vec(), uri: Some(path.to_vec()) };
+    let uri = Some(path.to_vec());
+    let opened = Opened { wrapper: Some("PHP"), kind, mode: mode.to_vec(), uri, told: Vec::new() };
 
     tmpfile().map(|stream| Stream { opened, ..stream })
+}
+
+/// A `data:` address's bytes, held as `php://temp` holds what it is given, in the mode it was asked for.
+fn held_data(path: &[u8], mode: &[u8], data: data::Data) -> Option<Stream> {
+    let mut stream = tmpfile()?;
+    stream.file.write_all(&data.bytes).and_then(|()| stream.file.rewind()).ok()?;
+    let uri = Some(path.to_vec());
+    stream.opened = Opened { wrapper: Some("RFC2397"), kind: "RFC2397", mode: mode.to_vec(), uri, told: data.told };
+
+    Some(stream)
 }
 
 /// PHP's `tmpfile`: a new file, open to write and read, which is gone once closed.
@@ -130,7 +155,13 @@ pub fn tmpfile() -> Option<Stream> {
         return None;
     }
     name.pop();
-    let opened = Opened { wrapper: Some("plainfile"), kind: "STDIO", mode: b"r+b".to_vec(), uri: Some(name.clone()) };
+    let opened = Opened {
+        wrapper: Some("plainfile"),
+        kind: "STDIO",
+        mode: b"r+b".to_vec(),
+        uri: Some(name.clone()),
+        told: Vec::new(),
+    };
     let removed = std::fs::remove_file(std::ffi::OsString::from_vec(name));
     // SAFETY: the call above opened the descriptor, which nothing else holds.
     let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
@@ -194,7 +225,8 @@ pub fn opendir(path: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     let opened = entries(path).and_then(|listed| Ok((File::open(crate::file::local(path))?, listed)));
     match opened {
         Ok((file, listed)) => {
-            let opened = Opened { wrapper: Some("plainfile"), kind: "dir", mode: b"r".to_vec(), uri: None };
+            let opened =
+                Opened { wrapper: Some("plainfile"), kind: "dir", mode: b"r".to_vec(), uri: None, told: Vec::new() };
 
             Some(Stream { entries: listed.clone().into_iter(), listed, opened, ..Stream::of(file) })
         }
@@ -246,7 +278,7 @@ impl Stream {
     fn of(file: File) -> Self {
         let (entries, listed) = (Vec::new().into_iter(), Vec::new());
 
-        let opened = Opened { wrapper: None, kind: "STDIO", mode: b"r".to_vec(), uri: None };
+        let opened = Opened { wrapper: None, kind: "STDIO", mode: b"r".to_vec(), uri: None, told: Vec::new() };
 
         Self {
             file,
@@ -330,10 +362,13 @@ impl Stream {
     #[must_use]
     pub fn stream_get_meta_data(&self) -> Array {
         let mut told = Array::new();
-        let mut tell = |name: &str, value: Mixed| told.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
         let text = |text: &[u8]| Mixed::text(text);
+        for (name, value) in &self.opened.told {
+            told.insert(Key::Text(Text::new(name.clone())), value.clone());
+        }
+        let mut tell = |name: &str, value: Mixed| told.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
         // PHP's temporary stream says these of itself, and nothing else does.
-        if self.opened.kind != "TEMP" {
+        if !matches!(self.opened.kind, "TEMP" | "RFC2397") {
             tell("timed_out", Mixed::Bool(self.timed_out));
             tell("blocked", Mixed::Bool(self.flags() & libc::O_NONBLOCK == 0));
             tell("eof", Mixed::Bool(self.feof()));

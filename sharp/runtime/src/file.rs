@@ -117,22 +117,60 @@ pub fn realpath(path: &[u8]) -> Option<Vec<u8>> {
     std::fs::canonicalize(OsStr::from_bytes(path)).ok().map(|found| found.into_os_string().into_vec())
 }
 
-/// PHP's `file_get_contents` of a local file, or `None` where it returns false. A folder reads as no bytes.
-#[must_use]
-pub fn file_get_contents(path: &[u8]) -> Option<Vec<u8>> {
-    match std::fs::read(local(path)) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == ErrorKind::IsADirectory => Some(Vec::new()),
-        Err(_) => None,
+/// What a path's file or `data:` address holds.
+fn contents(path: &[u8]) -> std::io::Result<Vec<u8>> {
+    match crate::stream::data::decoded(path) {
+        Some(data) => data.map(|data| data.bytes).map_err(std::io::Error::other),
+        None => std::fs::read(local(path)),
     }
+}
+
+/// PHP's `file_get_contents`, or `None` once it has warned why it returns false.
+///
+/// It gives the bytes from `offset`, which counts from the end where it is negative, at most `length` of them. A folder
+/// reads as no bytes.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a negative `length`.
+pub fn file_get_contents(
+    path: &[u8],
+    offset: i64,
+    length: Option<i64>,
+    warn: &mut Warn<'_>,
+) -> Result<Option<Vec<u8>>, ValueError> {
+    if length.is_some_and(|length| length < 0) {
+        return Err(ValueError("file_get_contents(): Argument #5 ($length) must be greater than or equal to 0"));
+    }
+    let mut bytes = match contents(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::IsADirectory => {
+            warn("file_get_contents(): read of 8192 bytes failed with errno=21 Is a directory");
+            Vec::new()
+        }
+        Err(error) => {
+            warn(&told("file_get_contents", local(path), &format!("Failed to open stream: {}", reason(&error))));
+            return Ok(None);
+        }
+    };
+    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let from = if offset < 0 { size.saturating_add(offset) } else { offset };
+    let Ok(from) = usize::try_from(from) else {
+        warn(&format!("file_get_contents(): Failed to seek to position {offset} in the stream"));
+        return Ok(None);
+    };
+    bytes.drain(..from.min(bytes.len()));
+    if let Some(length) = length.and_then(|length| usize::try_from(length).ok()) {
+        bytes.truncate(length);
+    }
+
+    Ok(Some(bytes))
 }
 
 /// The bytes of the file `function` opens, or `None` once it has warned that it opened none.
 pub(crate) fn read_for(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
-    let path = local(path);
-
-    std::fs::read(path)
-        .map_err(|error| warn(&told(function, path, &format!("Failed to open stream: {}", reason(&error)))))
+    contents(path)
+        .map_err(|error| warn(&told(function, local(path), &format!("Failed to open stream: {}", reason(&error)))))
         .ok()
 }
 
@@ -566,15 +604,14 @@ pub fn file(path: &[u8], flags: i64, warn: &mut Warn<'_>) -> Result<Option<Array
     if flags & !taken != 0 {
         return Err(ValueError("file(): Argument #2 ($flags) must be a valid flag value"));
     }
-    let path = local(path);
-    let contents = match std::fs::read(path) {
+    let contents = match contents(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == ErrorKind::IsADirectory => {
             warn("file(): Read of 8192 bytes failed with errno=21 Is a directory");
             Vec::new()
         }
         Err(error) => {
-            warn(&told("file", path, &format!("Failed to open stream: {}", reason(&error))));
+            warn(&told("file", local(path), &format!("Failed to open stream: {}", reason(&error))));
             return Ok(None);
         }
     };
