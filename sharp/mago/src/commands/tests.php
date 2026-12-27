@@ -55,20 +55,21 @@ function test_used(): array
     }
 
     // What the database servers of the test's connections did counts as the test's own.
-    [$served, $stood] = array_map('intval', explode(' ', strtok(Sharp\Internal\serversUsed(true), "\n")));
+    $servers = explode("\n", Sharp\Internal\serversUsed(true));
+    [$served, $stood] = array_map('intval', explode(' ', $servers[0]));
 
-    return [hrtime(true), $work + $served, Sharp\Internal\timeInLine() + $stood];
+    return [hrtime(true), $work + $served, Sharp\Internal\timeInLine() + $stood, array_slice($servers, 1)];
 }
 
 // A case's work, and what it takes on an idle computer: the clock without the time in line, where threads that work
 // side by side count once.
 function test_took(array $started): array
 {
-    [$clock, $work, $inLine] = test_used();
+    [$clock, $work, $inLine, $unseen] = test_used();
     $work -= $started[1];
     $time = max(0, $clock - $started[0] - ($inLine - $started[2]));
 
-    return ['work' => $work, 'time' => $time];
+    return ['work' => $work, 'time' => $time, 'unseen' => $unseen];
 }
 
 pcntl_async_signals(true);
