@@ -9,9 +9,7 @@ internal struct GraphRoute
         internal Class<Any?> argument { get; },
         internal Class<Any?> answer { get; },
         internal Map<string, Any?> defaults { get; },
-        internal List<
-            Function<HttpResponse|Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>,
-        > filters { get; },
+        internal List<Function<HttpResponse|Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>> filters { get; },
     ) {}
 
     /// The class and the method as one name, as `OrderDesk.search` is `orderDeskSearch`.

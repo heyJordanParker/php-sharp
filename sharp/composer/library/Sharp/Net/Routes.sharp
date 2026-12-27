@@ -27,9 +27,7 @@ public final class Routes
     private bool outside = false;
     private RouteScope scope = new RouteScope();
     private bool listing = false;
-    private List<
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>,
-    > filters = [];
+    private List<Function<HttpResponse|Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>> filters = [];
     private List<string> opened = [];
 
     public Routes(HttpContext context)
