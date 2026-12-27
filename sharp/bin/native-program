@@ -9777,7 +9777,7 @@ OUTPUT
 cd "$project"
 "$sharp" new console fakes-app
 cd fakes-app
-sed "s/^namespace App;/namespace Tests;/" ../processes-app/app/Relay.sharp > tests/Relay.sharp
+sed "s/^namespace App;/namespace Tests;/; s/internal /public /" ../processes-app/app/Relay.sharp > tests/Relay.sharp
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
