@@ -415,9 +415,12 @@ pub(super) fn records<'instance>(
     let named = templates.iter().filter(|(_, template)| {
         !template.type_parameters.is_empty() || template.variant.is_some() || template.value.is_some()
     });
+    // A family names its variants in its own record, whether or not a program makes one of it.
+    let families = templates.values().filter_map(|template| Some(&template.variant.as_ref()?.0));
     let declared: Vec<Instance> = interfaces
         .keys()
         .chain(named.map(|(key, _)| key))
+        .chain(families)
         .map(|key| Instance { class: key.clone(), arguments: Vec::new() })
         .collect();
     let mut records = BTreeMap::new();
@@ -468,11 +471,40 @@ pub(super) fn records<'instance>(
             family,
             tag,
             interfaces: listed,
+            variants: Vec::new(),
         };
         records.insert(value, record);
     }
+    list_variants(&mut records);
 
     records.into_values().collect()
+}
+
+/// The name each variant of a family goes by, and its class value.
+type Variants = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Gives the record of each family the variants that name it, and writes one for a family named with type arguments,
+/// as `Shape<Any?>`, from its definition's. A generic class goes by its name alone, not by that of an instance.
+fn list_variants(records: &mut BTreeMap<Vec<u8>, mir::Facts>) {
+    let mut families: BTreeMap<Vec<u8>, Variants> = BTreeMap::new();
+    for record in records.values().filter(|record| !record.value.contains(&b'<')) {
+        if let (Some(family), Some(tag)) = (&record.family, &record.tag) {
+            families.entry(family.clone()).or_default().push((tag.clone(), record.value.clone()));
+        }
+    }
+    for (family, mut variants) in families {
+        variants.sort();
+        if let Some(record) = records.get_mut(&family) {
+            record.variants = variants;
+            continue;
+        }
+        let definition = family.split(|&byte| byte == b'<').next().unwrap_or_default();
+        if let Some(mut record) = records.get(definition).cloned() {
+            record.value.clone_from(&family);
+            record.variants = variants;
+            records.insert(family, record);
+        }
+    }
 }
 
 /// The type an enum's cases, or a struct, are backed by.

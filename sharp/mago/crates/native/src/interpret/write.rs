@@ -1489,7 +1489,15 @@ impl Writer<'_> {
                 let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
                 let shared = self.shared_part(passed.get(1))?;
-                self.instructions.push(Instruction::BindEntry { array, key, shared });
+                self.instructions.push(Instruction::BindEntry { array, key: Some(key), shared });
+            }
+            Expression::Mutate("sharp_array_bind_next" | "sharp_mixed_bind_next", place, passed, _) => {
+                let Place::Local(array) = &**place else {
+                    return Err("A reference into a property's array is not interpreted yet".to_owned());
+                };
+                let array = self.local(*array)?.at;
+                let shared = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::BindEntry { array, key: None, shared });
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;

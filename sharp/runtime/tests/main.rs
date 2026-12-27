@@ -33,6 +33,7 @@ mod normalizer;
 mod number;
 mod output;
 mod pack;
+mod parallel;
 mod parse;
 mod password;
 mod pcre;

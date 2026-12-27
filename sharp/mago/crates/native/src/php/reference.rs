@@ -1,6 +1,7 @@
 //! Variables held by reference. Each names a value it holds together with others, in a local of its own.
 
 use crate::mir::Type;
+use mago_hash::HashSet;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
@@ -23,18 +24,31 @@ use crate::mir;
 /// is refused.
 pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], written: &mut Vec<mir::Statement>) {
     for name in shared_names(statements) {
-        if body.shared.contains_key(name) {
-            continue;
-        }
-        let held = match body.names.remove(name) {
-            Some(parameter) => boxed(body.locals[parameter.0], mir::Expression::Local(parameter)),
-            None => mir::Expression::Null(mir::Type::Mixed),
-        };
-        let holder = body.temporary((mir::Type::Object, None));
-        body.shared.insert(name.to_vec(), holder);
-        let made = mir::Expression::Runtime("sharp_shared_new", mir::Type::Object, vec![held]);
-        written.push(mir::Statement::Set(holder, made));
+        declare_one(body, name, written);
     }
+}
+
+/// As [`declare_shared`], for each variable the function passes where the call keeps the reference.
+pub(super) fn declare_kept(body: &mut Body, kept: &HashSet<Vec<u8>>, written: &mut Vec<mir::Statement>) {
+    let mut names: Vec<_> = kept.iter().collect();
+    names.sort_unstable();
+    for name in names {
+        declare_one(body, name, written);
+    }
+}
+
+fn declare_one(body: &mut Body, name: &[u8], written: &mut Vec<mir::Statement>) {
+    if body.shared.contains_key(name) {
+        return;
+    }
+    let held = match body.names.remove(name) {
+        Some(parameter) => boxed(body.locals[parameter.0], mir::Expression::Local(parameter)),
+        None => mir::Expression::Null(mir::Type::Mixed),
+    };
+    let holder = body.temporary((mir::Type::Object, None));
+    body.shared.insert(name.to_vec(), holder);
+    let made = mir::Expression::Runtime("sharp_shared_new", mir::Type::Object, vec![held]);
+    written.push(mir::Statement::Set(holder, made));
 }
 
 /// The variables every function reads and writes with no `global`, which a request holds. `$GLOBALS` is not one: it is
@@ -147,7 +161,12 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
                 names.extend([one.name, other.name]);
             }
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_)) => names.push(one.name),
-            (Expression::ArrayAccess(_), Expression::Variable(Variable::Direct(other))) => names.push(other.name),
+            (
+                Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
+                Expression::Variable(Variable::Direct(other)),
+            ) => {
+                names.push(other.name);
+            }
             _ => {}
         }
     }

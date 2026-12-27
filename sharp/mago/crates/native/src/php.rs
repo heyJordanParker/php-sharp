@@ -78,6 +78,7 @@ mod guarded;
 mod hooks;
 mod included;
 mod interpolation;
+mod kept;
 mod lambda;
 mod library;
 mod listed;
@@ -201,6 +202,7 @@ pub fn lower_package(
         bound: 0,
         script: false,
         widened: HashSet::default(),
+        kept: HashSet::default(),
         counting: HashMap::default(),
         traced,
         enclosing: Enclosing::default(),
@@ -524,6 +526,8 @@ struct Front<'program> {
     widened: HashSet<Vec<u8>>,
     /// The variables of the function being written that may hold nothing where they are read.
     unsettled: Vec<Vec<u8>>,
+    /// The variables of the function being written that it passes where the call keeps the reference.
+    kept: HashSet<Vec<u8>>,
     script: bool,
     /// Whether a function of each name asks for its arguments, once a call of the name is written.
     counting: HashMap<Vec<u8>, bool>,
@@ -2430,6 +2434,7 @@ impl<'program> Front<'program> {
         }
         if !self.scoped {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
+            reference::declare_kept(&mut body, &self.kept, &mut statements);
         }
         if !self.scoped && !self.script {
             let named = block.statements.iter().map(Node::Statement);
@@ -3406,7 +3411,7 @@ impl<'program> Front<'program> {
     }
 
     /// `$one = &$array[$key]`, which makes the entry hold a shared value and gives it to `$one`, and
-    /// `$array[$key] = &$one`, which gives the entry the value `$one` holds.
+    /// `$array[$key] = &$one`, which gives the entry the value `$one` holds, as `$array[] = &$one` gives a new one.
     fn referenced_entry(
         &mut self,
         body: &mut Body,
@@ -3414,26 +3419,39 @@ impl<'program> Front<'program> {
         target: &Expression<'_>,
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
-        let (name, access, binds) = match (target, source) {
-            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => (one.name, access, false),
-            (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => (one.name, access, true),
+        let (name, array, index, binds) = match (target, source) {
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => {
+                (one.name, access.array, Some(access.index), false)
+            }
+            (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => {
+                (one.name, access.array, Some(access.index), true)
+            }
+            (Expression::ArrayAppend(append), Expression::Variable(Variable::Direct(one))) => {
+                (one.name, append.array, None, true)
+            }
             _ => return self.refuse(expression, "A reference of this form"),
         };
         let Some(&holder) = body.shared.get(name) else {
             return self.refuse(expression, "A reference of this form");
         };
-        let place = self.array_place(body, access.array)?;
+        let place = self.array_place(body, array)?;
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-        let key = self.value_of(body, access.index, Type::Mixed)?;
+        let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
         body.set.insert(name.to_vec());
 
         Ok(if binds {
-            let symbol = if any { "sharp_mixed_bind" } else { "sharp_array_bind" };
-            let given = vec![key, mir::Expression::Local(holder)];
+            let symbol = match (&key, any) {
+                (Some(_), true) => "sharp_mixed_bind",
+                (Some(_), false) => "sharp_array_bind",
+                (None, true) => "sharp_mixed_bind_next",
+                (None, false) => "sharp_array_bind_next",
+            };
+            let given = key.into_iter().chain([mir::Expression::Local(holder)]).collect();
             mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), given, None))
         } else {
             let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
-            let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object));
+            let given = key.into_iter().collect();
+            let shared = mir::Expression::Mutate(symbol, Box::new(place), given, Some(Type::Object));
             mir::Statement::Set(holder, shared)
         })
     }
@@ -4460,7 +4478,12 @@ impl<'program> Front<'program> {
                 });
                 let told = told.as_deref().unwrap_or(UNTOLD);
                 values.push(match referenced {
-                    Some(parameter) => self.referenced_argument(body, parameter, argument, told)?,
+                    Some(parameter) => {
+                        let kept = method.is_some_and(|(class, method)| {
+                            self.keeps(self.reached_methods(class, method.name.value), position)
+                        });
+                        self.referenced_argument(body, parameter, argument, kept, told)?
+                    }
                     None => self.value_as(body, argument, *kind, told)?,
                 });
                 continue;

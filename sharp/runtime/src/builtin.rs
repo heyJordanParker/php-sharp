@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::sync::OnceLock;
 
 use crate::base64;
+use crate::bcmath;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
@@ -122,6 +123,105 @@ pub extern "C" fn sharp_levenshtein(first: ManuallyDrop<Text>, second: ManuallyD
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
     number::intval(&text, 10)
+}
+
+/// The decimals the canonical text of a number holds.
+fn scale_of(number: &[u8]) -> i64 {
+    memchr::memchr(b'.', number).map_or(0, |point| i64::try_from(number.len() - point - 1).unwrap_or(i64::MAX))
+}
+
+/// The answer of a `BcMath\Number`, which compiled code holds as its canonical text, or null where it throws.
+fn number(answer: Result<Vec<u8>, bcmath::Refused>) -> Option<Text> {
+    answer.ok().map(Text::new)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
+    first.max(second)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> i64 {
+    bcmath::bccomp(&first, &second, scale).unwrap_or_default()
+}
+
+/// PHP's `base_convert` of a number written in `from`, which it gives in `to`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: i64) -> Text {
+    Text::new(math::base_convert(&number, from, to, &mut |_| {}).unwrap_or_default())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
+    number(bcmath::number(&text))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_scale(value: ManuallyDrop<Text>) -> i64 {
+    scale_of(&value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_add(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    number(bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_sub(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    number(bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_mul(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    number(bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second))))
+}
+
+/// Null on a divisor of zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
+    number(bcmath::bcdiv(&first, &second, scale))
+}
+
+/// Null on a divisor of zero. A `scale` below zero is one the call leaves out.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_mod(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
+    let scale = if scale < 0 { scale_of(&first).max(scale_of(&second)) } else { scale };
+
+    number(bcmath::bcmod(&first, &second, scale))
+}
+
+/// A `scale` below zero is one the call leaves out, of a positive `exponent`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_pow(base: ManuallyDrop<Text>, exponent: i64, scale: i64) -> Option<Text> {
+    let scale = if scale < 0 { scale_of(&base).saturating_mul(exponent) } else { scale };
+
+    number(bcmath::bcpow(&base, exponent.to_string().as_bytes(), scale))
+}
+
+/// `mode` is the case of PHP's `RoundingMode` in the order [`math::RoundingMode`] lists them.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_round(value: ManuallyDrop<Text>, precision: i64, mode: i64) -> Option<Text> {
+    use math::RoundingMode;
+
+    let mode = match mode {
+        0 => RoundingMode::HalfAwayFromZero,
+        1 => RoundingMode::HalfTowardsZero,
+        2 => RoundingMode::HalfEven,
+        3 => RoundingMode::HalfOdd,
+        4 => RoundingMode::TowardsZero,
+        5 => RoundingMode::AwayFromZero,
+        6 => RoundingMode::NegativeInfinity,
+        _ => RoundingMode::PositiveInfinity,
+    };
+
+    number(bcmath::bcround_by(&value, precision, mode))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    let scale = scale_of(&first).max(scale_of(&second));
+
+    bcmath::bccomp(&first, &second, scale).unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
@@ -400,6 +500,28 @@ mod text {
         List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
     }
 
+    // What `Sharp.Time.TimeZone` asks PHP's `DateTimeZone`. A `TimeZone` holds only names that say a zone.
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_names(old_names: bool) -> List<Text> {
+        texts(crate::date::timezone_identifiers_list(old_names).iter().map(|name| name.as_bytes()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_offset(name: Taken, timestamp: i64) -> i64 {
+        crate::date::zone_of(&name, timestamp).map_or(0, |zone| zone.offset)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_changes(name: Taken) -> bool {
+        crate::date::zone_of(&name, 0).is_some_and(|zone| zone.changes)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_has_rules(name: Taken) -> bool {
+        crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
         quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
@@ -491,6 +613,14 @@ mod text {
         List::new(parts.collect())
     }
 
+    /// Where `needle` first stands in `text`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_first(text: Taken, needle: Taken) -> i64 {
+        let first = string::strpos(&text, &needle, 0).ok().flatten();
+
+        first.unwrap_or(-1)
+    }
+
     /// The code point, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
@@ -513,6 +643,12 @@ mod text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
     }
 
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_pad(text: Taken, length: i64, pad: Taken) -> Text {
+        // `STR_PAD_RIGHT`.
+        Text::new(string::str_pad(&text, length, &pad, 1).unwrap_or_default())
+    }
+
     /// Where `needle` starts at or after `offset`, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_strpos_at(text: Taken, needle: Taken, offset: i64) -> i64 {
@@ -533,6 +669,11 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
         Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_trim_characters(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::trim(&text, Some(&characters), warn).to_vec()))
     }
 
     #[unsafe(no_mangle)]
@@ -664,6 +805,11 @@ mod text {
         let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
 
         Text::new(string::implode(&separator, &pieces))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_explode_all(separator: Taken, text: Taken) -> List<Text> {
+        texts(string::explode(&separator, &text, i64::MAX).unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]
@@ -930,6 +1076,30 @@ pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_abs_int(value: i64) -> i64 {
     value.wrapping_abs()
+}
+
+/// PHP's `max` of two `int`s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_greater_int(first: i64, second: i64) -> i64 {
+    first.max(second)
+}
+
+/// PHP's `min` of two `int`s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_lesser_int(first: i64, second: i64) -> i64 {
+    first.min(second)
+}
+
+/// PHP's `max` of two `float`s, which keeps the first where neither is greater.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_greater_float(first: f64, second: f64) -> f64 {
+    if second > first { second } else { first }
+}
+
+/// PHP's `min` of two `float`s, which keeps the first where neither is less.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_lesser_float(first: f64, second: f64) -> f64 {
+    if second < first { second } else { first }
 }
 
 /// PHP's `min`, as `sharp_max` is its `max`.
