@@ -2958,8 +2958,14 @@ impl<'body, 'program> Body<'body, 'program> {
         let receiver = self.value(object);
         let returns_null = self.reach.method(declaring, method).is_some_and(|method| method.returns_nullable);
         let present = self.nested_lines(|body| {
+            // The call itself gives the method's own sort, which the branch then holds in the optional.
+            let outer = body.sort.clone();
+            if !returns_null && let Some(held) = option_of(&outer) {
+                body.sort = held.to_owned();
+            }
             let called =
                 body.call(expression, declaring, class, method, Some(format!("(val {receiver})")), arguments);
+            body.sort = outer;
             if returns_null { called } else { format!("(some {called})") }
         });
 
