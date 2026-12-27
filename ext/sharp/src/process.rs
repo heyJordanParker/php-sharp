@@ -3,7 +3,8 @@
 //! is read as it comes, so a program that writes a lot never waits on a full pipe.
 //!
 //! A call is the program and each argument as a `<length>:<bytes>` field, after the longest run in milliseconds, empty
-//! for none, on a line of its own. Its answer starts with `+`, the exit code, a line break, then the output and the
+//! for none, and after the file a PHP# program it starts hands its steps to, empty for none, each on a line of its own.
+//! Its answer starts with `+`, the exit code, a line break, then the output and the
 //! error output as fields. It is `-` for a program that ran past its timeout, which then ends with its whole process
 //! group, and `!` for one that can't start.
 
@@ -53,12 +54,17 @@ fn call(payload: &[u8], stopped: &AtomicBool) -> Result<Vec<u8>, String> {
         .trim()
         .parse()
         .ok();
+    let steps = OsStr::from_bytes(line(&mut rest)?).to_owned();
     let program = OsStr::from_bytes(field(&mut rest)?).to_owned();
     let mut arguments = Vec::new();
     while !rest.is_empty() {
         arguments.push(OsStr::from_bytes(field(&mut rest)?).to_owned());
     }
-    let Ok(mut child) = Command::new(&program)
+    let mut command = Command::new(&program);
+    if !steps.is_empty() {
+        command.env("SHARP_STEPS", steps);
+    }
+    let Ok(mut child) = command
         .args(&arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -129,7 +135,7 @@ mod tests {
     #[test]
     fn a_stopped_call_ends_its_program() {
         assert_eq!(
-            call(b"\n5:sleep2:60", &AtomicBool::new(true)),
+            call(b"\n\n5:sleep2:60", &AtomicBool::new(true)),
             Ok(b"-".to_vec())
         );
     }
