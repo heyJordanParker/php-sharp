@@ -9573,6 +9573,18 @@ public class Commands
             this.console.writeLine(error.getMessage());
         }
         this.console.writeLine(`${await stuck.wait()} ${this.process.id() > 0}`);
+        const reading = this.process.start("cat");
+        await reading.writeInput("whole\n");
+        await reading.closeInput();
+        this.console.writeLine(await reading.readOutput() + `${await reading.wait()}`);
+        try {
+            await reading.writeInput("late");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const endless = this.process.start("tail", ["-f", "/dev/null"]);
+        await endless.kill();
+        this.console.writeLine(`killed ${await endless.wait()}`);
         this.process.start("sh", ["-c", `sleep 0.2; kill -TERM ${this.process.id()}`]);
         await this.process.waitForSignal(PosixSignal.SIGTERM);
         this.console.writeLine("told to stop");
@@ -9598,6 +9610,10 @@ then two
 5
 ChildProcess.wait: the program ran past its timeout
 -1 true
+whole
+0
+ChildProcess.writeInput: the input is closed
+killed -1
 told to stop
 OUTPUT
 echo "The native program of processes ran as expected."
