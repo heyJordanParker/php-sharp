@@ -503,7 +503,11 @@ public class DbContext
                     const held = column.heldNames(cells);
                     for (let position = 0; position < names.count(); position++) {
                         if (!held.contains(names[position])) {
-                            assignments.set(names[position], new Clause(DbContext.unheldValue(writer.dialect)));
+                            const bound = writer.values().count();
+                            const unheld = writer.dialect == Dialect.Sqlite
+                                ? DbContext.keptInCase(name, writer.mark(cells[0]), names[position])
+                                : "DEFAULT";
+                            assignments.set(names[position], new Clause(unheld, writer.values().slice(bound)));
 
                             continue;
                         }
@@ -544,11 +548,11 @@ public class DbContext
         this.participate();
         const model = this.modelOf(type);
         const dialect = this.dialect();
-        List<[string, List<string>, List<Any?>, List<string>]> shaped = [];
+        List<[string, List<string>, List<Any?>, List<[string, string]>]> shaped = [];
         for (const row of rows) {
             List<string> names = [];
             List<Any?> given = [];
-            List<string> unheld = [];
+            List<[string, string]> unheld = [];
             const own = this.modelFor(row, type);
             const stored = this.cellsOf(own, row, dialect);
             for (let position = 0; position < own.columns.count(); position++) {
@@ -561,7 +565,11 @@ public class DbContext
                 const held = column.heldNames(stored[position]);
                 names = [...names, ...held];
                 given = [...given, ...column.heldCells(stored[position])];
-                unheld = [...unheld, ...column.columnNames().filter(name => !held.contains(name))];
+                for (const name of column.columnNames()) {
+                    if (!held.contains(name)) {
+                        unheld.add([column.name, name]);
+                    }
+                }
             }
             const tag = own.tagColumn;
             if (tag != null) {
@@ -641,7 +649,7 @@ public class DbContext
         EntityModel model,
         QueryWriter writer,
         List<string> names,
-        List<string> unheld,
+        List<[string, string]> unheld,
         List<QueryText> matched,
         List<QueryText> targets,
         List<QueryText> values,
@@ -659,8 +667,11 @@ public class DbContext
                     assignments.set(name, new Clause(`excluded.${name}`));
                 }
             }
-            for (const name of unheld) {
-                assignments.set(name, new Clause(DbContext.unheldValue(writer.dialect)));
+            for (const [tag, name] of unheld) {
+                const value = writer.dialect == Dialect.Sqlite
+                    ? DbContext.keptInCase(tag, `excluded.${tag}`, name)
+                    : "DEFAULT";
+                assignments.set(name, new Clause(value));
             }
         }
         const filtered = this.writer(query, qualifyRows: true);
@@ -1099,7 +1110,12 @@ public class DbContext
         plan.steps.add(step);
     }
 
-    /// What an update writes into a column that the row's case doesn't hold. SQLite has no `DEFAULT` there.
+    /// SQLite's value for a column the written case doesn't hold, where the stored row's case is unknown: the column
+    /// keeps its value while the case stays, and is null when the case changes.
+    private static string keptInCase(string tag, string written, string name) =>
+        `CASE WHEN ${tag} = ${written} THEN ${name} ELSE NULL END`;
+
+    /// What an update writes into a column of the case the row left. SQLite has no `DEFAULT` there.
     private static string unheldValue(Dialect dialect) => dialect == Dialect.Sqlite ? "NULL" : "DEFAULT";
 
     private Step step(
