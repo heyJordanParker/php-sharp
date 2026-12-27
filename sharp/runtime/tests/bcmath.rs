@@ -1,6 +1,7 @@
 use sharp_runtime::ValueError;
 use sharp_runtime::bcmath;
 use sharp_runtime::bcmath::bccomp;
+use sharp_runtime::math::RoundingMode;
 
 #[test]
 fn bccomp_compares_decimals_to_a_scale() {
@@ -43,4 +44,28 @@ fn the_arithmetic_cuts_its_answers_to_the_scale() {
     assert_eq!(of(bcmath::bcfloor_or_ceil(b"-0.5", true)), "0");
     assert_eq!(of(bcmath::bcround(b"-1234.555", 2)), "-1234.56");
     assert_eq!(of(bcmath::bcround(b"5555", -2)), "5600");
+}
+
+#[test]
+fn bcround_takes_every_rounding_mode() {
+    use RoundingMode::{AwayFromZero, HalfAwayFromZero, HalfEven, HalfTowardsZero};
+    use RoundingMode::{NegativeInfinity, PositiveInfinity, TowardsZero};
+
+    let modes =
+        [HalfEven, HalfAwayFromZero, HalfTowardsZero, AwayFromZero, TowardsZero, PositiveInfinity, NegativeInfinity];
+    for (number, precision, expected) in [
+        ("2.5", 0, "2 3 2 3 2 3 2"),
+        ("-2.5", 0, "-2 -3 -2 -3 -2 -2 -3"),
+        ("1.35", 1, "1.4 1.4 1.3 1.4 1.3 1.4 1.3"),
+        ("-0.001", 2, "0.00 0.00 0.00 -0.01 0.00 0.00 -0.01"),
+        ("0.001", 2, "0.00 0.00 0.00 0.01 0.00 0.01 0.00"),
+        ("9.995", 2, "10.00 10.00 9.99 10.00 9.99 10.00 9.99"),
+    ] {
+        let rounded = modes.map(|mode| {
+            String::from_utf8_lossy(&bcmath::bcround_by(number.as_bytes(), precision, mode).unwrap_or_default())
+                .into_owned()
+        });
+
+        assert_eq!(rounded.join(" "), expected, "{number} {precision}");
+    }
 }

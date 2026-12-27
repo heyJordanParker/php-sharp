@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use memchr::memchr;
 
 use crate::ValueError;
+use crate::math::RoundingMode;
 
 /// PHP's `bccomp`: -1, 0 or 1 as `first` is less than, equal to or greater than `second`, in `scale` decimals.
 ///
@@ -461,6 +462,15 @@ pub fn bcfloor_or_ceil(number: &[u8], up: bool) -> Result<Vec<u8>, Refused> {
 ///
 /// Returns PHP's `ValueError`.
 pub fn bcround(number: &[u8], precision: i64) -> Result<Vec<u8>, Refused> {
+    bcround_by(number, precision, RoundingMode::HalfAwayFromZero)
+}
+
+/// PHP's `bcround` of a number to `precision` decimals, by `mode`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError`.
+pub fn bcround_by(number: &[u8], precision: i64, mode: RoundingMode) -> Result<Vec<u8>, Refused> {
     if precision > i64::from(i32::MAX) {
         let why = "bcround(): Argument #2 ($precision) must be between -9223372036854775808 and 2147483647";
 
@@ -473,12 +483,27 @@ pub fn bcround(number: &[u8], precision: i64) -> Result<Vec<u8>, Refused> {
     let Some(dropped) = usize::try_from(dropped).ok().filter(|&dropped| dropped > 0) else {
         return Ok(number.printed(scale));
     };
-    if dropped > number.digits.len() {
-        return Ok(printed(&[], 0, scale, false));
-    }
-    let kept = number.digits.len() - dropped;
+    let kept = number.digits.len().saturating_sub(dropped);
     let mut digits = number.digits[..kept].to_vec();
-    if number.digits[kept] >= 5 {
+    // The first digit dropped is a zero the number leaves out when the precision drops more digits than it has.
+    let (first, rest) = if dropped > number.digits.len() {
+        (0, &number.digits[..])
+    } else {
+        (number.digits[kept], &number.digits[kept + 1..])
+    };
+    let more = rest.iter().any(|&digit| digit != 0);
+    let odd = digits.last().is_some_and(|digit| digit % 2 == 1);
+    let up = match mode {
+        RoundingMode::HalfAwayFromZero => first >= 5,
+        RoundingMode::HalfTowardsZero => first > 5 || (first == 5 && more),
+        RoundingMode::HalfEven => first > 5 || (first == 5 && (more || odd)),
+        RoundingMode::HalfOdd => first > 5 || (first == 5 && (more || !odd)),
+        RoundingMode::TowardsZero => false,
+        RoundingMode::AwayFromZero => first > 0 || more,
+        RoundingMode::NegativeInfinity => number.negative && (first > 0 || more),
+        RoundingMode::PositiveInfinity => !number.negative && (first > 0 || more),
+    };
+    if up {
         digits = added(&digits, &[1]);
     }
     if precision < 0 && !digits.is_empty() {

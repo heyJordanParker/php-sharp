@@ -119,6 +119,7 @@ mod inheritance;
 mod keys;
 mod members;
 mod methods;
+mod number;
 mod parse;
 mod reflect;
 mod type_of;
@@ -4178,6 +4179,12 @@ impl<'program, 'check> Front<'program, 'check> {
             return Some(Concrete::Async(gives));
         }
         if let Some(object) = found.get_single_named_object() {
+            if object.name.as_bytes().eq_ignore_ascii_case(number::NUMBER) {
+                return Some(Concrete::Value(Type::Text));
+            }
+            if object.name.as_bytes().eq_ignore_ascii_case(number::MODE) {
+                return Some(Concrete::Value(Type::Int));
+            }
             let types = object
                 .type_parameters
                 .iter()
@@ -5359,6 +5366,12 @@ impl<'program, 'check> Front<'program, 'check> {
             },
             // A class value is held as its class's name, whatever class it names.
             Hint::Generic(generic) if generic.name.value == b"Class" => Written::Value(Type::Text),
+            Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::NUMBER) => {
+                Written::Value(Type::Text)
+            }
+            Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::MODE) => {
+                Written::Value(Type::Int)
+            }
             // A name the resolver gives no class, as a built-in type's.
             Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
                 Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
@@ -7266,14 +7279,27 @@ impl<'program, 'check> Front<'program, 'check> {
                         }
                         // An object shows what its `toString()` gives.
                         Type::Object => {
-                            let shown = self
-                                .class_of(body, value)
-                                .and_then(|instance| self.accessor(body.tables, &instance, b"toString"));
-                            let Some((shown, _, Some(Type::Text))) = shown else {
+                            let tables = body.tables;
+                            let found = self.class_of(body, value).and_then(|instance| {
+                                let shown = self.accessor(tables, &instance, b"toString")?;
+
+                                Some((self.method_of(tables, &instance, b"toString", Vec::new()), shown))
+                            });
+                            let Some((method, (shown, parameters, Some(Type::Text)))) = found else {
                                 return self.refuse(value, "An interpolated object with no `toString()`");
                             };
+                            let mut values = vec![self.expression(body, value)?];
+                            // The call gives each parameter the default the method declares.
+                            for (at, kind) in parameters.iter().enumerate() {
+                                let default = method.as_ref().and_then(|method| method.optional.get(at));
+                                let Some(value) = default.and_then(|default| default.value(*kind, &tables.classes))
+                                else {
+                                    return self.refuse(value, "An interpolated object whose `toString` takes a value");
+                                };
+                                values.push(value);
+                            }
 
-                            mir::Part::Value(shown.call(vec![self.expression(body, value)?]))
+                            mir::Part::Value(shown.call(values))
                         }
                         Type::Float
                         | Type::Array
@@ -7627,6 +7653,14 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     return Ok(value);
                 }
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property {
+                    if self.names_mode(access.object) {
+                        return self.rounding_mode(expression, name.value);
+                    }
+                    if self.holds_number(access.object) {
+                        return self.number_member(body, expression, access.object, name.value, None);
+                    }
+                }
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
@@ -7646,6 +7680,9 @@ impl<'program, 'check> Front<'program, 'check> {
             Expression::Instantiation(instantiation) => {
                 if instantiation.constructor.is_some() {
                     return self.refuse(expression, "A `new` with a name");
+                }
+                if self.holds_number(expression) {
+                    return self.new_number(body, expression, instantiation.argument_list.as_ref());
                 }
                 if let Expression::Parenthesized(value) = instantiation.class {
                     return self.new_of_value(body, expression, value.expression, instantiation);
@@ -9023,6 +9060,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let tables = body.tables;
         let safely = receiver.is_some();
         if let Some(object) = object
+            && self.holds_number(object)
+        {
+            if receiver.is_some() {
+                return self.refuse(expression, "A call on a `Number` after `?.`");
+            }
+            return self.number_member(body, expression, object, name.value, Some(arguments));
+        }
+        if let Some(object) = object
             && names_global(object)
             && let Some(value) = self.array_function(body, expression, name.value, arguments)?
         {
@@ -10204,9 +10249,18 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn names_internal(&self, expression: &Expression<'_>) -> bool {
+        self.names_class(expression, b"Sharp\\Internal")
+    }
+
+    /// Whether the standard library's `expression` names PHP's `RoundingMode`.
+    fn names_mode(&self, expression: &Expression<'_>) -> bool {
+        self.checked.file().is_standard_library && self.names_class(expression, number::MODE)
+    }
+
+    fn names_class(&self, expression: &Expression<'_>, class: &[u8]) -> bool {
         matches!(expression, Expression::ConstantAccess(name)
             if matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
-                && self.checked.names().get(&name.name).eq_ignore_ascii_case(b"Sharp\\Internal"))
+                && self.checked.names().get(&name.name).eq_ignore_ascii_case(class))
     }
 
     /// Calls the function value `callee` of the function type `kind`.
