@@ -17303,15 +17303,15 @@ static void sharp_report_uncaught(void)
  * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
  * its class is built, after "Error: " and why on stderr, as an Err's does. */
 /* Spec section 29: Routes.dispatch, which runs and awaits the route the program's `main` matched, run to its end. */
-static void sharp_route_dispatch(zval *context)
+static void sharp_context_call(const char *class, size_t class_length, const char *method, size_t method_length, zval *context)
 {
-	zend_class_entry *routes = sharp_library_class(ZEND_STRL("Sharp\\Net\\Routes"));
-	zend_function *dispatch = routes ? zend_hash_str_find_ptr(&routes->function_table, ZEND_STRL("dispatch")) : NULL;
-	if (!dispatch) {
+	zend_class_entry *library = sharp_library_class(class, class_length);
+	zend_function *called = library ? zend_hash_str_find_ptr(&library->function_table, method, method_length) : NULL;
+	if (!called) {
 		return;
 	}
 	zval async, done;
-	zend_call_known_function(dispatch, NULL, routes, &async, 1, context, NULL);
+	zend_call_known_function(called, NULL, library, &async, 1, context, NULL);
 	if (!EG(exception) && Z_TYPE(async) == IS_OBJECT && instanceof_function(Z_OBJCE(async), zend_ce_generator)) {
 		sharp_async_drive(&async, &done);
 		zval_ptr_dtor(&done);
@@ -17443,6 +17443,12 @@ static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *conte
 	return held && !EG(exception);
 }
 
+/* Spec section 27: once the program's response is written, the client gets all of it, and what `onCompleted` kept runs. */
+static void sharp_response_complete(zval *context)
+{
+	sharp_context_call(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"), ZEND_STRL("complete"), context);
+}
+
 ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 {
 	zend_function *main = zend_hash_str_find_ptr(&program_class->function_table, ZEND_STRL("main"));
@@ -17493,7 +17499,10 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			}
 			/* Spec section 29: the route `main` matched runs once `main` returns, its filters and handler awaited. */
 			if (!EG(exception) && context != NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
-				sharp_route_dispatch(context);
+				sharp_context_call(ZEND_STRL("Sharp\\Net\\Routes"), ZEND_STRL("dispatch"), context);
+			}
+			if (!EG(exception) && context != NULL) {
+				sharp_response_complete(context);
 			}
 		} zend_catch {
 			sharp_route_restore(&outer_groups, &outer_endpoint);
@@ -17505,8 +17514,15 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	zval_ptr_dtor(&program);
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);
-		/* sharp_stop_program's stop is no error, and nothing of the program is left to stop. */
+		/* sharp_stop_program's stop is no error. The response's callbacks run, and then the stop goes on. */
 		if (zend_is_graceful_exit(EG(exception))) {
+			if (context != NULL) {
+				zend_clear_exception();
+				sharp_response_complete(context);
+				if (!EG(exception)) {
+					sharp_stop_program();
+				}
+			}
 			return;
 		}
 		/* The engine running out of memory unwinds the program as an exit does, after it reports the error. */
@@ -17525,8 +17541,14 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		if (EG(exception)) {
 			sharp_report_uncaught();
 		}
+		/* Set before the callbacks run: the server answers the throw, not what the program had written. */
 		EG(exit_status) = 101;
-		zend_throw_unwind_exit();
+		if (context != NULL) {
+			sharp_response_complete(context);
+		}
+		if (!EG(exception)) {
+			zend_throw_unwind_exit();
+		}
 		return;
 	}
 	int status;
