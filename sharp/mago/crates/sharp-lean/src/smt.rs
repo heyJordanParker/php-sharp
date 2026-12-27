@@ -345,7 +345,10 @@ pub(crate) fn declaration(declaration: &Declaration) -> (String, Vec<String>, St
 
 /// A law's questions as the solver reads them: the names they use, and one scope for each case.
 pub(crate) fn questions(law: &Law) -> (Vec<String>, String) {
-    let used = law.proof.uses.iter().map(|used| &used.key).chain([&law.statement]).map(|key| plain(key)).collect();
+    // A law the body calls is asked beside it, with no use of it, so laws that call each other are no recursion.
+    let called = law.proof.laws.iter().map(|(called, ..)| called);
+    let used = law.proof.uses.iter().map(|used| &used.key).chain(called).chain([&law.statement]);
+    let used = used.map(|key| plain(key)).collect();
     let cases: String =
         law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
 
