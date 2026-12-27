@@ -128,7 +128,6 @@ impl Shown {
         };
         let open: Vec<Term> =
             conjuncts(&goal).into_iter().filter(|part| !known.iter().any(|(held, so)| *so && held == part)).collect();
-        eprintln!("OPEN {:.1500}", format!("{open:?}"));
         let written: Option<Vec<String>> = open.iter().map(|part| self.write(part).map(|part| part.at(AND))).collect();
         let written = written?.join(" && ");
 
@@ -212,8 +211,9 @@ impl Shown {
             }
             (name, arguments) => {
                 let arguments: Vec<Term> = arguments.iter().map(reduce).collect();
-                let kept =
-                    name.ends_with(".__construct") || name.ends_with(".op_Equality") || name.starts_with("Sharp.Int.")
+                let kept = name.ends_with(".__construct")
+                    || name.ends_with(".op_Equality")
+                    || name.starts_with("Sharp.Int.")
                     || matches!(name, "int.div" | "int.mod");
                 if let [value] = arguments.as_slice()
                     && let Some([built, parts @ ..]) = value.items()
@@ -223,6 +223,12 @@ impl Shown {
                     && let Some(part) = fields.iter().position(|field| field == name).and_then(|at| parts.get(at))
                 {
                     return part.clone();
+                }
+                // So is a field of an object of the program's own that its constructor only holds.
+                if let [value] = arguments.as_slice()
+                    && let Some(part) = self.held(name, value)
+                {
+                    return part;
                 }
                 if let Some((parameters, body)) = self.defines.get(name)
                     && !kept
@@ -234,6 +240,26 @@ impl Shown {
                 Term::list(std::iter::once(head.clone()).chain(arguments).collect())
             }
         }
+    }
+
+    /// The argument the field `field` holds of `value`, when `value` is a constructor of the program's own, not the
+    /// standard library's, that only holds its parameters.
+    fn held(&self, field: &str, value: &Term) -> Option<Term> {
+        let [built, arguments @ ..] = value.items()? else {
+            return None;
+        };
+        let built = built.name().filter(|name| name.ends_with(".__construct") && !name.starts_with("Sharp."))?;
+        let (parameters, body) = self.defines.get(built)?;
+        let [ok, made] = body.items()? else {
+            return None;
+        };
+        let [constructor, parts @ ..] = made.items()? else {
+            return None;
+        };
+        let at = self.fields.get(constructor.name()?)?.iter().position(|held| held == field)?;
+        let at = parameters.iter().position(|parameter| Some(parameter.as_str()) == parts.get(at)?.name())?;
+
+        (ok.name() == Some("ok")).then(|| arguments.get(at).cloned())?
     }
 
     /// The arm of `arms` that `subject` takes: a result's value, or a case `known` decides.
