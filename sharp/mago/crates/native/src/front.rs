@@ -7482,10 +7482,7 @@ impl<'program, 'check> Front<'program, 'check> {
         // `int|string` key is held as a value of any type, whose tag says which of the two it is.
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
-            Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| {
-                held.kind == Kind::Enum && held.methods.iter().all(|method| method.name != EQUALITY)
-            }),
-            _ => false,
+            key => is_case_key(tables, key),
         };
         if !keys {
             return self.refuse(at, "A key other than an `int`, a `string` or an enum's case");
@@ -12358,6 +12355,17 @@ fn names_global(expression: &Expression<'_>) -> bool {
 }
 
 /// How sharp/runtime reads a value of the type, or none for one it reads no such value of.
+/// Whether a value of the type is an enum's case that is a key as its one object, with no `==` of its own.
+fn is_case_key(tables: &Tables, kind: &Concrete) -> bool {
+    let Concrete::Object(held) = kind else {
+        return false;
+    };
+    tables
+        .templates
+        .get(&held.class)
+        .is_some_and(|held| held.kind == Kind::Enum && held.methods.iter().all(|method| method.name != EQUALITY))
+}
+
 fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
     let (prefix, held) = match kind {
         Concrete::Value(Type::Int) => return Some(b"i".to_vec()),

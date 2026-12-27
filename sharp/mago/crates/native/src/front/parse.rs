@@ -26,6 +26,7 @@ use super::Union;
 use super::Unsupported;
 use super::any::any_shape;
 use super::case_classes;
+use super::is_case_key;
 use super::reflect::by_text;
 use crate::mir;
 use crate::mir::Type;
@@ -515,8 +516,8 @@ impl Front<'_, '_> {
                 written.body.push(give(nothing(kind)));
             }
             Concrete::List(element) => self.read_elements(tables, errors, element, None, from, &expected, written)?,
-            // The elements are read from their text into a `List`, whose values the `Set` then takes.
-            Concrete::Set(element) if from.text && typed(read) => {
+            // The elements are read into a `List`, from their text or as objects, whose values the `Set` then takes.
+            Concrete::Set(element) if from.text && typed(read) || !matches!(**element, Concrete::Value(_)) => {
                 let list = self.reader(tables, &Concrete::List(element.clone()), false, from)?;
                 let shape = any_shape(&Concrete::Set(element.clone())).ok_or(UNREAD)?;
                 let listed = written.local(Type::List(element.kind().element()));
@@ -542,6 +543,11 @@ impl Front<'_, '_> {
                 let failed =
                     mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(before)), Box::new(count()));
                 written.body.push(when(failed, vec![give(nothing(kind))]));
+                if !matches!(**element, Concrete::Value(_)) {
+                    self.filled(tables, element, listed, out, written)?;
+
+                    return Ok(());
+                }
                 let array = any_shape(&Concrete::List(element.clone())).ok_or(UNREAD)?;
                 let boxed = mir::Expression::Collected(array, Box::new(local(listed)));
                 let fits = mir::Expression::Parsed(shape, Box::new(boxed), out, found);
@@ -550,7 +556,12 @@ impl Front<'_, '_> {
                 written.body.push(give(nothing(kind)));
             }
             Concrete::Map(key, value) if key.kind() == Type::Text => {
-                self.read_elements(tables, errors, value, Some(read.kind()), from, &expected, written)?;
+                self.read_elements(tables, errors, value, Some((read.kind(), None)), from, &expected, written)?;
+            }
+            // Each key is read from its text as a case of the key's enum.
+            Concrete::Map(key, value) if is_case_key(tables, key) => {
+                let table = Some((read.kind(), Some(&**key)));
+                self.read_elements(tables, errors, value, table, from, &expected, written)?;
             }
             Concrete::Object(instance) => {
                 self.read_object(tables, errors, instance, nullable, from, &expected, written)?;
@@ -567,7 +578,7 @@ impl Front<'_, '_> {
         tables: &Tables,
         errors: Errors,
         element: &Concrete,
-        table: Option<Type>,
+        table: Option<(Type, Option<&Concrete>)>,
         from: Source<'_>,
         expected: &str,
         written: &mut Written,
@@ -585,7 +596,8 @@ impl Front<'_, '_> {
             ),
             None => mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(shaped)), Box::new(number(3))),
         };
-        let kind = table.unwrap_or(Type::List(held.element()));
+        let kind = table.map_or(Type::List(held.element()), |(kind, _)| kind);
+        let case = table.and_then(|(_, case)| case);
         let mut refused = Written { locals: Vec::new(), body: Vec::new() };
         refused.refuse(errors, expected, nothing(kind));
         written.body.push(when(wrong, refused.body));
@@ -605,7 +617,11 @@ impl Front<'_, '_> {
         written.body.push(mir::Statement::Set(entries, asked));
         written.body.push(mir::Statement::Set(index, number(0)));
         let empty = match table {
-            Some(_) => mir::Expression::Table { key: Type::Text, values: held.element(), entries: Vec::new() },
+            Some(_) => {
+                let key = case.map_or(Type::Text, Concrete::kind);
+
+                mir::Expression::Table { key, values: held.element(), entries: Vec::new() }
+            }
             None => mir::Expression::List(held.element(), Vec::new()),
         };
         written.body.push(mir::Statement::Set(out, empty));
@@ -635,22 +651,34 @@ impl Front<'_, '_> {
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Boxed(held, Box::new(local(item))),
             _ => local(item),
         };
+        let key_reader = match case {
+            Some(case) => Some((case.kind(), self.reader(tables, case, false, Source { sealed: b"", text: true })?)),
+            None => None,
+        };
+        let case_key = key_reader.map(|(kind, reader)| (kind, written.local(kind), reader));
         let kept = match table {
             Some(_) => {
                 let place = Box::new(mir::Place::Local(out));
                 let value = Some(Box::new(kept_value));
 
-                mir::Statement::Evaluate(mir::Expression::Put(place, Box::new(local(each)), value, Type::Text))
+                let (key, at) = case_key.map_or((Type::Text, each), |(kind, at, _)| (kind, at));
+
+                mir::Statement::Evaluate(mir::Expression::Put(place, Box::new(local(at)), value, key))
             }
             None => mir::Statement::Append(mir::Place::Local(out), kept_value),
         };
-        let turn = vec![
+        let mut turn = vec![
             mir::Statement::Set(each, at),
             mir::Statement::Set(path, named),
             mir::Statement::Set(before, count()),
             mir::Statement::Set(item, read),
-            when(equal(Type::Int, count(), local(before)), vec![kept]),
         ];
+        if let Some((_, at, reader)) = case_key {
+            let text = mir::Expression::Boxed(Type::Text, Box::new(local(each)));
+            let case = mir::Expression::Call(reader, vec![text, local(path), local(PROBLEMS), local(WALK)]);
+            turn.push(mir::Statement::Set(at, case));
+        }
+        turn.push(when(equal(Type::Int, count(), local(before)), vec![kept]));
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(local(index)), Box::new(number(1)));
         written.body.push(mir::Statement::Loop {
             condition: mir::Expression::Binary(
@@ -662,6 +690,40 @@ impl Front<'_, '_> {
             body: turn,
             step: vec![mir::Statement::Set(index, next)],
             test_first: true,
+        });
+        written.body.push(give(local(out)));
+
+        Ok(())
+    }
+
+    /// Gives the `Set` in `out` of the objects the `List` in `listed` holds, where each is a key as its object.
+    fn filled(
+        &self,
+        tables: &Tables,
+        element: &Concrete,
+        listed: mir::Local,
+        out: mir::Local,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        if !is_case_key(tables, element) {
+            return Err("A `parse` of this type");
+        }
+        let key = element.kind();
+        let index = written.local(Type::Int);
+        let empty = mir::Expression::Table { key, values: mir::Element::Word, entries: Vec::new() };
+        written.body.push(mir::Statement::Set(out, empty));
+        written.body.push(mir::Statement::Set(index, number(0)));
+        let at = mir::Expression::Index(Box::new(local(listed)), Box::new(local(index)), key);
+        let put = mir::Expression::Put(Box::new(mir::Place::Local(out)), Box::new(at), None, key);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(local(index)), Box::new(number(1)));
+        written.body.push(mir::Statement::Loop {
+            condition: mir::Expression::Binary(
+                mir::Binary::Less,
+                Type::Int,
+                Box::new(local(index)),
+                Box::new(mir::Expression::Count(Box::new(local(listed)))),
+            ),
+            body: vec![mir::Statement::Evaluate(put), mir::Statement::Set(index, next)],
         });
         written.body.push(give(local(out)));
 
