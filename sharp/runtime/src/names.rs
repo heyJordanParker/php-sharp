@@ -2443,6 +2443,29 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
     Words::default()
 }
 
+/// A read of a variable that may hold nothing, which gives null and PHP's warning where it does.
+///
+/// # Safety
+///
+/// `value` and `line` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_variable(
+    value: &Words,
+    name: std::mem::ManuallyDrop<Text>,
+    file: std::mem::ManuallyDrop<Text>,
+    line: *const crate::value::Slot,
+) -> Words {
+    if value.is_written() {
+        return Words::new(value.value());
+    }
+    // SAFETY: the caller's contract above.
+    let line = crate::compiled::int(&crate::mixed::borrowed(unsafe { &*line }));
+    let message = format!("Undefined variable ${}", String::from_utf8_lossy(&name));
+    calling_at(&file, line, b"", b"", || warn(&message));
+
+    Words::new(Mixed::Null)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_unwritten() -> Words {
     Words::unwritten()

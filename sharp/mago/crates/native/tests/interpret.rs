@@ -9083,3 +9083,74 @@ class Asked
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_variable_that_holds_nothing_reads_as_null_with_a_warning() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Emptied
+{
+    private static function taken(&$one)
+    {
+        $one = 'filled';
+    }
+
+    private static function parsed(int $count)
+    {
+        for ($i = 0; $i < $count; $i++) {
+            $parsed = \"p$i\";
+        }
+
+        return $parsed;
+    }
+
+    public static function run(): string
+    {
+        set_error_handler(function (int $level, string $message, string $file, int $line) {
+            echo \"$message at $line;\";
+
+            return true;
+        });
+        $seen = self::parsed(2) . ';' . (self::parsed(0) ?? 'none') . ';';
+        $seen .= self::parsed(0) === null ? 'n;' : 'v;';
+        $a = 1;
+        $b = 'b';
+        unset($a, $b);
+        $seen .= (isset($a) ? 'y' : 'n') . (isset($b) ? 'y' : 'n') . ';';
+        $seen .= ($b ?? 'gone') . ';';
+        $seen .= $a . ';';
+        if (strlen($seen) > 100) {
+            $never = 1;
+        }
+        self::taken($never);
+        $seen .= $never . ';';
+        $a = 5;
+        $seen .= $a;
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Emptied.php", source)], b"Emptied", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "Undefined variable $parsed at 16;Undefined variable $parsed at 16;Undefined variable $a at 33;p1;none;n;nn;gone;;filled;5\n"
+    );
+
+    Ok(())
+}

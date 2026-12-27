@@ -81,7 +81,13 @@ impl Front<'_> {
                     self.widened.insert(variable.name.to_vec());
                     return self.refuse(argument, assign::CHANGES);
                 }
-                (boxed(element.0, self.value_as(body, argument, element, told)?), local)
+                // A call takes a variable that holds nothing by reference with no warning.
+                let value = if self.is_unsettled(variable.name) && element.0 == Type::Mixed {
+                    mir::Expression::Local(local)
+                } else {
+                    self.value_as(body, argument, element, told)?
+                };
+                (boxed(element.0, value), local)
             }
             None => {
                 let local = self.store(body, argument, variable.name, (Type::Mixed, None))?;

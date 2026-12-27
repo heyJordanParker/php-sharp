@@ -478,6 +478,7 @@ fn emit<'context>(
         "sharp_property_set",
         "sharp_property_write",
         "sharp_unpack",
+        "sharp_variable",
     ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
         let held = module.get_function(name);

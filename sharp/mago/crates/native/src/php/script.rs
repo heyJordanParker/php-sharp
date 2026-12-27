@@ -321,6 +321,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         widened: HashSet::default(),
         counting: HashMap::default(),
         traced: false,
+        unsettled: Vec::new(),
         hook: None,
         static_starts: Vec::new(),
         static_locals: HashMap::default(),
