@@ -140,6 +140,82 @@ public final class EndsTests
         await project.remove();
     }
 
+    // `sharp test` asks a test past its limit where it is by a signal of its own, so SIGTERM stays the test's.
+    [Test]
+    public async void aTestThatSendsItselfSigtermIsReportedByWhatHappened()
+    {
+        const project =
+            await this.projects.create("signals", [
+                "tests/Signals.php": `<?php
+
+namespace Tests;
+
+final class Signals
+{
+    // Handles SIGTERM as a native handler does, which also calls the one that stood there before. It returns that one,
+    // which the test puts back, because the next test can run in the same process.
+    public static function handle(): mixed
+    {
+        pcntl_async_signals(true);
+        /** @var mixed $before */
+        $before = pcntl_signal_get_handler(SIGTERM);
+        pcntl_signal(SIGTERM, function (int $signal, mixed $info) use ($before): void {
+            if (is_callable($before)) {
+                $before($signal, $info);
+            }
+        });
+
+        return $before;
+    }
+
+    public static function restore(mixed $before): void
+    {
+        /** @var int|callable $before */
+        pcntl_signal(SIGTERM, $before);
+    }
+
+    public static function terminate(): bool
+    {
+        return posix_kill((int) getmypid(), SIGTERM);
+    }
+}
+`,
+                "tests/SignalTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+extern Signals uses none;
+
+public class SignalTests
+{
+    [Test]
+    public void handled()
+    {
+        const before = Signals.handle();
+        Expect.that(Signals.terminate());
+        Signals.restore(before);
+    }
+
+    [Test]
+    public void unhandled()
+    {
+        Expect.that(Signals.terminate());
+    }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "1", "test"]);
+
+        const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
+        Expect.that(blocks.count() == 1);
+        Expect.that(blocks[0].startsWith("failed SignalTests.unhandled ("));
+        Expect.that(result.output.contains("  it ended its process, by SIGTERM."));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.");
+        await project.remove();
+    }
+
     [Test]
     public async void aProcessThatEndsBeforeItNamesItsCasesFailsTheRunAndNoTestIsStored()
     {
