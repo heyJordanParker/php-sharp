@@ -88,7 +88,9 @@ fn unserialize_reads_and_refuses_as_php_does() {
         assert_eq!(read(refused), Ok("b:0;".to_owned()));
     }
     let why = "unserialize() of an object or a reference is not answered yet";
-    assert_eq!(read("O:8:\"stdClass\":0:{}"), Err(why));
+    assert_eq!(read("O:8:\"stdClass\":0:{}"), Err((b"Error".as_slice(), why.to_owned())));
+    let why = "Unserialization of 'CURLFile' is not allowed";
+    assert_eq!(read("O:8:\"curlfile\":0:{}"), Err((b"Exception".as_slice(), why.to_owned())));
     assert_eq!(
         warned,
         [

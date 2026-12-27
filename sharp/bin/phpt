@@ -165,8 +165,9 @@ function judged(string $text, string $printed, string $said, int $status): array
     if (preg_match('/[^\n]*not (?:compiled|interpreted) yet[^\n]*/', $said . $printed, $refused)) {
         return ['refused', $refused[0]];
     }
-    if ($status < 0 || ($status > 128 && $status !== 255) || (str_contains($said, 'panicked') && !str_contains($said . $printed, 'error: '))) {
-        return ['crash', "status $status " . strtok(trim($said), "\n")];
+    $panicked = preg_match('/[^\n]*panicked[^\n]*/', $said . $printed, $panic);
+    if ($status < 0 || ($status > 128 && $status !== 255) || ($panicked && !str_contains($said . $printed, 'error: '))) {
+        return ['crash', "status $status " . ($panic[0] ?? '')];
     }
 
     return ['differs', (string) strtok(trim($said), "\n")];
@@ -185,7 +186,11 @@ $begin = function (int $worker, string $test, string $text, string $section) use
     $cwd = dirname("$build/$worker/$name/$test");
     file_put_contents("$cwd/zc.ini.php", settings($text, $cwd));
     file_put_contents("$cwd/zc.php", section($text, $section));
-    $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
+    // As run-tests.php does, what the test writes to standard error stands where it wrote it, unless it says not.
+    $merged = stripos(section($text, 'CAPTURE_STDIO') ?? 'STDERR', 'STDERR') !== false;
+    $said = $merged ? ['redirect', 1] : ['file', "$build/$worker/said", 'w'];
+    file_put_contents("$build/$worker/said", '');
+    $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => $said];
     // Some tests take all the memory they can, so each gets 8 GB of address space, where the system caps it.
     // It works for at most its processor seconds, however busy the machine is.
     $limits = 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; ulimit -S -t ' . TEST_SECONDS . ';';

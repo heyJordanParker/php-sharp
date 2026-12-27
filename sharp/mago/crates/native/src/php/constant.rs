@@ -8,6 +8,7 @@ use super::Body;
 use super::Front;
 use super::full_name;
 use super::magic;
+use crate::constants;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -44,7 +45,10 @@ impl Front<'_> {
         let full = unit.and_then(|unit| self.names.get(unit)).map_or(global, |names| full_name(names, &access.name));
         let full = full.strip_prefix(b"\\").unwrap_or(full).to_vec();
         if full == global {
-            return magic::constant(global).unwrap_or_else(|| (self.read_constant(access, global), mir::Type::Mixed));
+            // The runtime says PHP's deprecation as the program reads the constant.
+            let known = magic::constant(global).filter(|_| constants::deprecation(global).is_none());
+
+            return known.unwrap_or_else(|| (self.read_constant(access, global), mir::Type::Mixed));
         }
         let name = mir::Expression::Boxed(mir::Type::Text, Box::new(mir::Expression::Text(full.clone())));
         let declared = self.by_name(access, b"defined", vec![name]);

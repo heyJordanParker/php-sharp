@@ -64,8 +64,8 @@ struct Opened {
 #[must_use]
 pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     // PHP's `php://` wrapper takes any mode for a stream it holds in memory.
-    if matches!(path, b"php://memory" | b"php://temp") {
-        return held(path, mode);
+    if let Some(kind) = held_in_memory(path) {
+        return held(path, kind, mode);
     }
     let said = |why: &str| format!("fopen({}): Failed to open stream: {why}", String::from_utf8_lossy(path));
     if let Some(data) = data::decoded(path) {
@@ -118,9 +118,22 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     }
 }
 
+/// The kind of stream `php://memory` or `php://temp` names. PHP reads whatever follows `temp`, as it does
+/// `/maxmemory:1024`.
+fn held_in_memory(path: &[u8]) -> Option<&'static str> {
+    let (scheme, name) = path.split_at_checked(6)?;
+    if !scheme.eq_ignore_ascii_case(b"php://") {
+        return None;
+    }
+    if name.eq_ignore_ascii_case(b"memory") {
+        return Some("MEMORY");
+    }
+
+    name.get(..4).is_some_and(|name| name.eq_ignore_ascii_case(b"temp")).then_some("TEMP")
+}
+
 /// `php://memory` or `php://temp`, which a file that is gone once closed holds.
-fn held(path: &[u8], mode: &[u8]) -> Option<Stream> {
-    let kind = if path.ends_with(b"temp") { "TEMP" } else { "MEMORY" };
+fn held(path: &[u8], kind: &'static str, mode: &[u8]) -> Option<Stream> {
     let mode: &[u8] = if mode.contains(&b'a') {
         b"a+b"
     } else if mode.contains(&b'w') || mode.contains(&b'+') {

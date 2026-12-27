@@ -90,6 +90,11 @@ pub fn read(name: &[u8]) -> Mixed {
         return read_of_class(class, constant);
     }
 
+    if let Some(why) = constants::deprecation(name) {
+        let constant = String::from_utf8_lossy(name);
+        names::raise_error(handlers::E_DEPRECATED, &format!("Constant {constant} is deprecated {why}"));
+    }
+
     find(name).unwrap_or_else(|| {
         let name = name.strip_prefix(b"\\").unwrap_or(name);
         thrown(b"Error", &format!("Undefined constant \"{}\"", String::from_utf8_lossy(name)));
