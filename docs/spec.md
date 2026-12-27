@@ -8551,6 +8551,10 @@ public class OrdersCommands
 
 **`Screen.read` gives a `KeyEvent` or the window's new `TerminalSize`.** A `KeyEvent` holds the `bytes` that were typed, so an app can pass them on, and the key's `name`, such as `a`, `up` or `ctrl+c`, which is `null` for one the runtime doesn't know. A string never selects (section 18), so the keys one app answers to are a backed enum of its own, which the name parses into. A key the app has no use for gives `null`:
 
+<!-- example key-shortcut: statements
+public class Pressed { public string? name { get; } = "q"; }
+const key = new Pressed();
+-->
 ```csharp
 internal enum Shortcut : string
 {

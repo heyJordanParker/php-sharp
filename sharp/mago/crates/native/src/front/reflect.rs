@@ -127,14 +127,14 @@ impl<'program> Front<'program, '_> {
         let index = self.expression(body, position)?;
         let function = match body.tables.reflection(DEFAULT_VALUE) {
             Some(function) => function,
-            None => self.defaults_function(body.tables, declaring)?,
+            None => self.defaults_function(body.tables)?,
         };
 
         Ok(mir::Expression::Call(function, vec![class, named, index]))
     }
 
     /// The function that gives the default of a parameter from the class that declares it, its method and its position.
-    fn defaults_function(&self, tables: &Tables, node: &Expression<'program>) -> Result<mir::FunctionId, Unsupported> {
+    fn defaults_function(&self, tables: &Tables) -> Result<mir::FunctionId, Unsupported> {
         let [held, of, at] = [0, 1, 2].map(mir::Local);
         let thrown = |exception: mir::Exception, message: Vec<u8>| {
             let message = Box::new(mir::Expression::Text(message));
