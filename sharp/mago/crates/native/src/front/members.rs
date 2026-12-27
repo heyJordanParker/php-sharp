@@ -1,6 +1,7 @@
 //! `Class<T>.properties()` and `fields()`: a `Property` or a `Field` of each member the class of a class value
 //! declares, its own first and then those it inherits, in the order they are declared, spec section 25.
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Call;
