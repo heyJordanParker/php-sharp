@@ -1183,8 +1183,13 @@ function closeScope(int $scope): void {}
  */
 function tool(\Closure $handler): ?object {}
 
-/** `Class::name` of the method `handler` is, or null for a lambda. */
-function methodOf(\Closure $handler): ?string {}
+/**
+ * The method `$handler` is, a `Sharp\Net\GraphHandler` of its `Class::name` and the handler, or null for a lambda.
+ * `Sharp\Net\Routes` calls it for each handler beside `.graphql`.
+ *
+ * @return ?\Sharp\Net\GraphHandler
+ */
+function graphHandler(\Closure $handler): ?object {}
 
 /**
  * Calls a tool's `$handler` with `$argument` and returns the `Async` of what it gives. The standard library's `Mcp`

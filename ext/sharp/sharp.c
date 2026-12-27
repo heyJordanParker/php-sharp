@@ -19666,8 +19666,9 @@ ZEND_FUNCTION(Sharp_Internal_tool)
 		ZSTR_VAL(tools->name), ZSTR_VAL(function->common.function_name));
 }
 
-/* Spec section 29: `Class::name` of the method `handler` is, as GraphQL names a field, or null for a lambda. */
-ZEND_FUNCTION(Sharp_Internal_methodOf)
+/* Spec section 29: Routes' record of a handler beside `.graphql`, a `Sharp\Net\GraphHandler` of its method as
+ * `Class::name`, which names a GraphQL field, and the handler. Null for a lambda. */
+ZEND_FUNCTION(Sharp_Internal_graphHandler)
 {
 	zend_object *handler;
 
@@ -19679,11 +19680,24 @@ ZEND_FUNCTION(Sharp_Internal_methodOf)
 	if (!function->common.scope || !(function->common.fn_flags & ZEND_ACC_FAKE_CLOSURE)) {
 		RETURN_NULL();
 	}
+	zend_class_entry *row_class = sharp_library_class(ZEND_STRL("Sharp\\Net\\GraphHandler"));
+	if (!row_class) {
+		if (!EG(exception)) {
+			sharp_throw_invalid_operation("Sharp\\Net\\GraphHandler does not load, so a GraphQL server has no field");
+		}
+		RETURN_THROWS();
+	}
 	zval closure;
 	ZVAL_OBJ(&closure, handler);
 	zval *receiver = zend_get_closure_this_ptr(&closure);
 	const zend_class_entry *ce = Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJCE_P(receiver) : function->common.scope;
-	RETURN_NEW_STR(zend_strpprintf(0, "%s::%s", ZSTR_VAL(ce->name), ZSTR_VAL(function->common.function_name)));
+	zval slots[2], row;
+	ZVAL_STR(&slots[0], zend_strpprintf(0, "%s::%s", ZSTR_VAL(ce->name), ZSTR_VAL(function->common.function_name)));
+	ZVAL_OBJ_COPY(&slots[1], handler);
+	if (!sharp_reflection_value(&row, row_class, slots, 2)) {
+		RETURN_THROWS();
+	}
+	RETURN_COPY_VALUE(&row);
 }
 
 /* Spec section 29: Mcp's call of a tool's handler with `argument`: an `async` method's call, which Mcp awaits, and else

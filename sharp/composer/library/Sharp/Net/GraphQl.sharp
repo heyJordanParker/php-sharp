@@ -6,9 +6,6 @@ import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
 import Sharp.JsonSchema;
 
-extern Internal.callTool uses none;
-extern Internal.reportException uses none;
-
 /// A server of GraphQL over HTTP, for the routes beside `.graphql`: one that takes GET is a query, any other a
 /// mutation.
 internal static class GraphQl
@@ -19,15 +16,16 @@ internal static class GraphQl
         if (body is not Map<string, Any?> request) {
             return GraphQl.refused("The request's body is no JSON object.");
         }
-        GraphDocument document;
+        GraphDocument? read = null;
         try {
-            document = GraphDocument.read(
+            read = GraphDocument.read(
                 request.get("query") as string ?? "",
                 request.get("variables") as Map<string, Any?> ?? [:],
             );
         } catch (FormatException problem) {
             return GraphQl.refused(problem.getMessage());
         }
+        const document = read ?? throw new InvalidOperationException("GraphQL: no document");
         const type = document.mutation ? "Mutation" : "Query";
         List<GraphRoute> asked = [];
         // Every field is checked before the first runs, so a request with a mistake changes nothing.
@@ -52,8 +50,8 @@ internal static class GraphQl
             for (const [field, value] of route.defaults) {
                 arguments[field] = value;
             }
-            const read = Internal.parseAs(route.argument, arguments, false);
-            if (read is Result.Err(ParseError invalid)) {
+            const parsed = Internal.parseAs(route.argument, arguments, false);
+            if (parsed is Result.Err(ParseError invalid)) {
                 List<string> named = [];
                 for (const [field, message] of invalid.fields) {
                     named.add(`${field}: ${message}`);
@@ -63,7 +61,7 @@ internal static class GraphQl
             }
             Any? returned = null;
             try {
-                returned = await Internal.callTool(route.handler, read.ok());
+                returned = await Internal.callTool(route.row.handler, parsed.ok());
             } catch (Throwable thrown) {
                 Internal.reportException(thrown);
 

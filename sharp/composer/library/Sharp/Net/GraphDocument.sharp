@@ -48,7 +48,7 @@ internal final class GraphDocument
                     this.type();
                     const fallback = this.take("=") ? this.value() : null;
                     if (given.has(name)) {
-                        this.variables[name] = given[name];
+                        this.variables[name] = given.get(name);
                     } else if (fallback != null) {
                         this.variables[name] = fallback;
                     }

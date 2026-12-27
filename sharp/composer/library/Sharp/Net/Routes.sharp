@@ -11,7 +11,7 @@ extern Internal.openGroup uses none;
 extern Internal.closeGroup uses none;
 extern Internal.callEndpoint uses any;
 extern Internal.tool uses none;
-extern Internal.methodOf uses none;
+extern Internal.graphHandler uses none;
 
 public final class Routes
 {
@@ -201,17 +201,8 @@ public final class Routes
         if (this.serving === this.scope) {
             this.serve(Internal.tool(handler), typeof(TAnswer), defaults);
         }
-        if (this.querying === this.scope && Internal.methodOf(handler) is string method) {
-            this.queries.add(
-                new GraphRoute(
-                    method,
-                    !methods.contains(HttpMethod.Get),
-                    typeof(TRoute),
-                    typeof(TAnswer),
-                    handler,
-                    defaults,
-                ),
-            );
+        if (this.querying === this.scope) {
+            this.query(Internal.graphHandler(handler), methods, typeof(TRoute), typeof(TAnswer), defaults);
         }
         if (this.describing) {
             this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
@@ -286,6 +277,18 @@ public final class Routes
     {
         if (row is McpToolRow tool) {
             this.scope.serve(new ServedTool(tool, answer, defaults));
+        }
+    }
+
+    private void query(
+        GraphHandler? row,
+        List<HttpMethod> methods,
+        Class<Any?> argument,
+        Class<Any?> answer,
+        Map<string, Any?> defaults,
+    ) {
+        if (row is GraphHandler found) {
+            this.queries.add(new GraphRoute(found, !methods.contains(HttpMethod.Get), argument, answer, defaults));
         }
     }
 

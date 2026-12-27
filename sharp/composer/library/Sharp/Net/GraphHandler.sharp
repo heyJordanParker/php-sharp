@@ -1,0 +1,10 @@
+namespace Sharp.Net;
+
+/// A handler that is a method, with its name as `Class::method`.
+internal struct GraphHandler
+{
+    internal GraphHandler(
+        internal string method { get; },
+        internal Function<Any?(Any?)> handler { get; },
+    ) {}
+}
