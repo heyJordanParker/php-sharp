@@ -1659,8 +1659,6 @@ final class Legacy
     public static function call(Work $work): string
     {
         if (isset($_GET['hold'])) {
-            echo 'held';
-            flush();
             file_get_contents((string) $_GET['hold']);
         }
         if (isset($_GET['shutdown'])) {
@@ -1747,10 +1745,13 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
         .iter()
         .map(|fifo| {
             let head = format!("GET /?hold={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
-            let mut reader = send(&server, head.as_bytes());
-            assert_eq!(read_head(&mut reader).0, 200);
-            assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held"[..]));
-            reader
+            let reader = send(&server, head.as_bytes());
+            // The open returns once the request reads the FIFO, so its worker is held from here on.
+            let (opened, writer) = mpsc::channel();
+            let path = fifo.path.clone();
+            std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
+            let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads the FIFO within 30 s");
+            (reader, writer.expect("the FIFO opens"))
         })
         .collect();
     let leave = Fifo::new("leaves-in-a-call");
@@ -1763,9 +1764,9 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     let answered: Vec<u16> = server.get_each(&["/"; 8]).iter().map(|reply| reply.status).collect();
 
     assert_eq!(answered, [200; 8], "{}", server.stderr.lock().expect("the stderr buffer"));
-    for (fifo, mut reader) in holds.iter().zip(held) {
-        fifo.release();
-        while read_chunk(&mut reader).is_some() {}
+    for (mut reader, writer) in held {
+        drop(writer);
+        assert_eq!(read_reply(&mut reader).status, 200);
     }
 }
 
