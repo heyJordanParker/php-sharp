@@ -310,6 +310,98 @@ fn joined(join: &Term) -> Option<Term> {
     Some(call("assert", vec![call("ite", vec![empty, alone, call("and", vec![heads, tails])])]))
 }
 
+/// That the sum `call` makes over a join of two lists is the sum of its sums over each, as a `lemma` command: the
+/// equality, then the steps of its proof, each the commands of one check. The sum is a method that calls itself on the
+/// next place of its list, `(f list at captured)`, giving 0 past the end. The steps are the induction a solver does not
+/// find itself, so a method they do not hold for gets no equality. Also returns the two calls the equality names.
+fn summed(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, [Term; 2])> {
+    let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
+    let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
+    let [list, at, ..] = params.as_slice() else {
+        return None;
+    };
+    let past = call_of(">=", vec![Term::Atom(at.clone()), call_of("seq.len", vec![Term::Atom(list.clone())])]);
+    let zero = || Term::atom("0");
+    let ends = matches!(body.items()?, [_, test, then, _] if *test == past && *then == zero());
+    if *sort != Term::atom("Int") || body.head() != Some("ite") || !ends || items.get(2) != Some(&zero()) {
+        return None;
+    }
+    let join = items.get(1)?;
+    let [_, left, right @ ..] = join.items()? else {
+        return None;
+    };
+    let right = match right {
+        [] => return None,
+        _ if join.head() != Some("seq.++") => return None,
+        [only] => only.clone(),
+        more => call_of("seq.++", more.to_vec()),
+    };
+    let over = |list: &Term| {
+        call_of(head, [vec![list.clone(), zero()], items[3..].to_vec()].concat())
+    };
+    let parts = [over(left), over(&right)];
+    let equality = call_of("=", vec![call.clone(), call_of("+", parts.to_vec())]);
+
+    // The proof holds for every two lists and every value captured, so it names none of the call's.
+    let sorts: Vec<Term> = rows.items()?.iter().filter_map(|row| row.items()?.get(1).cloned()).collect();
+    let (x, y, i) = (Term::atom("sum!x"), Term::atom("sum!y"), Term::atom("sum!i"));
+    let captured: Vec<Term> = (2..sorts.len()).map(|place| Term::atom(&format!("sum!c{place}"))).collect();
+    let function = format!("{head}!sum");
+    let constant = |name: &Term, sort: &Term| call_of("declare-const", vec![name.clone(), sort.clone()]);
+    let mut declared = vec![constant(&x, &sorts[0]), constant(&y, &sorts[0]), constant(&i, &sorts[1])];
+    declared.extend(captured.iter().zip(&sorts[2..]).map(|(name, sort)| constant(name, sort)));
+    declared.push(call_of(
+        "declare-fun",
+        vec![Term::atom(&function), Term::list(sorts.clone()), sort.clone()],
+    ));
+
+    let of = |list: &Term, at: &Term| call_of(&function, [vec![list.clone(), at.clone()], captured.clone()].concat());
+    let written = |list: &Term, at: &Term| {
+        let mut scope: HashMap<Arc<str>, Term> = HashMap::new();
+        scope.insert(Arc::from(head), Term::atom(&function));
+        scope.insert(params[0].clone(), list.clone());
+        scope.insert(params[1].clone(), at.clone());
+        scope.extend(params[2..].iter().cloned().zip(captured.iter().cloned()));
+        let value = inline(body, &scope, &Defines::new());
+
+        call_of("assert", vec![call_of("=", vec![of(list, at), value])])
+    };
+    let holds = |claim: Term| call_of("assert", vec![claim]);
+    let fails = |claim: Term| holds(call_of("not", vec![claim]));
+    let same = |left: Term, right: Term| call_of("=", vec![left, right]);
+    let plus = |left: &Term, right: Term| call_of("+", vec![left.clone(), right]);
+    let length = |list: &Term| call_of("seq.len", vec![list.clone()]);
+    let within = |list: &Term| {
+        holds(call_of("and", vec![call_of("<=", vec![zero(), i.clone()]), call_of("<", vec![i.clone(), length(list)])]))
+    };
+    let both = call_of("seq.++", vec![x.clone(), y.clone()]);
+    let (start, ahead) = (plus(&length(&x), i.clone()), plus(&i, Term::atom("1")));
+    let end = plus(&length(&x), length(&y));
+    let whole = |at: &Term| same(of(&both, at), plus(&of(&x, at), of(&y, &zero())));
+    let steps = [
+        // Past the left list, the join is the right one: by induction from the right list's end.
+        vec![
+            within(&y),
+            written(&both, &start),
+            written(&y, &i),
+            holds(same(of(&both, &plus(&length(&x), ahead.clone())), of(&y, &ahead))),
+            fails(same(of(&both, &start), of(&y, &i))),
+        ],
+        vec![written(&both, &end), written(&y, &length(&y)), fails(same(of(&both, &end), of(&y, &length(&y))))],
+        // Within the left list: by induction from its end, where the step above gives the right list.
+        vec![within(&x), written(&both, &i), written(&x, &i), holds(whole(&ahead)), fails(whole(&i))],
+        vec![
+            holds(same(of(&both, &length(&x)), of(&y, &zero()))),
+            written(&x, &length(&x)),
+            fails(whole(&length(&x))),
+        ],
+    ];
+    let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
+    let lemma = call_of("lemma", [vec![equality], checks.collect()].concat());
+
+    Some((lemma, parts))
+}
+
 fn step(name: &str) -> Term {
     Term::atom(&format!("{name}!step"))
 }
@@ -318,11 +410,13 @@ fn step(name: &str) -> Term {
 /// unfolding names.
 pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
     let mut recursive = Defines::new();
+    let mut written = HashMap::new();
     let mut defines = Defines::new();
     let mut constants: HashSet<Arc<str>> = HashSet::new();
     for command in &commands {
         match (command.head(), command.items()) {
-            (Some("define-fun-rec"), Some([_, Term::Atom(name), rows, _, body])) => {
+            (Some("define-fun-rec"), Some([_, Term::Atom(name), rows, sort, body])) => {
+                written.insert(name.clone(), (rows.clone(), sort.clone(), body.clone()));
                 recursive.insert(name.clone(), (parameters(rows), body.clone()));
             }
             (Some("define-fun"), Some([_, Term::Atom(name), rows, _, body])) => {
@@ -411,7 +505,11 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
         let mut done: HashSet<Term> = HashSet::new();
         for _ in 0..depth {
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
-            for call in &pending {
+            // The calls a sum over a join names are unfolded as far as the call that names them.
+            let mut at = 0;
+            while at < pending.len() {
+                let call = &pending[at].clone();
+                at += 1;
                 if !done.insert(call.clone()) {
                     continue;
                 }
@@ -423,6 +521,12 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 let equal = Term::list(vec![Term::atom("="), call.clone(), Term::list(unfolded)]);
                 out.push(Term::list(vec![Term::atom("assert"), equal]));
                 out.extend(items[1..].iter().filter(|argument| argument.head() == Some("seq.++")).filter_map(joined));
+                if let Some((rows, sort, body)) = written.get(head)
+                    && let Some((lemma, parts)) = summed(call, rows, sort, body)
+                {
+                    out.push(lemma);
+                    pending.extend(parts);
+                }
                 if let Some((params, body)) = recursive.get(head) {
                     let scope = params.iter().cloned().zip(items[1..].iter().cloned()).collect();
                     calls(&inline(body, &scope, &defines), &is_open, &mut deeper, &mut seen);

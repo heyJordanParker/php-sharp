@@ -113,6 +113,8 @@ pub(crate) struct Builder {
     within: Option<u32>,
     /// What holds each list a quantifier counts over to that many elements.
     limits: Vec<Ptr>,
+    /// Whether each proof asked for is one.
+    lemmas: HashMap<Term, bool>,
     /// Each definition that does not recurse as written, its parameters' names and its body.
     written: HashMap<String, (Vec<String>, Term)>,
 }
@@ -168,6 +170,7 @@ impl Builder {
                 lists: HashSet::new(),
                 within: None,
                 limits: Vec::new(),
+                lemmas: HashMap::new(),
                 written: HashMap::new(),
             }
         }
@@ -876,12 +879,38 @@ impl Builder {
                 // SAFETY: the function's own parameters and a body of its range.
                 unsafe { Z3_add_rec_def(self.c, function, count(&parameters), parameters.as_mut_ptr(), body) };
             }
+            "lemma" => self.lemma(&items[1], &items[2..])?,
             "assert" => {
                 let claim = self.term(&items[1])?;
                 // SAFETY: a term of this context.
                 unsafe { Z3_solver_assert(self.c, self.solver, claim) };
             }
             other => return Err(format!("no command {other}")),
+        }
+
+        Ok(())
+    }
+
+    /// Asserts `claim` where each of `steps` is proven, each the commands of one check in a scope of its own.
+    fn lemma(&mut self, claim: &Term, steps: &[Term]) -> Result<(), String> {
+        let proof = Term::list(steps.to_vec());
+        if !self.lemmas.contains_key(&proof) {
+            let within = self.within.take();
+            let mut proven = true;
+            for step in steps {
+                self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+                step.items().unwrap_or_default().iter().try_for_each(|command| self.command(command))?;
+                self.limit(super::ask::BUILD_STEPS);
+                proven &= matches!(self.check(), Answer::Proven);
+                self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+            }
+            self.within = within;
+            self.lemmas.insert(proof.clone(), proven);
+        }
+        if self.lemmas[&proof] {
+            let claim = self.term(claim)?;
+            // SAFETY: a term of this context.
+            unsafe { Z3_solver_assert(self.c, self.solver, claim) };
         }
 
         Ok(())
