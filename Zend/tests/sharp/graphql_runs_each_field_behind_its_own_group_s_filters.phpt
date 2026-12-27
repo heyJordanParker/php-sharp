@@ -80,8 +80,8 @@ public class Web
             .get(Paths.products, this.desk.products)
             .group(
                 "/desk",
-                async (HttpContext request, Function<Async<HttpResponse>(HttpContext)> next) =>
-                    request.request.headers["x-staff"] == null ? HttpResponse.statusCode(401) : await next(request),
+                (HttpContext request, Function<Async<HttpResponse>(HttpContext)> next) =>
+                    request.request.headers["x-staff"] == null ? HttpResponse.statusCode(401) : next(request),
                 (Routes desk) => desk
                 .graphql(Paths.graphql)
                 .get(Paths.search, this.desk.search)
