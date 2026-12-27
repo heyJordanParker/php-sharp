@@ -4106,3 +4106,105 @@ final class Asking
 
     Ok(())
 }
+
+/// PHP 8.5 frees each object here once its variable is written over.
+#[test]
+fn a_compiled_package_lets_go_of_an_object_it_casts_or_compares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+final class Made {}
+final class Casting
+{
+    private static function made(): mixed { return new Made(); }
+    private static function plain_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        
+        $a = null;
+
+        return 'plain ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function int_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = @(int) $a;
+        $a = null;
+
+        return 'int ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function int_loud_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = (int) $a;
+        $a = null;
+
+        return 'int_loud ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function bool_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = (bool) $a;
+        $a = null;
+
+        return 'bool ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function float_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = @(float) $a;
+        $a = null;
+
+        return 'float ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function equal_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = $a == null;
+        $a = null;
+
+        return 'equal ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function same_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = $a === null;
+        $a = null;
+
+        return 'same ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+    private static function instance_(): string
+    {
+        $a = self::made();
+        $n = spl_object_id($a);
+        $x = $a instanceof Made;
+        $a = null;
+
+        return 'instance ' . (spl_object_id(self::made()) === $n ? 'freed' : 'kept') . ', ';
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::plain_() . self::int_() . self::int_loud_() . self::bool_() . self::float_() . self::equal_() . self::same_() . self::instance_();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Casting.php", &source[..])], b"Casting", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
+    assert_eq!(String::from_utf8(output.stdout)?, "plain freed, int freed, int_loud freed, bool freed, float freed, equal freed, same freed, instance freed, \n");
+
+    Ok(())
+}
