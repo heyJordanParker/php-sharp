@@ -16,6 +16,11 @@ public final class HttpContext
         set;
     } = [];
 
+    internal List<SkippedGroup> skipped {
+        get;
+        set;
+    } = [];
+
     public HttpContext(HttpRequest request, HttpResponseWriter response)
     {
         this.request = request;

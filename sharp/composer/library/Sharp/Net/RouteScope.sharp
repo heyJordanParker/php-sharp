@@ -8,6 +8,8 @@ internal final class RouteScope
 
     public List<DescribedRoute> covered(string document) => this.documents.contains(document) ? this.routes : [];
 
+    public bool covers(string document) => this.documents.contains(document);
+
     public void cover(string document)
     {
         this.documents.add(document);

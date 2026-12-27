@@ -1,0 +1,11 @@
+namespace Sharp.Net;
+
+/// A group the request's path is not under, kept until an `.openapi` file asks what its `map` writes.
+internal final class SkippedGroup
+{
+    public SkippedGroup(
+        public string prefix { get; },
+        public RouteScope scope { get; },
+        public Function<void(Routes)> map { get; },
+    ) {}
+}

@@ -19,6 +19,7 @@ public final class Routes
     private string prefix = "";
     private bool antiforgeryDisabled = false;
     private Object? tools = null;
+    private Function<HttpResponse|Async<HttpResponse>(HttpContext)>? fallbackHandler = null;
     private string requestPath;
     private List<string> requestSegments;
     private int refused = 0;
@@ -36,7 +37,7 @@ public final class Routes
     public Routes openapi<TRoute : Object>(RoutePath<TRoute> path)
     {
         this.scope.cover(path.pattern);
-        if (this.answered || path.values(this.requestSegments) is null) {
+        if (this.answered || this.outside || path.values(this.requestSegments) is null) {
             return this;
         }
         if (this.context.request.method != HttpMethod.Get) {
@@ -47,7 +48,7 @@ public final class Routes
         }
         this.answered = true;
         this.context.endpoint = path;
-        Internal.endpoint(this.document, path);
+        Internal.endpoint(this.document, path.pattern);
 
         return this;
     }
@@ -107,7 +108,12 @@ public final class Routes
     {
         if (!this.answered && !this.outside) {
             this.answered = true;
-            Internal.endpoint(handler, null);
+            if (this.context.skipped.isNotEmpty() && this.context.request.method == HttpMethod.Get) {
+                this.fallbackHandler = handler;
+                Internal.endpoint(this.documentOrFallback, null);
+            } else {
+                Internal.endpoint(handler, null);
+            }
         }
     }
 
@@ -120,7 +126,6 @@ public final class Routes
         const outer = this.prefix;
         const outerAntiforgeryDisabled = this.antiforgeryDisabled;
         const outerScope = this.scope;
-        const outerOutside = this.outside;
         const inner = outer + prefix;
         if (!this.answered && !this.outside) {
             this.refuse();
@@ -129,22 +134,23 @@ public final class Routes
         this.prefix = inner;
         this.antiforgeryDisabled = outerAntiforgeryDisabled || disableAntiforgery;
         this.scope = new RouteScope();
-        this.context.scopes.add(this.scope);
         if (entered) {
+            this.context.scopes.add(this.scope);
             Internal.openGroup(filter);
             map(this);
             if (!this.answered) {
-                Internal.endpoint(null, HttpResponse.statusCode(this.elsewhere ? 405 : 404));
+                this.miss();
             }
             Internal.closeGroup();
         } else {
-            this.outside = true;
-            map(this);
+            this.context.skipped.add(new SkippedGroup(inner, this.scope, map));
         }
-        this.outside = outerOutside;
         this.scope = outerScope;
         this.prefix = outer;
         this.antiforgeryDisabled = outerAntiforgeryDisabled;
+        if (!entered && !this.answered && !this.outside) {
+            this.miss();
+        }
 
         return this;
     }
@@ -263,8 +269,58 @@ public final class Routes
     private async HttpResponse answerMcp(Object route) =>
         await Mcp.answer(this.context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
 
-    private async HttpResponse document(Object path) =>
-        HttpResponse.json(OpenApi.document(this.context.scopes, path as Endpoint ?? throw new InvalidOperationException("OpenApi: no path")));
+    /// The answer where no route matches the request: while a group was passed over, its lines can still name the path
+    /// as an OpenAPI file, which is looked for only then.
+    private void miss()
+    {
+        if (this.context.skipped.isNotEmpty() && this.context.request.method == HttpMethod.Get) {
+            Internal.endpoint(this.documentOrMiss, this.requestPath);
+        } else {
+            Internal.endpoint(null, HttpResponse.statusCode(this.elsewhere ? 405 : 404));
+        }
+    }
+
+    private async HttpResponse document(Object path)
+    {
+        this.describeSkipped();
+
+        return HttpResponse.json(OpenApi.document(this.context.scopes, this.requestPath));
+    }
+
+    private async HttpResponse documentOrMiss(Object path)
+    {
+        this.describeSkipped();
+
+        return this.context.scopes.any((RouteScope scope) => scope.covers(this.requestPath))
+            ? HttpResponse.json(OpenApi.document(this.context.scopes, this.requestPath))
+            : HttpResponse.statusCode(this.elsewhere ? 405 : 404);
+    }
+
+    private async HttpResponse documentOrFallback(HttpContext context)
+    {
+        this.describeSkipped();
+        if (this.context.scopes.any((RouteScope scope) => scope.covers(this.requestPath))) {
+            return HttpResponse.json(OpenApi.document(this.context.scopes, this.requestPath));
+        }
+        const handler = this.fallbackHandler ?? throw new InvalidOperationException("Routes: no fallback");
+
+        return await handler(context);
+    }
+
+    /// Runs the `map` of each group the request passed over, so its routes and its `.openapi` lines are known.
+    private void describeSkipped()
+    {
+        for (let index = 0; index < this.context.skipped.count(); index++) {
+            const group = this.context.skipped[index];
+            const routes = new Routes(this.context);
+            routes.outside = true;
+            routes.prefix = group.prefix;
+            routes.scope = group.scope;
+            this.context.scopes.add(group.scope);
+            const map = group.map;
+            map(routes);
+        }
+    }
 
     private void write(HttpResponse response)
     {
