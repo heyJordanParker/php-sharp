@@ -183,12 +183,12 @@ impl<'program> Front<'_, 'program> {
                 continue;
             };
             // A struct with its own `parse` takes its stored value there, and any other in its constructor.
-            let takes: &[u8] = if template.methods.iter().any(|method| method.name == b"parse" && method.is_static) {
+            let reads: &[u8] = if template.methods.iter().any(|method| method.name == b"parse" && method.is_static) {
                 b"parse"
             } else {
                 CONSTRUCTOR
             };
-            let taken = self.method_of(tables, &instance, takes, Vec::new());
+            let taken = self.method_of(tables, &instance, reads, Vec::new());
             let stored = match taken.and_then(|taken| taken.parameters.first().copied()) {
                 Some(Type::Int) => "int",
                 Some(Type::Float) => "float",
