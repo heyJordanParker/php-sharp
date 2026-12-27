@@ -2218,7 +2218,7 @@ impl IncrementalAnalysisService {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, call_targets, mut state, hosted)) => {
-                    state.call_targets = call_targets;
+                    state.after_decode(move |state| state.call_targets = call_targets);
                     file_states.insert(file_id, Shared::clone(&state));
                     if let Some(hosted) = &hosted {
                         hosted_files.insert(file_id, Shared::clone(hosted));
@@ -2640,6 +2640,21 @@ impl IncrementalAnalysisService {
     /// hash needs the references the recheck builds again.
     pub fn keep_restored_analysis(&mut self) {
         self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
+    }
+
+    /// The name of each file whose state something opened since [`Self::restore`], in order.
+    #[must_use]
+    pub fn opened_states(&self) -> Vec<String> {
+        let mut opened: Vec<String> = self
+            .file_states
+            .iter()
+            .filter(|(_, state)| state.is_decoded())
+            .filter_map(|(file_id, _)| self.database.get_ref(file_id).ok())
+            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+            .collect();
+        opened.sort_unstable();
+
+        opened
     }
 
     /// What each PHP# call written in the file `file_id` runs, by the call's range in order, as its last analysis
@@ -3665,8 +3680,9 @@ impl IncrementalAnalysisService {
         }
         let scan_phase = Phase::start("scan");
         // What the last analysis gave the lowering holds for the files it saw, and this one may change any of them.
+        // A state nothing opened holds none, and stays closed.
         for state in self.file_states.values_mut() {
-            if state.lowering_input.is_some() {
+            if state.is_decoded() && state.lowering_input.is_some() {
                 state.release_lowering_input();
             }
         }

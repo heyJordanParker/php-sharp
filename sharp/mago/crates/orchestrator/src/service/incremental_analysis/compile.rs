@@ -1895,7 +1895,7 @@ impl IncrementalAnalysisService {
         // writes.
         let (_, reached_by_laws) = self.law_reach(reach);
         for (file_id, state) in &mut self.file_states {
-            if !reached_by_laws.contains(file_id) && state.lowering_input.is_some() {
+            if !reached_by_laws.contains(file_id) && state.is_decoded() && state.lowering_input.is_some() {
                 state.release_lowering_input();
             }
         }

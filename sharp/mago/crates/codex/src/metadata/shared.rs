@@ -29,6 +29,10 @@ struct Entry<T> {
     stored: Mutex<Option<Box<Stored<T>>>>,
 }
 
+/// What [`Shared::after_decode`] gives an entry's value.
+#[cfg(feature = "serde")]
+type Then<T> = Box<dyn FnOnce(&mut T) + Send>;
+
 /// The decode of an entry's stored bytes, read with the word table they were stored under, or with none.
 #[cfg(feature = "serde")]
 type Decode<T> = fn(&[u8], Option<Arc<[Word]>>) -> T;
@@ -38,6 +42,8 @@ struct Stored<T> {
     bytes: Box<[u8]>,
     table: Option<Arc<[Word]>>,
     decode: Decode<T>,
+    /// What [`Shared::after_decode`] gives the value once it is decoded.
+    then: Option<Then<T>>,
 }
 
 impl<T> Entry<T> {
@@ -63,7 +69,12 @@ impl<T> Entry<T> {
                     .take()
                     .expect("an entry that holds no value holds its stored bytes");
 
-                Box::new((stored.decode)(&stored.bytes, stored.table))
+                let mut value = (stored.decode)(&stored.bytes, stored.table);
+                if let Some(then) = stored.then {
+                    then(&mut value);
+                }
+
+                Box::new(value)
             })
         }
         #[cfg(not(feature = "serde"))]
@@ -103,6 +114,19 @@ impl<T> Shared<T> {
 }
 
 impl<T: Clone> Shared<T> {
+    /// Gives the value `then` once it is decoded, or now when it already is, so what is kept apart from an entry's
+    /// stored bytes reaches it without a decode.
+    pub fn after_decode(&mut self, then: impl FnOnce(&mut T) + Send + 'static) {
+        #[cfg(feature = "serde")]
+        if let Some(stored) = self.0.stored.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            stored.then = Some(Box::new(then));
+
+            return;
+        }
+
+        then(self);
+    }
+
     /// The entry's value, copied out only when another copy of the codebase still shares it.
     ///
     /// # Panics
@@ -218,8 +242,12 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
         }
 
         let bytes = deserializer.deserialize_byte_buf(Bytes)?;
-        let stored =
-            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
+        let stored = Stored {
+            bytes: bytes.into_boxed_slice(),
+            table: Word::current_table(),
+            decode: decode_stored::<T>,
+            then: None,
+        };
 
         Ok(Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) })))
     }
