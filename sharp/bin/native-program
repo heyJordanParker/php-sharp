@@ -9639,9 +9639,18 @@ internal struct Add
     ) {}
 }
 SHARP
+cat > app/Nap.sharp <<'SHARP'
+namespace App;
+
+internal struct Nap
+{
+    public Nap(public float seconds { get; } = 0.5) {}
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Async;
 import Sharp.IO.Console;
 import Sharp.System.Commands as CommandLine;
 import Sharp.System.Environment;
@@ -9656,6 +9665,7 @@ public class Commands
 
     public ExitCode main() => new CommandLine(this.environment, this.console)
             .add("add", "Adds a name.", this.add)
+            .add("nap", "Sleeps.", this.nap)
             .run();
 
     private ExitCode add(Add options)
@@ -9666,13 +9676,31 @@ public class Commands
 
         return ExitCode.success;
     }
+
+    private async ExitCode nap(Nap options)
+    {
+        await Async.suspend();
+        this.console.writeLine(`slept ${options.seconds}`);
+
+        return ExitCode.success;
+    }
 }
 SHARP
 "$sharp" debug native "$project/command-lines" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/command-lines" add x --times 2 --loud > commands.out
+{
+    "$project/command-lines" add x --times 2 --loud
+    "$project/command-lines" nap --seconds 0.25
+    "$project/command-lines" nap --help
+    "$project/command-lines" add x --times many 2>&1 || true
+} > commands.out
 diff - commands.out <<'OUTPUT'
 X
 X
+slept 0.25
+Sleeps.
+  --seconds <float> (default: 0.5)
+times: expected int, got string 'many'
+Run 'add --help' for its options.
 OUTPUT
 echo "The native program of commands ran as expected."
 }
