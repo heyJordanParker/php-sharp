@@ -14,7 +14,10 @@ use mago_analyzer::smaller::Step;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
+use mago_codex::ttype::atomic::array::key::ArrayKey;
+use mago_codex::ttype::get_int;
 use mago_codex::ttype::get_never;
+use mago_codex::ttype::get_string;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
@@ -3960,10 +3963,17 @@ pub(super) fn element_type(collection: &TUnion) -> TUnion {
 /// The key and the value types of the `Map` type `r#type`.
 fn map_types(r#type: &TUnion) -> (TUnion, TUnion) {
     for atomic in r#type.types.iter() {
-        if let TAtomic::Array(TArray::Keyed(keyed)) = atomic
-            && let Some((key, value)) = &keyed.parameters
-        {
+        let TAtomic::Array(TArray::Keyed(keyed)) = atomic else {
+            continue;
+        };
+        if let Some((key, value)) = &keyed.parameters {
             return ((**key).clone(), (**value).clone());
+        }
+        // A literal's type names each entry, and no type for them all.
+        if let Some(first) = keyed.known_items.iter().flat_map(|known| known.keys()).next() {
+            let key = if matches!(first, ArrayKey::Integer(_)) { get_int() } else { get_string() };
+
+            return (key, element_type(r#type));
         }
     }
 
