@@ -24,6 +24,7 @@ use mago_session::unprivileged::runs_as_root;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::SERVERS;
+use crate::commands::services::Services;
 use crate::commands::settings::Reached;
 
 /// Where each server's programs come from.
@@ -72,10 +73,14 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     if set("SHARP_ENV").as_deref() == Some("Production") || !root.join(project::FILE).is_file() {
         return Ok(Supplied::default());
     }
+    let failed = |error: String| format!("error: {error}");
+    let runs_on = project::read_runs_on(root, project::this_platform()).map_err(failed)?;
+    let programs = if runs_on.programs.is_empty() { None } else { Some(programs(root, &runs_on.programs)?) };
+    let services = Services::of(runs_on.services, programs, set);
     let (mut servers, mut mysql, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, reached) in read(root)? {
         match reached.server {
-            _ if set(&name).is_some() => {}
+            _ if set(&name).is_some() || services.provides(&name) => {}
             Server::Postgres => servers.push((name, reached)),
             Server::MySql => mysql.push((name, reached)),
             Server::Sqlite => files.push(name),
@@ -92,18 +97,19 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         supplied.databases = Some(Databases { owner: Vec::new(), servers: Vec::new() });
     }
     let databases = [(Server::Postgres, servers), (Server::MySql, mysql)];
-    start_servers(root, databases, caches, set, &mut supplied)?;
+    start_servers(root, databases, caches, &services, set, &mut supplied)?;
 
     Ok(supplied)
 }
 
-/// Starts the session of `root` for each server that `databases` reach and the Redis that `caches` reach, and adds
-/// their variables to `supplied`. `set` reads a variable somebody gave.
+/// Starts the session of `root` for each server that `databases` reach, the Redis that `caches` reach and each of
+/// `services`, and adds their variables to `supplied`. `set` reads a variable somebody gave.
 fn start_servers(
     root: &Path,
     databases: [(Server, Vec<(String, Reached)>); 2],
     caches: Vec<String>,
-    set: impl Fn(&str) -> Option<String>,
+    services: &Services,
+    set: impl Fn(&str) -> Option<String> + Copy,
     supplied: &mut Supplied,
 ) -> Result<(), String> {
     let databases: Vec<(Server, Vec<(String, Reached)>)> =
@@ -125,14 +131,16 @@ fn start_servers(
             Server::MySql => {
                 let programs = installed(root, "mysql-server", &["mysql-client".to_owned()])?;
 
-                Wanted { server: "mysql-server".to_owned(), programs }
+                Wanted { server: "mysql-server".to_owned(), programs, service: None }
             }
-            _ => Wanted { server: "postgresql".to_owned(), programs: postgresql(root)? },
+            _ => Wanted { server: "postgresql".to_owned(), programs: postgresql(root)?, service: None },
         });
     }
     if !caches.is_empty() {
-        wanted.push(Wanted { server: "redis".to_owned(), programs: installed(root, "redis-server", &[])? });
+        let programs = installed(root, "redis-server", &[])?;
+        wanted.push(Wanted { server: "redis".to_owned(), programs, service: None });
     }
+    wanted.extend(services.wanted());
     if wanted.is_empty() {
         return Ok(());
     }
@@ -175,12 +183,26 @@ fn start_servers(
     if !brought.servers.is_empty() {
         supplied.databases = Some(brought);
     }
-    if let Some((port, _)) = started.next() {
+    if !caches.is_empty()
+        && let Some((port, _)) = started.next()
+    {
         let address = format!("redis://:{password}@127.0.0.1:{port}");
         supplied.variables.extend(caches.into_iter().map(|name| (name, address.clone())));
     }
+    let ports: Vec<u16> = started.map(|(port, _)| port).collect();
+    supplied.variables.extend(services.define(root, &ports, &password, set)?);
 
     Ok(())
+}
+
+/// The folder the programs of `[conda-dependencies]` are installed in, at the versions `sharp.lock` pins, which it
+/// does now when it pins none that fit.
+fn programs(root: &Path, listed: &[project::Program]) -> Result<PathBuf, String> {
+    let names: Vec<&str> = listed.iter().map(|program| program.name.as_str()).collect();
+    let ranges: Vec<(String, String)> =
+        listed.iter().map(|program| (program.name.clone(), program.range.clone())).collect();
+
+    locked(root, "conda-dependencies", &names, ranges)
 }
 
 /// The settings that reach a server's address, as the last build listed them.
@@ -286,9 +308,18 @@ fn extensions_in(source: &str) -> Vec<String> {
 /// The folder the programs of the server `name` and of its `extensions` are installed in, at the versions `sharp.lock`
 /// pins, which it does now when it pins none that fit. Every project that takes the same packages shares the folder.
 fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, String> {
+    let names: Vec<&str> = std::iter::once(name).chain(extensions.iter().map(String::as_str)).collect();
+
+    locked(root, name, &names, Vec::new())
+}
+
+/// The folder the programs `names` are installed in, which `sharp.lock` pins under `key`. `ranges` limits the versions
+/// of each, beside `[constraints]`.
+fn locked(root: &Path, key: &str, names: &[&str], ranges: Vec<(String, String)>) -> Result<PathBuf, String> {
     let failed = |error: String| format!("error: {error}");
-    let constraints =
+    let mut constraints =
         project::read_packages(root).map_err(failed)?.map(|packages| packages.constraints).unwrap_or_default();
+    constraints.extend(ranges);
     let shared = match mago_database::workspace::find(root).map_err(failed)? {
         Some(Scope::Member(workspace, _)) => workspace.root,
         _ => root.to_path_buf(),
@@ -301,17 +332,17 @@ fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, 
     };
     let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())
         .map_err(|error| format!("error: no cache: {error}."))?;
-    if lock.pin_server(name, extensions, &constraints, CHANNEL, &cache.join("conda")).map_err(failed)? {
+    if lock.pin_programs(key, names, &constraints, CHANNEL, &cache.join("conda")).map_err(failed)? {
         let text = lock.text().map_err(failed)?;
         std::fs::write(&path, text).map_err(|error| format!("error: {} can't be written: {error}.", path.display()))?;
     }
     let platform = project::this_platform();
-    let programs = lock.server(name, platform).ok_or_else(|| format!("error: sharp.lock pins no {name} here."))?;
+    let programs = lock.server(key, platform).ok_or_else(|| format!("error: sharp.lock pins no {key} here."))?;
 
-    install(name, programs, platform, &cache)
+    install(names, programs, platform, &cache)
 }
 
-fn install(name: &str, programs: &[Program], platform: &str, cache: &Path) -> Result<PathBuf, String> {
+fn install(names: &[&str], programs: &[Program], platform: &str, cache: &Path) -> Result<PathBuf, String> {
     let pinned = serde_json::to_vec(programs).map_err(|error| format!("error: {error}."))?;
     let hash: String = unit::source_hash(&pinned).iter().map(|byte| format!("{byte:02x}")).collect();
     // As root a server's programs run as `nobody`, which can't enter root's own home.
@@ -333,10 +364,11 @@ fn install(name: &str, programs: &[Program], platform: &str, cache: &Path) -> Re
     }
     // Into its own place, since a conda package writes the folder's path into its programs.
     mago_conda::install(programs, platform, &folder, &cache.join("conda"))
-        .map_err(|error| format!("error: {name} can't be installed: {error}"))?;
+        .map_err(|error| format!("error: {} can't be installed: {error}", names.join(", ")))?;
     std::fs::write(whole, "").map_err(written)?;
-    let version = programs.iter().find(|program| program.name() == name).map(Program::version);
-    println!("Installed {name} {}.", version.unwrap_or_default());
+    for program in programs.iter().filter(|program| names.contains(&program.name())) {
+        println!("Installed {} {}.", program.name(), program.version());
+    }
 
     Ok(folder)
 }

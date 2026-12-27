@@ -39,6 +39,7 @@ use crate::Session;
 use crate::mysql::Mysql;
 use crate::postgres::Postgres;
 use crate::redis::Redis;
+use crate::service::Service;
 
 /// A server stops once no connection has used it for this long.
 const SERVER_IDLE: Duration = Duration::from_mins(15);
@@ -50,12 +51,14 @@ const SESSION_IDLE: Duration = Duration::from_mins(45);
 const ANSWER: Duration = Duration::from_secs(30);
 
 /// A server a command needs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wanted {
-    /// Its name in `sharp.lock`, as `postgresql`.
+    /// Its name in `sharp.lock`, as `postgresql`, or `services/<name>` for one of `sharp.toml`'s services.
     pub server: String,
     /// The folder its packages were installed into.
     pub programs: PathBuf,
+    /// For a service, what tells its definition apart from another one, so that a changed one takes its place.
+    pub service: Option<String>,
 }
 
 /// Where the servers a command asked for listen, and the password of their user.
@@ -184,6 +187,9 @@ type Backend = dyn Fn(&Wanted, &Path, &str) -> io::Result<Box<dyn Server>> + Sen
 ///
 /// When `sharp` runs no server of that name.
 pub fn backend(wanted: &Wanted, data: &Path, password: &str) -> io::Result<Box<dyn Server>> {
+    if wanted.service.is_some() {
+        return Ok(Box::new(Service::new(data.join(&wanted.server))));
+    }
     match wanted.server.as_str() {
         "postgresql" => {
             Ok(Box::new(Postgres::new(wanted.programs.clone(), data.join("postgresql"), password.to_owned())))
@@ -197,8 +203,8 @@ pub fn backend(wanted: &Wanted, data: &Path, password: &str) -> io::Result<Box<d
 /// What the session's requests and its clock share.
 struct Held {
     session: Session,
-    /// The programs and the port of each server it listens for.
-    listening: BTreeMap<String, (PathBuf, u16)>,
+    /// What was asked for and the port of each server it listens for.
+    listening: BTreeMap<String, (Wanted, u16)>,
     /// The processes that asked and still live.
     users: BTreeSet<u32>,
     /// When a user last lived or asked.
@@ -212,18 +218,18 @@ impl Held {
         wanted
             .iter()
             .map(|wanted| match self.listening.get_mut(&wanted.server) {
-                Some((programs, port)) => {
-                    // A restore installed another version since, which takes the old one's place.
-                    if *programs != wanted.programs {
+                Some((held, port)) => {
+                    // Another version was installed since, or `sharp.toml` changed, which takes the old one's place.
+                    if held != wanted {
                         self.session.replace(*port, backend(wanted, &data, password)?);
-                        programs.clone_from(&wanted.programs);
+                        held.clone_from(wanted);
                     }
 
                     Ok(*port)
                 }
                 None => {
                     let port = self.session.listen(backend(wanted, &data, password)?)?;
-                    self.listening.insert(wanted.server.clone(), (wanted.programs.clone(), port));
+                    self.listening.insert(wanted.server.clone(), (wanted.clone(), port));
 
                     Ok(port)
                 }

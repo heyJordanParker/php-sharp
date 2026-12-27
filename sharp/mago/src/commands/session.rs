@@ -8,6 +8,8 @@ use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
 use mago_session::folder;
 
+use crate::commands::task;
+
 /// How often the session looks whether its servers or itself are still used, and whether its folder is still there.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -16,10 +18,17 @@ const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 pub struct SessionCommand {
     /// The project's folder.
     pub root: PathBuf,
+
+    /// Runs one command line of a service, in the folder it was started in, in place of the session.
+    #[arg(long, value_name = "LINE")]
+    pub run: Option<String>,
 }
 
 impl SessionCommand {
     pub fn execute(&self) -> ExitCode {
+        if let Some(line) = &self.run {
+            return task::run_line(line);
+        }
         match folder::serve(&self.root, Instant::now, || SystemClock.sleep(LOOK), folder::backend) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

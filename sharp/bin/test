@@ -1964,6 +1964,46 @@ check_supplied_mysql() {
   rm -r "$shop"
 }
 
+# `sharp run` of a project whose sharp.toml lists a service: it installs the program from conda-forge, runs the task
+# the service depends on, has the folder's session start the service, and gives the app what it provides.
+check_supplied_service() {
+  local scratch="$TMPDIR/supplied-service" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' '' '[conda-dependencies]' 'redis-server = "8.*"' '' '[tasks.prepare]' 'cmd = "echo prepared > prepared"' \
+    '' '[services.cache]' \
+    'cmd = "redis-server --port {{ port }} --dir {{ data }} --requirepass {{ secret }} --bind 127.0.0.1"' \
+    'depends-on = ["prepare"]' '' '[services.cache.provides]' \
+    'CACHE_URL = "redis://:{{ secret }}@127.0.0.1:{{ port }}"' >> "$shop/sharp.toml"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton RedisConnection(Environment environment) =' \
+    '        new RedisConnection(environment.require<string>("CACHE_URL"));' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private RedisConnection cache,' \
+    '        private Console console,' '    ) {}' '' '    public void main()' '    {' \
+    '        const visits = this.cache.command(["INCR", "visits"]);' '        if (visits is int) {' \
+    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Installed redis-server"* || $first != *"visit 1"* || $second != *"visit 2"* ||
+    $second == *"Installed "* || ! -f $shop/prepared ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" "$shop/.data/services/cache/log" >&2 || true
+    failed+=("sharp run starts a service of sharp.toml")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
@@ -1974,6 +2014,8 @@ if $projects; then
   add_unit 1 "sharp run starts a Redis nobody gave an address for" '' "$root" check_supplied_redis
   ready_unit "$unit"
   add_unit 1 "sharp run starts a MySQL nobody gave an address for" '' "$root" check_supplied_mysql
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a service of sharp.toml" '' "$root" check_supplied_service
   ready_unit "$unit"
 fi
 

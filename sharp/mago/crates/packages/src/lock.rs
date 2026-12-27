@@ -190,6 +190,23 @@ impl Lock {
         cache: &Path,
     ) -> Result<bool, String> {
         let names: Vec<&str> = std::iter::once(name).chain(extensions.iter().map(String::as_str)).collect();
+
+        self.pin_programs(name, &names, constraints, channel, cache)
+    }
+
+    /// Pins the programs `names` under `key` as [`Lock::pin_server`] pins a server and its extensions.
+    ///
+    /// # Errors
+    ///
+    /// When `channel` doesn't answer, or has no versions of them that fit.
+    pub fn pin_programs(
+        &mut self,
+        key: &str,
+        names: &[&str],
+        constraints: &[(String, String)],
+        channel: &str,
+        cache: &Path,
+    ) -> Result<bool, String> {
         let specs: Vec<String> = names
             .iter()
             .map(|name| match constraints.iter().find(|(limited, _)| limited == name) {
@@ -198,7 +215,7 @@ impl Lock {
             })
             .collect();
         let holds = |platform: &&str| {
-            self.server(name, platform).is_some_and(|programs| {
+            self.server(key, platform).is_some_and(|programs| {
                 names
                     .iter()
                     .zip(&specs)
@@ -216,16 +233,16 @@ impl Lock {
 
                 mago_conda::pick(channel, platform, &specs, cache).map_err(|error| error.to_string())
             };
-            let kept = self
-                .server(name, platform)
-                .and_then(|programs| programs.iter().find(|program| program.name() == name))
-                .filter(|program| program.fits(&specs[0]))
-                .and_then(|program| {
-                    let mut specs = specs.clone();
-                    specs.push(format!("{name} =={}", program.version()));
-
-                    pick(&specs).ok()
-                });
+            // Each one that still fits stays at its version.
+            let mut versions = Vec::new();
+            for (name, spec) in names.iter().zip(&specs) {
+                let held = self.server(key, platform).into_iter().flatten().find(|program| program.name() == *name);
+                if let Some(program) = held.filter(|program| program.fits(spec)) {
+                    versions.push(format!("{name} =={}", program.version()));
+                }
+            }
+            let kept = (!versions.is_empty()).then(|| [specs.clone(), versions].concat());
+            let kept = kept.and_then(|specs| pick(&specs).ok());
             held.insert(
                 platform.to_owned(),
                 match kept {
@@ -234,7 +251,7 @@ impl Lock {
                 },
             );
         }
-        self.servers.insert(name.to_owned(), held);
+        self.servers.insert(key.to_owned(), held);
 
         Ok(true)
     }

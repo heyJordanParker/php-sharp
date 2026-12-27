@@ -5,6 +5,7 @@ pub mod folder;
 pub mod mysql;
 pub mod postgres;
 pub mod redis;
+pub mod service;
 pub mod unprivileged;
 
 use std::io;

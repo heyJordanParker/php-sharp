@@ -66,6 +66,10 @@ struct Step<'tasks> {
 struct Project<'folder> {
     root: &'folder Path,
     started_in: PathBuf,
+    /// The variables `sharp` supplies, which each task gets.
+    variables: &'folder [(String, String)],
+    /// The folder `[conda-dependencies]` are installed in, whose programs each task finds first.
+    programs: Option<&'folder Path>,
 }
 
 impl TaskCommand {
@@ -96,7 +100,8 @@ impl TaskCommand {
                 format!("sharp.toml has no task `{name}`. It has: {names}.")
             });
         };
-        let project = Project { root, started_in: std::env::current_dir().map_err(|error| error.to_string())? };
+        let started_in = std::env::current_dir().map_err(|error| error.to_string())?;
+        let project = Project { root, started_in, variables: &[], programs: None };
         let mut steps = Vec::new();
         order(&project, &tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
         for step in &steps {
@@ -107,6 +112,82 @@ impl TaskCommand {
         }
 
         Ok(0)
+    }
+}
+
+/// Runs each of the tasks `names` of the project at `root` before what needs them, with the `variables` `sharp`
+/// supplies and the programs installed in `programs`. The error is what `sharp` prints before it exits 1.
+pub(crate) fn run_first(
+    root: &Path,
+    names: &[&str],
+    variables: &[(String, String)],
+    programs: Option<&Path>,
+) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let failed = |message: String| format!("error: {message}");
+    let tasks = project::read_tasks(root).map_err(failed)?;
+    let project = Project { root, started_in: root.to_path_buf(), variables, programs };
+    let mut steps = Vec::new();
+    for name in names {
+        let (name, task) =
+            tasks.get_key_value(*name).ok_or_else(|| failed(format!("sharp.toml has no task `{name}`.")))?;
+        let arguments = from_command_line(name, task, &[]).map_err(failed)?;
+        order(&project, &tasks, name, task, arguments, &mut steps).map_err(failed)?;
+    }
+    for step in &steps {
+        if project.run(step).map_err(failed)? != 0 {
+            return Err(failed(format!("the task `{}` failed.", step.name)));
+        }
+    }
+
+    Ok(())
+}
+
+/// The `PATH` of this process with `folder` before it.
+pub(crate) fn path_with(folder: &Path) -> Result<String, String> {
+    let inherited = std::env::var_os("PATH").unwrap_or_else(|| SYSTEM_PATH.into());
+    let folders = std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(folders).map_err(|error| format!("error: PATH can't be set: {error}."))?;
+
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Runs `line` as a task's command runs, with `environment` in `folder`, and gives its exit code. The error continues
+/// "the command".
+fn shell(line: &str, environment: BTreeMap<OsString, OsString>, folder: PathBuf) -> Result<u8, String> {
+    let script = deno_task_shell::parser::parse(line.trim()).map_err(|error| format!("can't be parsed: {error}"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("has no shell: {error}."))?;
+    let code = tokio::task::LocalSet::new().block_on(
+        &runtime,
+        deno_task_shell::execute(
+            script,
+            environment.into_iter().collect(),
+            folder,
+            Default::default(),
+            Default::default(),
+        ),
+    );
+
+    Ok(u8::try_from(code).unwrap_or(1))
+}
+
+/// Runs the command line of a service, with this process's variables and in its folder.
+pub(crate) fn run_line(line: &str) -> ExitCode {
+    let ran = std::env::current_dir()
+        .map_err(|error| format!("has no folder: {error}."))
+        .and_then(|folder| shell(line, std::env::vars_os().collect(), folder));
+    match ran {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("error: the command `{line}` {error}");
+
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -278,29 +359,13 @@ impl Project<'_> {
     }
 
     fn shell(&self, step: &Step<'_>, line: &str) -> Result<u8, String> {
-        let script = deno_task_shell::parser::parse(line.trim())
-            .map_err(|error| format!("`{}`'s command can't be parsed: {error}", step.name))?;
         let folder = step.task.cwd.as_ref().map_or_else(|| self.root.to_path_buf(), |cwd| self.root.join(cwd));
         if !folder.is_dir() {
             return Err(format!("`{}`'s folder `{}` is no folder.", step.name, folder.display()));
         }
         let environment = self.environment(step)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("sharp can't start the task's shell: {error}."))?;
-        let code = tokio::task::LocalSet::new().block_on(
-            &runtime,
-            deno_task_shell::execute(
-                script,
-                environment.into_iter().collect(),
-                folder,
-                Default::default(),
-                Default::default(),
-            ),
-        );
 
-        Ok(u8::try_from(code).unwrap_or(1))
+        shell(line, environment, folder).map_err(|error| format!("`{}`'s command {error}", step.name))
     }
 
     fn environment(&self, step: &Step<'_>) -> Result<BTreeMap<OsString, OsString>, String> {
@@ -313,10 +378,14 @@ impl Project<'_> {
             .and_then(std::fs::canonicalize)
             .map_err(|error| format!("sharp can't find its own path: {error}."))?;
         let inherited = variables.get(&OsString::from("PATH")).cloned().unwrap_or_else(|| SYSTEM_PATH.into());
-        let programs = executable
-            .parent()
-            .map(Path::to_path_buf)
+        for (name, value) in self.variables {
+            variables.insert(name.into(), value.into());
+        }
+        let programs = self
+            .programs
+            .map(|programs| programs.join("bin"))
             .into_iter()
+            .chain(executable.parent().map(Path::to_path_buf))
             .chain([self.root.join("vendor/bin")])
             .chain(std::env::split_paths(&inherited));
         let path = std::env::join_paths(programs).map_err(|error| format!("PATH can't be set: {error}."))?;
@@ -406,7 +475,7 @@ impl Project<'_> {
     }
 }
 
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     if word.is_empty() {
         return "\"\"".to_owned();
     }
