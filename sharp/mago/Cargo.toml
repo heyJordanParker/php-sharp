@@ -198,6 +198,7 @@ mago-collector = { path = "crates/collector" }
 mago-database = { path = "crates/database", default-features = false }
 mago-objects = { path = "crates/objects" }
 mago-guard = { path = "crates/guard" }
+mago-conda = { path = "crates/conda" }
 mago-packages = { path = "crates/packages" }
 mago-orchestrator = { path = "crates/orchestrator" }
 mago-server = { path = "crates/server" }

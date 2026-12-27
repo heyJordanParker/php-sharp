@@ -82,6 +82,11 @@ fn restore(folder: &Path, packages: &[(&str, Option<&str>)], platform: &str, mod
     run(folder, requires, sources, platform, mode)
 }
 
+/// Restores on Linux the project that asks for the package `name` beside it.
+pub fn restore_one(folder: &Path, name: &str) -> Result<Restored, String> {
+    restore(folder, &[(name, None)], "linux-64", Mode::Update)
+}
+
 fn installed(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder.join("vendor/acme"))
         .unwrap()
