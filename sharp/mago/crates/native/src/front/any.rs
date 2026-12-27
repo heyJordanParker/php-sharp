@@ -165,6 +165,14 @@ impl<'program> Front<'program, '_> {
 
             return Ok((test, mir::Expression::Local(held), Type::Mixed));
         }
+        // A `T?` takes null beside what `T` takes, and gives the value as it is held.
+        if let Hint::Nullable(nullable) = hint {
+            let (of_it, ..) = self.type_test(body, held, nullable.hint)?;
+            let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+            let test = mir::Expression::Or(Box::new(null), Box::new(of_it));
+
+            return Ok((test, mir::Expression::Local(held), Type::Mixed));
+        }
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
@@ -254,7 +262,9 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(Vec::new());
         }
-        if !templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct)) {
+        // An enum's case is an object of the enum's class, as an object of a class or a struct is.
+        let kind = templates.get(class).map(|template| &template.kind);
+        if !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
         let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
@@ -288,6 +298,9 @@ impl<'program> Front<'program, '_> {
                 let Some(variable) = variable else {
                     return Ok(test);
                 };
+                if matches!(hint, Hint::Nullable(_)) {
+                    return self.refuse(subject, "A name for a `T?` found in an `Any`");
+                }
                 let local = body.declare(variable.value, kind);
                 let named = mir::Expression::Assign(local, Box::new(read));
                 let named = mir::Expression::Then(Box::new(named), Box::new(mir::Expression::Bool(true)));
