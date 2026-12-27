@@ -15,7 +15,9 @@ public class DbContext
 {
     private static Map<string, ModelBuilder> models = [:];
     private Map<int, TrackedEntry> tracked = [:];
-    private Map<string, Object> identity = [:];
+    private IdentityMap identity = new IdentityMap();
+    /// The answers whose new objects get their `TrackedEntry` once one is asked for, as at a save.
+    private List<PendingRows> pending = [];
     private ContextTransaction? open = null;
 
     public DbContext(
@@ -155,6 +157,7 @@ public class DbContext
     {
         List<TrackedEntry> entries = [];
         List<PropertyValue> values = [];
+        this.makeEntries();
         for (const entry of this.tracked.values()) {
             entries.add(entry.copy());
             for (const property of entry.model.properties()) {
@@ -164,7 +167,7 @@ public class DbContext
             }
         }
 
-        return new ContextSnapshot(entries, values, this.identity);
+        return new ContextSnapshot(entries, values, this.identity.copy());
     }
 
     internal void restore(ContextSnapshot snapshot)
@@ -174,7 +177,8 @@ public class DbContext
             tracked.set(entry.id, entry.copy());
         }
         this.tracked = tracked;
-        this.identity = snapshot.identity;
+        this.identity = snapshot.identity.copy();
+        this.pending = [];
         for (const value of snapshot.values) {
             value.property.fill(value.entity, value.value);
         }
@@ -234,6 +238,7 @@ public class DbContext
         for (int row = 0; row < count; row++) {
             loaded.add(this.entityAt(model, type, answer, row, writer.dialect));
         }
+        this.awaitEntries(model, answer);
 
         return loaded;
     }
@@ -390,14 +395,15 @@ public class DbContext
                 keys.add(values[position]);
             }
         }
-        const key = DbContext.identityKey(model, keys);
-        if (this.identity.get(key) is T known) {
+        if (this.identity.get(model.table, keys) is T known) {
             return known;
         }
         const entity =
             model.make(values) as T ?? throw new InvalidOperationException(
                 "A row function made an object of another class.",
             );
+        // Entries stand in the order their objects were read.
+        this.makeEntries();
         const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
         if (model.keepsRow) {
             entry.answer = new ListRows([row]);
@@ -405,13 +411,14 @@ public class DbContext
             entry.original = this.cellsOf(model, entity, dialect);
         }
         this.tracked.set(entry.id, entry);
-        this.identity.set(key, entity);
+        this.identity.set(model.table, keys, entity);
 
         return entity;
     }
 
     /// The object of a row of the answer, as `entityOf` gives it. Where each column is a property's value as it
-    /// arrives, only the key's columns are read before the object is known to be new, and no list of the row is made.
+    /// arrives, only the key's columns are read before the object is known to be new, no list of the row is made, and
+    /// a new object's entry waits until one is asked for.
     private T entityAt<T : Object>(EntityModel model, Class<T> type, Any answer, int row, Dialect dialect)
     {
         if (model.isFamily || !model.isPlain) {
@@ -419,36 +426,85 @@ public class DbContext
 
             return this.entityOf(model, type, DbContext.valuesAt(answer, row, width), dialect);
         }
-        string key = "";
-        if (model.keyAt >= 0 && EntityCode.column(answer, row, model.keyAt) is int id) {
-            key = `${model.table}#${id}`;
-        } else {
-            List<Any?> keys = [];
-            for (int position = 0; position < model.keyPlaces.count(); position++) {
-                if (model.keyPlaces[position]) {
-                    keys.add(EntityCode.column(answer, row, position));
-                }
-            }
-            key = DbContext.identityKey(model, keys);
-        }
-        if (this.identity.get(key) is T known) {
-            return known;
+        // One `int` key is read once, and the table's objects are found once, for each row of a long answer.
+        const key = model.keyAt >= 0 ? EntityCode.column(answer, row, model.keyAt) : null;
+        const numbered = key is int ? this.identity.numberedFor(model.table) : null;
+        const known = key is int number && numbered != null
+            ? numbered.get(number)
+            : this.identity.get(model.table, DbContext.keyAt(model, answer, row));
+        if (known is T held) {
+            return held;
         }
         const entity =
             model.makeAt(answer, row) as T ?? throw new InvalidOperationException(
                 "A row function made an object of another class.",
             );
-        const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
-        if (model.keepsRow) {
-            entry.answer = answer;
-            entry.at = row;
+        if (key is int number && numbered != null) {
+            numbered.set(number, entity);
         } else {
-            entry.original = this.cellsOf(model, entity, dialect);
+            this.identity.set(model.table, DbContext.keyAt(model, answer, row), entity);
         }
-        this.tracked.set(entry.id, entry);
-        this.identity.set(key, entity);
+        if (!model.keepsRow) {
+            this.makeEntries();
+            const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
+            entry.original = this.cellsOf(model, entity, dialect);
+            this.tracked.set(entry.id, entry);
+        }
 
         return entity;
+    }
+
+    /// The object the context holds for the key of a row of the answer, or null.
+    private Object? knownAt(EntityModel model, Any answer, int row)
+    {
+        if (model.keyAt >= 0 && EntityCode.column(answer, row, model.keyAt) is int number) {
+            return this.identity.number(model.table, number);
+        }
+
+        return this.identity.get(model.table, DbContext.keyAt(model, answer, row));
+    }
+
+    private static List<Any?> keyAt(EntityModel model, Any answer, int row)
+    {
+        List<Any?> keys = [];
+        for (int position = 0; position < model.keyPlaces.count(); position++) {
+            if (model.keyPlaces[position]) {
+                keys.add(EntityCode.column(answer, row, position));
+            }
+        }
+
+        return keys;
+    }
+
+    /// Keeps the answer whose rows `entityAt` read, where their new objects wait for their entries.
+    private void awaitEntries(EntityModel model, Any answer)
+    {
+        if (model.defersEntries) {
+            this.pending.add(new PendingRows(model, answer));
+        }
+    }
+
+    /// Makes the entry of each object a query read that has none yet, in the order the queries gave their rows.
+    private void makeEntries()
+    {
+        if (this.pending.isEmpty()) {
+            return;
+        }
+        const pending = this.pending;
+        this.pending = [];
+        for (const rows of pending) {
+            const count = EntityCode.count(rows.answer);
+            for (int row = 0; row < count; row++) {
+                const entity = this.knownAt(rows.model, rows.answer, row);
+                if (entity == null || this.tracked.has(global.spl_object_id(entity))) {
+                    continue;
+                }
+                const entry = new TrackedEntry(entity, rows.model, EntityState.Unchanged);
+                entry.answer = rows.answer;
+                entry.at = row;
+                this.tracked.set(entry.id, entry);
+            }
+        }
     }
 
     /// The first `width` columns of a row of the answer.
@@ -871,7 +927,12 @@ public class DbContext
         throw new FormatException(`a query lambda's SQL names ${name}, which no relation reaches`);
     }
 
-    private TrackedEntry? entryOf(Object entity) => this.tracked.get(global.spl_object_id(entity));
+    private TrackedEntry? entryOf(Object entity)
+    {
+        this.makeEntries();
+
+        return this.tracked.get(global.spl_object_id(entity));
+    }
 
     private Dialect dialect() =>
         this.database is SystemMySqlDatabase
@@ -880,6 +941,7 @@ public class DbContext
 
     private void detectChanges()
     {
+        this.makeEntries();
         const dialect = this.dialect();
         for (const entry of this.tracked.values()) {
             this.detect(entry, dialect);
@@ -920,7 +982,7 @@ public class DbContext
         entry.original = cells;
         entry.answer = null;
         const keys = entry.model.keys.map(column => column.property.read(entry.entity));
-        this.identity.set(DbContext.identityKey(entry.model, keys), entry.entity);
+        this.identity.set(entry.model.table, keys, entry.entity);
     }
 
     internal async void reload(TrackedEntry entry)
@@ -970,7 +1032,7 @@ public class DbContext
 
     private async Object byKey(EntityModel model, Any key)
     {
-        const known = this.identity.get(DbContext.identityKey(model, [key]));
+        const known = this.identity.get(model.table, [key]);
         if (known != null) {
             return known;
         }
@@ -1294,10 +1356,9 @@ public class DbContext
         const dialect = this.dialect();
         for (const step of steps) {
             const entry = step.entry;
-            const key =
-                DbContext.identityKey(entry.model, entry.model.keys.map(column => column.property.read(entry.entity)));
+            const key = entry.model.keys.map(column => column.property.read(entry.entity));
             if (step.kind == StepKind.Delete) {
-                this.identity.remove(key);
+                this.identity.remove(entry.model.table, key);
                 this.tracked.remove(entry.id);
 
                 continue;
@@ -1308,7 +1369,7 @@ public class DbContext
                 ? step.cells
                 : this.cellsOf(entry.model, entry.entity, dialect);
             entry.answer = null;
-            this.identity.set(key, entry.entity);
+            this.identity.set(entry.model.table, key, entry.entity);
         }
     }
 
@@ -1318,17 +1379,6 @@ public class DbContext
         names.indexOf(name) ?? throw new InvalidOperationException(
             `${DbContext.shortName(model.type)}: the table ${model.table} has no column ${name}.`,
         );
-
-    /// The key of the identity map. One `int` key, which most tables have, is written as it is, since a read of many rows
-    /// takes a key for each: any other key is written as JSON, which starts with `[`.
-    private static string identityKey(EntityModel model, List<Any?> key)
-    {
-        if (key.count() == 1 && key[0] is int id) {
-            return `${model.table}#${id}`;
-        }
-
-        return model.table + "#" + (global.json_encode(key) as string ?? "");
-    }
 
     private Any? keyOf(Object entity, EntityRelation relation)
     {
