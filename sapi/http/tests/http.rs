@@ -1661,7 +1661,7 @@ final class Legacy
         if (isset($_GET['hold'])) {
             echo 'held';
             flush();
-            file_get_contents($_GET['hold']);
+            file_get_contents((string) $_GET['hold']);
         }
         if (isset($_GET['shutdown'])) {
             register_shutdown_function(static function () use ($work): void {
@@ -1676,7 +1676,7 @@ final class Legacy
     public static function end(): string
     {
         if (isset($_GET['leave'])) {
-            file_get_contents($_GET['leave']);
+            file_get_contents((string) $_GET['leave']);
             while (true) {
                 echo str_repeat('x', 65536);
                 flush();
