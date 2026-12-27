@@ -114,7 +114,7 @@ import App.PaymentGateway;
 // app/Shop/Checkout.sharp
 public class Checkout
 {
-    public Checkout(Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(Mailer mailer, PaymentGateway gateway) { }
 }
 ```
 

@@ -438,6 +438,7 @@ public class Billing {
     public const int RATE = Rates.current();                               // compile error: a constant's value is known before the code runs, and Rates.current() runs code
     public const Money PRICE = new Money(999);                             // compile error: a constant's value is known before the code runs, and new Money(999) runs code
     private static int rate = Rates.current();                            // compiles: a static field's initial value may call code
+    public static int current() => Billing.rate;
 }
 ```
 
@@ -12100,7 +12101,7 @@ import App.PaymentGateway;
 
 public class Checkout
 {
-    public Checkout(Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(Mailer mailer, PaymentGateway gateway) { }
 }
 ```
 
