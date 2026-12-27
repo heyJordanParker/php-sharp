@@ -91,7 +91,7 @@ public class Desk
     [McpTool("Prints an order.")]
     public FileContent print(Find find) => new FileContent("ab".toBytes(), "application/pdf");
 
-    public string ping(NoRoute route) => "pong";
+    internal string ping(NoRoute route) => "pong";
 }
 
 SHARP,
