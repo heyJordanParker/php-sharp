@@ -181,7 +181,7 @@ unsafe extern "C" fn get_namespace_name(_: *const c_void, arguments: *const Word
 unsafe extern "C" fn get_parent_class(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |class, _| {
-        let parent = names::parent_of(class);
+        let parent = names::shown(names::parent_of(class));
         let parent = names::class_named(&parent);
 
         Words::new(parent.map_or(Mixed::Bool(false), mirror))

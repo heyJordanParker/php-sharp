@@ -122,7 +122,7 @@ unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: 
 unsafe extern "C" fn get_declaring_class(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |held, _| {
-        Words::new(reflection_class::mirror(held.declared_by.clone()))
+        Words::new(reflection_class::mirror(names::shown(held.declared_by.clone())))
     })
 }
 

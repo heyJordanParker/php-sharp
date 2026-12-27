@@ -1587,15 +1587,18 @@ fn a_text_extends_std_class() -> Result<(), Box<dyn std::error::Error>> {
         &main_file,
         b"<?php
 class Bag extends stdClass { public $known = 1; }
+class Held extends ArrayObject {}
 $bag = new Bag;
 echo (int) ($bag instanceof stdClass), ' ', get_parent_class($bag), ' ', json_encode($bag);
+echo ' ', get_parent_class(new Held), ' ', (new ReflectionClass(Held::class))->getParentClass()->getName();
+echo ' ', implode(',', class_parents(new Held)), ' ', (int) in_array('ArrayObject', class_implements(new Held));
 ",
     )?;
     let mut output = Vec::new();
 
     mago_native::eval::include(&main_file, false, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, r#"1 stdClass {"known":1}"#);
+    assert_eq!(String::from_utf8(output)?, r#"1 stdClass {"known":1} ArrayObject ArrayObject ArrayObject 0"#);
 
     Ok(())
 }

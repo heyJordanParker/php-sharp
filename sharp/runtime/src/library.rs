@@ -2169,11 +2169,7 @@ fn get_parent_class(arguments: &[Mixed]) -> Given {
             class
         }
     };
-    let mut parent = names::parent_of(&class);
-    // A program's class extends `stdClass` through the one the compiler writes for it.
-    if parent.eq_ignore_ascii_case(b"SharpStdClass") {
-        parent = b"stdClass".to_vec();
-    }
+    let parent = names::shown(names::parent_of(&class));
 
     Ok(if parent.is_empty() { Mixed::Bool(false) } else { written(names::written(&parent)) })
 }

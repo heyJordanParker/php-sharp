@@ -2076,10 +2076,46 @@ pub fn parents_of(class: &[u8]) -> Vec<Vec<u8>> {
     let mut at = names.named(class);
     while let Some(parent) = names.classes.get(&at).map(|held| &held.parent).filter(|parent| !parent.is_empty()) {
         at = names.named(parent);
-        parents.push(names.declared_name(&at));
+        parents.push(shown(names.declared_name(&at)));
     }
 
     parents
+}
+
+/// The built-in classes a program's class extends through one the compiler writes in PHP, named `Sharp` before the
+/// built-in's name.
+const WRITTEN: [&[u8]; 18] = [
+    b"ArrayObject",
+    b"SplObjectStorage",
+    b"SplDoublyLinkedList",
+    b"SplStack",
+    b"SplQueue",
+    b"FilterIterator",
+    b"SplHeap",
+    b"SplMinHeap",
+    b"SplMaxHeap",
+    b"SplPriorityQueue",
+    b"ArrayIterator",
+    b"RecursiveArrayIterator",
+    b"SplFixedArray",
+    b"DateTime",
+    b"DateTimeImmutable",
+    b"DateTimeZone",
+    b"DateInterval",
+    b"stdClass",
+];
+
+/// The built-in's own name, where the name is the class written in its place.
+fn built_in(class: &[u8]) -> Option<&'static [u8]> {
+    let (prefix, rest) = class.split_at_checked(b"Sharp".len())?;
+    let written = prefix.eq_ignore_ascii_case(b"Sharp");
+
+    WRITTEN.into_iter().find(|name| written && rest.eq_ignore_ascii_case(name))
+}
+
+/// A class's name as the program reads it: the built-in's for the class written in its place.
+pub(crate) fn shown(class: Vec<u8>) -> Vec<u8> {
+    built_in(&class).map_or(class, <[u8]>::to_vec)
 }
 
 /// Each interface the class of the name implements, or takes from above it, as each declares its name.
@@ -2094,6 +2130,8 @@ pub fn interfaces_of(class: &[u8]) -> Vec<Vec<u8>> {
         at = names.named(parent);
         interfaces.retain(|interface| *interface != at);
     }
+    // What a written class stands for is listed above its class with the interfaces, and is none of them.
+    interfaces.retain(|interface| !WRITTEN.iter().any(|class| class.eq_ignore_ascii_case(interface)));
 
     interfaces.iter().map(|interface| names.declared_name(interface)).collect()
 }
