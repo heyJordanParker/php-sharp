@@ -4081,7 +4081,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Flags a write of the field `index`, when it is a `late` number.
     fn flag_write(&self, object: PointerValue<'context>, class: ClassId, index: usize) -> Result<(), Failure> {
-        let late = self.classes[class.0].late.iter().any(|(slot, _)| *slot == index);
+        let late = self.classes[class.0].late.iter().any(|late| late.field == index);
         if late && !self.classes[class.0].fields[index].is_counted() {
             let flag = self.slot(object, class, index + 1)?;
             self.store(flag, self.context.bool_type().const_int(1, false).into())?;

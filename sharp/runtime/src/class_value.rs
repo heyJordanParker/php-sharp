@@ -188,30 +188,6 @@ pub unsafe extern "C" fn sharp_class_variants(records: *const Records, value: Ma
     list.map_or_else(|| List::new(Vec::new()), List::clone)
 }
 
-/// The class value of each variant of the family, in the order of the names they go by.
-///
-/// # Safety
-///
-/// `records` is the table compiled code writes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_class_variants(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
-    // SAFETY: the caller's.
-    let table = unsafe { &*records };
-    // SAFETY: the table holds `count` records, which live as long as the program.
-    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
-    let mut found: Vec<&Facts> = all
-        .iter()
-        .filter(|facts| {
-            let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
-
-            family && !facts.value.contains(&b'<')
-        })
-        .collect();
-    found.sort_by_key(|facts| facts.tag.as_deref().map(|tag| &**tag));
-
-    List::new(found.into_iter().map(|facts| Text::clone(&facts.value)).collect())
-}
-
 /// The class values of the interfaces the class implements.
 ///
 /// # Safety

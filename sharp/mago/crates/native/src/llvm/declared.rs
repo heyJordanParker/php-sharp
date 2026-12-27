@@ -245,7 +245,7 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
             let field = Expression::Field(Box::new(object), ClassId(class), at);
             let mut value = boxed(*kind, field);
             // A `string` or an object property that holds nothing yet is a null pointer, which says so here.
-            if held.late.iter().any(|(late, _)| *late == at) {
+            if held.late.iter().any(|late| late.field == at) {
                 let object = Box::new(Expression::Local(Local(0)));
                 let set = Expression::IsWritten(object, ClassId(class), at);
                 let nothing = Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new());

@@ -581,7 +581,8 @@ impl Front<'_, '_> {
         let variants = variants(tables, &instance.class);
         // A struct or a class that declares its own `parse` reads through it, with no reader of its fields.
         let declares = |template: &Declared| {
-            template.kind != Kind::Enum && template.methods.iter().any(|method| method.name == b"parse" && method.is_static)
+            template.kind != Kind::Enum
+                && template.methods.iter().any(|method| method.name == b"parse" && method.is_static)
         };
         if variants.is_empty() && tables.templates.get(&instance.class).is_some_and(declares) {
             return self.read_declared(tables, errors, instance, expected, written);
@@ -594,7 +595,7 @@ impl Front<'_, '_> {
         }
         let template = tables.templates.get(&instance.class).ok_or(UNREAD)?;
         if template.kind == Kind::Struct && template.backed {
-            return self.read_backed(tables, errors, instance, template, expected, written);
+            return self.read_backed(tables, errors, instance, expected, written);
         }
         let info = self.info(tables, instance).ok_or(UNREAD)?;
         let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
@@ -942,7 +943,6 @@ impl Front<'_, '_> {
         tables: &Tables,
         errors: Errors,
         instance: &Instance,
-        template: &Declared,
         expected: &str,
         written: &mut Written,
     ) -> Result<(), &'static str> {
