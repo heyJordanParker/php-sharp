@@ -419,6 +419,7 @@ namespace App.Trials;
 public enum Plan : string {
     case Free = "free";
     case Pro = "pro";
+    public static int current() => Billing.rate;
 }
 
 public class Billing {
@@ -437,7 +438,7 @@ public class Billing {
     };
     public const int RATE = Rates.current();                               // compile error: a constant's value is known before the code runs, and Rates.current() runs code
     public const Money PRICE = new Money(999);                             // compile error: a constant's value is known before the code runs, and new Money(999) runs code
-    public static int rate = Rates.current();                             // compiles: a static field's initial value may call code
+    private static int rate = Rates.current();                            // compiles: a static field's initial value may call code
 }
 ```
 
@@ -814,7 +815,7 @@ namespace App;
 
 public class Profile
 {
-    public int? total = null;                // compiles: starts as null
+    private int? total = null;               // compiles: starts as null
     private int? count;                      // compile error: give count an initial value, or set it on every path through the constructor
     public string? nickname { get; set; }    // compile error: give nickname an initial value, or set it on every path through the constructor
     public string? note { get; }             // compiles: the constructor sets it once
@@ -822,6 +823,8 @@ public class Profile
     public string? handle { get; }           // compile error: give handle an initial value, or set it on every path through the constructor
     public int level { get; set; }           // compiles: the constructor sets it
     public int rank { get; set; }            // compile error: give rank an initial value, or set it on every path through the constructor
+
+    public int? sum() => this.total;
 
     public Profile(string? note, bool claimed)
     {
@@ -930,11 +933,11 @@ public class Visits
 
 <!-- example static-initial-values: members -->
 ```csharp
-public static int hits = 0;                      // compiles
+public static int hits { get; } = 0;             // compiles
 private static int misses;                       // compile error: give misses an initial value
 public static string? region { get; set; } = null;   // compiles: starts as null
 public static string? zone { get; set; }         // compile error: give zone an initial value
-public static List<int> sizes = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
+public static List<int> sizes { get; } = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
 public static int limit { get; } = 10;           // compiles: get-only, set only by its initial value and the static constructor
 ```
 
@@ -1738,11 +1741,13 @@ A constructor is named after its class. A parameter with an access modifier decl
 <!-- example parameter-members: members in StoreService -->
 ```csharp
 public StoreService(
-    public Planner planner,
+    private Planner planner,
     [Field(label: "Account")] public Account account { get; private set; },
 ) {
     if (!account.active) { throw new InactiveAccount(account); }
 }
+
+public Planner plans() => this.planner;
 ```
 
 **A member declared on a parameter is a property like one declared in the class body:** its access levels, accessors, accessor bodies, observers, behaviors and attributes, and a default after its accessors and behaviors, which the call may leave out. A default before the accessors, as PHP orders a promoted property, is a compile error that says to write it after them. The argument is a write while the constructor runs, so a `set` body and the behaviors run on it, and on the default too, while the observers wait until the object is built, as section 6.2 says. A parameter without a default is required by every call, so `required` on one is a compile error. A computed property and `lazy` compute their own value, and a parameter receives one, and `static` belongs to no one object, so each goes on a member in the class body:
@@ -3740,8 +3745,8 @@ A function type is written as `Function<ReturnType(ParameterTypes)>`, in the sam
 
 <!-- example function-types: members -->
 ```csharp
-public Function<Money?(readonly Line, string)> priceOf = (line, currency) => null
-public Function<void(Order)>? onPaid = null
+public Function<Money?(readonly Line, string)> priceOf { get; } = (line, currency) => null
+public Function<void(Order)>? onPaid { get; } = null
 public Function<bool(Order)> eligibleFor(Account account)
 ```
 
@@ -5908,7 +5913,7 @@ Any? payment = new Paid();
 -->
 ```csharp
 if (response is { status: 200 }) { … }                          // ignores headers, body and the rest
-if (response is { status: 200, body: { type: "json" } }) { … }   // nests into a property that is itself an object
+if (response is { status: 200, body: { type: not "" } }) { … }   // nests into a property that is itself an object
 if (payment is Paid { amount: > 1000 } big) { … }               // tests the type and one property, and binds big
 ```
 
@@ -7468,7 +7473,8 @@ A `null` default needs the `?` too, for every type, on a field, a property or a 
 <!-- example null-defaults: members -->
 ```csharp
 private string name = null;              // compile error: write string? name = null
-public string? nickname = null;          // compiles
+private string? nickname = null;         // compiles
+public string? nick() => this.nickname;
 public void tag(string label = null)     // compile error: write string? label = null
 ```
 
@@ -8250,10 +8256,11 @@ import App.Field;
 
 public class Product
 {
-    [Field] public List<string> tags = [];
-    [Field] public int? stock = null;
+    [Field] List<string> tags = [];
+    [Field] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
+    public int stocked() => this.tags.count() + (this.stock ?? 0);
 }
 ```
 
@@ -8753,7 +8760,9 @@ namespace App.Shelf;
 
 internal class FieldAudit : Audit
 {
-    public int count = 1;
+    private int count = 1;
+
+    public int reads() => this.count;
 
     public Any? read(Object target) => typeof(FieldAudit).fields()[0].get(target);   // compiles: a field's read runs no code
 }
@@ -11229,7 +11238,7 @@ Take an effect object as a constructor or method parameter, and return it, like 
 ```csharp
 public class TenantCache
 {
-    public TenantCache(public SessionStore store) { }
+    public TenantCache(SessionStore store) { }
 }
 ```
 
@@ -11299,8 +11308,8 @@ public interface PaymentGateway
     Charge charge(Cart cart) uses Http;              // implementations may reach Http, nothing else
 }
 
-public Function<Money(Offer)> priceOf = (offer) => Money.zero("USD");      // a pure function value
-public Function<Charge(Cart) uses Http> charge = (cart) => new Charge();   // may reach Http
+public Function<Money(Offer)> priceOf { get; } = (offer) => Money.zero("USD");      // a pure function value
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();   // may reach Http
 ```
 
 ### Effects in function types
@@ -11311,10 +11320,10 @@ List a function type's effects inside its brackets, after the parameter types.
 
 <!-- example function-type-effects: members -->
 ```csharp
-public Function<Charge(Cart) uses Http> charge = (cart) => new Charge();          // compiles
-public Function<Charge(Cart) uses Http>? fallback = null;                          // compiles
-public Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];         // compiles: Http and Mail are both effects
-public Function<int(Function<int(int) uses Http>)> apply = (step) => 0;            // compiles
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();  // compiles
+public Function<Charge(Cart) uses Http>? fallback { get; } = null;                  // compiles
+public Map<string, Function<Charge(Cart) uses Http, Mail>> handlers { get; } = [:]; // compiles: Http and Mail are both effects
+public Function<int(Function<int(int) uses Http>)> apply { get; } = (step) => 0;    // compiles
 ```
 
 An implementation that calls plain PHP fits the declaration only through an `extern` line that names effects the declaration allows:
@@ -11858,7 +11867,7 @@ import App.Features.Flags;          // compiles: App.Mail imports App.Features, 
 
 public class FlaggedMailer : Mailer
 {
-    public FlaggedMailer(public Flags flags) { }
+    public FlaggedMailer(Flags flags) { }
 }
 ```
 
@@ -12092,7 +12101,7 @@ import App.PaymentGateway;
 
 public class Checkout
 {
-    public Checkout(public Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(Mailer mailer, private PaymentGateway gateway) { }
 }
 ```
 
