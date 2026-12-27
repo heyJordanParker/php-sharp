@@ -290,7 +290,7 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"MB_CASE_FOLD_SIMPLE" => Expression::Int(7),
         b"STR_PAD_LEFT" => Expression::Int(0),
         b"FILTER_VALIDATE_BOOLEAN" => Expression::Int(258),
-        b"FILTER_NULL_ON_FAILURE" => Expression::Int(134_217_728),
+        b"FILTER_NULL_ON_FAILURE" => Expression::Int(0x0800_0000),
         b"PATHINFO_EXTENSION" => Expression::Int(4),
         b"PATHINFO_FILENAME" => Expression::Int(8),
         b"FILTER_VALIDATE_URL" => Expression::Int(273),
