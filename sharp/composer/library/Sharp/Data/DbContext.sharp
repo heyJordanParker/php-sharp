@@ -228,9 +228,11 @@ public class DbContext
         const model = this.modelOf(type);
         const writer = this.writer(query);
         const sql = query.select(model.selected, model, writer);
+        const answer = await this.database.answer(sql, writer.values());
+        const count = EntityCode.count(answer);
         List<T> loaded = [];
-        for (const row of await this.database.rows(sql, writer.values())) {
-            loaded.add(this.entityOf(model, type, row, writer.dialect));
+        for (int row = 0; row < count; row++) {
+            loaded.add(this.entityAt(model, type, answer, row, writer.dialect));
         }
 
         return loaded;
@@ -246,7 +248,18 @@ public class DbContext
         }
         const sql = query.selectJoined(model, joins, writer);
 
-        return this.included(model, type, joins, await this.database.rows(sql, writer.values()), writer.dialect);
+        const answer = await this.database.answer(sql, writer.values());
+        int width = model.columnNames().count();
+        for (const join of joins) {
+            width += join.target.columnNames().count();
+        }
+        const count = EntityCode.count(answer);
+        List<List<Any?>> rows = [];
+        for (int row = 0; row < count; row++) {
+            rows.add(DbContext.valuesAt(answer, row, width));
+        }
+
+        return this.included(model, type, joins, rows, writer.dialect);
     }
 
     private List<T> included<T : Object>(
@@ -387,7 +400,7 @@ public class DbContext
             );
         const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
         if (model.keepsRow) {
-            entry.row = row;
+            entry.answer = new ListRows([row]);
         } else {
             entry.original = this.cellsOf(model, entity, dialect);
         }
@@ -395,6 +408,58 @@ public class DbContext
         this.identity.set(key, entity);
 
         return entity;
+    }
+
+    /// The object of a row of the answer, as `entityOf` gives it. Where each column is a property's value as it
+    /// arrives, only the key's columns are read before the object is known to be new, and no list of the row is made.
+    private T entityAt<T : Object>(EntityModel model, Class<T> type, Any answer, int row, Dialect dialect)
+    {
+        if (model.isFamily || !model.isPlain) {
+            const width = model.isFamily ? model.width + 1 : model.width;
+
+            return this.entityOf(model, type, DbContext.valuesAt(answer, row, width), dialect);
+        }
+        string key = "";
+        if (model.keyAt >= 0 && EntityCode.column(answer, row, model.keyAt) is int id) {
+            key = `${model.table}#${id}`;
+        } else {
+            List<Any?> keys = [];
+            for (int position = 0; position < model.keyPlaces.count(); position++) {
+                if (model.keyPlaces[position]) {
+                    keys.add(EntityCode.column(answer, row, position));
+                }
+            }
+            key = DbContext.identityKey(model, keys);
+        }
+        if (this.identity.get(key) is T known) {
+            return known;
+        }
+        const entity =
+            model.makeAt(answer, row) as T ?? throw new InvalidOperationException(
+                "A row function made an object of another class.",
+            );
+        const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
+        if (model.keepsRow) {
+            entry.answer = answer;
+            entry.at = row;
+        } else {
+            entry.original = this.cellsOf(model, entity, dialect);
+        }
+        this.tracked.set(entry.id, entry);
+        this.identity.set(key, entity);
+
+        return entity;
+    }
+
+    /// The first `width` columns of a row of the answer.
+    private static List<Any?> valuesAt(Any answer, int row, int width)
+    {
+        List<Any?> values = [];
+        for (int at = 0; at < width; at++) {
+            values.add(EntityCode.column(answer, row, at));
+        }
+
+        return values;
     }
 
     /// The value of each column of `model`, from a row's values.
@@ -422,8 +487,9 @@ public class DbContext
     /// What the database held of the entry's object when it was last read or saved, one list of cells for each column.
     internal List<List<Any?>> originalOf(TrackedEntry entry)
     {
-        const row = entry.row;
-        if (row != null) {
+        const answer = entry.answer;
+        if (answer != null) {
+            const row = DbContext.valuesAt(answer, entry.at, entry.model.width);
             const dialect = this.dialect();
             const values = entry.model.isPlain ? row : this.valuesOf(entry.model, row, dialect);
             List<List<Any?>> cells = [];
@@ -431,7 +497,7 @@ public class DbContext
                 cells.add(this.cellsOfColumn(entry.model.columns[position], values[position], dialect));
             }
             entry.original = cells;
-            entry.row = null;
+            entry.answer = null;
         }
 
         return entry.original;
@@ -852,7 +918,7 @@ public class DbContext
     private void storedAs(TrackedEntry entry, List<List<Any?>> cells)
     {
         entry.original = cells;
-        entry.row = null;
+        entry.answer = null;
         const keys = entry.model.keys.map(column => column.property.read(entry.entity));
         this.identity.set(DbContext.identityKey(entry.model, keys), entry.entity);
     }
@@ -1241,7 +1307,7 @@ public class DbContext
             entry.original = step.kind == StepKind.Update && step.binds.isEmpty() && step.computed.isEmpty()
                 ? step.cells
                 : this.cellsOf(entry.model, entry.entity, dialect);
-            entry.row = null;
+            entry.answer = null;
             this.identity.set(key, entry.entity);
         }
     }

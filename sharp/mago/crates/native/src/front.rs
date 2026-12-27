@@ -10238,6 +10238,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.entity_row(body, class.value, values.value);
             }
             if self.names_internal(object)
+                && name.value == b"entityRowAt"
+                && let [Argument::Positional(class), Argument::Positional(answer), Argument::Positional(row)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.entity_row_at(body, [class.value, answer.value, row.value]);
+            }
+            if self.names_internal(object)
                 && name.value == b"createInstance"
                 && let [Argument::Positional(of), Argument::Positional(values)] = arguments.arguments.as_slice()
             {
