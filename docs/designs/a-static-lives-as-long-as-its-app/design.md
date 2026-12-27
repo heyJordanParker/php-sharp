@@ -8,23 +8,15 @@ none from the language owner. The data lane builder's profile of the 1-row DbCon
 
 > I WANT RAW SPEED
 
-A native web app then pays for a static cache once per thread.
+A native web app then builds each cache once per thread.
+
+> make the CORRECT way the ONLY way
+
+A static becomes app state, so a request can no longer leave its own value in one.
 
 ## Problem
 
-A native web app keeps a cache in a static, as `Sharp.Data` keeps each table's model in `EntityModel.built`. The native server drops every static as each request ends, so this page answers the same line three times:
-
-```text
-private static int hits = 0;
-public async void main(HttpContext context) { Web.hits++; context.response.write(`hits ${Web.hits}\n`); }
-
-$ curl :8080; curl :8080; curl :8080
-hits 1
-hits 1
-hits 1
-```
-
-`EntityModel.mappingOf` then costs about 137,000 of the 1-row DbContext page's 240,000 instructions, on every request.
+`Sharp.Data` keeps each table's model in the static `EntityModel.built`. The native server drops every static as each request ends, so `EntityModel.mappingOf` costs about 137,000 of the 1-row DbContext page's 240,000 instructions, on every request.
 
 ## Why
 
@@ -36,52 +28,70 @@ The language owner's goal of a PHP# that runs up to 100 times faster.
 
 ## Current state
 
-A request that waits on a time or a query pauses, and its thread answers other requests meanwhile (`pause` in `sharp/runtime/web/src/lib.rs`). Each request copies each class's statics on first use (`sharp_statics` in `sharp/runtime/src/statics.rs`, the list `COPIED`), carries the copy through each pause in `Kept`, and drops it with `statics::forget`. Commit `ef79b9a07b8` built this, on the native build's branch.
+A request that waits on a time or a query pauses, and its thread answers other requests meanwhile (`pause` in `sharp/runtime/web/src/lib.rs`). Each request copies each class's statics on first use (`sharp_statics` in `sharp/runtime/src/statics.rs`, the list `COPIED`), carries the copy through each pause in `Kept`, and drops it with `statics::forget`, as commit `ef79b9a07b8` built it.
 
 ## Root cause
 
-Commit `ef79b9a07b8` gave each request its own statics "as on PHP's engine", because a paused request shares its thread with the requests that run while it waits. The decision behind it: the native server has no system precedent for its threads and its apps, so each change borrowed one from PHP, php-fpm's request there and FrankenPHP's worker in revisions 1 to 4 of this design. Both keep a request alone with its statics, PHP's share-nothing request. No modern server works so: actix-web, Kestrel and Node keep app state shared by the requests in flight, and give what one request owns a scope of its own.
+Commit `ef79b9a07b8` gave each request its own statics "as on PHP's engine", because a paused request shares its thread with the requests that run while it waits. The decision behind it: the native server names no one system it copies for its threads, apps and state, only uWebSockets for its connection and write path, so each change borrowed a model from PHP, php-fpm's request there and FrankenPHP's worker in revisions 1 to 4.
 
 ## Solution
 
-The native server copies actix-web's `HttpServer`, a modern Rust server near the top of TechEmpower's tables. actix-web runs one worker per CPU, calls the app factory once on each, and runs every request of a connection on its worker's thread, where requests that wait interleave and share that worker's `App` and state. What one request owns lives in its request's extensions. It is uWebSockets' thread model, which PHP#'s connection and write path already copies, so the server holds one model.
+The whole native server copies uWebSockets, which its connection and write path already copy. A uWebSockets `App` belongs to the thread whose event loop runs it, a server that uses more cores runs one `App` on each thread, and every request that thread runs shares its `App`, also while one waits. So each server thread holds one app: one set of statics, built on first use and kept until a new compile.
 
-So each server thread holds one app: one set of compiled statics, built on first use and kept until a new compile. Every request the thread runs shares it, also while another request waits, and what one request owns goes in a scoped service, the request's own scope (`docs/spec.md` section 32). A server's statics take its thread count times one app's. No setting, queue or thread move is added.
+uWebSockets is C++ and leaves shared state to the developer. PHP# makes the wrong use impossible, as Rust does for a `static`: a static is set by its initial value alone. A value computed once is a `static lazy`, a value one request owns a scoped service, and a value requests share a singleton service. A static that holds a collection is filled through its methods, as `EntityModel.built.set` is, the way Rust changes a `static` only through a type built for it, so request state kept there is written on purpose. The analyzer in `sharp/mago` checks the rule, behind its unchanged Capabilities. Plain PHP files keep PHP's rules, so a PHP library that keeps a request's value in a static shares it, as under php-http's workers.
 
 ## Ways
 
-| Wanted | CURRENT | A: one app per thread | B: one app per process | C: a worker each request holds |
+| Wanted | CURRENT | A: one app per thread, statics set once | B: one app per thread, statics assignable | C: a worker each request holds |
 | --- | --- | --- | --- | --- |
 | A static cache lasts across requests | no | yes | yes | yes |
-| A static is app state, request state is scoped | no | yes | yes | no |
-| No code reaches a static from two threads | yes | yes | no | yes |
+| A request can't leave its own value in a static another reads | yes | yes | no | yes |
 | The number of apps is fixed | no | yes | yes | yes |
 
-B fails the third row: refcounts are plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`), so one app on every thread would make every value's count atomic. C fails the second: it keeps each request alone with its statics and needs a `workers` setting, a request queue and responses written from another thread for it. `shaping.md` holds the fit check.
+B fails the second row: a request that keeps the signed-in user in a static, waits on a query and reads it back gets another visitor's. C needs a `workers` setting, a request queue and responses written from another thread. `shaping.md` holds the fit check.
 
 ## User's perspective
 
-The hits page answers `hits 1`, `hits 2`, `hits 3` on one connection, and the counts interleave over the server's threads, as over php-http's workers. A request that writes a static, waits, and reads it back can see what another request wrote meanwhile, as in actix-web and Node; a value one request owns goes in a scoped service. The 1-row DbContext page drops by the 137,000 instructions of `EntityModel.mappingOf`.
+A developer who writes `Web.hits += 1`, or keeps the signed-in user in a static, gets a compile error that names where the value belongs. The 1-row DbContext page drops by the 137,000 instructions of `EntityModel.mappingOf`.
 
 ## UX
 
-A developer reads what a static keeps in `docs/spec.md` line 925, which changes so:
+```text
+$ sharp check
+error: `Web.user` is set by its initial value alone, because every request
+       of a server thread shares it, also while one waits
+  --> app/Web.sharp:9:9
+   |
+ 9 |         Web.user = user;
+   |         ^^^^^^^^^^^^^^^
+help: keep a value one request owns in a scoped service, a value requests
+      share in a singleton service, and a value computed once in `static lazy`
+```
+
+A static with a `set` accessor is the same error, on the accessor. `docs/spec.md` line 925 and its example change so:
 
 ```diff
+-        Visits.hits += 1;
+-
+         return Visits.hits;
+...
 -... A host that runs several workers runs one app in each. A get-only static ...
-+... A host that runs several workers runs one app in each. The native server's
-+worker is its thread: the requests a thread runs share its app, also while one of
-+them waits, so a value one request owns belongs in a scoped service (section 32).
++... A host that runs several workers runs one app in each, and the native server
++runs one on each thread, which every request of that thread shares, also while one
++waits. So a static is set by its initial value alone: a value one request owns is
++a scoped service, and a value requests share is a singleton service (section 32).
 +A get-only static ...
 ```
 
 ## Architecture
 
-- A1. `statics.rs` gets `AppStatics`, one app's compiled statics, which is `COPIED`'s list today, and a thread-local `APP: Option<Rc<AppStatics>>`, built on the thread's first use. A request takes the `Rc` as it starts, and `sharp_statics` reads that request's app.
-- A2. `Kept` carries the request's `Rc<AppStatics>` through each pause, in place of `COPIED`. `COPIED`, `Copied`, `per_request` and `statics::forget()` go.
-- A3. `App::handle` calls `statics::cut()` in place of `statics::forget()` after a request ended by `request-timeout` or `heap-hard-limit`. It empties `APP`, so the next request builds the app again and a half-run initial value never reaches it, while a request in flight keeps the app it took. A request ended by `exit` or an exception leaves `APP` alone.
+- A1. `statics.rs` gets `AppStatics`, one app's statics, `COPIED`'s list today, and a thread-local `APP: Option<Rc<AppStatics>>`, built on the thread's first use. A request takes the `Rc` as it starts, and `sharp_statics` reads that request's app.
+- A2. `Kept` carries the request's `Rc<AppStatics>` through each pause. `COPIED`, `Copied`, `per_request` and `statics::forget()` go.
+- A3. After a request ended by `request-timeout` or `heap-hard-limit`, `App::handle` calls `statics::cut()`, which empties `APP`, so a half-run initial value never reaches the next request, while a request in flight keeps its app.
 - A4. A new compile starts a new generation, whose threads start with `APP` empty.
-- A5. `docs/spec.md` line 925 changes as UX shows, and `$SHARP_LOOP/precedents.md` names actix-web for the native server's threads, apps and state.
+- A5. The analyzer refuses an assignment to a static in PHP# code, `=`, a compound assignment, `++` and `--`, also through `self` and `static`, and a static's `set` accessor, with UX's error.
+- A6. `Sharp.Analysis`'s four assignments go: `Hosts.loads` and `Hosts.sent` become `static lazy`, `Hosts.register` adds to `Hosts.workers` with `add`, and `MetadataCache` keeps its cache per generation in a static `Map`.
+- A7. `docs/spec.md` changes as UX shows, and `$SHARP_LOOP/precedents.md` names uWebSockets for the whole native server: its connection, its write path, its threads and its apps.
 
 No object in an app's statics runs `__destruct` at a request's end: only the PHP-text interpreter arms one (`sharp/mago/crates/native/src/interpret.rs:1915`).
 
@@ -95,7 +105,7 @@ Unchanged.
 
 ### Precedent
 
-actix-web's `HttpServer`: one app per worker thread, shared by that thread's requests.
+uWebSockets: one `App` per server thread, shared by every request that thread runs.
 
 ### API
 
@@ -126,10 +136,10 @@ The data lane counts its DbContext pages beside Rust with `EntityModel.mappingOf
 
 In `sharp/bin/native-program`, in place of its section where each of 64 waiting requests counts its own static:
 
-- The hits page answers `hits 1`, `hits 2`, `hits 3` on one keep-alive connection.
-- Two requests on one connection's thread, the first waiting 100 ms between two reads of a static the second writes, show the second's write in the first's second read.
-- A request cut by `request-timeout` inside a static's initial value leaves the next request to run the initial value again.
-- A server that takes a new compile answers `hits 1` again.
+- A page that fills a static `Map` once answers from it on its second request, with no second fill.
+- A request cut by `request-timeout` inside a static's initial value leaves the next request to run it again.
+- A server that takes a new compile runs each initial value again.
+- `sharp check` gives UX's error for `Web.user = user;`, `Web.hits += 1;`, `self::$hits++` in PHP# and a static `set` accessor, and none for plain PHP.
 
 ## Done when
 
@@ -140,4 +150,5 @@ In `sharp/bin/native-program`, in place of its section where each of 64 waiting 
 ## Revisions
 
 - 1 to 4: a worker each request held, copied from FrankenPHP.
-- 5: the language owner refused FrankenPHP; the server copies actix-web, one app per thread shared by its requests.
+- 5: one app per thread, copied from actix-web.
+- 6: the whole server copies uWebSockets, and a static is set by its initial value alone.
