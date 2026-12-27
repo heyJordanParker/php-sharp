@@ -109,8 +109,11 @@ fi
 # The runtime and the interpreter build into the compiler's folder, from the same place and for the same macOS as the
 # bin, so each crate the bin's build holds compiles once. sharp/runtime/web is a workspace of its own, with its own flags.
 if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
+  # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
+  sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
   for library in runtime interpreter; do
-    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 && build_library "$library" "$build/mago-native")
+    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
+      SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
   done
 fi
 sharp="$build/mago-native/debug/sharp"
