@@ -461,7 +461,7 @@ fn bound_names<'term>(term: &'term Term, seen: &mut HashSet<&'term Term>, out: &
         return;
     }
     match (term.head(), items) {
-        (Some("let" | "forall" | "exists"), [_, rows, _]) => {
+        (Some("let" | "forall" | "exists" | "lambda"), [_, rows, _]) => {
             for row in rows.items().into_iter().flatten() {
                 out.extend(row.items().and_then(|row| row.first()?.name()));
             }
