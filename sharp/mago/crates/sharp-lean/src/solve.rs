@@ -596,7 +596,11 @@ pub(crate) fn check<'translation>(
                 Ended::Unknown(why) => {
                     unknown += 1;
                     eprintln!("Z3 open: {why}");
-                    "no small value breaks it, so it may be true: its proof body has to show this case".to_owned()
+                    let needs = match law.proof.opening {
+                        Some(_) => "write a proof body that shows it",
+                        None => "its proof body has to show this case",
+                    };
+                    format!("no small value breaks it, so it may be true: {needs}")
                 }
             };
             let after = failing.and_then(|at| law.proof.after.get(at));
