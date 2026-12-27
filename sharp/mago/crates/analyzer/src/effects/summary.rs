@@ -85,6 +85,7 @@ use crate::effects::FunctionValue;
 use crate::effects::Parallel;
 use crate::effects::Roots;
 use crate::effects::Runs;
+use crate::effects::Server;
 use crate::effects::SettingRead;
 use crate::effects::Transaction;
 use crate::effects::TypeArgument;
@@ -363,6 +364,14 @@ const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
 const ENVIRONMENT: &[u8] = b"Sharp\\System\\Environment";
 const FAKE_ENVIRONMENT: &[u8] = b"Sharp\\Testing\\FakeEnvironment";
 
+/// The standard library's classes whose constructor's first argument is a server's address.
+const SERVERS: [(&[u8], Server); 4] = [
+    (b"Sharp\\Data\\SystemPostgresDatabase", Server::Postgres),
+    (b"Sharp\\Data\\SystemMySqlDatabase", Server::MySql),
+    (b"Sharp\\Data\\SystemSqliteDatabase", Server::Sqlite),
+    (b"Sharp\\Data\\RedisConnection", Server::Redis),
+];
+
 /// Records each lambda and method value `value` holds where a `.sharp` file gives it the place of type `declared` at
 /// `span`, when `declared`'s function types list effects. Only the solve knows the effects of the body such a value
 /// runs, so it holds the value to the effects every one of those types lists, and refuses it with `code`, the code a
@@ -568,6 +577,8 @@ fn summarize<'ast, 'arena>(
         summary: empty_summary(),
         lambda_summaries: Vec::new(),
         listings: HashSet::default(),
+        initialized: HashMap::default(),
+        addresses: Vec::new(),
     };
 
     // A local takes the roots of every value assigned to it anywhere in the body, so the walk repeats until no
@@ -575,6 +586,7 @@ fn summarize<'ast, 'arena>(
     loop {
         recorder.grew = false;
         recorder.summary = empty_summary();
+        recorder.addresses.clear();
         if let Some(initializer) = initializer {
             SummaryWalker.walk_constructor_initializer(initializer, &mut recorder);
         }
@@ -605,6 +617,12 @@ fn summarize<'ast, 'arena>(
 
         if !recorder.grew {
             break;
+        }
+    }
+
+    for (address, server) in &recorder.addresses {
+        for setting in recorder.summary.settings.iter_mut().filter(|setting| setting.span == *address) {
+            setting.server = Some(*server);
         }
     }
 
@@ -659,6 +677,10 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     lambda_summaries: Vec<EffectSummary>,
     /// The sets of the program the body's summary read whole, so a watch analyzes the file again when one changes.
     listings: HashSet<Listing>,
+    /// What each local this body declares with one name starts as, by the declaration's offset.
+    initialized: HashMap<u32, &'ast Expression<'arena>>,
+    /// Each expression that gives a server its address, and the server.
+    addresses: Vec<(Span, Server)>,
 }
 
 impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
@@ -1549,6 +1571,36 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         Some(argument)
     }
 
+    /// Records the expression the first argument takes its text from when `class` declares the constructor of a
+    /// server's connection: the argument itself, the left side of its `??`, or what its local starts as.
+    fn server_address(&mut self, class: Word, arguments: &'ast ArgumentList<'arena>) {
+        let server = SERVERS.iter().find(|(name, _)| class.as_bytes().eq_ignore_ascii_case(name));
+        let (Some(&(_, server)), Some(argument)) = (server, arguments.arguments.iter().next()) else {
+            return;
+        };
+        let mut address = argument.value();
+        loop {
+            address = match address.unparenthesized() {
+                Expression::Binary(binary) if binary.operator.is_null_coalesce() => binary.lhs,
+                expression => {
+                    let initial = match expression {
+                        Expression::ConstantAccess(name) => self.context.resolved_names.binding(&name.name),
+                        _ => None,
+                    };
+                    let Some(Binding::Local(local)) = initial else {
+                        break;
+                    };
+                    let Some(value) = self.initialized.get(&local.declaration.start.offset) else {
+                        break;
+                    };
+
+                    value
+                }
+            };
+        }
+        self.addresses.push((address.unparenthesized().span(), server));
+    }
+
     /// Records the call at `span` when it is `Environment.require` or `Environment.variable` of a name it writes, on
     /// anything but a test's `FakeEnvironment`, whose values no process sets.
     fn setting_read(&mut self, class: Word, method: Word, span: Span, arguments: &'ast ArgumentList<'arena>) {
@@ -1577,7 +1629,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             .filter(|r#type| !r#type.has_template())
             .map(type_text);
         if let (Some(name), Some(r#type)) = (name, r#type) {
-            self.summary.settings.push(SettingRead { name, r#type, span, required });
+            self.summary.settings.push(SettingRead { name, r#type, span, required, server: None });
         }
     }
 
@@ -2202,6 +2254,13 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
     /// Records `: super(…)`: the call of the base class's constructor the analysis resolved at its span.
     fn constructor_initializer(&mut self, initializer: &'ast ConstructorInitializer<'arena>) {
+        let span = initializer.span();
+        for target in self.artifacts.call_targets.get(&(span.start.offset, span.end.offset)).into_iter().flatten() {
+            if let CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(declaring_class, _), .. } = *target
+            {
+                self.server_address(declaring_class, &initializer.argument_list);
+            }
+        }
         self.call_targets(initializer.span(), None, &initializer.argument_list);
     }
 
@@ -2273,6 +2332,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 (declaring, constructor)
             }
         };
+        if let Some(arguments) = &instantiation.argument_list {
+            self.server_address(declaring.name, arguments);
+        }
         if declaring.flags.is_sharp() {
             let Some(metadata) = codebase.get_method(declaring.name, constructor) else {
                 return;
@@ -2740,7 +2802,10 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena>> for Summ
             recorder.dispose(declaration);
         }
         match &declaration.target {
-            LocalTarget::Name(name) => recorder.store(name.span, declaration.value),
+            LocalTarget::Name(name) => {
+                recorder.initialized.insert(name.span.start.offset, declaration.value);
+                recorder.store(name.span, declaration.value);
+            }
             // Each local an unpack declares holds a part of the value, as a loop variable holds a part of its source.
             LocalTarget::Unpack(unpack) => {
                 let roots = recorder.stored_roots(declaration.value);
