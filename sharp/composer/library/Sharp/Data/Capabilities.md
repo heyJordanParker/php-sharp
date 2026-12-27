@@ -19,7 +19,13 @@
 - A PHP# developer can store which case an object is in, with that case's own values.
 - A PHP# developer can store several classes in one table, and read each row as its own class.
 - A PHP# developer can store a value type in one column.
+- A PHP# developer can keep a property of a row out of its table.
+- A PHP# developer can set a value on the connection of each request.
+- A PHP# developer can pick how much a transaction sees of the others.
+- A PHP# developer can have many reads see the database at one moment.
+- A PHP# developer can have the database compute a column of a row.
 - A PHP# developer can run a rule on every save, and refuse the save.
+- A PHP# developer can run a rule on the stored rows after a save.
 - A PHP# developer can check the final state of a transaction, and refuse the commit.
 - A PHP# developer can start a checked query from SQL of their own.
 - A PHP# developer can see what a save changes.

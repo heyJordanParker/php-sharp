@@ -87,6 +87,7 @@ const REGEX_CLASS: &str = "Sharp\\Text\\Regex";
 const TAG_CLASS: &str = "Sharp\\Tag";
 const DATA_KEY_CLASS: &str = "Sharp\\Key";
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
 
 const SQLITE: usize = 0;
@@ -1224,8 +1225,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
             });
         };
 
-        find_property(self.codebase, class, property)
-            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })
+        let metadata = find_property(self.codebase, class, property)
+            .ok_or_else(|| Problem { span, message: format!("`{}` has no column `{property}`.", short_name(class)) })?;
+        if metadata.has_attribute(self.codebase, word(NOT_MAPPED)) {
+            return Err(Problem {
+                span,
+                message: format!(
+                    "`{}.{property}` is in no table, because it is [NotMapped], so a query can't read it.",
+                    short_name(class)
+                ),
+            });
+        }
+
+        Ok(metadata)
     }
 
     /// The member `name` of a row of `class` under `alias`.
@@ -1483,7 +1495,9 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
 
     /// Whether a property is a relation: an entity, or a list of them, that no `[ToJson]` stores.
     fn is_relation(&self, property: &PropertyMetadata) -> bool {
-        !property.has_attribute(self.codebase, word(TO_JSON)) && self.target_of(property).is_some()
+        !property.has_attribute(self.codebase, word(TO_JSON))
+            && !property.has_attribute(self.codebase, word(NOT_MAPPED))
+            && self.target_of(property).is_some()
     }
 
     /// A relation of the entity, which a message gives as the example of what `include` takes.
