@@ -9017,6 +9017,117 @@ tags true
 OUTPUT
 }
 
+# `defaultValue()` of each initial value that runs code gives what it gives on the engine, and a new object each time.
+initial_values() {
+cd "$project"
+"$sharp" new console initials-app
+cd initials-app
+mkdir app/Shelf
+cat > app/Shelf/Read.sharp <<'SHARP'
+namespace App.Shelf;
+
+[Attribute, DynamicallyAccessed]
+internal class Read
+{
+}
+SHARP
+cat > app/Shelf/Draft.sharp <<'SHARP'
+namespace App.Shelf;
+
+[Read]
+public class Draft
+{
+    public string title { get; private set; } = "untitled";
+
+    public void rename() => this.title = "changed";
+}
+SHARP
+cat > app/Shelf/Bin.sharp <<'SHARP'
+namespace App.Shelf;
+
+[Read]
+public class Bin
+{
+    public static int start { get; set; } = 7;
+    public static int made { get; set; } = Bin.start * 2;
+
+    static Bin() {}
+    public Draft draft { get; set; } = new Draft();
+    public string label { get; set; } = Bin.make();
+    public int size { get; set; } = Bin.start + 1;
+    public List<int> widths { get; set; } = [Bin.start, 2];
+    private Draft? spare = new Draft();
+
+    public static string make() => "made";
+
+    public void use() => this.spare = null;
+
+    public static void raise() => Bin.start = 40;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Shelf.Bin;
+import App.Shelf.Draft;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const bin = new Bin();
+        bin.use();
+        Bin.raise();
+        this.console.writeLine(`${Bin.made}`);
+        for (const property of typeof(Bin).properties()) {
+            if (property.hasDefaultValue) {
+                this.show(property.name, property.defaultValue());
+            }
+        }
+        for (const field of typeof(Bin).fields()) {
+            if (field.hasDefaultValue) {
+                this.show(field.name, field.defaultValue());
+            }
+        }
+        const draft = typeof(Bin).property("draft") ?? throw new ArgumentException("no draft");
+        const first = draft.defaultValue() as Draft ?? throw new ArgumentException("no first");
+        const second = draft.defaultValue() as Draft ?? throw new ArgumentException("no second");
+        first.rename();
+        this.console.writeLine(`${first.title} ${second.title}`);
+    }
+
+    private void show(string name, Any? value)
+    {
+        const text = value is Draft made ? made.title : Json.encode(value);
+        this.console.writeLine(`${name} ${text}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/initials" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/initials" > initials.out
+diff - initials.out <<'OUTPUT'
+14
+start 7
+made 80
+draft untitled
+label "made"
+size 41
+widths [40,2]
+start 7
+made 80
+draft untitled
+label "made"
+size 41
+widths [40,2]
+spare untitled
+changed untitled
+OUTPUT
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -9028,7 +9139,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
