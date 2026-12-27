@@ -78,8 +78,9 @@ public final class Commands
 
             return ExitCode.success;
         }
-        if (first == "help".trim() && this.named(rest.slice(1)) is Command asked) {
-            this.console.writeLine(asked.help(program));
+        const asked = this.commands.filter((Command held) => held.words == rest.slice(1));
+        if (first == "help".trim() && asked.isNotEmpty()) {
+            this.console.writeLine(asked[0].help(program));
 
             return ExitCode.success;
         }
