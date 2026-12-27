@@ -7057,15 +7057,24 @@ typeof(Counted).name();            // "App.Orders.Counted"
 
 <!-- example declared-types -->
 ```csharp
+// app/Shelf/Stored.sharp
+namespace App.Shelf;
+
+[Attribute]
+public class Stored
+{
+}
+```
+
+<!-- example declared-types -->
+```csharp
 // app/Shelf/Product.sharp
 namespace App.Shelf;
 
-import App.Field;
-
 public class Product
 {
-    [Field] List<string> tags = [];
-    [Field] int? stock = null;
+    [Stored] List<string> tags = [];
+    [Stored] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
 }
@@ -7073,8 +7082,8 @@ public class Product
 
 <!-- example declared-types: statements
 namespace App.Checkout;
-import App.Field;
 import App.Shelf.Product;
+import App.Shelf.Stored;
 -->
 ```csharp
 const properties = typeof(Product).properties();
@@ -7086,7 +7095,7 @@ fields.map(stored => stored.name);                          // ["tags", "stock",
 fields[0].type == typeof(List<string>);                     // true
 fields[0].type.typeArguments() == [typeof(string)];         // true
 fields[1].type == typeof(int?);                             // true
-fields[1].attributes<Field>().count();                      // 1
+fields[1].attributes<Stored>().count();                      // 1
 fields[1].declaringClass == typeof(Product);                // true
 fields[1].visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true
@@ -9146,9 +9155,13 @@ public synchronized class Till
 
 **A property of a struct with a backing type is one column, named as the property,** which holds the struct's `value`, so `Id<Domain> domainId` is the column `domainId`. It works as a key the database fills in, as a relation's key, in a query lambda and in `executeUpdate`.
 
-**`Sharp.Data` maps an entity's properties, whatever their access, and no field.** An `internal` entity, a `private` key and an `internal` class a column holds are stored and read as public ones are. An attribute of `Sharp.Data` that describes a column or a relation, `[Key]`, `[Column]`, `[ToJson]`, `[ForeignKey]`, `[InverseProperty]`, `[MaxLength]` or `[OnDelete]`, on a field is a compile error: "`[Key]` goes on a property, and `Visit.id` is a field, which `Sharp.Data` doesn't map. Declare it with `{ get; set; }`." A column of a `[Table]` class is never reported as unused, since the database reads and fills it.
+**`Sharp.Data` maps an entity's properties, whatever their access, and no field.** An `internal` entity, a `private` key and an `internal` class a column holds are stored and read as public ones are. An attribute of `Sharp.Data` that describes a column or a relation, `[Key]`, `[Column]`, `[ToJson]`, `[ForeignKey]`, `[InverseProperty]`, `[MaxLength]`, `[NotMapped]`, `[ComputedColumnSql]` or `[OnDelete]`, on a field is a compile error: "`[Key]` goes on a property, and `Visit.id` is a field, which `Sharp.Data` doesn't map. Declare it with `{ get; set; }`." A column of a `[Table]` class is never reported as unused, since the database reads and fills it.
 
 **A `[ToJson]` property is stored in one JSON column.** A list, a map or a set that isn't a relation to entities needs `[ToJson]`, and without it the build refuses the entity: "`Order.labels` is a `List<string>`, which no column holds. Store it as JSON: [ToJson]."
+
+**The database computes a property marked `[ComputedColumnSql("amount - fee")]` from that SQL.** A save never writes it, whatever the app gave it, and reads it back from the database after the row is inserted or updated. `sharp migrations add` writes its column as a stored one with that SQL, and a column whose SQL changed is dropped and added.
+
+**A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row the context reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
 
 **A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A field the row's case doesn't have is null.
 
@@ -9160,7 +9173,13 @@ public synchronized class Till
 
 **`fromSql(sql, parameters)` starts a set from the app's own SQL,** which becomes the table the set's other calls read, so they filter, order and count its rows, query filters included. It comes before every other call of the set, and throws `InvalidOperationException` after one.
 
-**A `DbContext` runs the interceptors its constructor takes.** `SaveChangesInterceptor.savingChanges` runs inside the transaction before `saveChanges` writes, and may change entities, add rows or throw. `DbTransactionInterceptor.transactionCommitting` runs once, after the last save and before the commit, with `TransactionChanges`, whose `entries<T>()` gives each row the transaction changed once, with the values it held before the transaction. A row added and deleted in one transaction is no change. A throw from either rolls the transaction back, and an interceptor that calls `saveChanges` of its own context throws `InvalidOperationException`. `context.entries<T>()` gives each tracked entity with its `state`, and `property` and `properties` give each column's `originalValue` and whether it `isModified`. When the database refuses a transaction and `Database.transaction` runs the body again, the context first goes back to what it held at its first call in that transaction, without what an interceptor added.
+**A transaction is serializable, or `ReadCommitted` when asked,** as `database.transaction(body, isolation: IsolationLevel.ReadCommitted)`, where each statement sees what is committed when it starts. A `transaction` inside another runs in the open one, and one that names another isolation than the open one throws `InvalidOperationException`. SQLite runs each level as serializable.
+
+**`database.readTransaction(body)` reads one moment.** Each statement inside sees what was committed when it began, as `REPEATABLE READ, READ ONLY` of PostgreSQL and MySQL. Its body runs once and may have any effect, and `execute`, `saveChanges` and `transaction` inside it throw `InvalidOperationException`. Inside a serializable transaction it runs in that one, inside a `ReadCommitted` one it throws, and inside another `readTransaction` it goes on in the same moment.
+
+**A PostgreSQL or MySQL database runs the `DbConnectionInterceptor`s its constructor takes,** as `new SystemPostgresDatabase(connection, user, password, [rows])`. `connectionOpened` runs once in each scope, before the scope's first statement and outside its transactions, on the connection the database took, so what it sets there holds for that scope alone: the pool resets a connection that comes back. A statement that starts while it runs waits for it, and a throw from it fails that statement.
+
+**A `DbContext` runs the interceptors its constructor takes.** `SaveChangesInterceptor.savingChanges` runs inside the transaction before `saveChanges` writes, and may change entities, add rows or throw. `SaveChangesInterceptor.savedChanges`, which does nothing unless a class overrides it, runs in the same transaction after a save that wrote or held a row marked `Modified`, with that save's own changes as `TransactionChanges`. It may change entities and call `saveChanges`, which runs both again, and a save with nothing to write runs neither it nor another round. `DbTransactionInterceptor.transactionCommitting` runs once, after the last save and before the commit, with `TransactionChanges`, whose `entries<T>()` gives each row the transaction changed once, with the values it held before the transaction. A row added and deleted in one transaction is no change. A throw from either rolls the transaction back, and an interceptor that calls `saveChanges` of its own context throws `InvalidOperationException`. `context.entries<T>()` gives each tracked entity with its `state`, and `property` and `properties` give each column's `originalValue` and whether it `isModified`. When the database refuses a transaction and `Database.transaction` runs the body again, the context first goes back to what it held at its first call in that transaction, without what an interceptor added.
 
 **`include` loads a relation in the same statement,** as Entity Framework Core's `Include` does in its single-query form. `include(user => user.posts)` takes a lambda that reads one relation of the entity, a list or an entity, and it is a compile error to pass a column: ``include` takes a relation: `user.email` is a column. Pass `user => user.posts`.` The set's filter, order, `take` and `skip` run in a subquery of the parent's rows, each included relation is `LEFT JOIN`ed to it, and the outer `ORDER BY` repeats the parent's order and then adds its key, so the rows of one parent arrive together and fold into one entity whose list holds each row. `take`, `skip`, `first`, `firstOrNull` and `page` count parents, `count` ignores `include`, and one query reads one statement. A query includes one list, since each list multiplies the rows: a second one is a compile error, ``This query already includes `user.posts`. Each list multiplies the rows: load `user.comments` with its own query.` Reading a relation the query did not load is section 6's `late` error, which names the property, and a list never reads as empty when it was not loaded. The context keeps each row once, so an entity it already tracks keeps its object and takes the loaded relation.
 

@@ -13,6 +13,7 @@ use crate::mixed::key_of;
 use crate::names;
 use crate::names::Visibility;
 use crate::number;
+use crate::parallel;
 use crate::secret;
 use crate::secret::Refusal;
 use crate::value::Key;
@@ -318,6 +319,8 @@ pub(crate) struct Described {
     fields: *const DescribedField,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, or none.
     writes: Option<Read>,
+    /// The description whose functions count atomically, which is read while a `parallel()` runs.
+    shared: *const Described,
 }
 
 /// A field of [`Described`]: its key, its shape, as [`crate::any::boxed`] reads it, and where the object holds it.
@@ -566,6 +569,13 @@ impl Encoder {
 
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
         let Some(class) = object.described() else { return self.declared(object) };
+        // A thread of a run reads the description whose functions count atomically.
+        let class = if parallel::running() {
+            // SAFETY: compiled code writes `shared` as a description of the same class, which is a constant.
+            unsafe { &*class.shared }
+        } else {
+            class
+        };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         if let Some(writes) = class.writes {
