@@ -20,6 +20,8 @@ use sharp_runtime::value::Reference;
 use sharp_runtime::{budget, compiled, console, database, handlers, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
+mod request;
+
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
 type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
 
@@ -69,6 +71,7 @@ struct Kept {
     output: console::Output,
     handlers: handlers::Handlers,
     statics: statics::Statics,
+    request: request::Held,
 }
 
 impl Kept {
@@ -91,6 +94,7 @@ impl Kept {
             output: console::take_output(),
             handlers: handlers::take(),
             statics: statics::take(),
+            request: request::take(),
         }
     }
 
@@ -103,6 +107,7 @@ impl Kept {
         console::put_output(self.output);
         handlers::put(self.handlers);
         statics::put(self.statics);
+        request::put(self.request);
     }
 }
 
@@ -231,13 +236,14 @@ impl App for Program {
         set_ended(unsafe { &*(timer as *const AtomicBool) }, true);
     }
 
-    fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
+    fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
         console::begin_page();
         compiled::end_scopes();
         let seconds = u64::try_from(SECONDS.get()).ok().filter(|seconds| *seconds > 0);
         DEADLINE.set(seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds)));
         statics::forget();
+        request::begin(request);
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };
@@ -254,6 +260,8 @@ impl App for Program {
         sharp_runtime::throw::sharp_thrown();
         statics::forget();
         set_exiting(false);
+        let head = request::take_head();
+        request::end();
         let body = console::take_page();
         if exhausted {
             eprintln!("error: Allowed memory size of {} bytes exhausted", self.limit);
@@ -266,7 +274,7 @@ impl App for Program {
             return end(504, PROBLEM, GATEWAY_TIMEOUT);
         }
         let Some(exception) = thrown else {
-            return end(200, b"content-type: text/html; charset=UTF-8\n", &body);
+            return end(head.status(), &head.lines(), &body);
         };
         // SAFETY: `handle` writes an exception and nothing else there.
         eprintln!("error: {}", unsafe { throw::describe(&exception) });
