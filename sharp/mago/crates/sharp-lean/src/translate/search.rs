@@ -14,7 +14,6 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::resolution::TypeResolutionContext;
 use mago_codex::ttype::union::TUnion;
 use mago_span::Span;
-use mago_syntax::cst::Hint;
 use mago_syntax::cst::Law as LawNode;
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
@@ -76,21 +75,6 @@ impl Translator<'_, '_> {
 
         let key = claim_of(&names::member(lean, law.name.value));
         definition(key, law.name.span, &binders, "Bool", (lines, uses, unmodeled), None)
-    }
-
-    /// Whether a parameter of the declared type `hint`, of a method of the class-like `full`, takes small values a
-    /// search passes, so none where `new` builds no value of a type it holds.
-    pub(super) fn takes_small_values(&self, body: &mut Body<'_, '_>, full: Word, span: Span, hint: &Hint) -> bool {
-        let r#type = get_union_from_hint(
-            hint,
-            Some(word(full)),
-            self.checked.names(),
-            &TypeResolutionContext::new(),
-            Dialect::Sharp,
-        );
-        let mut candidates = Candidates { reach: body.reach, body, span, bound: 0 };
-
-        !candidates.of(&r#type, DEPTH).is_empty()
     }
 
     /// The search of `law` of the class-like `full`: its claim, and `<law>.«$breaking»`, the first values of the law's

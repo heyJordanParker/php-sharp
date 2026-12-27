@@ -105,11 +105,10 @@ impl Translator<'_, '_> {
         method: &Method,
         call: String,
     ) -> Option<TraceStep> {
+        // A run passes ints, bools, strings and values of the machine, spec section 20.2, so no value of another type.
         let small = method.parameter_list.parameters.iter().all(|parameter| {
-            parameter
-                .hint
-                .as_ref()
-                .is_some_and(|hint| self.takes_small_values(body, machine.full, method.name.span, hint))
+            matches!(parameter.hint, Some(Hint::Integer(_) | Hint::Bool(_) | Hint::String(_)))
+                || !self.held_cases(machine, parameter.hint.as_ref()).is_empty()
         });
         if !small {
             return None;
