@@ -214,6 +214,8 @@ fn connector() -> RedisResult<tokio_rustls::TlsConnector> {
             "the system has no root certificate",
         )));
     }
+    // ring, the one provider linked here, has no post-quantum algorithms, which rustls 0.23.49 deprecates it for.
+    #[expect(deprecated)]
     let configuration = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
