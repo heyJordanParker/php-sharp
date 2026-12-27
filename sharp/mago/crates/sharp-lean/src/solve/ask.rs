@@ -166,7 +166,7 @@ pub(crate) const LAST_STEPS: u32 = 1_800_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 /// The steps of the whole search for smaller values, so that a false law ends within a processor second on a save.
-const SMALLER_STEPS: u64 = 600_000;
+const SMALLER_STEPS: u64 = 400_000;
 
 /// Asks the commands of one job, whose laws have `counts` cases each, of one solver of `context`. `firsts` holds the
 /// steps the first check of each law's cases gets.
