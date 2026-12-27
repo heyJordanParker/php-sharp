@@ -185,6 +185,7 @@ pub(crate) unsafe fn body_of<'object, T>(object: NonNull<Header>) -> &'object mu
 }
 
 /// The body of an object of one of PHP's built-in classes, which PHP numbers as any object.
+#[repr(C)]
 struct Numbered<T> {
     number: Number,
     held: T,
