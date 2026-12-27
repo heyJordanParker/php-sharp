@@ -24,7 +24,8 @@ public final class Routes
     private int refused = 0;
     private bool outside = false;
     private RouteScope scope = new RouteScope();
-    private bool describing;
+    private bool describing = false;
+    private List<string> opened = [];
 
     public Routes(HttpContext context)
     {
@@ -32,16 +33,18 @@ public final class Routes
         this.requestPath = Url.parse(context.request.url).ok()?.path ?? "";
         this.requestSegments = this.requestPath.split("/");
         context.scopes.add(this.scope);
-        this.describing = context.request.method == HttpMethod.Get && this.requestPath.endsWith(".json");
     }
 
     public Routes openapi<TRoute : Object>(RoutePath<TRoute> path)
     {
-        if (!path.pattern.endsWith(".json")) {
-            throw new ArgumentException(
-                `RoutePath \`${path.pattern}\` answers an OpenAPI file in JSON: end it in \`.json\``,
+        // A request for the file enters the groups above this line, and no other unless the path is under its prefix.
+        if (!path.pattern.startsWith(this.prefix) && !this.opened.contains(path.pattern)) {
+            throw new InvalidOperationException(
+                `\`.openapi\` in the group \`${this.prefix}\` writes \`${path.pattern}\`, which no request reaches there: ` +
+                    "write the same line above the group too",
             );
         }
+        this.opened.add(path.pattern);
         this.scope.cover(path.pattern);
         if (this.answered || this.outside || path.values(this.requestSegments) is null) {
             return this;
@@ -53,6 +56,7 @@ public final class Routes
             return this;
         }
         this.answered = true;
+        this.describing = true;
         this.context.endpoint = path;
         Internal.endpoint(this.document, path);
 
@@ -127,6 +131,7 @@ public final class Routes
         const outer = this.prefix;
         const outerAntiforgeryDisabled = this.antiforgeryDisabled;
         const outerScope = this.scope;
+        const outerOpened = this.opened;
         const outerOutside = this.outside;
         const inner = outer + prefix;
         if (!this.answered && !this.outside) {
@@ -150,6 +155,7 @@ public final class Routes
         }
         this.outside = outerOutside;
         this.scope = outerScope;
+        this.opened = outerOpened;
         this.prefix = outer;
         this.antiforgeryDisabled = outerAntiforgeryDisabled;
 
@@ -168,9 +174,7 @@ public final class Routes
                 `RoutePath \`${path.pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
             );
         }
-        if (this.describing) {
-            this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
-        }
+        this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
         if (this.answered || this.outside) {
             return this;
         }
