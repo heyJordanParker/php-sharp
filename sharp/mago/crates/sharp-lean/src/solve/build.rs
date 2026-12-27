@@ -987,7 +987,7 @@ impl Builder {
     pub(crate) fn used(&mut self) -> u64 {
         // Z3 5.5.0 corrupts memory when two threads read statistics at once, each of its own context.
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _held = ONE_AT_A_TIME.lock();
+        let _held = std::env::var_os("SHARP_Z3_NO_LOCK").is_none().then(|| ONE_AT_A_TIME.lock());
         // SAFETY: statistics of this solver, held while this call reads them.
         unsafe {
             let stats = Z3_solver_get_statistics(self.c, self.solver);
