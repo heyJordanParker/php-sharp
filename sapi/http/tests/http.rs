@@ -3003,7 +3003,7 @@ fn php_http_starts_only_with_an_otlp_log_exporter_it_knows_and_an_endpoint_it_ca
     );
 }
 
-/// An app whose `/flood` request logs 3,000 `information` records.
+/// An app whose `/flood` request logs 5,000 `information` records.
 const FLOODING_WEB: &str = r#"namespace App;
 
 import Sharp.Logging.Logger;
@@ -3015,7 +3015,7 @@ public class Web
 
     public void main(HttpContext context)
     {
-        for (int index = 0; index < 3000; index += 1) {
+        for (int index = 0; index < 5000; index += 1) {
             this.logger.information("flood", ["index": index]);
         }
         context.response.write("logged");
@@ -3025,7 +3025,9 @@ public class Web
 
 #[test]
 fn a_full_export_queue_drops_records_and_says_how_many_in_the_loggers_shape() {
-    let receiver = Receiver::start(200, Duration::from_secs(2));
+    // The receiver never answers, so a batch of 512 leaves the queue only as an export's 10 s end. The queue of 2,048
+    // then overflows whenever the app logs more than about 105 records a second, however slow its build.
+    let receiver = Receiver::start(200, Duration::MAX);
     let project = Project::new("otlp-flood", &[("app/Web.sharp", FLOODING_WEB)]);
     let variables = exporting_to(&receiver);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
