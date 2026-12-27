@@ -31,9 +31,9 @@ use crate::clock::hrtime;
 use crate::console;
 use crate::mixed::Mixed;
 use crate::names::Words;
-use crate::value::Slot;
 use crate::resource::Resource;
 use crate::value::List;
+use crate::value::Slot;
 use crate::value::Text;
 use crate::waits::sharp_wait_over;
 
@@ -392,8 +392,7 @@ unsafe fn of_started<T>(child: *const Slot, ask: impl FnOnce(&mut Started) -> T)
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> Words {
     Words::new(
-        start(command(&program, &arguments))
-            .map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))),
+        start(command(&program, &arguments)).map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))),
     )
 }
 
