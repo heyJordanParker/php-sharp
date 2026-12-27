@@ -68,7 +68,7 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
 subtle = { version = "2" }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
+toml_datetime = { version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
 tracing-core = { version = "0.1" }
@@ -132,7 +132,7 @@ subtle = { version = "2" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["fold", "full", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-toml_datetime-ca01ad9e24f5d932 = { package = "toml_datetime", version = "0.7", features = ["serde"] }
+toml_datetime = { version = "0.7", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
 tracing-core = { version = "0.1" }
@@ -157,59 +157,51 @@ rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
-linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
-rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zbus_utils = { version = "6" }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
-linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
-rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zbus_utils = { version = "6" }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
-linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
-rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zbus_utils = { version = "6" }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
-linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
-rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "termios", "time"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
+zbus_utils = { version = "6" }
 
 ### END HAKARI SECTION
 
