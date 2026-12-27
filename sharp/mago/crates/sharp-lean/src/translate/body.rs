@@ -186,7 +186,7 @@ pub(super) type Branch = Vec<String>;
 /// The translation of one body: its `do` statements, the declarations it uses, and each construct it cannot model.
 pub(crate) struct Body<'body, 'program> {
     pub(super) checked: &'body CheckedProgram<'program>,
-    reach: &'body Reach,
+    pub(super) reach: &'body Reach,
     /// The fully qualified PHP name of the class the body belongs to.
     class: Word,
     /// The body as messages name it: `Money.add`.
