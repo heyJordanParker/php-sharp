@@ -343,9 +343,16 @@ fn declare_classes(prepared: &Rc<Prepared>, program: &Program, made: Vec<Made>, 
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
-        let declared = Declared { prepared: Rc::clone(prepared), function: function.0 };
         let visibility = visibility_of(visibility);
-        names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
+        // What makes an object no constructor runs on makes it first, as what `new` runs takes it.
+        let (runs, context): (names::Call, _) = if name == names::BARE {
+            let prepared = Rc::clone(prepared);
+            let maker = Maker { prepared, class: class.0, fields: held.fields.len(), constructor: function.0 };
+            (run_maker, kept(maker))
+        } else {
+            (run_declared, kept(Declared { prepared: Rc::clone(prepared), function: function.0 }))
+        };
+        names::declare_method(&held.name, &name, runs, context, visibility, &declared_by, instance);
     }
 }
 
