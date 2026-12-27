@@ -36,10 +36,14 @@ use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
 
-/// The start of every object, as compiled code lays it out.
 /// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
 const LASTING: i64 = 1 << 61;
 
+/// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
+/// holder. Compiled code leaves it out as it asks whether an object lost its last one.
+const BUFFERED: i64 = 1 << 60;
+
+/// The start of every object, as compiled code lays it out.
 #[repr(C)]
 pub struct Header {
     pub(crate) holders: Cell<i64>,
@@ -54,8 +58,19 @@ impl Header {
         unsafe { AtomicI64::from_ptr(self.holders.as_ptr()) }
     }
 
-    fn holders(&self) -> i64 {
-        self.counted().load(Ordering::Relaxed)
+    pub(crate) fn holders(&self) -> i64 {
+        self.counted().load(Ordering::Relaxed) & !BUFFERED
+    }
+
+    /// Whether the collector holds the object as a root.
+    pub(crate) fn buffered(&self) -> bool {
+        self.counted().load(Ordering::Relaxed) & BUFFERED != 0
+    }
+
+    /// Says whether the collector holds the object as a root. No other thread reads the object now.
+    pub(crate) fn buffer(&self, buffered: bool) {
+        let held = self.holders.get() & !BUFFERED;
+        self.holders.set(if buffered { held | BUFFERED } else { held });
     }
 
     /// Counts `holders` more, or fewer, and gives how many there are then.
@@ -66,12 +81,12 @@ impl Header {
             if held >= LASTING {
                 return held;
             }
-            return self.counted().fetch_add(holders, Ordering::AcqRel) + holders;
+            return (self.counted().fetch_add(holders, Ordering::AcqRel) + holders) & !BUFFERED;
         }
         let counted = self.holders.get() + holders;
         self.holders.set(counted);
 
-        counted
+        counted & !BUFFERED
     }
 }
 
@@ -380,7 +395,8 @@ impl Reference {
     /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
     pub(crate) fn let_go(self) -> i64 {
         let left = self.holders() - 1;
-        self.header().holders.set(left);
+        let held = &self.header().holders;
+        held.set(held.get() - 1);
         if left > 0 && self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
