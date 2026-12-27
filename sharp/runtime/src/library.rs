@@ -1515,8 +1515,10 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
 static ROWS: LazyLock<Vec<Row>> =
     LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
 
-/// Each function's name in the order of its row, with the arguments it writes and those of them it reads first, and
-/// `caller` where it [`reads_caller`]. The compiler reads them as it builds, from `rows.txt`.
+/// Each function's name in the order of its row.
+///
+/// Beside each stand the arguments it writes, those of them it reads first, and `caller` where it [`reads_caller`].
+/// The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
     let line = |row: &Row| {
