@@ -29,8 +29,14 @@ pub(crate) struct Curl {
     pub mime_name: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub mime_data: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int,
     pub mime_free: unsafe extern "C" fn(*mut c_void),
-    pub mime_data_from:
-        unsafe extern "C" fn(*mut c_void, i64, post::Read, Option<post::Seek>, post::Release, *mut c_void) -> c_int,
+    pub mime_data_from: unsafe extern "C" fn(
+        *mut c_void,
+        i64,
+        post::Read,
+        Option<post::Seek>,
+        Option<post::Release>,
+        *mut c_void,
+    ) -> c_int,
     pub mime_filename: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub mime_type: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub multi_init: unsafe extern "C" fn() -> *mut c_void,
