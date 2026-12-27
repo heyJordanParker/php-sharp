@@ -22,6 +22,16 @@ static const struct {
 	void (*mime_name)(void);
 	void (*mime_data)(void);
 	void (*mime_free)(void);
+	void (*multi_init)(void);
+	void (*multi_cleanup)(void);
+	void (*multi_add)(void);
+	void (*multi_remove)(void);
+	void (*multi_perform)(void);
+	void (*multi_wait)(void);
+	void (*multi_info)(void);
+	void (*multi_set)(void);
+	void (*multi_error_text)(void);
+	void (*push_header)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(curl_global_init),
@@ -43,6 +53,16 @@ static const struct {
 	FUNCTION(curl_mime_name),
 	FUNCTION(curl_mime_data),
 	FUNCTION(curl_mime_free),
+	FUNCTION(curl_multi_init),
+	FUNCTION(curl_multi_cleanup),
+	FUNCTION(curl_multi_add_handle),
+	FUNCTION(curl_multi_remove_handle),
+	FUNCTION(curl_multi_perform),
+	FUNCTION(curl_multi_wait),
+	FUNCTION(curl_multi_info_read),
+	FUNCTION((curl_multi_setopt)),
+	FUNCTION(curl_multi_strerror),
+	FUNCTION(curl_pushheader_bynum),
 };
 
 const void *sharp_curl(void)

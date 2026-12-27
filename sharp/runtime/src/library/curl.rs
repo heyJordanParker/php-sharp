@@ -1,6 +1,7 @@
 //! The rows of ext/curl's functions, and the `CurlHandle` they take, as ext/curl/interface.c answers them.
 
 mod basedir;
+mod multi;
 mod options;
 
 use std::cell::Cell;
@@ -121,12 +122,16 @@ struct Held {
     threw: Cell<bool>,
     /// Whether a callback of this handle runs now.
     calling: Cell<bool>,
+    /// Whether the handle frees `easy`, which libcurl frees itself where a server's push was refused.
+    owned: Cell<bool>,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: the handle and what it reads are this object's own, and nothing reads them after.
-        unsafe { (self.curl.cleanup)(self.easy) };
+        if self.owned.get() {
+            // SAFETY: the handle and what it reads are this object's own, and nothing reads them after.
+            unsafe { (self.curl.cleanup)(self.easy) };
+        }
         for (_, list) in self.lists.get_mut().drain(..) {
             // SAFETY: as above.
             unsafe { (self.curl.list_free)(list) };
@@ -162,6 +167,13 @@ impl Held {
     fn set_pointer(&self, option: c_int, value: *const c_void) -> c_int {
         // SAFETY: the handle is open, and the option takes a pointer of this kind.
         unsafe { (self.curl.set)(self.easy, option, value) }
+    }
+
+    /// Forgets what the last transfer gave.
+    fn clear(&self) {
+        self.returned.borrow_mut().clear();
+        self.threw.set(false);
+        self.error[0].set(0);
     }
 
     /// Sets what each handle of PHP's starts with.
@@ -200,6 +212,7 @@ fn made(curl: &'static Curl, easy: *mut c_void, settings: Settings) -> Mixed {
         sent: RefCell::new(None),
         threw: Cell::new(false),
         calling: Cell::new(false),
+        owned: Cell::new(true),
     };
 
     Mixed::Object(Reference::built_in(&TABLE, held))
@@ -251,13 +264,32 @@ fn copy(held: &Held) -> Option<Mixed> {
 }
 
 /// What a transfer's callbacks are given: the handle, and the object a PHP callback takes.
-struct Transfer<'call> {
-    held: &'call Held,
+struct Transfer {
+    /// What `object` holds, so it lives as long as this does.
+    held: &'static Held,
     object: Mixed,
 }
 
+impl Transfer {
+    /// Has the callbacks of the handle `object` holds give their data to it, for as long as what it gives back lives.
+    fn connected(object: &Mixed) -> Option<Box<Self>> {
+        let Mixed::Object(reference) = object else {
+            return None;
+        };
+        // SAFETY: the object is held beside the borrow, which ends with it.
+        let held = unsafe { &*std::ptr::from_ref(reference.held_by::<Held>(&TABLE)?) };
+        let transfer = Box::new(Self { held, object: object.clone() });
+        let context = std::ptr::from_ref(&*transfer).cast::<c_void>();
+        for option in [SET_WRITE_DATA, SET_HEADER_DATA, SET_READ_DATA, SET_DEBUG_DATA] {
+            held.set_pointer(option, context);
+        }
+
+        Some(transfer)
+    }
+}
+
 /// Gives `data` to where `sink` says, and answers how much of it was taken.
-fn give(transfer: &Transfer<'_>, sink: &Sink, data: &[u8]) -> usize {
+fn give(transfer: &Transfer, sink: &Sink, data: &[u8]) -> usize {
     match sink {
         Sink::Printed => console::write(|output| output.write_all(data)),
         Sink::Ignored => {}
@@ -306,7 +338,7 @@ unsafe fn received<'data>(data: *const c_char, length: usize) -> &'data [u8] {
 
 unsafe extern "C" fn write(data: *const c_char, size: usize, count: usize, context: *mut c_void) -> usize {
     // SAFETY: the transfer set itself as the context before it started.
-    let transfer = unsafe { &*context.cast::<Transfer<'_>>() };
+    let transfer = unsafe { &*context.cast::<Transfer>() };
     let sink = transfer.held.settings.borrow().write.clone();
     // SAFETY: libcurl gives that many bytes.
     give(transfer, &sink, unsafe { received(data, size * count) })
@@ -314,7 +346,7 @@ unsafe extern "C" fn write(data: *const c_char, size: usize, count: usize, conte
 
 unsafe extern "C" fn header(data: *const c_char, size: usize, count: usize, context: *mut c_void) -> usize {
     // SAFETY: as in `write`.
-    let transfer = unsafe { &*context.cast::<Transfer<'_>>() };
+    let transfer = unsafe { &*context.cast::<Transfer>() };
     let (mut sink, body) = {
         let settings = transfer.held.settings.borrow();
         (settings.header.clone(), settings.write.clone())
@@ -329,7 +361,7 @@ unsafe extern "C" fn header(data: *const c_char, size: usize, count: usize, cont
 
 unsafe extern "C" fn read(into: *mut u8, size: usize, count: usize, context: *mut c_void) -> usize {
     // SAFETY: as in `write`.
-    let transfer = unsafe { &*context.cast::<Transfer<'_>>() };
+    let transfer = unsafe { &*context.cast::<Transfer>() };
     let Some(Mixed::Resource(stream)) = transfer.held.settings.borrow().read.clone() else {
         return 0;
     };
@@ -348,10 +380,10 @@ unsafe extern "C" fn debug(
     size: usize,
     context: *mut c_void,
 ) -> c_int {
-    // SAFETY: as in `write`.
-    let transfer = unsafe { &*context.cast::<Transfer<'_>>() };
-    // 2 is `CURLINFO_HEADER_OUT`.
+    // 2 is `CURLINFO_HEADER_OUT`, which libcurl gives only while a transfer runs.
     if kind == 2 {
+        // SAFETY: as in `write`.
+        let transfer = unsafe { &*context.cast::<Transfer>() };
         // SAFETY: libcurl gives that many bytes.
         *transfer.held.sent.borrow_mut() = Some(unsafe { received(data, size) }.to_vec());
     }
@@ -361,21 +393,16 @@ unsafe extern "C" fn debug(
 
 fn exec(a: &[Mixed]) -> Given {
     let held = held(a, "curl_exec")?;
-    held.returned.borrow_mut().clear();
-    held.threw.set(false);
-    held.error[0].set(0);
-    let transfer = Transfer { held, object: at(a, 0).clone() };
-    let context = std::ptr::from_ref(&transfer).cast::<c_void>();
-    for option in [SET_WRITE_DATA, SET_HEADER_DATA, SET_READ_DATA, SET_DEBUG_DATA] {
-        held.set_pointer(option, context);
-    }
+    held.clear();
+    let _transfer = Transfer::connected(at(a, 0));
     // SAFETY: the handle is open, and each context outlives the transfer.
     let code = unsafe { (held.curl.perform)(held.easy) };
     held.code.set(code);
     if held.threw.get() {
         return Err((b"Error", String::new()));
     }
-    let returned = std::mem::take(&mut *held.returned.borrow_mut());
+    // `curl_multi_getcontent` reads it until the next transfer.
+    let returned = held.returned.borrow().clone();
     if code != 0 {
         return Ok(Mixed::Bool(false));
     }
@@ -777,6 +804,10 @@ fn escaped(a: &[Mixed], function: &str, unescape: bool) -> Given {
 
     Ok(written(result))
 }
+
+pub(super) use multi::MULTI;
+pub(crate) use multi::MULTI_CLASS;
+pub(super) use multi::MULTI_WRITERS;
 
 pub(super) const CURL: &[(&str, Function)] = &[
     ("curl_init(?string $url=)", |a| {
