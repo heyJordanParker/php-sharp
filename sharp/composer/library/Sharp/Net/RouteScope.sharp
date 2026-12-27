@@ -24,8 +24,10 @@ internal final class RouteScope
             this.served.add(tool);
         } else if (same.row.method != tool.row.method) {
             throw new InvalidOperationException(
-                `\`${RouteScope.written(same)}\` and \`${RouteScope.written(tool)}\` are both the tool \`${tool.row.name}\` of one MCP server: ` +
-                    "give one another name in its `[McpTool]`",
+                `\`${RouteScope.written(same)}\` and \`${RouteScope.written(
+                    tool,
+                )}\` are both the tool \`${tool.row.name}\` of one MCP server: `
+                + "give one another name in its `[McpTool]`",
             );
         }
     }
