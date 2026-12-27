@@ -452,6 +452,32 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
     Some((lemma, parts))
 }
 
+/// Each name a `let`, a `match` arm or a quantifier of `term` binds.
+fn bound_names<'term>(term: &'term Term, seen: &mut HashSet<&'term Term>, out: &mut HashSet<&'term str>) {
+    let Some(items) = term.items() else {
+        return;
+    };
+    if !seen.insert(term) {
+        return;
+    }
+    match (term.head(), items) {
+        (Some("let" | "forall" | "exists"), [_, rows, _]) => {
+            for row in rows.items().into_iter().flatten() {
+                out.extend(row.items().and_then(|row| row.first()?.name()));
+            }
+        }
+        (Some("match"), [_, _, arms]) => {
+            for pattern in arms.items().into_iter().flatten().filter_map(|arm| arm.items()?.first()) {
+                pattern.atoms(out);
+            }
+        }
+        _ => {}
+    }
+    for item in items {
+        bound_names(item, seen, out);
+    }
+}
+
 /// Each `(seq.contains keys (seq.unit key))` of `term`, a map asked whether it has a key, as its keys and the key.
 fn asked_keys(term: &Term, seen: &mut HashSet<Term>, out: &mut Vec<(Term, Term)>) {
     // An inlined claim shares its parts, so each is read once.
@@ -697,7 +723,18 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 && assert.name() == Some("assert")
             {
                 let claim = inline(claim, &HashMap::new(), &defines);
-                asked_keys(&claim, &mut read, &mut asked);
+                // A key a claim binds itself means nothing outside it.
+                let mut bound = HashSet::new();
+                bound_names(&claim, &mut HashSet::new(), &mut bound);
+                let mut keys = Vec::new();
+                asked_keys(&claim, &mut read, &mut keys);
+                keys.retain(|(map, key)| {
+                    let mut named = HashSet::new();
+                    map.atoms(&mut named);
+                    key.atoms(&mut named);
+                    named.is_disjoint(&bound)
+                });
+                asked.append(&mut keys);
                 calls(&claim, &is_recursive, &mut found, &mut HashSet::new());
             }
             found
