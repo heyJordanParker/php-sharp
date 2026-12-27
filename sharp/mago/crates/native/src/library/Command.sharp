@@ -7,21 +7,9 @@ internal class Command
         public string name { get; },
         public string description { get; },
         public List<CommandOption> options { get; },
-        private Function<string?(Map<int|string, Any?>)> record,
     ) {}
 
     internal List<string> words => this.name == "" ? [] : this.name.split(" ");
-
-    // Records the handler with its struct, or says why the words give none.
-    internal string? take(List<string> words)
-    {
-        const read = new CommandWords(this.options);
-        if (read.read(words) is Map<int|string, Any?> values) {
-            return this.record(values);
-        }
-
-        return read.problem;
-    }
 
     internal string usage(string program)
     {

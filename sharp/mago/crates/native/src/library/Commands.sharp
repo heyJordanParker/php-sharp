@@ -10,6 +10,9 @@ public final class Commands
 {
     private List<Command> commands = [];
     private Command? main = null;
+    // The command the line names, whose handler is recorded unless `problem` says why its words give it nothing.
+    private Command? chosen = null;
+    private string? problem = null;
 
     public Commands(
         private Environment environment,
@@ -22,7 +25,20 @@ public final class Commands
         string description,
         Function<ExitCode|Async<ExitCode>(TOptions)> handler,
     ) {
-        this.commands.add(this.command<TOptions>(name, description, handler));
+        const command = Commands.command<TOptions>(name, description);
+        this.commands.add(command);
+        const words = this.environment.arguments().slice(1);
+        const before = Commands.leading(words, [command]);
+        const length = command.words.count();
+        const longer = this.chosen is Command held ? length > held.words.count() : true;
+        if (longer && before + length <= words.count() && words.slice(before, before + length) == command.words) {
+            this.chosen = command;
+            let taken = words.slice(0, before);
+            for (const word of words.slice(before + length)) {
+                taken.add(word);
+            }
+            this.take<TOptions>(command, taken, handler);
+        }
 
         return this;
     }
@@ -30,7 +46,11 @@ public final class Commands
     // The command that runs when the line names none.
     public Commands root<TOptions : Object>(string description, Function<ExitCode|Async<ExitCode>(TOptions)> handler)
     {
-        this.main = this.command<TOptions>("", description, handler);
+        const command = Commands.command<TOptions>("", description);
+        this.main = command;
+        if (this.chosen == null) {
+            this.take<TOptions>(command, this.environment.arguments().slice(1), handler);
+        }
 
         return this;
     }
@@ -41,16 +61,15 @@ public final class Commands
         const parts = all[0].split("/");
         const program = parts[parts.count() - 1];
         const words = all.slice(1);
-        const leading = this.leading(words);
-        const rest = words.slice(leading);
-        const command = this.named(rest);
-        if (command is Command found) {
-            let taken = words.slice(0, leading);
-            for (const word of rest.slice(found.words.count())) {
-                taken.add(word);
+        const before = Commands.leading(words, this.commands);
+        const rest = words.slice(before);
+        if (this.chosen is Command found) {
+            // Only an option every command has stands before the name.
+            if (rest.count() >= found.words.count() && rest.slice(0, found.words.count()) == found.words) {
+                return this.finish(program, found, words);
             }
 
-            return this.handle(program, found, taken);
+            return this.refuse(`unexpected argument '${words[0]}' found`, found.usage(program));
         }
         const first = rest.isEmpty() ? "" : rest[0];
         if (first == "--version".trim() || first == "-V".trim()) {
@@ -76,7 +95,7 @@ public final class Commands
         if (this.main is Command main) {
             const positions = CommandWords.flat(main.options).filter((CommandOption option) => option.isPositional);
             if (first == "" || first.startsWith("-") || positions.isNotEmpty() || this.commands.isEmpty()) {
-                return this.handle(program, main, words);
+                return this.finish(program, main, words);
             }
         }
         if (first == "" || this.commands.filter((Command held) => held.words[0] == first).isNotEmpty()) {
@@ -90,36 +109,35 @@ public final class Commands
         return this.refuse(`unrecognized command '${first}'.${meant}`, `Usage: ${program} <COMMAND>`);
     }
 
-    private Command command<TOptions : Object>(
-        string name,
-        string description,
-        Function<ExitCode|Async<ExitCode>(TOptions)> handler,
-    ) {
+    private static Command command<TOptions : Object>(string name, string description)
+    {
         Commands.checkArgumentOrder<TOptions>();
 
-        return new Command(
-            name,
-            description,
-            CommandOption.of(typeof(TOptions)),
-            (Map<int|string, Any?> values) => this.record<TOptions>(values, handler),
-        );
+        return new Command(name, description, CommandOption.of(typeof(TOptions)));
     }
 
-    private string? record<TOptions : Object>(
-        Map<int|string, Any?> values,
+    // Records the handler with the struct the words give.
+    private void take<TOptions : Object>(
+        Command command,
+        List<string> words,
         Function<ExitCode|Async<ExitCode>(TOptions)> handler,
     ) {
+        const reader = new CommandWords(command.options);
+        if (!(reader.read(words) is Map<int|string, Any?> values)) {
+            this.problem = reader.problem;
+
+            return;
+        }
         const options = Commands.read<TOptions>(values);
         if (options is Result.Ok(TOptions value)) {
             Internal.endpoint(handler, value);
-
-            return null;
+            this.problem = null;
+        } else {
+            this.problem = options is Result.Err(ParseError error) ? error.message : "";
         }
-
-        return options is Result.Err(ParseError error) ? error.message : "";
     }
 
-    private ExitCode handle(string program, Command command, List<string> words)
+    private ExitCode finish(string program, Command command, List<string> words)
     {
         for (const word of words) {
             if (word == "--".trim()) {
@@ -131,33 +149,17 @@ public final class Commands
                 return ExitCode.success;
             }
         }
-        if (command.take(words) is string why) {
+        if (this.problem is string why) {
             return this.refuse(why, command.usage(program));
         }
 
         return Internal.runCommand();
     }
 
-    // The command whose whole name the words start with, the longest of those.
-    private Command? named(List<string> words)
+    // How many words before a command's name are options that each of `commands` has.
+    private static int leading(List<string> words, List<Command> commands)
     {
-        Command? found = null;
-        for (const command of this.commands) {
-            const name = command.words;
-            if (name.count() <= words.count() && words.slice(0, name.count()) == name) {
-                if (found == null || name.count() > found.words.count()) {
-                    found = command;
-                }
-            }
-        }
-
-        return found;
-    }
-
-    // How many words before the command's name are options that every command has.
-    private int leading(List<string> words)
-    {
-        if (this.commands.isEmpty()) {
+        if (commands.isEmpty()) {
             return 0;
         }
         let index = 0;
@@ -167,7 +169,7 @@ public final class Commands
             const written = equals is null ? word : word.substring(0, equals);
             let shared = true;
             let takes = false;
-            for (const command of this.commands) {
+            for (const command of commands) {
                 const found = CommandWords.flat(command.options).filter(
                     (CommandOption option) => !option.isPositional
                         && (written == `--${option.long}`
