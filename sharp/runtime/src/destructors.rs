@@ -64,6 +64,14 @@ pub unsafe extern "C" fn sharp_destruct(object: NonNull<Header>) -> bool {
     held.let_go() > 0
 }
 
+/// Has the object run no `__destruct`, as one made only to be read.
+pub(crate) fn cancel(object: &Reference) {
+    // SAFETY: the object is live.
+    if let Some(number) = unsafe { Reference::disarm(object.object_pointer()) } {
+        let _ = WAITING.try_with(|waiting| waiting.borrow_mut().remove(&number));
+    }
+}
+
 /// Runs `__destruct` of every object that has yet to run it, in the order PHP numbered them, those one of them makes
 /// too.
 pub fn end() {

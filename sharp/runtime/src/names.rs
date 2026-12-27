@@ -1105,8 +1105,16 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     None
 }
 
+/// How an object no constructor ran on holds the property, where the class is a compiled one.
+pub(crate) fn property_state(class: &[u8], name: &[u8]) -> Option<State> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(class))?;
+
+    held.fields.iter().rev().find(|field| field.name == name).map(|field| field.state)
+}
+
 /// An object of the class with no constructor run, where the program compiled it.
-fn bare(class: &[u8]) -> Option<Mixed> {
+pub(crate) fn bare(class: &[u8]) -> Option<Mixed> {
     has_method(class, BARE).then(|| invoke_static(class, BARE, Vec::new(), class))
 }
 

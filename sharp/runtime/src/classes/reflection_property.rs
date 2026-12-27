@@ -13,6 +13,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::ReflectedProperty;
+use crate::names::State;
 use crate::names::Visibility;
 use crate::names::Words;
 use crate::value::Reference;
@@ -35,6 +36,9 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"isStatic", is_static),
         (b"getAttributes", get_attributes),
         (b"getValue", get_value),
+        (b"isInitialized", is_initialized),
+        (b"hasDefaultValue", has_default_value),
+        (b"getDefaultValue", get_default_value),
     ],
     statics: &[],
 };
@@ -130,6 +134,49 @@ unsafe extern "C" fn get_value(_: *const c_void, arguments: *const Words, count:
         }
 
         Words::new(names::property_value(object, &held.name).unwrap_or(Mixed::Null))
+    })
+}
+
+unsafe extern "C" fn is_initialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        let Some(Mixed::Object(object)) = values.first() else {
+            return refuse("No object provided for isInitialized() on instance property", 0);
+        };
+
+        Words::new(Mixed::Bool(names::never_written(object, &held.name).is_none()))
+    })
+}
+
+fn has_default(held: &ReflectedProperty) -> bool {
+    names::property_state(&held.declared_by, &held.name) == Some(State::Held)
+}
+
+unsafe extern "C" fn has_default_value(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    flag(unsafe { passed(arguments, count) }, has_default)
+}
+
+/// The default is what an object no constructor ran on holds.
+unsafe extern "C" fn get_default_value(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, _| {
+        if !has_default(held) {
+            names::warn(
+                "Deprecated: ReflectionProperty::getDefaultValue() for a property without a default value is \
+                 deprecated, use ReflectionProperty::hasDefaultValue() to check if the default value exists",
+            );
+
+            return Words::new(Mixed::Null);
+        }
+        let Some(Mixed::Object(object)) = names::bare(&held.declared_by) else {
+            let class = String::from_utf8_lossy(&held.declared_by);
+
+            return refuse(&format!("A default value of a property of {class} is not answered yet"), 0);
+        };
+        crate::destructors::cancel(&object);
+
+        Words::new(names::property_value(&object, &held.name).unwrap_or(Mixed::Null))
     })
 }
 

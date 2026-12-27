@@ -1126,7 +1126,8 @@ impl<'program> Front<'program> {
             let restorers: [&[u8]; 4] = [b"__unserialize", b"__wakeup", b"__serialize", b"__sleep"];
             self.named.extend(restorers.map(<[u8]>::to_vec));
         }
-        if self.unserializes || self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
+        let bare = [b"newinstancewithoutconstructor".as_slice(), b"getdefaultvalue"];
+        if self.unserializes || bare.iter().any(|method| self.named.contains(*method)) {
             for declared in 0..self.classes.len() {
                 let Some(node) = self.classes[declared].class.filter(|_| self.classes[declared].file != BUILT_IN)
                 else {

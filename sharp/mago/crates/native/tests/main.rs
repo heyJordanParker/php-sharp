@@ -4957,3 +4957,56 @@ final class Ends
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_reads_a_property_s_default_through_reflection() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Line
+{
+    public int $count = 2;
+    public $loose;
+    public int $typed;
+    public ?string $nothing = null;
+    public array $list = [1, 2];
+    public function __construct(public int $promoted = 5) {}
+}
+final class Defaults
+{
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $line = new Line();
+        foreach (['count', 'loose', 'typed', 'nothing', 'list', 'promoted'] as $name) {
+            $property = new \ReflectionProperty(Line::class, $name);
+            $seen .= $name . ' ' . var_export($property->hasDefaultValue(), true);
+            $seen .= ' ' . json_encode($property->getDefaultValue());
+            $seen .= ' ' . var_export($property->isInitialized($line), true) . ';';
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Defaults.php", &source[..])], b"App\\Defaults", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?.lines().last(),
+        Some(
+            "count true 2 true;loose true null true;typed false null false;nothing true null true;\
+             list true [1,2] true;promoted false null true;"
+        )
+    );
+
+    Ok(())
+}
