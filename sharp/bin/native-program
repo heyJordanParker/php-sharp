@@ -10361,7 +10361,7 @@ public class CommandsTests
 }
 SHARP
 "$sharp" debug native "$project/asking-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\CommandsTests::answers","Tests\\CommandsTests::draws"]' > list.json
+printf '["Tests\\\\CommandsTests::answers","Tests\\\\CommandsTests::draws"]' > list.json
 SHARP_TEST_LIST=list.json "$project/asking-tested" run 0 1 > asking-tested.out
 if (($(grep -c '"failure":null}' asking-tested.out) != 2)); then
   cat asking-tested.out >&2
