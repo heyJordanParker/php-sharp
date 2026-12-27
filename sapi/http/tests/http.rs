@@ -1693,8 +1693,10 @@ final class Legacy
             }
         }
         if (isset($_GET['memory'])) {
-            ini_set('memory_limit', '32M');
-            str_repeat('x', 64 << 20);
+            $held = [];
+            while (true) {
+                $held[] = str_repeat('x', 1 << 20);
+            }
         }
         // Reads the values the running chains hold, which walks the calls they block.
         \Sharp\Internal\scopeValue('nothing');
@@ -1782,7 +1784,7 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
 /// function can call the member after the fatal error.
 #[test]
 fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_answered() {
-    let project = project_ending_in_a_call("ends-in-a-call", "request-timeout = 1\n");
+    let project = project_ending_in_a_call("ends-in-a-call", "request-timeout = 1\nheap-hard-limit = 67108864\n");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     for (target, status) in [("/?fatal", 500), ("/?spin", 504), ("/?memory", 500), ("/?fatal&shutdown", 500)] {
