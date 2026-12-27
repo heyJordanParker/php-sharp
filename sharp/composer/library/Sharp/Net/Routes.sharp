@@ -35,7 +35,7 @@ public final class Routes
 
     public Routes openapi<TRoute : Object>(RoutePath<TRoute> path)
     {
-        this.scope.documents.add(path.pattern);
+        this.scope.cover(path.pattern);
         if (this.answered || path.values(this.requestSegments) is null) {
             return this;
         }
@@ -161,7 +161,7 @@ public final class Routes
                 `RoutePath \`${path.pattern}\` is in the group \`${this.prefix}\`: write it under \`${this.prefix}\``,
             );
         }
-        this.scope.routes.add(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
+        this.scope.describe(new DescribedRoute(methods, path, typeof(TRoute), typeof(TAnswer)));
         if (this.answered || this.outside) {
             return this;
         }
@@ -264,7 +264,7 @@ public final class Routes
         await Mcp.answer(this.context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
 
     private async HttpResponse document(Object path) =>
-        HttpResponse.json(OpenApi.document(this.context.scopes, path as Endpoint));
+        HttpResponse.json(OpenApi.document(this.context.scopes, path as Endpoint ?? throw new InvalidOperationException("OpenApi: no path")));
 
     private void write(HttpResponse response)
     {
