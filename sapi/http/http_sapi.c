@@ -145,8 +145,9 @@ static __thread bool response_flushed;
 static __thread bool response_finished;
 
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
- * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
- * unless it called ignore_user_abort(true). */
+ * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request stops here,
+ * unless it called ignore_user_abort(true). It stops as a `timeout` stops a call, where PHP's servers jump out of it, so
+ * its `finally` blocks run. It stops once: a write of those blocks goes nowhere. */
 static void flush_to_connection(void) {
   if (!current_request || response_finished) {
     return;
@@ -160,8 +161,12 @@ static void flush_to_connection(void) {
     ZSTR_LEN(response_body.s) = 0;
   }
   response_flushed = true;
-  if (gone) {
-    php_handle_aborted_connection();
+  if (gone && !(PG(connection_status) & PHP_CONNECTION_ABORTED)) {
+    PG(connection_status) = PHP_CONNECTION_ABORTED;
+    php_output_set_status(PHP_OUTPUT_DISABLED);
+    if (!PG(ignore_user_abort)) {
+      sharp_stop_program();
+    }
   }
 }
 
