@@ -17,6 +17,7 @@ use super::Unit;
 use super::after;
 use super::builtin;
 use super::full_name;
+use super::kept;
 use super::reference;
 use super::scope;
 use super::told_argument;
@@ -78,7 +79,7 @@ fn walk<'program>(node: Node<'program, 'program>, found: &mut Vec<&'program Func
     }
 }
 
-impl Front<'_> {
+impl<'program> Front<'program> {
     /// Reaches every declared function, where the program may call one by a string.
     pub(super) fn reach_functions_by_name(&mut self) {
         if !self.runs_text {
@@ -150,7 +151,11 @@ impl Front<'_> {
             if let Some(argument) = argument {
                 let told = told_argument(full, parameter, position);
                 passed.push(match parameter.ampersand {
-                    Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
+                    Some(_) => {
+                        let reached = vec![(&function.parameter_list, function.body.statements.as_slice())];
+                        let kept = self.keeps(reached, position);
+                        self.referenced_argument(body, parameter, argument, kept, &told)?
+                    }
                     None => self.value_as(body, argument, kind, &told)?,
                 });
                 continue;
@@ -217,6 +222,17 @@ impl Front<'_> {
         Ok((parameters?, returns?))
     }
 
+    /// The plain functions of the name, in any namespace.
+    pub(super) fn free_reached(&self, name: &[u8]) -> Vec<kept::Reached<'program>> {
+        self.free
+            .iter()
+            .filter(|free| {
+                free.full.rsplit(|&byte| byte == b'\\').next().is_some_and(|last| last.eq_ignore_ascii_case(name))
+            })
+            .map(|free| (&free.function.parameter_list, free.function.body.statements.as_slice()))
+            .collect()
+    }
+
     /// The compiled function of the declaration of the name.
     pub(super) fn free_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         let found = self.free.iter().find(|free| free.class == class && free.full.eq_ignore_ascii_case(name));
@@ -240,6 +256,7 @@ impl Front<'_> {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
+        reference::declare_kept(&mut body, &self.kept, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {
