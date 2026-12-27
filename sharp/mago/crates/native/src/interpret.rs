@@ -6,7 +6,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
-mod callable;
+pub(crate) mod callable;
 mod generator;
 mod operators;
 mod write;
@@ -20,9 +20,12 @@ use std::sync::atomic::AtomicUsize;
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
 use sharp_runtime::ending;
+use sharp_runtime::ini;
+use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Words;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
@@ -65,6 +68,8 @@ pub struct Prepared {
     main: usize,
     /// The variables of a text's top-level statements, and the register of the values file each is.
     variables: Vec<(Vec<u8>, Register)>,
+    /// Which of the variables the text holds by reference, and the register of each one's shared value.
+    shared: Vec<(usize, Register)>,
 }
 
 impl Prepared {
@@ -74,7 +79,12 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
-        Ok(Self { written: Rc::new(write::program(program)?), main: program.main.0, variables: Vec::new() })
+        Ok(Self {
+            written: Rc::new(write::program(program)?),
+            main: program.main.0,
+            variables: Vec::new(),
+            shared: Vec::new(),
+        })
     }
 
     /// Says which classes the `catch`es of a text name.
@@ -86,15 +96,23 @@ impl Prepared {
     }
 
     /// Says which local of the first function each variable of a text is.
-    pub(crate) fn binds(&mut self, program: &Program, variables: Vec<(Vec<u8>, Local)>) -> Result<(), String> {
+    pub(crate) fn binds(
+        &mut self,
+        program: &Program,
+        variables: Vec<(Vec<u8>, Local)>,
+        shared: Vec<(Vec<u8>, Local)>,
+    ) -> Result<(), String> {
         let main = program.functions.get(self.main).ok_or("A program with no first function")?;
         let registers = write::registers(main)?;
-        let bound = variables.into_iter().map(|(name, local)| {
-            let register = registers.get(local.0).copied().ok_or("A variable of no local")?;
-
-            Ok((name, register))
-        });
+        let register = |local: Local| registers.get(local.0).copied().ok_or("A variable of no local");
+        let bound = variables.into_iter().map(|(name, local)| Ok((name, register(local)?)));
         self.variables = bound.collect::<Result<_, String>>()?;
+        let shared = shared.into_iter().map(|(name, holder)| {
+            let at = self.variables.iter().position(|(held, _)| *held == name).ok_or("A shared variable of no name")?;
+
+            Ok((at, register(holder)?))
+        });
+        self.shared = shared.collect::<Result<_, String>>()?;
 
         Ok(())
     }
@@ -131,8 +149,15 @@ impl Prepared {
                 (*register, value.unwrap_or_else(unset))
             })
             .collect();
+        held.extend(self.shared.iter().map(|&(_, register)| (register, Mixed::Null)));
         let returned = execute(&self.written, self.main, Vec::new(), &mut held, (class, &this), output);
         let returned = returned.map_err(Fault::message);
+        for (&(at, _), (_, holder)) in self.shared.iter().zip(held.split_off(self.variables.len())) {
+            // The register holds null where the text ended before it made the shared value.
+            if let (Some(shared), Some((_, value))) = (Shared::of_value(&holder), held.get_mut(at)) {
+                *value = shared.get();
+            }
+        }
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             if name == b"this" {
                 continue;
@@ -654,6 +679,10 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    SharedOf {
+        to: Register,
+        from: Register,
+    },
     SharedRead {
         to: Register,
         from: Register,
@@ -756,6 +785,8 @@ const FRAME: usize = 1 << 16;
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// The function of a row of the library.
+    Row,
     /// The closure of what `(...)` follows.
     Callable,
     /// The property a value of any type holds under a name.
@@ -768,6 +799,7 @@ enum By {
     Remove,
     /// The first value as PHP's `(array)` casts it.
     ToArray,
+    ToObject,
     /// A new `stdClass`.
     StdClass,
     /// Declares the class of the number the text writes inside a block or a function.
@@ -801,6 +833,14 @@ enum By {
     Unset,
     /// The first value, an exception made at the file and line the others give.
     Sited,
+    /// Starts `@`.
+    Silence,
+    /// PHP's `exit`.
+    Exit,
+    /// Has a new object run its `__destruct` as it ends.
+    Arm,
+    /// Ends the `@` that gave the first value.
+    Unsilence,
     /// What the first value, taken as something to call, gives for the others.
     Value,
 }
@@ -1261,6 +1301,10 @@ fn turns(
                 ($result:expr) => {{
                     let returned = $result;
                     if throw::throwing() {
+                        // What ends the request is no exception a `catch` or a `finally` takes.
+                        if ending::exiting() {
+                            return Err(Fault::Ended);
+                        }
                         // It is taken here, so a call a `finally` makes sees none on its way out.
                         if let Some(exception) = names::thrown() {
                             // With no `try` open it stays on its way out, as it is.
@@ -1563,29 +1607,31 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterable, _) => {
-                            match (by, given.as_slice()) {
-                                (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                    std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
-                                }
-                                (By::Set, [held, Mixed::String(name), value]) => {
-                                    std_class::set_property(held, name, value.clone());
-                                    Mixed::Null
-                                }
-                                (By::Isset, [held, Mixed::String(name)]) => {
-                                    Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
-                                }
-                                (By::Remove, [held, Mixed::String(name)]) => {
-                                    std_class::unset(held, name);
-                                    Mixed::Null
-                                }
-                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                                (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
-                                    std_class::iterable(value, file, *line)
-                                }
-                                _ => return Err(Fault::Form),
+                        (
+                            By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::ToObject | By::Iterable,
+                            _,
+                        ) => match (by, given.as_slice()) {
+                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
+                                std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
                             }
-                        }
+                            (By::Set, [held, Mixed::String(name), value]) => {
+                                std_class::set_property(held, name, value.clone());
+                                Mixed::Null
+                            }
+                            (By::Isset, [held, Mixed::String(name)]) => {
+                                Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
+                            }
+                            (By::Remove, [held, Mixed::String(name)]) => {
+                                std_class::unset(held, name);
+                                Mixed::Null
+                            }
+                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                            (By::ToObject, [value]) => std_class::to_object(value),
+                            (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                std_class::iterable(value, file, *line)
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::StdClass, _) => std_class::new(),
                         (By::Declare, _) => {
                             let [Mixed::Int(at)] = given.as_slice() else {
@@ -1602,11 +1648,22 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
-                        (By::Callable, _) => called!(callable::made(given)),
+                        (By::Row, [number, ..]) => {
+                            let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
+                            let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            // SAFETY: the words hold one holder of each argument, which the call takes.
+                            let answered = unsafe {
+                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            };
+
+                            // SAFETY: the call gives one holder of its result.
+                            unsafe { answered.take() }
+                        }
+                        (By::Callable, _) => called!(callable::made(given, b"")),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
-                            match names::call_value(&callee, given.collect()) {
+                            match names::call_from(&callee, given.collect(), from, from) {
                                 Some(returned) => returned,
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),
@@ -1620,8 +1677,7 @@ fn turns(
                             let [key, held] = given.as_slice() else {
                                 return Err(Fault::Form);
                             };
-                            // SAFETY: the front gives the local it made a shared value in.
-                            let held = unsafe { Shared::of_value(held) }.ok_or(Fault::Form)?;
+                            let held = Shared::of_value(held).ok_or(Fault::Form)?;
                             statics::keep(compiled::text(key).to_vec(), held);
                             Mixed::Null
                         }
@@ -1647,6 +1703,24 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
+                        (By::Silence, _) => Mixed::Int(ini::silence()),
+                        (By::Arm, _) => {
+                            if let Some(Mixed::Object(object)) = given.first() {
+                                sharp_runtime::destructors::arm(object);
+                            }
+                            Mixed::Null
+                        }
+                        (By::Exit, _) => {
+                            sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null));
+                            return Err(Fault::Ended);
+                        }
+                        (By::Unsilence, _) => match given.as_slice() {
+                            [Mixed::Int(was)] => {
+                                ini::unsilence(*was);
+                                Mixed::Null
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Sited, _) => match <[Mixed; 3]>::try_from(given) {
                             Ok([made, file, line]) => names::sited(made, file, line),
                             Err(_) => return Err(Fault::Form),
@@ -1703,21 +1777,23 @@ fn turns(
                 }
                 Instruction::BindEntry { array, key, shared } => {
                     let key = compiled::key(&value!(key));
-                    // SAFETY: the front binds only a local it made a shared value in.
-                    let held = unsafe { Shared::of_value(&value!(shared)) };
+                    let held = Shared::of_value(&value!(shared));
                     array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();
                 }
+                Instruction::SharedOf { to, from } => {
+                    if Shared::of_value(&value!(from)).is_none() {
+                        value!(to) = Shared::new(value!(from).clone()).into_value();
+                    }
+                }
                 Instruction::SharedRead { to, from } => {
-                    // SAFETY: the front reads only a local it made a shared value in.
-                    let shared = unsafe { Shared::of_value(&value!(from)) };
+                    let shared = Shared::of_value(&value!(from));
                     value!(to) = shared.ok_or(Fault::Form)?.get();
                 }
                 Instruction::SharedWrite { shared, from } => {
-                    // SAFETY: as above.
-                    let held = unsafe { Shared::of_value(&value!(shared)) };
+                    let held = Shared::of_value(&value!(shared));
                     held.ok_or(Fault::Form)?.set(value!(from).clone());
                 }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
@@ -2035,7 +2111,7 @@ fn turns(
                 }
                 Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
                     let subject = value!(array).clone();
-                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
@@ -2093,7 +2169,7 @@ fn turns(
                         };
                         let line = str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
                         let subject = value!(array).clone();
-                        std_class::walk(&subject, from, key != NONE, file, line).map(|(next, found, held)| {
+                        std_class::walk(&subject, from, key != NONE, b"", (file, line)).map(|(next, found, held)| {
                             if let Some(found) = found {
                                 value!(key) = compiled::key_value(&found);
                             }

@@ -5,17 +5,20 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
 use crate::classes;
+use crate::classes::date_time;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::mixed::key_of;
 use crate::names;
+use crate::names::Visibility;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::name_key;
+use crate::var;
 
 pub const NAME: &[u8] = b"stdClass";
 
@@ -25,8 +28,36 @@ pub fn new() -> Mixed {
     Mixed::Object(Reference::dynamic())
 }
 
-/// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
+/// PHP's `(object)`: an object is itself, an array gives its entries as properties, null gives no property, and any
+/// other value is the property `scalar`.
 #[must_use]
+pub fn to_object(value: &Mixed) -> Mixed {
+    let object = match value {
+        Mixed::Object(_) => return value.clone(),
+        _ => new(),
+    };
+    match value {
+        Mixed::Null => {}
+        Mixed::Array(array) => {
+            for (key, value) in array.iter() {
+                let name = match &key {
+                    Key::Text(name) => name.clone(),
+                    Key::Word(word) => Text::new(word.to_string().into_bytes()),
+                };
+                set_property(&object, &name, value);
+            }
+        }
+        scalar => set_property(&object, &Text::new(b"scalar".to_vec()), scalar.clone()),
+    }
+
+    object
+}
+
+/// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
+///
+/// # Panics
+///
+/// Panics where the property was never written, and no loaded class is PHP's `Error`.
 pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], line: impl Fn() -> i64) -> Mixed {
     let warn = |message: String| names::calling_at(file, line(), b"", b"", || names::warn(&message));
     let Mixed::Object(held) = object else {
@@ -34,7 +65,16 @@ pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], li
         return Mixed::Null;
     };
 
-    find(held, name, kept).unwrap_or_else(|| {
+    let found = find(held, name, kept);
+    if matches!(found, Some(Mixed::Null))
+        && let Some(declared_by) = names::never_written(held, name)
+    {
+        let class = String::from_utf8_lossy(&declared_by);
+        let message = format!("Typed property {class}::${} must not be accessed before initialization", shown(name));
+        assert!(names::raise(b"error", &message), "{message}");
+    }
+
+    found.unwrap_or_else(|| {
         let class = names::class_of(object, b"");
         // The warning can run the program's handler, which may drop the object.
         let _held = held.clone();
@@ -94,18 +134,36 @@ pub fn unset(object: &Mixed, name: &Text) {
     assert!(removed, "a property of a declared class is unset on a value of any type");
 }
 
+/// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.
+pub(crate) fn mangled(shape: names::Shape) -> Array {
+    let mut array = Array::new();
+    for property in shape.properties {
+        let name = match property.visibility {
+            Visibility::Public => property.name,
+            Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
+            Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
+        };
+        array.insert(key_of(&Text::new(name)), property.value);
+    }
+
+    array
+}
+
 /// PHP's `(array)` cast of a value.
 ///
-/// # Panics
-///
-/// Panics for an object whose class declares its properties.
 #[must_use]
 pub fn to_array(value: &Mixed) -> Array {
     match value {
         Mixed::Null => Array::new(),
         Mixed::Array(array) => array.clone(),
         Mixed::Object(held) => {
-            let held = held.properties().unwrap_or_else(|| panic!("an array of a declared class's object"));
+            if let Some(array) = date_time::array(held) {
+                return array;
+            }
+            let Some(held) = held.properties() else {
+                // A closure has no property to read, so it stands alone, as any other value does.
+                return var::shape(held).map_or_else(|| Array::list([value.clone()]), mangled);
+            };
             let mut array = Array::new();
             for (key, value) in held.iter() {
                 let key = match &key {
@@ -128,11 +186,15 @@ pub fn to_array(value: &Mixed) -> Array {
 ///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
 ///
-/// # Panics
-///
-/// Panics for an object whose class declares its properties.
+/// Of an object whose class declares its properties, the loop reads those that code of the class `scope` reaches.
 #[must_use]
-pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -> Option<(usize, Option<Key>, Mixed)> {
+pub fn walk(
+    subject: &Mixed,
+    from: usize,
+    keyed: bool,
+    scope: &[u8],
+    (file, line): (&[u8], i64),
+) -> Option<(usize, Option<Key>, Mixed)> {
     let entry = |array: &Array| {
         if keyed {
             array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
@@ -145,13 +207,23 @@ pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -
         Mixed::Object(object) => object.with_properties(entry).unwrap_or_else(|| {
             classes::walked(object, from)
                 .or_else(|| classes::iterator::walked(subject, from, keyed))
-                .unwrap_or_else(|| panic!("a `foreach` over a declared class"))
+                .unwrap_or_else(|| declared(object, from, keyed, scope))
         }),
         _ => {
             warn_not_iterable(subject, file, line);
             None
         }
     }
+}
+
+/// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
+fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
+    let mut properties = names::slots(object)?.properties.into_iter().enumerate().skip(from);
+    let (at, property) = properties.find(|(_, property)| {
+        property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
+    })?;
+
+    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
 }
 
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
@@ -224,6 +296,33 @@ pub unsafe extern "C" fn sharp_property_set(
     names::Words::default()
 }
 
+/// `$object->name = $value` as compiled code writes it, which says what class it stands in.
+///
+/// # Safety
+///
+/// `object` and `value` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_property_write(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    value: *const Slot,
+    from: ManuallyDrop<Text>,
+) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let object = borrowed(unsafe { &*object });
+    // SAFETY: as above.
+    let value = Mixed::clone(&borrowed(unsafe { &*value }));
+    let value = match &*object {
+        Mixed::Object(held) => names::write_field(held, &name, value, &from),
+        _ => Some(value),
+    };
+    if let Some(value) = value {
+        set_property(&object, &name, value);
+    }
+
+    names::Words::default()
+}
+
 /// # Safety
 ///
 /// `object` points at one value.
@@ -277,10 +376,11 @@ pub unsafe extern "C" fn sharp_iteration_next(
     value_out: &mut Slot,
     file: ManuallyDrop<Text>,
     line: i64,
+    scope: ManuallyDrop<Text>,
 ) -> bool {
     // SAFETY: the caller's contract above.
     let subject = borrowed(unsafe { &*subject });
-    let Some((next, key, value)) = walk(&subject, *position, key_out.is_some(), &file, line) else {
+    let Some((next, key, value)) = walk(&subject, *position, key_out.is_some(), &scope, (&file, line)) else {
         return false;
     };
     if let (Some(out), Some(key)) = (key_out, key) {
@@ -315,6 +415,15 @@ pub unsafe extern "C" fn sharp_unpack(value: *const Slot) -> names::Words {
     unpack(&value);
 
     names::Words::default()
+}
+
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_to_object(value: *const Slot) -> names::Words {
+    // SAFETY: the caller's contract above.
+    names::Words::new(to_object(&crate::mixed::borrowed(unsafe { &*value })))
 }
 
 #[unsafe(no_mangle)]

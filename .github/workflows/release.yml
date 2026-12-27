@@ -1,19 +1,19 @@
 name: Release
 
-# Builds and publishes the release of one commit of master, the one the land run it is given checked: the sharp binary
+# Builds and publishes the release of one commit of master, the one the run of master it is given checked: the sharp binary
 # per platform, Mago's source archives, the SHA-256 of every asset, the release's notes, the runtime images, and the
-# Composer packages' tags. PHP# and Mago release at one version, which sharp/bin/land wrote into that
-# `release: <version>` commit as its Version trailer, so the land run that checked it built its runtime images at that version,
-# and PUBLISH tags those images rather than build them again (#1454). VERSION reads it, and the build job sets it as
+# Composer packages' tags. PHP# and Mago release at one version, which sharp/bin/version works out from the
+# commit's history, so the run of master that checked it built its runtime images at that version,
+# and PUBLISH tags those images rather than build them again (#1454). VERSION works it out, and the build job sets it as
 # MAGO_RELEASE, which sharp/mago/build.rs builds into sharp and ext/sharp/Makefile.frag into the engine's
 # sharp_version.h, as rustc's release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its
 # symbols, so the release's symbols are its profile's wherever their code is the same (#1164). The notes are the
 # ## Changelog sections of the commits since production, so the list of releases on GitHub is the changelog.
 #
-# A push to master releases nothing. The orchestrator starts this workflow with sharp/bin/release <land run id>, as
+# A push to master releases nothing. The orchestrator starts this workflow with sharp/bin/release <run id of master>, as
 # GitLab Flow's deployment is started by a person, and PUBLISH waits in the environment `production` for its required
 # reviewer, as GitLab's protected environment does, while the release is still a draft. A release builds its binaries
-# once, and its images once in the land run, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH
+# once, and its images once in the run of master, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH
 # publish exactly the files those runs built. A release ships every push between production and its commit: the
 # `release` group keeps the run in progress and one waiting, and a newer run waiting replaces the older one. A pull
 # request's run never builds a release. A failed release job, a rejected PUBLISH among them, opens the red-master
@@ -24,8 +24,8 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      land:
-        description: The id of the land run that checked the commit to release, which built the engines and images it ships
+      run:
+        description: The id of the run of master that checked the commit to release, which built the engines and images it ships
         required: true
         type: string
 
@@ -45,9 +45,9 @@ defaults:
     working-directory: sharp/mago
 
 jobs:
-  # The release is the commit of the land run the input names, which every later job checks out.
+  # The release is the commit of the run of master the input names, which every later job checks out.
   # sharp/bin/check --release prints the version this run releases: its tag's, when a tag already names that commit,
-  # or else its Version trailer's, and each part of the release not published yet, as sharp/bin/check --release explains. The `release` group runs one release at a
+  # or else the one sharp/bin/version works out, and each part of the release not published yet, as sharp/bin/check --release explains. The `release` group runs one release at a
   # time, so the next run looks once this one has published. A commit whose release is whole releases nothing.
   VERSION:
     runs-on: ubuntu-24.04
@@ -75,33 +75,33 @@ jobs:
         uses: ./.github/actions/usage
       # The commit must be on master, and must be production's or after it, so a release never takes back what users run.
       # production's own commit is one, so a later run finishes its release.
-      - name: Check out the commit the land run checked
+      - name: Check out the commit the run of master checked
         id: commit
         env:
           GH_TOKEN: ${{ github.token }}
-          LAND: ${{ inputs.land }}
+          MASTER_RUN: ${{ inputs.run }}
         run: |
-          commit=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAND" --jq 'select(
-            .path == ".github/workflows/sharp.yml" and .conclusion == "success" and (.head_branch | startswith("land/")))
+          commit=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MASTER_RUN" --jq 'select(
+            .path == ".github/workflows/sharp.yml" and .event == "push" and .conclusion == "success" and .head_branch == "master")
             | .head_sha')
           if [[ -z $commit ]]; then
-            echo "::error::Run $LAND is not a passed land run of sharp.yml, so there is nothing to release."
+            echo "::error::Run $MASTER_RUN is not a passed run of master, so there is nothing to release."
             exit 1
           fi
           missing=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$commit...master" --jq .behind_by)
           if [[ $missing != 0 ]]; then
-            echo "::error::Run $LAND checked $commit, which master doesn't hold."
+            echo "::error::Run $MASTER_RUN checked $commit, which master doesn't hold."
             exit 1
           fi
           dropped=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/production...$commit" --jq .behind_by)
           if [[ $dropped != 0 ]]; then
-            echo "::error::Run $LAND checked $commit, which is before production's commit."
+            echo "::error::Run $MASTER_RUN checked $commit, which is before production's commit."
             exit 1
           fi
-          held=$(sharp/bin/network git ls-remote origin "refs/heads/release/$LAND" | cut -f 1)
+          held=$(sharp/bin/network git ls-remote origin "refs/heads/release/$MASTER_RUN" | cut -f 1)
           if [[ $held != "$commit" ]]; then
-            echo "::error::No branch release/$LAND holds $commit, so GitHub would refuse the release." \
-              "Start it with: sharp/bin/release $LAND"
+            echo "::error::No branch release/$MASTER_RUN holds $commit, so GitHub would refuse the release." \
+              "Start it with: sharp/bin/release $MASTER_RUN"
             exit 1
           fi
           sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "$commit"
@@ -332,7 +332,7 @@ jobs:
           cargo -V
           rustc -V
 
-      # The PHP# engine sharp links. A Linux platform's is the one the land run that checked this commit built, which
+      # The PHP# engine sharp links. A Linux platform's is the one the run of master that checked this commit built, which
       # the runtime image it is released with was built from too, since a compiled file names one engine build, and the
       # build id of an engine built here differs from it: libsharp.a, which the id's checksum covers, came out 23,768,824
       # bytes from a full checkout and 25,400,188 from BUILD_MAGO_ENGINE's sparse one (#2686). The Mac has no image, so it
@@ -343,14 +343,14 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
 
-      - name: Download the land run's engine for this platform
+      - name: Download the master run's engine for this platform
         if: runner.os == 'Linux'
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mago-engine-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
           path: ${{ runner.temp }}/engine
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
       - name: Unpack the engine mago links
@@ -364,10 +364,10 @@ jobs:
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
 
-      # A Linux archive ships the release sharp the land run built, with the standard library's code it wrote, which the
+      # A Linux archive ships the release sharp the run of master built, with the standard library's code it wrote, which the
       # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
       # "build once" asks (#2825). BUILD_RELEASE packs each, stripped, in the tar
-      # the platform's runtime image copies its sharp from as it is. The Mac has no land-run build, so it builds its own
+      # the platform's runtime image copies its sharp from as it is. The Mac has no master-run build, so it builds its own
       # once, with the sharp/bin/build-mago --release that BUILD_RELEASE runs, which writes the standard library's code
       # for the engine it links beside the sharp it builds, so the binary and its library are one build. A compiled file
       # is one engine build's op arrays, and the release's binary reads the library from beside itself. The engine is
@@ -380,14 +380,14 @@ jobs:
           platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
           MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --release
 
-      - name: Download the sharp the land run tested for this platform
+      - name: Download the sharp the run of master tested for this platform
         if: runner.os == 'Linux'
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: library-code-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
           path: ${{ runner.temp }}/tested
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
 
       - name: Unpack the sharp and its library code
@@ -417,7 +417,7 @@ jobs:
           echo "binary for target '${{ matrix.job.target }}' requires the following GLIBC versions:"
           strings "${{ steps.bin.outputs.BIN_PATH }}" | grep GLIBC_ || echo "No GLIBC version strings found."
 
-      # The land run checked the tree, so this checks only the binary this job builds, as sharp.yml's
+      # The run of master checked the tree, so this checks only the binary this job builds, as sharp.yml's
       # PLAIN_PHP checks the one CI built.
       - name: The binary prints the release's version, and analyzes and compiles a one-class PHP# project
         shell: bash
@@ -467,19 +467,19 @@ jobs:
           done < "$(dirname "$SHARP")/layout"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
-      # php-http, the server an app runs in. A Linux archive ships the one the land run's PHP_HTTP built against the
+      # php-http, the server an app runs in. A Linux archive ships the one the master run's PHP_HTTP built against the
       # engine this build links, which the platform's runtime image holds too, as it ships that run's sharp (#2825). The
-      # Mac has no land-run build, so it builds its own in release against the engine the build links.
-      - name: Download the php-http the land run built for this platform
+      # Mac has no master-run build, so it builds its own in release against the engine the build links.
+      - name: Download the php-http the run of master built for this platform
         if: runner.os == 'Linux'
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: php-http-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
           path: ${{ runner.temp }}/php-http
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
-      - name: Take the land run's php-http
+      - name: Take the master run's php-http
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -666,7 +666,7 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *release-checkout
-      # This run and the commit's land run built what the release publishes, and the land run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
+      # This run and the commit's run of master built what the release publishes, and the master run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
       # runs through sharp/bin/network, which runs it again on a server's error, and the read is assigned before it is
       # written, so a failed read stops the step and writes nothing: PUBLISH wrote gh's "Server Error" into its output
       # on run 46074219253 (#1111).
@@ -740,7 +740,7 @@ jobs:
       # The release stays a draft that targets the release's commit until PUBLISH, so a failure anywhere leaves nothing
       # public. A draft of the version that targets another commit is a failed run's, whose assets are another
       # tree's, so it is deleted and made again: only a token that may write sees a draft. GitHub lets this job's token
-      # write to a commit only while some branch's newest commit holds the same workflows, which release/<land run id>
+      # write to a commit only while some branch's newest commit holds the same workflows, which release/<run id of master>
       # does until PUBLISH deletes it: without it, runs 45025602373 and 45027728255 got HTTP 403. Each asset the draft
       # lacks uploads alone, and one it holds at another size, or whose upload never finished, uploads again, so a later run
       # finishes an upload GitHub broke off: gh release upload --clobber stopped at its first failed asset on 0.8.3's
@@ -971,8 +971,8 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # Each platform's release sharp and its land run's runtime image, tested together before PUBLISH tags the image: the sharp
-  # from RELEASE's draft builds .github/actions/boot-image's one-class app, an app image built FROM the land run's
+  # Each platform's release sharp and its master run's runtime image, tested together before PUBLISH tags the image: the sharp
+  # from RELEASE's draft builds .github/actions/boot-image's one-class app, an app image built FROM the master run's
   # digest for the platform serves its page on 8080, and docker stop ends it with exit 0. IMAGE's matrix uploads
   # linux/amd64's digest as digest-runtime-0 and linux/arm64's as digest-runtime-1.
   BOOT:
@@ -1025,7 +1025,7 @@ jobs:
         with:
           name: digest-runtime-${{ matrix.index }}
           path: ${{ runner.temp }}/digest
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       - name: Download the platform's archive from the release's draft
         id: archive
@@ -1042,7 +1042,7 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      # The archive and the image ship one sharp, the one the land run tested, and one php-http, the one its PHP_HTTP built,
+      # The archive and the image ship one sharp, the one the run of master tested, and one php-http, the one its PHP_HTTP built,
       # so a release whose two differ stops here, before PUBLISH makes it public (#2825).
       - name: The archive's sharp and php-http are the image's
         env:
@@ -1062,7 +1062,7 @@ jobs:
             fi
             echo "The archive's and the image's $file are one binary, $archived."
           done
-      - name: Build an app image on the land run's image with the release's archive, request its page and stop it
+      - name: Build an app image on the master run's image with the release's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
           image: ${{ steps.archive.outputs.image }}
@@ -1075,7 +1075,7 @@ jobs:
   # Waits for the required reviewer of the environment `production`, who checks the draft's files and approves or
   # rejects it, then makes the release public once RELEASE filled its draft: one call publishes the draft and creates
   # tag v<version> on the release's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
-  # the land run the input names built and checked at the release's version,
+  # the run of master the input names built and checked at the release's version,
   # as ghcr.io/heyjordanparker/php-sharp:<version> and <major>.<minor>, never as latest, with its -dev image as
   # <version>-dev and <major>.<minor>-dev. It checks both platforms' digests before it publishes, so
   # a release never goes public without its images: run 45455237056 made its release public before its images, which
@@ -1133,7 +1133,7 @@ jobs:
           pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       - name: Download the platforms' digests, the second try
         if: steps.digests.outcome == 'failure'
@@ -1143,7 +1143,7 @@ jobs:
           pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       - name: Download the platforms' -dev digests
         id: dev-digests
@@ -1155,7 +1155,7 @@ jobs:
           pattern: digest-dev-*
           path: ${{ runner.temp }}/digests/dev
           merge-multiple: true
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       - name: Download the platforms' -dev digests, the second try
         if: steps.dev-digests.outcome == 'failure'
@@ -1165,9 +1165,9 @@ jobs:
           pattern: digest-dev-*
           path: ${{ runner.temp }}/digests/dev
           merge-multiple: true
-          run-id: ${{ inputs.land }}
+          run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
-      # Each digest's file holds the commit the land run's IMAGE built it from: the runtime image's in runtime/, and
+      # Each digest's file holds the commit the master run's IMAGE built it from: the runtime image's in runtime/, and
       # the -dev image's in dev/. A download that found no digest leaves its folder out, and an image built from another
       # tree isn't this release's, so either stops the job before the release goes public.
       - name: Both platforms' images were built from the release's tree
@@ -1175,27 +1175,27 @@ jobs:
         if: contains(env.MISSING, 'images')
         env:
           TREE: ${{ steps.run.outputs.tree }}
-          LAND: ${{ inputs.land }}
+          MASTER_RUN: ${{ inputs.run }}
         run: |
           image=ghcr.io/heyjordanparker/php-sharp
           for kind in runtime dev; do
             sources=()
             for file in "$RUNNER_TEMP/digests/$kind"/*; do
               if [[ ! -f $file ]]; then
-                echo "::error::Land run $LAND kept no $kind digest, so release v$VERSION stays a draft."
+                echo "::error::Land run $MASTER_RUN kept no $kind digest, so release v$VERSION stays a draft."
                 exit 1
               fi
               digest=${file##*/}
               commit=$(< "$file")
               built=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
               if [[ $built != "$TREE" ]]; then
-                echo "::error::Land run $LAND built $image@sha256:$digest from commit $commit, whose tree $built isn't the release's tree $TREE."
+                echo "::error::Land run $MASTER_RUN built $image@sha256:$digest from commit $commit, whose tree $built isn't the release's tree $TREE."
                 exit 1
               fi
               sources+=("$image@sha256:$digest")
             done
             if [[ ${#sources[@]} != 2 ]]; then
-              echo "::error::Land run $LAND pushed ${#sources[@]} $kind platform images, not linux/amd64's and linux/arm64's."
+              echo "::error::Land run $MASTER_RUN pushed ${#sources[@]} $kind platform images, not linux/amd64's and linux/arm64's."
               exit 1
             fi
             echo "$kind=${sources[*]}" >> "$GITHUB_OUTPUT"
@@ -1268,8 +1268,8 @@ jobs:
           echo "production holds $COMMIT, release v$VERSION."
       - name: Delete the release's branch
         env:
-          LAND: ${{ inputs.land }}
-        run: sharp/bin/network gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/release/$LAND"
+          MASTER_RUN: ${{ inputs.run }}
+        run: sharp/bin/network gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/release/$MASTER_RUN"
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
       # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago. A day with
       # no release runs none of them. They had a

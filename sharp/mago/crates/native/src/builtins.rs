@@ -100,6 +100,10 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     Some(Builtin { symbol, parameters, returns, missing: false })
 }
 
+/// `preg_match`'s `$matches`, a `Map<int|string, string>`, and `preg_match_all`'s, a `List` of them.
+pub(crate) const GROUPS: Type = Type::Table { text: false, values: Element::Counted };
+pub(crate) const SETS: Type = Type::List(Element::Counted);
+
 /// The functions `string`'s members and `SystemEnvironment` run.
 fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
     const TEXT: Type = Type::Text;
@@ -129,11 +133,22 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"explode" if arguments == 2 => ("sharp_explode_all", &[TEXT, TEXT], TEXTS, false),
         b"explode" => ("sharp_explode", &[TEXT, TEXT, INT], TEXTS, false),
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
+        b"strcspn" if arguments == 3 => ("sharp_strcspn", &[TEXT, TEXT, INT], INT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
+        // The third argument takes the groups, which the call writes after it.
+        b"preg_match" if arguments == 3 => ("sharp_preg_match_groups", &[TEXT, TEXT, GROUPS], INT, true),
+        // As above, and the last argument says how the groups are ordered.
+        b"preg_match_all" if arguments == 4 => ("sharp_preg_match_sets", &[TEXT, TEXT, SETS, INT], INT, true),
         // The last argument takes how many matches were replaced, which the call writes after it.
         b"preg_replace" if arguments == 5 => ("sharp_preg_replace_counted", &[TEXT, TEXT, TEXT, INT, INT], TEXT, false),
+        b"preg_replace" if arguments == 3 => ("sharp_preg_replace_texts", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"preg_grep" if arguments == 2 => ("sharp_preg_grep_texts", &[TEXT, TEXTS], TEXTS, false),
+        b"preg_quote" if arguments == 2 => ("sharp_preg_quote_texts", &[TEXT, TEXT], TEXT, false),
+        b"preg_last_error_msg" if arguments == 0 => ("sharp_preg_last_error_msg_texts", &[], TEXT, false),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
+        b"json_encode" if arguments == 1 => ("sharp_json_encode_value", &[Type::Mixed], TEXT, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
         b"trim" if arguments == 2 => ("sharp_trim_characters", &[TEXT, TEXT], TEXT, false),
@@ -175,6 +190,15 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
 /// The function of `Internal.name`.
 pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
+        b"directoryEntries" => Some(Builtin {
+            symbol: "sharp_directory_entries",
+            parameters: &[Type::Text],
+            returns: Type::Table { text: true, values: Element::Byte },
+            missing: false,
+        }),
+        b"silencedWarning" => {
+            Some(Builtin { symbol: "sharp_silenced_warning", parameters: &[], returns: Type::Text, missing: false })
+        }
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }
@@ -188,6 +212,21 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             symbol: "sharp_json_problem",
             parameters: &[Type::Mixed],
             returns: Type::List(Element::Counted),
+            missing: false,
+        }),
+        b"jsonText" => {
+            Some(Builtin { symbol: "sharp_json_text", parameters: &[Type::Mixed], returns: Type::Text, missing: false })
+        }
+        b"storedValue" => Some(Builtin {
+            symbol: "sharp_stored_value",
+            parameters: &[Type::Mixed],
+            returns: Type::Mixed,
+            missing: false,
+        }),
+        b"jsonDecode" => Some(Builtin {
+            symbol: "sharp_json_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
             missing: false,
         }),
         b"compare" => Some(Builtin {

@@ -110,6 +110,8 @@ function jsonDecode(string $json): mixed {}
 
 function jsonProblem(mixed $value): ?array {}
 
+function jsonText(mixed $value): string {}
+
 function parseAs(string $type, mixed $value, bool $text, ?string $resultType = null): object {}
 
 function parseVariant(string $family, mixed $value): object {}
@@ -287,6 +289,8 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
 function claim(mixed $async): \Generator {}
 
 function drive(mixed $async): mixed {}
+
+function runCommand(): mixed {}
 
 function expire(int $levels): void {}
 

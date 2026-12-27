@@ -146,7 +146,7 @@ pub const STANDARD_ROOT_CLASSES: [&str; 69] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 19] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 20] = [
     "ArithmeticError",
     "Attribute",
     "Countable",
@@ -160,6 +160,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 19] = [
     "PDOException",
     "ReflectionClass",
     "ReflectionFunction",
+    "ReflectionFunctionAbstract",
     "ReflectionProperty",
     "RuntimeException",
     "SplFileObject",
@@ -170,7 +171,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 19] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 188] = [
     "abs",
     "acos",
     "addcslashes",
@@ -179,6 +180,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "array_last",
     "array_reduce",
     "array_reverse",
+    "array_search",
     "array_slice",
     "array_unique",
     "array_values",
@@ -191,6 +193,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "basename",
     "bccomp",
     "bin2hex",
+    "call_user_func",
     "ceil",
     "chdir",
     "chr",
@@ -270,7 +273,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "max",
     "mb_chr",
     "mb_convert_case",
-    "mb_convert_encoding",
     "mb_encode_mimeheader",
     "mb_lcfirst",
     "mb_ltrim",
@@ -286,6 +288,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "mb_substr",
     "mb_trim",
     "mb_ucfirst",
+    "method_exists",
     "min",
     "msgfmt_format_message",
     "normalizer_normalize",
@@ -334,6 +337,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "stream_get_contents",
     "stream_set_blocking",
     "strip_tags",
+    "stripos",
     "strlen",
     "strpbrk",
     "strpos",
@@ -360,7 +364,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
 
 /// The constants of PHP's root namespace the standard library's files read as `global.NAME`, which no `extern
 /// namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 31] = [
+pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 30] = [
     "FILTER_FLAG_HOSTNAME",
     "FILTER_NULL_ON_FAILURE",
     "FILTER_VALIDATE_BOOLEAN",
@@ -373,7 +377,6 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 31] = [
     "JSON_HEX_QUOT",
     "JSON_HEX_TAG",
     "JSON_PRESERVE_ZERO_FRACTION",
-    "JSON_UNESCAPED_LINE_TERMINATORS",
     "JSON_UNESCAPED_SLASHES",
     "JSON_UNESCAPED_UNICODE",
     "MB_CASE_FOLD_SIMPLE",

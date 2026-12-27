@@ -343,6 +343,57 @@ impl Reference {
         number.handle.get()
     }
 
+    /// Has [`Reference::disarm`] find the object, and gives its number, where it has one.
+    pub(crate) fn arm(&self) -> Option<u32> {
+        let number = self.numbered().filter(|number| number.handle.get() != 0)?;
+        number.flags.set(number.flags.get() | ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The number of the object where [`Reference::arm`] marked it, which it no longer is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn disarm(object: NonNull<Header>) -> Option<u32> {
+        let object = std::mem::ManuallyDrop::new(Self(object));
+        let number = object.numbered().filter(|number| number.flags.get() & ARMED != 0)?;
+        number.flags.set(number.flags.get() & !ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The reference compiled code holds, which the caller lets go of by no drop.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn unheld(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
+    pub(crate) fn object_pointer(&self) -> NonNull<Header> {
+        self.0
+    }
+
+    /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
+    pub(crate) fn let_go(self) -> i64 {
+        let left = self.holders() - 1;
+        self.header().holders.set(left);
+        if left > 0 && self.header().table.get().visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+        std::mem::forget(self);
+
+        left
+    }
+
+    fn armed(&self) -> bool {
+        self.numbered().is_some_and(|number| number.flags.get() & ARMED != 0)
+    }
+
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
         (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
@@ -422,6 +473,14 @@ impl Reference {
         if std::ptr::eq(self.header().table.get(), &raw const tables.green) {
             self.header().table.set(&tables.colored);
         }
+    }
+
+    /// Whether the object's body is the one the tables are for.
+    pub(crate) fn has(&self, tables: &'static Tables) -> bool {
+        let table = self.header().table.get();
+        let held = [&raw const tables.green, &raw const tables.colored, &raw const tables.buffered];
+
+        held.into_iter().any(|one| std::ptr::eq(table, one))
     }
 
     /// Whether both are holders of one object.
@@ -1263,6 +1322,8 @@ struct Entries {
     mixed: bool,
     /// The key PHP's `$array[] =` takes next.
     next: i64,
+    /// The place in `listed` PHP's internal pointer stands at or before, or all of them once it passed the last.
+    cursor: usize,
 }
 
 pub const KEYED: Layout = Layout {
@@ -1338,6 +1399,8 @@ impl Entries {
     #[cold]
     fn make_room(&mut self) {
         if self.listed.len() > self.length + (self.length >> 5) {
+            let passed = self.listed.iter().take(self.cursor);
+            self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
             let room = (self.heads.len() * 2).max(LEAST);
@@ -1419,6 +1482,7 @@ impl Clone for Entries {
 
         Self {
             length: self.length,
+            cursor: self.cursor,
             listed: self.listed.clone(),
             heads: self.heads.clone(),
             counted: self.counted,
@@ -1560,6 +1624,9 @@ pub extern "C" fn give_handle(handle: u32) {
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
+/// The flag of a numbered object whose `__destruct` has yet to run.
+const ARMED: u32 = 2;
+
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
 struct Number {
@@ -1601,23 +1668,20 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table {
-    free: Object::<Fields>::free,
-    visit: Some(visit_fields),
-    numbered: 1,
-    json: None,
-    value: 0,
-    shared: Object::<Fields>::free,
-};
+static DYNAMIC: Table =
+    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
 
-static FIELDS: Table = Table {
-    free: Object::<Fields>::free,
-    visit: Some(visit_fields),
-    numbered: 1,
-    json: None,
-    value: 0,
-    shared: Object::<Fields>::free,
-};
+static FIELDS: Table =
+    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
+
+/// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
+unsafe extern "C" fn free_fields(object: NonNull<Header>) {
+    // SAFETY: the object is live, and this is what frees it.
+    if !unsafe { crate::destructors::sharp_destruct(object) } {
+        // SAFETY: only an object of `Fields` has this free in its table.
+        unsafe { Object::<Fields>::free(object) };
+    }
+}
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1697,6 +1761,10 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
 ///
 /// `object` is live, and nothing else reads it now.
 pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    let held = std::mem::ManuallyDrop::new(Reference(object));
+    if held.armed() {
+        return Some(Reference::clone(&held));
+    }
     // SAFETY: the caller's contract above.
     let table = unsafe { &object.as_ref().table };
     if !std::ptr::eq(table.get(), &raw const OWN) {
@@ -1737,7 +1805,10 @@ impl Reference {
 
     /// Runs what `keeping`'s object has to run before it is freed.
     pub(crate) fn close(&self) {
-        if let Some(cell) = self.kept()
+        if self.armed() {
+            // SAFETY: this holder keeps the object live.
+            unsafe { crate::destructors::sharp_destruct(self.0) };
+        } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {
             kept.close();
@@ -1859,6 +1930,11 @@ impl Reference {
 pub struct Keyed(Reference);
 
 impl Keyed {
+    /// The table as a `List` of counted values holds it.
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
@@ -1868,6 +1944,7 @@ impl Keyed {
             counted,
             mixed: false,
             next: i64::MIN,
+            cursor: 0,
         }))
     }
 
@@ -1919,6 +1996,21 @@ impl Keyed {
             .iter()
             .enumerate()
             .find_map(|(offset, entry)| entry.pair().map(|(key, value)| (position + offset, key, value)))
+    }
+
+    pub(crate) fn cursor(&self) -> usize {
+        self.entries().cursor
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: usize) {
+        self.own().cursor = cursor;
+    }
+
+    /// The place of the last entry before `position`.
+    pub(crate) fn entry_before(&self, position: usize) -> Option<usize> {
+        let listed = &self.entries().listed;
+
+        listed[..position.min(listed.len())].iter().rposition(|entry| !entry.is_gone())
     }
 
     /// The entries as they lie, those removed among them.
@@ -2142,6 +2234,33 @@ pub unsafe extern "C" fn sharp_table_new(
     table
 }
 
+/// The `Map` of the `count` entries at `keys` and `values`, whose holder it becomes, each key an `int` or a `string`
+/// held as a value of any type.
+///
+/// # Safety
+///
+/// `keys` points at `count` values of any type, and `values` at `count` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new_any_keyed(
+    keys: *const Slot,
+    values: *const Slot,
+    count: usize,
+    values_are: u8,
+) -> Keyed {
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let [word, tag] = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(tag == crate::mixed::STRING, word.cast_signed()), value);
+    }
+
+    table
+}
+
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
@@ -2187,6 +2306,20 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
         Key::Text(_) => None,
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
+/// added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference {
+    let keys = table.iter().map(|(key, _)| {
+        Held(match &*key {
+            Key::Word(word) => Mixed::Int(*word).into_slot(),
+            Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+        })
+    });
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 
@@ -2256,6 +2389,32 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
     Text::new(format!("Undefined array key {index}").into_bytes())
+}
+
+/// `$text[$at] = $byte`.
+///
+/// The first byte of `byte` goes to `at`, counted from the end where `at` is negative. Spaces fill up to a place past
+/// the end, and a place before the start changes nothing.
+///
+/// # Panics
+///
+/// Panics where `byte` is empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_set_offset(text: ManuallyDrop<Text>, at: i64, byte: ManuallyDrop<Text>) -> Text {
+    let Some(&byte) = byte.first() else {
+        panic!("Cannot assign an empty string to a string offset");
+    };
+    let mut bytes = text.to_vec();
+    let length = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let place = if at < 0 { length.saturating_add(at) } else { at };
+    if let Ok(place) = usize::try_from(place) {
+        if place >= bytes.len() {
+            bytes.resize(place + 1, b' ');
+        }
+        bytes[place] = byte;
+    }
+
+    Text::new(bytes)
 }
 
 /// The function a closure runs, which takes the closure, as a method takes its object, then the argument.

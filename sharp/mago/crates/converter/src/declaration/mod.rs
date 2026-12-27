@@ -539,7 +539,7 @@ impl Converter<'_, '_> {
         if replaces
             || member.as_bytes().starts_with(b"__")
             || class.metadata.kind.is_interface()
-            || !self.in_project()
+            || !self.in_application()
             || dynamically_accessed(codebase, &class.metadata.attributes)
             || dynamically_accessed(codebase, attributes)
         {

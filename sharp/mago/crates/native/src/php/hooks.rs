@@ -121,7 +121,21 @@ impl<'program> Front<'program> {
         let public = !private && !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Protected(_)));
         let written = hint.map_or_else(Vec::new, type_written);
 
-        Ok(Field { name, kind: (Type::Mixed, None), default, public, private, declared_by, check, written, classes })
+        let text = self.text;
+
+        Ok(Field {
+            name,
+            kind: (Type::Mixed, None),
+            default,
+            text,
+            public,
+            private,
+            writers: 0,
+            declared_by,
+            check,
+            written,
+            classes,
+        })
     }
 
     /// Declares the method of each hook an object of the class runs: the nearest one, its own or an inherited one.
@@ -243,8 +257,7 @@ impl<'program> Front<'program> {
                 }
                 let (held, _) = named(property);
                 let id = self.use_class(class)?;
-                let found = self.used[id.0].properties.iter().position(|field| field.name == held);
-                let Some(index) = found else {
+                let Some(index) = self.property_at(id, held) else {
                     return self.refuse(hook, "A property the class does not declare");
                 };
                 let field = std::rc::Rc::clone(&self.used[id.0].properties[index]);

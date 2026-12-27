@@ -376,8 +376,15 @@ impl<'program> Front<'program, '_> {
             }
             None => values.extend(passed.iter().map(|local| mir::Expression::Local(*local))),
         }
-        if values.len() != constructor.parameters.len() + 1 {
-            return self.refuse(node, "A call that leaves arguments out");
+        let required = constructor.parameters.len().saturating_sub(constructor.optional.len());
+        for index in values.len() - 1..constructor.parameters.len() {
+            let fallback = index.checked_sub(required).and_then(|at| constructor.optional.get(at));
+            let Some(value) =
+                fallback.and_then(|fallback| self.filled_default(tables, fallback, constructor.parameters[index]))
+            else {
+                return self.refuse(node, "A call that leaves arguments out");
+            };
+            values.push(value);
         }
 
         Ok(mir::Statement::Evaluate(mir::Expression::Call(constructor.id, values)))

@@ -52,9 +52,10 @@ pub fn at_the_root(command: &SharpCommand, folder: &Path) -> Result<Option<ExitC
     let done = match command {
         SharpCommand::Build(build) if !build.watch && build.path.is_empty() && build.stdin_input.is_none() => "Built",
         SharpCommand::Format(format) if format.path.is_empty() && format.stdin_input_path.is_none() => "Formatted",
-        SharpCommand::Test(_) => "Tested",
+        SharpCommand::Test(test) if !test.watch => "Tested",
         SharpCommand::Task(_) => "",
         SharpCommand::Build(_)
+        | SharpCommand::Test(_)
         | SharpCommand::Format(_)
         | SharpCommand::Run(_)
         | SharpCommand::Watch(_)

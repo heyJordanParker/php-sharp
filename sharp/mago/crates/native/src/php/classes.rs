@@ -1,21 +1,33 @@
 //! PHP's built-in classes, and the properties of an object the program doesn't hold by its class.
 
+use std::rc::Rc;
+
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Modifier;
+use mago_syntax::cst::NullSafePropertyAccess;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
 
 use super::Body;
+use super::Field;
 use super::Front;
+use super::Kind;
+use super::NEW;
 use super::Value;
+use super::boxed;
 use super::full_name;
+use super::told_argument;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 /// Whether a declared type or a `new` names PHP's `stdClass`.
@@ -24,16 +36,22 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 }
 
 /// The value of a built-in class's constant.
-pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
+pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<(mir::Expression, Type)> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
     let of_class = |classes: &[&[u8]]| classes.iter().any(|held| class.eq_ignore_ascii_case(held));
+
+    let texts = class_constants::CLASS_TEXT_CONSTANTS.iter().filter(|(classes, _)| of_class(classes));
+    let text = texts.flat_map(|(_, constants)| constants.iter()).find(|(name, _)| *name == constant);
+    if let Some((_, value)) = text {
+        return Some((mir::Expression::Text(value.as_bytes().to_vec()), Type::Text));
+    }
 
     class_constants::CLASS_CONSTANTS
         .iter()
         .filter(|(classes, _)| of_class(classes))
         .flat_map(|(_, constants)| constants.iter())
         .find(|(name, _)| *name == constant)
-        .map(|(_, value)| *value)
+        .map(|(_, value)| (mir::Expression::Int(*value), Type::Int))
 }
 
 mod class_constants {
@@ -47,6 +65,11 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
 
     [
         b"AppendIterator".as_slice(),
+        b"DateInterval",
+        b"DateTime",
+        b"DateTimeImmutable",
+        b"DateTimeInterface",
+        b"DateTimeZone",
         b"ArrayIterator",
         b"ArrayObject",
         b"CachingIterator",
@@ -58,6 +81,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"InfiniteIterator",
         b"IteratorIterator",
         b"LimitIterator",
+        b"Locale",
         b"NoRewindIterator",
         b"RecursiveArrayIterator",
         b"RecursiveCallbackFilterIterator",
@@ -116,7 +140,232 @@ fn is_plain(argument: &Argument<'_>) -> bool {
     matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())
 }
 
+/// What the front names the function a `from` of a backed enum runs, before the line and the file of the call.
+pub(super) const FOUND_CASE: &[u8] = b"->from ";
+
+/// What the front names the function a `tryFrom` of a backed enum runs.
+pub(super) const SOUGHT_CASE: &[u8] = b"->tryFrom";
+
 impl Front<'_> {
+    /// `from` or `tryFrom` of a backed enum, as the call of the function that finds the case, or none for any other
+    /// call.
+    pub(super) fn backed_case(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        class: usize,
+        member: &[u8],
+        arguments: &[Argument<'_>],
+    ) -> Result<Option<(mir::Expression, Option<Kind>)>, Unsupported> {
+        let found = member.eq_ignore_ascii_case(b"from");
+        if !found && !member.eq_ignore_ascii_case(b"tryFrom") {
+            return Ok(None);
+        }
+        let Some(kind) = self.backing(class)? else {
+            return Ok(None);
+        };
+        let [value] = self.arguments(arguments)?[..] else {
+            return self.refuse(expression, "A call of an enum's `from` with other than one value");
+        };
+        let value = self.value_of(body, value, kind)?;
+        let mut name = if found { FOUND_CASE } else { SOUGHT_CASE }.to_vec();
+        if found {
+            name.extend_from_slice(format!("{} {}", self.line_of(expression), self.file).as_bytes());
+        }
+        self.use_class(class)?;
+        let call = mir::Expression::Call(self.function_of(class, &name), vec![value]);
+        let given = if found { (Type::Object, Some(class)) } else { (Type::Mixed, None) };
+
+        Ok(Some((call, Some(given))))
+    }
+
+    /// The type of the values of a backed enum's cases, none for any other class.
+    fn backing(&mut self, class: usize) -> Result<Option<Type>, Unsupported> {
+        match self.cases_of(class).first().map(|case| &case.item) {
+            Some(EnumCaseItem::Backed(item)) => Ok(Some(self.value(&mut Body::default(), item.value)?.1)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The function that gives the case whose value its argument is. For any other value, one `tryFrom` runs gives
+    /// null, and one `from` runs throws PHP's `ValueError` at the call its name tells.
+    pub(super) fn case_of_value(&mut self, class: usize, function: &[u8]) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let Some(kind) = self.backing(class)? else {
+            return Err(self.unsupported("The value of a case that has none"));
+        };
+        let site = function.strip_prefix(FOUND_CASE);
+        let mut body = Body::default();
+        let held = body.temporary((kind, None));
+        let mut statements = Vec::new();
+        for (index, case) in self.cases_of(class).into_iter().enumerate() {
+            let EnumCaseItem::Backed(item) = &case.item else {
+                return Err(self.unsupported("The value of a case that has none"));
+            };
+            let (value, _) = self.value(&mut Body::default(), item.value)?;
+            let value_of_case = Box::new(mir::Expression::Local(held));
+            let case = mir::Expression::Case(id, index);
+            let case = if site.is_some() { case } else { boxed(Type::Object, case) };
+            statements.push(mir::Statement::If {
+                condition: mir::Expression::Binary(mir::Binary::Equal, kind, value_of_case, Box::new(value)),
+                then: vec![mir::Statement::Return(Some(case))],
+                otherwise: Vec::new(),
+            });
+        }
+        let Some(site) = site else {
+            statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
+            return Ok(self.written(class, function, 1, body, Some((Type::Mixed, None)), statements));
+        };
+        let (quote, written): (&[u8], _) = match kind {
+            Type::Int => (b"", mir::Expression::IntToText(Box::new(mir::Expression::Local(held)))),
+            _ => (b"\"", mir::Expression::Local(held)),
+        };
+        let rest = [quote, b" is not a valid backing value for enum ", self.classes[class].full].concat();
+        let message = vec![mir::Expression::Text(quote.to_vec()), written, mir::Expression::Text(rest)];
+        let message = mir::Expression::Join(message);
+        let line = site.split(|byte| *byte == b' ').next().and_then(|line| std::str::from_utf8(line).ok());
+        let line = line.and_then(|line| line.parse().ok()).unwrap_or(0);
+        // A text's exceptions are the engine's, made by their class's name.
+        if self.script {
+            let name = mir::Expression::Text(b"ValueError".to_vec());
+            let made = mir::Expression::Runtime("sharp_new", Type::Mixed, vec![name, boxed(Type::Text, message)]);
+            let file = boxed(Type::Text, mir::Expression::Text(self.file.as_bytes().to_vec()));
+            let passed = vec![made, file, boxed(Type::Int, mir::Expression::Int(i64::from(line)))];
+            let thrown = mir::Expression::Runtime("sharp_sited", Type::Mixed, passed);
+            statements.push(mir::Statement::Throw(thrown));
+            return Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements));
+        }
+        let Some(error) = self.class_named(b"ValueError") else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.made.insert(error);
+        let thrown = self.use_class(error)?;
+        let maker = self.function_of(error, &[NEW, b" ", site].concat());
+        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
+        let thrown = mir::Expression::New(thrown, maker, arguments);
+        let at = mir::Site { file: self.file.to_owned(), line };
+        statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
+
+        Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
+    }
+
+    /// The place of the property the name means in the code being written: its own class's private one, and else the
+    /// one the lowest class declares.
+    pub(super) fn property_at(&self, id: mir::ClassId, name: &[u8]) -> Option<usize> {
+        let scope = self.classes.get(self.class)?.full;
+        let properties = &self.used.get(id.0)?.properties;
+        let own = |held: &Rc<Field<'_>>| held.name == name && held.private && held.declared_by == scope;
+
+        properties.iter().position(own).or_else(|| properties.iter().rposition(|held| held.name == name))
+    }
+
+    /// The call of the method the selector names on the first value, an object of no known method, with the others.
+    pub(super) fn called_on(
+        &mut self,
+        body: &mut Body,
+        selector: &ClassLikeMemberSelector<'_>,
+        mut passed: Vec<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let variable;
+        let written = match selector {
+            ClassLikeMemberSelector::Identifier(name) => {
+                self.named.insert(name.value.to_ascii_lowercase());
+                let name = Box::new(mir::Expression::Text(name.value.to_vec()));
+
+                return Ok(mir::Expression::Named(name, passed));
+            }
+            ClassLikeMemberSelector::Expression(braced) => braced.expression,
+            ClassLikeMemberSelector::Variable(held) => {
+                variable = Expression::Variable(held.clone());
+                &variable
+            }
+            _ => return self.refuse(selector, "A call of a computed method"),
+        };
+        self.computed = true;
+        // A name the program makes is called as PHP's pair of an object and a method's name is.
+        let name = self.value_of(body, written, Type::Text)?;
+        let pair = [passed.remove(0), boxed(Type::Text, name)].map(mir::Item::Next);
+        passed.insert(0, boxed(Type::Array, mir::Expression::ArrayOf(pair.into())));
+
+        Ok(mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed))
+    }
+
+    /// The classes whose objects are of the class `wanted`.
+    pub(super) fn made_of(&mut self, wanted: usize) -> Result<Vec<mir::ClassId>, Unsupported> {
+        let mut ids = Vec::new();
+        for declared in 0..self.classes.len() {
+            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
+            if made && self.closure(declared).contains(&wanted) {
+                ids.push(self.use_class(declared)?);
+            }
+        }
+
+        Ok(ids)
+    }
+
+    /// What a call by name checks a parameter's object against. An enum's cases have no check yet.
+    pub(super) fn class_check(
+        &mut self,
+        of: &[u8],
+        parameter: &FunctionLikeParameter<'_>,
+        position: usize,
+        wanted: usize,
+    ) -> Result<Option<mir::ClassCheck>, Unsupported> {
+        let classes = self.made_of(wanted)?;
+        let name = self.classes[wanted].full.to_vec();
+        let told = told_argument(of, parameter, position);
+
+        Ok((!classes.is_empty()).then_some(mir::ClassCheck { classes, name, told }))
+    }
+
+    /// What a method gives, as the method it overrides gives it where the two are held differently, so that one call
+    /// takes either.
+    pub(super) fn returned_as_above(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        returns: Option<Kind>,
+    ) -> Result<Option<Kind>, Unsupported> {
+        let Some(given) = returns else {
+            return Ok(None);
+        };
+        for above in self.closure(class) {
+            if above == class {
+                continue;
+            }
+            let Some(method) = self.find_method(above, name) else {
+                continue;
+            };
+            if method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_))) {
+                continue;
+            }
+            if let (_, Some(wanted)) = self.signature(above, method)?
+                && wanted.0 != given.0
+            {
+                return Ok(Some(wanted));
+            }
+        }
+
+        Ok(returns)
+    }
+
+    /// Whether an object of the class `found` may also be of the class `wanted`.
+    pub(super) fn may_be(&self, found: usize, wanted: usize) -> bool {
+        (0..self.classes.len()).any(|declared| {
+            let classes = self.closure(declared);
+            !self.is_interface(declared) && classes.contains(&found) && classes.contains(&wanted)
+        })
+    }
+
+    /// Whether the object's class may be one below `class` that declares the method `class` lacks.
+    pub(super) fn declared_below(&self, body: &Body, object: &mir::Expression, class: usize, name: &[u8]) -> bool {
+        // A call on `$this` while a property is unset could read that property.
+        let constructing =
+            matches!(object, mir::Expression::Local(local) if *local == body.this()) && !body.unset.is_empty();
+
+        !constructing && self.overridden(class, name)
+    }
+
     /// A static method of a built-in class, where no file declares the class in its place, which a call by name runs.
     pub(super) fn built_in_static(
         &mut self,
@@ -293,6 +542,13 @@ impl Front<'_> {
         Ok(mir::Expression::Runtime("sharp_iterable", Type::Mixed, vec![value, file, line]))
     }
 
+    /// PHP's `(object)`.
+    pub(super) fn object_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
+        let value = self.value_of(body, operand, Type::Mixed)?;
+
+        Ok((mir::Expression::Runtime("sharp_to_object", Type::Mixed, vec![value]), Type::Mixed))
+    }
+
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
@@ -333,12 +589,90 @@ impl Front<'_> {
         }
     }
 
+    /// Refuses a read of a property by its name, made while the program runs, where an object of the class being
+    /// written holds two private properties of one name, since such a read knows no class it is written in.
+    fn read_by_name(&mut self, access: &Access<'_>) -> Result<(), Unsupported> {
+        for declared in 0..self.classes.len() {
+            if self.is_interface(declared) || !self.closure(declared).contains(&self.class) {
+                continue;
+            }
+            let id = self.use_class(declared)?;
+            let mut names: Vec<_> = self.used[id.0].properties.iter().map(|property| property.name).collect();
+            names.sort_unstable();
+            let count = names.len();
+            names.dedup();
+            if names.len() != count {
+                return self.refuse(access, "A computed read of a private property a class below declares again");
+            }
+        }
+
+        Ok(())
+    }
+
     /// The read, with the file and line PHP's warning names where nothing holds the name.
     fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
 
         mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line])
+    }
+
+    /// What `$object->name` reads where the object is a value of any type that only its own working out shows to be
+    /// one, as a method of a class that is not installed gives.
+    pub(super) fn any_read(&mut self, body: &mut Body, access: &Access<'_>) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(property) = access else {
+            return Ok(None);
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &property.property else {
+            return Ok(None);
+        };
+        if super::is_this(property.object) {
+            return Ok(None);
+        }
+        let (object, Type::Mixed) = self.value(body, property.object)? else {
+            return Ok(None);
+        };
+        let name = mir::Expression::Text(name.value.to_vec());
+
+        Ok(Some((self.property_read(object, name, access), Type::Mixed)))
+    }
+
+    /// PHP's `?->name`: null where the object is null. An object of a known class is never null.
+    pub(super) fn safe_read(
+        &mut self,
+        body: &mut Body,
+        access: &NullSafePropertyAccess<'_>,
+    ) -> Result<Value, Unsupported> {
+        let plain = Access::Property(PropertyAccess {
+            object: access.object,
+            arrow: access.question_mark_arrow,
+            property: access.property.clone(),
+        });
+        let (object, kind) = self.value(body, access.object)?;
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Err(self.unsupported("A computed name after `?->`"));
+        };
+        if kind != Type::Mixed {
+            return self.value(body, &Expression::Access(plain));
+        }
+        let held = body.temporary((Type::Mixed, None));
+        let null = mir::Expression::Null(Type::Mixed);
+        let is_null = self.mixed(
+            access.object,
+            MixedOperator::Identical,
+            (mir::Expression::Local(held), Type::Mixed),
+            (null, Type::Mixed),
+        )?;
+        let name = mir::Expression::Text(name.value.to_vec());
+        let read = self.property_read(mir::Expression::Local(held), name, &plain);
+        let chosen = mir::Expression::Conditional(
+            Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
+            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(read),
+        );
+        let before = vec![mir::Statement::Set(held, object)];
+
+        Ok((mir::Expression::Around(before, Box::new(chosen), Vec::new()), Type::Mixed))
     }
 
     /// What `$object->name` reads from a value of any type.
@@ -349,6 +683,54 @@ impl Front<'_> {
         let held = self.named_property(body, property)?;
 
         Ok(held.map(|[object, name]| (self.property_read(object, name, access), Type::Mixed)))
+    }
+
+    /// The read of a property the program finds while it runs: one a computed name says, or one the class a variable
+    /// declares lacks and a class of its object may declare.
+    pub(super) fn child_property_read(
+        &mut self,
+        body: &mut Body,
+        access: &Access<'_>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(property) = access else {
+            return Ok(None);
+        };
+        let written = match &property.property {
+            ClassLikeMemberSelector::Expression(braced) => Some(braced.expression.clone()),
+            ClassLikeMemberSelector::Variable(variable) => Some(Expression::Variable(variable.clone())),
+            _ => None,
+        };
+        // A name the program makes may be any property, so the object is read while it runs.
+        if let Some(written) = written {
+            self.read_by_name(access)?;
+            let object = self.value_of(body, property.object, Type::Mixed)?;
+            let name = self.value_of(body, &written, Type::Text)?;
+
+            return Ok(Some((self.property_read(object, name, access), Type::Mixed)));
+        }
+        let (Expression::Variable(Variable::Direct(variable)), ClassLikeMemberSelector::Identifier(name)) =
+            (property.object, &property.property)
+        else {
+            return Ok(None);
+        };
+        let Some(&local) = body.names.get(variable.name).filter(|_| variable.name != b"$this") else {
+            return Ok(None);
+        };
+        let Some(class) = body.classes.get(local.0).copied().flatten() else {
+            return Ok(None);
+        };
+        if !self.is_interface(class) {
+            let id = self.use_class(class)?;
+            let declared = self.used[id.0].properties.iter().any(|held| held.name == name.value);
+            if declared || !self.extended(class) {
+                return Ok(None);
+            }
+        }
+        self.read_by_name(access)?;
+        let object = boxed(Type::Object, mir::Expression::Local(local));
+        let name = mir::Expression::Text(name.value.to_vec());
+
+        Ok(Some((self.property_read(object, name, access), Type::Mixed)))
     }
 
     /// Runs a write to the property of a value of any type: `=` where there is no operator, else the operator over what
@@ -377,9 +759,19 @@ impl Front<'_> {
                 self.combined(target, operator, current, operand)?
             }
         };
-        let passed = vec![object, name, super::boxed(written.1, written.0)];
+        let mut passed = vec![object, name, super::boxed(written.1, written.0)];
         self.raises = true;
+        // Compiled code says which class it stands in, which decides the properties that are written.
+        let symbol = if self.script {
+            "sharp_property_set"
+        } else {
+            let class = &self.classes[self.class];
+            let scope = if class.name.is_empty() { &[] } else { class.full };
+            passed.push(mir::Expression::Text(scope.to_vec()));
 
-        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_property_set", Type::Mixed, passed))))
+            "sharp_property_write"
+        };
+
+        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime(symbol, Type::Mixed, passed))))
     }
 }

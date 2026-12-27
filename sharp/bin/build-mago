@@ -1734,6 +1734,10 @@ done
 lay_out_standard_library() {
   local profile=$1 built folder sapi library published engine_folder
   built="$target/$profile/sharp"
+  # The compile records each source's modification time, which the engine reads a source's contents to check only when
+  # it differs. A copy keeps no time to the nanosecond, so the sources take one whole second, which the archive action
+  # sets again on the install's.
+  TZ=UTC find "$root/sharp/composer/library" -type f -exec touch -t 200001010000 {} +
   (cd "$root/sharp/composer" \
     && "$record" "sharp build of the standard library" -- "$built" --no-version-check --threads "$jobs" build)
   # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside

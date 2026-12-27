@@ -48,6 +48,8 @@ use mago_syntax::cst::ModuleMember;
 use mago_syntax::cst::TokenSeparatedSequence;
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
+use mago_word::WordMap;
+use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
 
@@ -70,6 +72,7 @@ use crate::utils::names::article;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_variable_name;
+use crate::utils::names::sharp_class_like_name;
 use crate::utils::template::explain_blocked_substitution;
 use crate::visibility::display_namespace;
 use crate::visibility::dotted;
@@ -342,8 +345,8 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
 /// `"type": "library"`, so a project of that type keeps each of its own classes in its folder.
 fn is_library_class(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, module: &ModuleMetadata) -> bool {
     codebase.is_standard_library_file(class.span.file_id)
-        || (!codebase.is_project_file(class.span.file_id)
-            && codebase.is_project_file(FileId::new(module.file.as_bytes())))
+        || (!codebase.is_application_file(class.span.file_id)
+            && codebase.is_application_file(FileId::new(module.file.as_bytes())))
 }
 
 /// Spec section 32: PHP# creates the classes a module binds, the classes of listeners and the class of a program
@@ -512,18 +515,20 @@ struct Built<'ctx> {
 }
 
 /// What the container builds to fill a class's main constructor, for the walk of what a test reaches.
-pub(crate) enum Dependency {
+pub(crate) enum Dependency<'ctx> {
     /// A class a binding builds, with the module that binds it.
-    Class(Word, Bound),
+    Class(Word, Bound<'ctx>),
     /// A binding's expression, by the name of the lambda it is scanned as, with the module that binds it.
-    Expression(Word, Bound),
+    Expression(Word, Bound<'ctx>),
     /// The file of a module whose binding serves one of them.
     Module(FileId),
 }
 
 /// Where the container got what it builds.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Bound {
+pub(crate) struct Bound<'ctx> {
+    /// The binding that serves it.
+    pub binding: &'ctx BindingMetadata,
     /// The namespace of the module whose binding serves it, as the module keeps it.
     pub module: Word,
     /// Whether that module is the test's own.
@@ -547,7 +552,7 @@ impl<'ctx> TestServices<'ctx> {
     }
 
     /// Everything the container builds to fill the main constructor of `class`.
-    pub(crate) fn dependencies(&self, class: &ClassLikeMetadata) -> Vec<Dependency> {
+    pub(crate) fn dependencies(&self, class: &ClassLikeMetadata) -> Vec<Dependency<'ctx>> {
         let services = &self.0;
         let Some(constructor) = services.codebase.get_declaring_method(class.name, word("__construct")) else {
             return Vec::new();
@@ -570,7 +575,8 @@ impl<'ctx> TestServices<'ctx> {
                 continue;
             }
             found.push(Dependency::Module(node.0.span.file_id));
-            let bound = Bound { module: node.0.namespace, by_test: node.0.kind == ModuleKind::Test, holder };
+            let bound =
+                Bound { binding: node.1, module: node.0.namespace, by_test: node.0.kind == ModuleKind::Test, holder };
             if let BindingValueMetadata::Expression(lambda) = &node.1.value {
                 found.push(Dependency::Expression(*lambda, bound));
             }
@@ -724,6 +730,7 @@ impl<'ctx> Services<'ctx> {
             (!namespace.is_empty()).then(|| &namespace[..above])
         })
         .chain([STANDARD_LIBRARY_NAMESPACE.as_bytes()]);
+        ask(service);
         let tested = self.tested.get(&service);
         let reached =
             namespaces.map(|namespace| self.serving.get(namespace).and_then(|services| services.get(&service)));
@@ -1135,6 +1142,7 @@ pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, 
     let Some(TAtomic::Object(TObject::Named(named))) = tenant.types.first() else {
         return;
     };
+    ask(named.name);
     let served = context.codebase.modules.iter().any(|module| {
         module.bindings.iter().any(|binding| {
             !is_made_tenant(module, binding)
@@ -1260,10 +1268,12 @@ pub(crate) fn report_bound_from_plain_php(
         binding.is_some_and(|binding| binds(binding, class.as_bytes()))
             && codebase.get_class_like(*class).is_some_and(|class| !class.flags.is_sharp())
     };
-    let Some((class, module)) = returned
-        .chain(narrowed.iter().copied())
-        .filter(|class| !adapted(class))
-        .find_map(|class| Some((class, bound_module(codebase, class.as_bytes())?)))
+    let Some((class, module)) =
+        returned.chain(narrowed.iter().copied()).filter(|class| !adapted(class)).find_map(|class| {
+            ask(class);
+
+            Some((class, bound_module(codebase, class.as_bytes())?))
+        })
     else {
         return;
     };
@@ -1280,6 +1290,46 @@ pub(crate) fn report_bound_from_plain_php(
         .with_annotation(Annotation::secondary(module.span).with_message("Bound here."))
         .with_help(format!("Take `{class}` as a constructor or method parameter, and the container passes it.")),
     );
+}
+
+thread_local! {
+    /// The names the file this thread analyzes asked the modules about, in lowercase.
+    static ASKED: RefCell<HashSet<Word>> = RefCell::default();
+}
+
+/// Records that the file under analysis asks what the modules say of `name`, a service, a class or a tenant.
+fn ask(name: Word) {
+    ASKED.with_borrow_mut(|asked| asked.extend(names_in(name.as_bytes())));
+}
+
+/// The names asked about since the last take on this thread.
+pub(crate) fn take_asked() -> HashSet<Word> {
+    ASKED.take()
+}
+
+/// Each name `written`, a type or a class name, mentions, in lowercase: `TenantStore<Desk>` mentions the store and
+/// `Desk`.
+fn names_in(written: &[u8]) -> impl Iterator<Item = Word> + '_ {
+    written
+        .split(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\')))
+        .filter(|name| !name.is_empty())
+        .map(ascii_lowercase_word)
+}
+
+/// The names `binding` answers for, in lowercase: each its service and its classes mention.
+///
+/// An edit of the binding can change what a file that asked about one of them reports. A binding no population has read
+/// names them as written.
+#[must_use]
+pub fn answered_names(binding: &BindingMetadata) -> Vec<Word> {
+    let service = binding.service.type_union.clone().without_readonly().get_id();
+    let classes = match &binding.value {
+        BindingValueMetadata::Class(class, _) => vec![*class],
+        BindingValueMetadata::Classes(classes) => classes.iter().map(|(class, _)| *class).collect(),
+        BindingValueMetadata::Expression(_) => Vec::new(),
+    };
+
+    std::iter::once(service).chain(classes).flat_map(|name| names_in(name.as_bytes()).collect::<Vec<_>>()).collect()
 }
 
 /// The base or environment module that binds the class named `class`, spec section 32.
@@ -1445,6 +1495,54 @@ pub(crate) fn fake_of(codebase: &CodebaseMetadata, real: &ClassLikeMetadata) -> 
     std::iter::once(own).chain(inherited).find(declared)
 }
 
+/// The line a test module writes to run on the real effect `real`, which `binding` serves: the binding's lifetime and
+/// service, since the container finds a service by the name it is bound under, built as the binding builds it. A binding
+/// expression that creates `real` for a service `real` is not keeps `real` as the service.
+pub(crate) fn real_binding(codebase: &CodebaseMetadata, binding: &BindingMetadata, real: Word) -> String {
+    let name = |class: Word| sharp_class_like_name(codebase, &WordMap::default(), class);
+    let lifetime = binding.lifetime.as_str();
+    let service = service_as_written(codebase, &binding.service.type_union);
+    let target = binding.target.map(|target| format!(" for {}", name(target))).unwrap_or_default();
+    let value = match &binding.value {
+        BindingValueMetadata::Class(class, _) => name(*class),
+        BindingValueMetadata::Classes(classes) => {
+            format!("[{}]", classes.iter().map(|(class, _)| name(*class)).collect::<Vec<_>>().join(", "))
+        }
+        BindingValueMetadata::Expression(_) => {
+            let serves = single_class(codebase, &binding.service.type_union)
+                .is_some_and(|service| codebase.is_instance_of(real, service.name));
+            if !serves {
+                return format!("{lifetime} {0} = {0};", name(real));
+            }
+            let takes = codebase.get_declaring_method(real, word("__construct"));
+            let arguments =
+                if takes.is_some_and(|constructor| !constructor.parameters.is_empty()) { "…" } else { "" };
+
+            format!("new {}({arguments})", name(real))
+        }
+    };
+
+    format!("{lifetime} {service}{target} = {value};")
+}
+
+/// The type `service` as a binding writes it.
+fn service_as_written(codebase: &CodebaseMetadata, service: &TUnion) -> String {
+    let written = |union: &TUnion| service_as_written(codebase, union);
+    match service.types.as_ref() {
+        [TAtomic::Array(TArray::List(list))] => format!("List<{}>", written(&list.element_type)),
+        [TAtomic::Object(TObject::Named(object))] => {
+            let name = sharp_class_like_name(codebase, &WordMap::default(), object.name);
+            match object.type_parameters.as_deref() {
+                Some(arguments) => {
+                    format!("{name}<{}>", arguments.iter().map(written).collect::<Vec<_>>().join(", "))
+                }
+                None => name,
+            }
+        }
+        _ => service.get_id().to_string(),
+    }
+}
+
 /// Reports a `new` of a real effect in a test file outside a module binding, since only a module creates an effect, and
 /// a test gets the one its module binds.
 pub(crate) fn check_real_effect_in_test(
@@ -1465,9 +1563,26 @@ pub(crate) fn check_real_effect_in_test(
     let help = match fake_of(context.codebase, real) {
         Some(fake) => format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`."),
         None => {
-            let real = display_class_like_name(context, real.original_name);
+            let bound = context
+                .codebase
+                .modules
+                .iter()
+                .filter(|module| module.kind != ModuleKind::Test)
+                .flat_map(|module| &module.bindings)
+                .find(|binding| {
+                    matches!(&binding.value, BindingValueMetadata::Class(class, _)
+                        if context.codebase.class_key(*class) == context.codebase.class_key(real.original_name))
+                });
+            let line = match bound {
+                Some(binding) => real_binding(context.codebase, binding, real.name),
+                None => {
+                    let real = display_class_like_name(context, real.original_name);
 
-            format!("Bind it in the test module, as `scoped {real} = {real};`, and take it through a constructor.")
+                    format!("scoped {real} = {real};")
+                }
+            };
+
+            format!("Bind it in the test module, as `{line}`, and take it through a constructor.")
         }
     };
     context.collector.report_with_code(

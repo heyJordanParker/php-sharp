@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 
@@ -16,6 +17,9 @@ use super::Used;
 use super::Value;
 use super::closures::variables;
 use super::reads_this;
+use super::reference::declare_shared;
+use super::reference::declare_superglobals;
+use super::script::CLOSURE_PARAMETERS;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -36,9 +40,23 @@ pub(super) struct Lambda {
     pub taken: Vec<mir::Taken>,
 }
 
-/// The name of the next closure's class.
-fn numbered() -> Vec<u8> {
-    format!("Closure@{}", NUMBER.fetch_add(1, Ordering::Relaxed)).into_bytes()
+/// The name of the next closure's class. A text's closures are numbered as the program runs, and those of the compiled
+/// files as it is built, so the two are named apart.
+fn numbered(text: bool) -> Vec<u8> {
+    let kind = if text { "text" } else { "" };
+
+    format!("Closure@{kind}{}", NUMBER.fetch_add(1, Ordering::Relaxed)).into_bytes()
+}
+
+/// Where each `static` variable of the code stands, not looking into the closures it writes.
+fn static_variables(node: Node<'_, '_>, found: &mut Vec<u32>) {
+    if let Node::Closure(_) = node {
+        return;
+    }
+    if let Node::Static(declared) = node {
+        found.extend(declared.items.iter().map(|item| item.variable().span.start.offset));
+    }
+    node.visit_children(&mut |child| static_variables(child, found));
 }
 
 impl Front<'_> {
@@ -55,6 +73,7 @@ impl Front<'_> {
         };
 
         let mut taken = Vec::new();
+        let mut referenced = Vec::new();
         let mut reads = false;
         match expression {
             Expression::ArrowFunction(arrow) => {
@@ -66,7 +85,10 @@ impl Front<'_> {
                 let used = closure.use_clause.iter().flat_map(|clause| clause.variables.iter());
                 for variable in used {
                     if variable.ampersand.is_some() {
-                        return self.refuse(expression, "A variable a closure takes by reference");
+                        if !body.shared.contains_key(variable.variable.name) {
+                            return self.refuse(expression, "A variable a closure takes by reference");
+                        }
+                        referenced.push(variable.variable.name.to_vec());
                     }
                     taken.push(variable.variable.name.to_vec());
                 }
@@ -79,7 +101,8 @@ impl Front<'_> {
         if matches!(expression, Expression::ArrowFunction(_)) && taken.iter().any(|name| name == b"$GLOBALS") {
             return self.refuse(expression, "`$GLOBALS` in an arrow function");
         }
-        taken.retain(|name| name != b"$this" && body.names.contains_key(name.as_slice()));
+        let held_by = |name: &[u8]| body.names.contains_key(name) || body.shared.contains_key(name);
+        taken.retain(|name| name != b"$this" && held_by(name));
         if reads && !fixed && body.names.contains_key(b"$this".as_slice()) {
             taken.push(b"$this".to_vec());
         }
@@ -87,6 +110,17 @@ impl Front<'_> {
         let mut held = Vec::with_capacity(taken.len());
         let mut kinds = Vec::with_capacity(taken.len());
         for name in &taken {
+            if let Some(&holder) = body.shared.get(name.as_slice()) {
+                let holder = mir::Expression::Local(holder);
+                if referenced.contains(name) {
+                    held.push(holder);
+                    kinds.push((Type::Object, None));
+                } else {
+                    held.push(mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![holder]));
+                    kinds.push((Type::Mixed, None));
+                }
+                continue;
+            }
             let local = body.names.get(name.as_slice()).copied();
             let kind = local.and_then(|local| Some((*body.locals.get(local.0)?, *body.classes.get(local.0)?)));
             let (Some(local), Some(kind)) = (local, kind) else {
@@ -110,14 +144,17 @@ impl Front<'_> {
             parent: None,
             enumeration: None,
             traits: Vec::new(),
+            is_trait: false,
         });
         let fields = kinds.iter().map(|kind| {
             Rc::new(Field {
                 name: b"",
                 kind: *kind,
                 default: None,
+                text: 0,
                 public: false,
                 private: true,
+                writers: 0,
                 declared_by: CLOSURE,
                 check: None,
                 written: Vec::new(),
@@ -125,12 +162,32 @@ impl Front<'_> {
             })
         });
         let class = mir::ClassId(self.used.len());
-        let properties = fields.collect();
-        self.used.push(Used { declared: place, properties, statics: None, inherited: Vec::new() });
+        let mut properties: Vec<_> = fields.collect();
+        // Each closure object keeps its own `static` variables, in fields that follow what it takes.
+        let mut statics = Vec::new();
+        if let Expression::Closure(closure) = expression
+            && !self.script
+        {
+            for statement in closure.body.statements.iter() {
+                static_variables(Node::Statement(statement), &mut statics);
+            }
+        }
+        let mut kept = HashMap::default();
+        for offset in statics {
+            kept.insert(offset, (class, properties.len()));
+            properties.push(super::scope::kept(CLOSURE));
+        }
+        self.used.push(Used {
+            declared: place,
+            properties,
+            statics: None,
+            first_values: Vec::new(),
+            inherited: Vec::new(),
+        });
 
         let make = self.function_of(place, MAKE);
         let invoke = self.function_of(place, INVOKE);
-        let name = numbered();
+        let name = numbered(self.script);
         let mut defaults = Vec::with_capacity(parameters.parameters.len());
         for parameter in parameters.parameters.iter() {
             let default = match &parameter.default_value {
@@ -138,7 +195,7 @@ impl Front<'_> {
                 None => None,
             };
             let taken = parameter.variable.name.to_vec();
-            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default });
+            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default, object: None });
         }
         self.lambdas.push(Lambda { class, invoke, name: name.clone(), taken: defaults });
         if !self.script {
@@ -166,13 +223,20 @@ impl Front<'_> {
         };
         self.closures.insert(make.0 - self.first, maker);
 
-        let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
+        let mut inner = Body { returns: Some((Type::Mixed, None)), kept, ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
         let mut statements = Vec::new();
-        self.script_parameters(b"{closure}", &mut inner, parameters, &mut statements)?;
+        self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
-            let local = self.store(&mut inner, expression, name, *kind)?;
+            let local = if referenced.contains(name) {
+                let holder = inner.temporary(*kind);
+                inner.shared.insert(name.clone(), holder);
+                inner.set.insert(name.clone());
+                holder
+            } else {
+                self.store(&mut inner, expression, name, *kind)?
+            };
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Set(local, mir::Expression::Field(object, class, at)));
         }
@@ -189,6 +253,10 @@ impl Front<'_> {
                 inner.returned = self.script_classes(hint.as_ref().map(|hint| &hint.hint))?;
             }
         }
+        if !self.script {
+            let named = std::iter::once(Node::Expression(expression));
+            declare_superglobals(&mut inner, named, &mut statements);
+        }
         match expression {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
@@ -202,6 +270,7 @@ impl Front<'_> {
             }
             Expression::Closure(closure) => {
                 let block = closure.body.statements.as_slice();
+                declare_shared(&mut inner, block, &mut statements);
                 for statement in self.leading_globals(&mut inner, block, &mut statements)? {
                     self.statement(&mut inner, statement, &mut statements)?;
                 }

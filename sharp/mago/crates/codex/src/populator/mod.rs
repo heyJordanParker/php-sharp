@@ -780,6 +780,7 @@ fn bind_tenants(codebase: &mut CodebaseMetadata) {
                 service_id: mago_word::empty_word(),
                 target: None,
                 value: BindingValueMetadata::Class(word(NO_TENANT), module.span),
+                text: 0,
             });
         }
     }
@@ -799,7 +800,6 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
         .filter_map(|descendant| codebase.get_class_like_by_word(descendant))
         .filter(|class| {
             class.flags.is_user_defined()
-                && class.flags.is_project()
                 && class.kind.is_class()
                 && codebase.file_name(class.span.file_id).is_some_and(|file| file.as_bytes().starts_with(FOLDER))
         })
@@ -812,9 +812,6 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
             continue;
         }
         module.bindings.retain(|binding| binding.span != module.span);
-        if classes.is_empty() {
-            continue;
-        }
         let mut service = get_list(get_named_object(migration, None));
         populate_union_type(&mut service, &codebase.symbols, None, symbol_references, true);
         module.bindings.push(BindingMetadata {
@@ -824,6 +821,7 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
             service_id: mago_word::empty_word(),
             target: None,
             value: BindingValueMetadata::Classes(classes.clone()),
+            text: 0,
         });
     }
 }

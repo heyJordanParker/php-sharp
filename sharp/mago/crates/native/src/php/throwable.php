@@ -13,6 +13,10 @@ interface Throwable
     public function getFile(): string;
 
     public function getLine(): int;
+
+    public function getTrace(): array;
+
+    public function getTraceAsString(): string;
 }
 
 class Exception implements Throwable
@@ -22,6 +26,7 @@ class Exception implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -59,6 +64,16 @@ class Exception implements Throwable
         return $this->line;
     }
 
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
+    }
+
     public function __sharpSite(string $file, int $line): void
     {
         $this->file = $file;
@@ -66,7 +81,44 @@ class Exception implements Throwable
     }
 }
 
-class ErrorException extends Exception {}
+class ErrorException extends Exception
+{
+    protected $severity = E_ERROR;
+
+    public function __construct(
+        string $message = '',
+        int $code = 0,
+        int $severity = E_ERROR,
+        ?string $filename = null,
+        ?int $line = null,
+        ?Throwable $previous = null,
+    ) {
+        parent::__construct($message, $code, $previous);
+        $this->severity = $severity;
+        if ($filename !== null) {
+            $this->file = $filename;
+            $this->line = 0;
+        }
+        if ($line !== null) {
+            $this->line = $line;
+        }
+    }
+
+    public function __sharpSite(string $file, int $line): void
+    {
+        if ($this->file === '') {
+            $this->file = $file;
+            if ($this->line === 0) {
+                $this->line = $line;
+            }
+        }
+    }
+
+    final public function getSeverity(): int
+    {
+        return $this->severity;
+    }
+}
 class RuntimeException extends Exception {}
 class LogicException extends Exception {}
 class JsonException extends Exception {}
@@ -89,6 +141,7 @@ class Error implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -126,6 +179,16 @@ class Error implements Throwable
         return $this->line;
     }
 
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
+    }
+
     public function __sharpSite(string $file, int $line): void
     {
         $this->file = $file;
@@ -138,12 +201,46 @@ class ParseError extends CompileError {}
 class TypeError extends Error {}
 class ValueError extends Error {}
 class ArithmeticError extends Error {}
+
+class UnhandledMatchError extends Error {}
 class AssertionError extends Error {}
 class DivisionByZeroError extends ArithmeticError {}
 
-class UnhandledMatchError extends Error {}
 class ArgumentCountError extends TypeError {}
 
 class ReflectionException extends Exception {}
 
 final class FiberError extends Error {}
+
+// What `new` and `::` of a class no file declares run.
+final class SharpMissing
+{
+    public static function of(string $class): void
+    {
+        throw new Error('Class "' . $class . '" not found');
+    }
+}
+
+// What a read of a typed property nothing was written to runs.
+final class SharpUninitialized
+{
+    public static function of(string $property): void
+    {
+        throw new Error('Typed property ' . $property . ' must not be accessed before initialization');
+    }
+
+    public static function ofStatic(string $property): void
+    {
+        throw new Error('Typed static property ' . $property . ' must not be accessed before initialization');
+    }
+}
+
+class DateException extends Exception {}
+
+class DateMalformedStringException extends DateException {}
+
+class DateInvalidTimeZoneException extends DateException {}
+
+class DateMalformedIntervalStringException extends DateException {}
+
+class DateMalformedPeriodStringException extends DateException {}

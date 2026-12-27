@@ -169,8 +169,11 @@ impl<'program> Front<'program, '_> {
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
         let class_value = matches!(hint, Hint::Generic(generic) if generic.name.value == b"Class");
+        // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
-            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text))) if !class_value => {
+            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)))
+                if !class_value || self.checked.file().is_standard_library =>
+            {
                 (mir::Expression::IsKind(kind, value.clone()), kind)
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
@@ -237,9 +240,21 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The class and each class that extends it.
-    fn classes_of(&self, body: &Body<'_>, hint: &Hint<'_>, class: &[u8]) -> Result<Vec<mir::ClassId>, Unsupported> {
+    pub(super) fn classes_of(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        class: &[u8],
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
         let templates = &body.tables.templates;
-        if !templates.get(class).is_some_and(|template| template.kind == Kind::Class) {
+        // A library class the program never compiles has no object, so no value is one.
+        if class.starts_with(b"sharp\\")
+            && !templates.contains_key(class)
+            && !body.tables.interfaces.contains_key(class)
+        {
+            return Ok(Vec::new());
+        }
+        if !templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
         let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
@@ -316,7 +331,10 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();
-            shape.append(&mut shape_of(key)?);
+            match key.as_ref() {
+                Concrete::Value(Type::Mixed) => shape.push(b'a'),
+                key => shape.append(&mut shape_of(key)?),
+            }
 
             (shape, value)
         }
@@ -328,14 +346,11 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     Some(shape)
 }
 
-/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s, `string`s and `Any?`s, keyed by `int`s or `string`s.
+/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s, `string`s and values of any type, keyed by `int`s or
+/// `string`s.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
-    let any = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Mixed));
-    let held = |kind: &Concrete| match kind {
-        Concrete::Nullable(held) => any(held),
-        _ => any(kind) || built_in(kind),
-    };
+    let held = |kind: &Concrete| built_in(kind) || matches!(kind, Concrete::Value(Type::Mixed));
     match kind {
         Concrete::List(element) => held(element),
         Concrete::Map(key, value) => built_in(key) && held(value),

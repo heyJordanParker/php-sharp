@@ -1,0 +1,94 @@
+//! A class that no file declares, or one that extends or implements such a class. It loads in no program, so what
+//! makes or calls it throws PHP's `Error` where it runs.
+
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Identifier;
+
+use super::Front;
+use super::Unsupported;
+use super::full_name;
+use crate::mir;
+use crate::mir::Type;
+
+/// The class of the runtime whose `of` throws what PHP does for a class it can't load.
+const THROWER: &[u8] = b"SharpMissing";
+
+/// The namespaces PHP declares classes of its own in. A name in one of them, or in none, may be a class of PHP's that
+/// no program here has yet, which the build refuses.
+const OF_PHP: [&[u8]; 6] = [b"BcMath", b"Dom", b"FFI", b"Pdo", b"Random", b"Uri"];
+
+/// The name, where no package could be missing it from PHP itself.
+fn of_a_package(full: &[u8]) -> Option<&[u8]> {
+    let full = full.strip_prefix(b"\\").unwrap_or(full);
+    let at = full.iter().position(|&byte| byte == b'\\')?;
+
+    (!OF_PHP.iter().any(|namespace| full[..at].eq_ignore_ascii_case(namespace))).then_some(full)
+}
+
+impl<'program> Front<'program> {
+    fn name_written(&self, name: &Identifier<'program>) -> Option<&'program [u8]> {
+        let unit = self.classes.get(self.text)?.unit;
+
+        Some(full_name(self.names.get(unit)?, name))
+    }
+
+    /// The first class it extends or implements, or theirs, that no file declares.
+    pub(super) fn unloadable(&self, declared: usize) -> Option<&'program [u8]> {
+        self.closure(declared).into_iter().find_map(|at| {
+            let held = &self.classes[at];
+            let mut above = held.parent.iter().chain(&held.implements);
+
+            above.find(|name| self.class_named(name).is_none()).and_then(|name| of_a_package(name))
+        })
+    }
+
+    /// A method of a class no program loads, which nothing reaches but the build of the method itself.
+    pub(super) fn never_loaded(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        missing: &[u8],
+    ) -> Result<mir::Function, Unsupported> {
+        self.enter((class, class));
+        let statements = vec![self.not_found(missing)?];
+
+        Ok(mir::Function {
+            asynchronous: false,
+            name: [self.classes[class].full, b"::", name].concat(),
+            parameters: 0,
+            locals: Vec::new(),
+            returns: None,
+            yields: None,
+            body: statements,
+        })
+    }
+
+    /// Throws PHP's `Error` for the class no program loads.
+    pub(super) fn not_found(&mut self, class: &[u8]) -> Result<mir::Statement, Unsupported> {
+        let Some(thrower) = self.class_named(THROWER) else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.raises = true;
+        let thrown = vec![mir::Expression::Text(class.to_vec())];
+
+        Ok(mir::Statement::Evaluate(mir::Expression::Call(self.function_of(thrower, b"of"), thrown)))
+    }
+
+    /// What `new` and `::` of an expression that names a class no program loads run, which is PHP's `Error`.
+    pub(super) fn missing(&mut self, class: &Expression<'_>) -> Result<Option<mir::Expression>, Unsupported> {
+        let Expression::Identifier(name) = class else {
+            return Ok(None);
+        };
+        let missing = match self.class_at(name) {
+            Some(declared) => self.unloadable(declared),
+            None => self.name_written(name).and_then(of_a_package),
+        };
+        let Some(missing) = missing else {
+            return Ok(None);
+        };
+        let thrown = vec![self.not_found(missing)?];
+        let nothing = Box::new(mir::Expression::Null(Type::Mixed));
+
+        Ok(Some(mir::Expression::Around(thrown, nothing, Vec::new())))
+    }
+}

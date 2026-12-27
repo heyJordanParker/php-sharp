@@ -44,3 +44,5 @@ runs:
             ln -s "../libexec/sharp/$name" "$FOLDER/bin/$name"
           fi
         done < "$(dirname "$SHARP")/layout"
+        # The time build-mago gave the library's sources before it compiled them, which the copies above don't keep.
+        TZ=UTC find "$FOLDER/libexec/sharp/library/library" -type f -exec touch -t 200001010000 {} +

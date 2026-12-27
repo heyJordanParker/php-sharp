@@ -38,8 +38,11 @@ budget = []
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
+bytes = "1"
+chacha20 = { workspace = true }
 crc-fast = "1"
 foldhash = { workspace = true }
+futures-core = "0.3"
 hashbrown = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
@@ -47,8 +50,11 @@ md-5 = { workspace = true }
 memchr = { workspace = true }
 mimalloc = { workspace = true }
 rand = { workspace = true }
+ring = { workspace = true }
 sha2 = { workspace = true }
-unicode-normalization = "0.1.26"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+unicode-normalization = { workspace = true }
 zmij = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
@@ -56,6 +62,7 @@ workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 # The Rust twin benches/theirs.rs times beside each of PHP's functions.
 [dev-dependencies]
 base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
 chrono = { workspace = true }
 csv = "1"
 crc32fast = "1.5"

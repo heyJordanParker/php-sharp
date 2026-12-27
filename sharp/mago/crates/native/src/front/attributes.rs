@@ -475,6 +475,7 @@ fn fallback(default: &Fallback) -> Option<Value> {
         Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
         // An attribute's argument is a constant, which no default that runs code is.
         Fallback::Static(..) => return None,
+        Fallback::Made(..) => Value::Unread,
     })
 }
 

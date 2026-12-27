@@ -397,7 +397,10 @@ impl<'context> Writer<'context, '_, '_> {
         closing.position_at_end(returns);
         closing.build_return(None)?;
         builder.build_call(close, &[held.into()], "")?;
-        let value = gives.is_counted().then_some(VALUE);
+        if gives == Type::Mixed {
+            self.counting.release_any(&builder, layout, held, VALUE)?;
+        }
+        let value = (gives.is_counted() && gives != Type::Mixed).then_some(VALUE);
         for slot in value.into_iter().chain([THROWN]) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
             let owned = builder.build_load(pointer, slot, "")?;
@@ -537,7 +540,8 @@ impl<'context> Writer<'context, '_, '_> {
         intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
         builder.build_unconditional_branch(destroyed)?;
         builder.position_at_end(destroyed);
-        let value = gives.filter(|kind| kind.is_counted()).map(|_| VALUE);
+        // A value of any type is two words, released as one below.
+        let value = gives.filter(|kind| kind.is_counted() && *kind != Type::Mixed).map(|_| VALUE);
         let first = VALUE + u32::from(gives.is_some());
         if gives == Some(Type::Mixed) {
             self.counting.release_any(&builder, layout, held, VALUE)?;
@@ -637,6 +641,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let wait = self.module.get_function("sharp_wait");
             let wait = wait.unwrap_or_else(|| self.module.add_function("sharp_wait", nothing, None));
             self.builder.build_call(wait, &[], "")?;
+            if !self.closing {
+                // A web request that waited past `request-timeout` ends where it waits.
+                self.end_if_timed_out()?;
+            }
 
             return Ok(());
         };

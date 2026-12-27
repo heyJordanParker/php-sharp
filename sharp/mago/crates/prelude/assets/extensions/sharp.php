@@ -329,6 +329,12 @@ function jsonDecode(string $json): mixed {}
 function jsonProblem(mixed $value): ?array {}
 
 /**
+ * The text the standard library's `JsonValue` compares and hashes `$value` by: each object's keys sorted by their
+ * UTF-16 units, and each number as RFC 8785 writes it, so 1 and 1.0 write alike. What JSON can't hold writes as `null`.
+ */
+function jsonText(mixed $value): string {}
+
+/**
  * The value of the type the class value `$type` holds that `$value` builds, as a struct's `parse` reads a field of that
  * type, each number and bool read from its text with `$text`, as an `Ok`, or an `Err` whose `ParseError` lists every
  * bad part under its path. A struct's and a class's `parse`, and the standard library's `Json.parse` and
@@ -371,7 +377,7 @@ function withTag(string $family, string $tag): ?string {}
  * The class names of the variants of the family `$family`, in the order of their names, or an empty array for a class
  * that is no family. The standard library's `Class<T>.variants` reads by it.
  *
- * @return list<string>
+ * @return list<class-string>
  */
 function variants(string $family): array {}
 
@@ -1100,6 +1106,20 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
+ * The mapping of the entity class PHP names `$class`, or null for a class with no `[Table]`. Only the native build's
+ * `Sharp.Data.EntityCode` calls it.
+ */
+function entityMapping(string $class): mixed {}
+
+/**
+ * An object of the entity class PHP names `$class`, from the value of each column, by its place. Only the native
+ * build's `Sharp.Data.EntityCode` calls it.
+ *
+ * @param list<mixed> $values
+ */
+function entityRow(string $class, array $values): mixed {}
+
+/**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
  */
@@ -1113,6 +1133,76 @@ function readProperty(object $receiver, string $class, string $property): mixed 
  * @throws \InvalidArgumentException
  */
 function readField(?object $receiver, string $class, string $field): mixed {}
+
+/**
+ * The calls a native web program's `SystemHttpResponseFeature` makes, which only sharp/runtime/web answers.
+ * `requestHeaders` gives each header as `name:value` and a line break.
+ */
+function requestMethod(): string {}
+
+function requestUrl(): string {}
+
+function requestHeaders(): string {}
+
+function requestBody(): string {}
+
+function requestRemoteAddress(): string {}
+
+function requestHost(): string {}
+
+function responseStatus(int $code): void {}
+
+function responseHeader(string $name, string $value): void {}
+
+function responseBytes(string $data): void {}
+
+function responseFlush(): void {}
+
+function responseFinish(): void {}
+
+/**
+ * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
+ * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
+ * answer.
+ */
+function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+
+/**
+ * @param list<mixed> $parameters
+ */
+function databaseQuery(int $connection, string $sql, array $parameters): int {}
+
+function databaseBatch(int $connection, string $sql): int {}
+
+function databaseClose(int $connection): void {}
+
+function databaseAwait(int $call): void {}
+
+/**
+ * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, or nothing.
+ */
+function databaseFailure(int $call): array {}
+
+function databaseOpened(int $call): int {}
+
+function databaseAffected(int $call): int {}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function databaseRows(int $call): array {}
+
+/**
+ * @return list<list<mixed>>
+ */
+function databaseValues(int $call): array {}
+
+/**
+ * @return ?array<string, mixed>
+ */
+function databaseFirst(int $call): ?array {}
+
+function databaseScalar(int $call): mixed {}
 
 /**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
@@ -1194,7 +1284,8 @@ function reportException(\Throwable $thrown): void {}
 /**
  * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
- * response the match answered. It keeps no closure.
+ * response the match answered. It keeps no closure. `Commands` records its command by it too, which `runCommand`
+ * runs.
  *
  * @param (\Closure(never, never=): (object|\Sharp\Async<mixed>|null))|null $handler
  */
@@ -1236,6 +1327,12 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
  * @return T
  */
 function drive(mixed $async): mixed {}
+
+/**
+ * Runs the command `Commands` recorded by `endpoint`, its handler to its end when it is `async`, and gives the
+ * `ExitCode` the handler returns. `Commands.run` calls it.
+ */
+function runCommand(): \Sharp\System\ExitCode {}
 
 /**
  * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit

@@ -3,14 +3,34 @@ namespace Sharp.Data;
 internal final class EntityColumn
 {
     internal EntityColumn(
-        internal Property property { get; },
+        internal EntityProperty property { get; },
         internal string name { get; },
         internal Class<Any?> type { get; },
         internal bool isKey { get; },
         internal bool isJson { get; },
         internal List<ColumnField> fields { get; },
         internal List<ColumnCase> cases { get; },
-    ) {}
+        /// Whether the property is a struct with a backing type, whose one field is the column that holds its value.
+        internal bool isBacked { get; },
+    ) {
+        const bare = type.isNullable() ? type.nonNullable() : type;
+        this.width = this.columnNames().count();
+        this.computedSql = property.reflected.attributes<ComputedColumnSql>().firstOrNull(any => true)?.sql;
+        this.isPlain =
+            !isJson
+            && fields.isEmpty()
+            && cases.isEmpty()
+            && (bare == typeof(int) || bare == typeof(float) || bare == typeof(string));
+    }
+
+    /// The SQL the database computes this column from, or null for a column the app writes.
+    internal string? computedSql { get; }
+
+    /// How many columns of a row hold this property.
+    internal int width { get; }
+
+    /// Whether the property holds its column's value as the database gives it.
+    internal bool isPlain { get; }
 
     internal List<string> columnNames()
     {

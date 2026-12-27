@@ -356,10 +356,10 @@ pub struct CodebaseMetadata {
     /// class one declares, spec sections 23 and 32.
     #[cfg_attr(feature = "serde", serde(default))]
     test_files: StableSet<FileId>,
-    /// The project's own files, each of a folder whose nearest `composer.json` says `"type": "project"`, test files
-    /// included: spec section 5's too-wide and unused-class errors read only the class-likes they declare.
+    /// The application's own files, each of a folder whose nearest `composer.json` does not say `"type": "library"`, test
+    /// files included: spec section 5's too-wide and unused-class errors read only the class-likes they declare.
     #[cfg_attr(feature = "serde", serde(default))]
-    project_files: StableSet<FileId>,
+    application_files: StableSet<FileId>,
     /// The dev-only packages each production PHP# file can't use, since a production install leaves them out, by the
     /// file, spec section 5.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -513,8 +513,8 @@ impl CodebaseParts<'_> {
             if codebase.test_files.contains(file) {
                 part.test_files.insert(*file);
             }
-            if codebase.project_files.contains(file) {
-                part.project_files.insert(*file);
+            if codebase.application_files.contains(file) {
+                part.application_files.insert(*file);
             }
             if let Some(packages) = codebase.dev_packages.get(file) {
                 part.dev_packages.insert(*file, packages.clone());
@@ -567,7 +567,7 @@ impl CodebaseParts<'_> {
             standard_library_files,
             uses_only_files,
             test_files,
-            project_files,
+            application_files,
             dev_packages,
             scanned_class_likes,
         } = self.codebase;
@@ -593,7 +593,7 @@ impl CodebaseParts<'_> {
             standard_library_files: standard_library_files.iter().copied().filter(unowned).collect(),
             uses_only_files: uses_only_files.iter().copied().filter(unowned).collect(),
             test_files: test_files.iter().copied().filter(unowned).collect(),
-            project_files: project_files.iter().copied().filter(unowned).collect(),
+            application_files: application_files.iter().copied().filter(unowned).collect(),
             ..CodebaseMetadata::default()
         };
         for name in self.class_likes.keys() {
@@ -1720,8 +1720,8 @@ impl CodebaseMetadata {
         if file.folder_namespace == Some(FolderNamespace::Test) {
             self.test_files.insert(file.id);
         }
-        if file.is_project {
-            self.project_files.insert(file.id);
+        if file.is_application {
+            self.application_files.insert(file.id);
         }
     }
 
@@ -1788,12 +1788,12 @@ impl CodebaseMetadata {
         })
     }
 
-    /// Whether the file `file_id` is one of the project's own, of a folder whose nearest `composer.json` says
-    /// `"type": "project"`.
+    /// Whether the file `file_id` is one of an application's own, of a folder whose nearest `composer.json` does not say
+    /// `"type": "library"`.
     #[inline]
     #[must_use]
-    pub fn is_project_file(&self, file_id: FileId) -> bool {
-        self.project_files.contains(&file_id)
+    pub fn is_application_file(&self, file_id: FileId) -> bool {
+        self.application_files.contains(&file_id)
     }
 
     /// The dev-only package that installs the file `declared_in`, when the production PHP# file `user`
@@ -2057,6 +2057,37 @@ impl CodebaseMetadata {
             .chain(&class.all_parent_interfaces)
             .filter_map(|parent| self.get_class_like(*parent))
             .find(|parent| parent.tag_key(self).is_some())
+    }
+
+    /// The class whose table holds the rows of `class`, spec section 25: `class` itself with `[Table]`, or else the
+    /// parent that has `[Table]` and `[Tag]`, a family of one table.
+    #[must_use]
+    pub fn table_class<'codebase>(
+        &'codebase self,
+        class: &'codebase ClassLikeMetadata,
+    ) -> Option<&'codebase ClassLikeMetadata> {
+        let table = word("Sharp\\Data\\Table");
+        if class.has_attribute(self, table) {
+            return Some(class);
+        }
+
+        class
+            .all_parent_classes
+            .iter()
+            .filter_map(|parent| self.get_class_like(*parent))
+            .find(|parent| parent.is_tagged() && parent.has_attribute(self, table))
+    }
+
+    /// The names a row of the table family `class` may have in its tag's column, each with the class it is read as:
+    /// `class` itself when it is one a row is read as, then each variant below it.
+    #[must_use]
+    pub fn row_classes<'codebase>(
+        &'codebase self,
+        class: &'codebase ClassLikeMetadata,
+    ) -> Vec<(&'codebase [u8], &'codebase ClassLikeMetadata)> {
+        let own = class.is_variant_kind().then(|| (self.variant_name(class), class));
+
+        own.into_iter().chain(self.variants(class)).filter_map(|(name, variant)| Some((name?, variant))).collect()
     }
 
     /// The name the variant `variant` of a family goes by, spec section 10, by which its family's `parse` and `withTag`
@@ -3064,7 +3095,7 @@ impl CodebaseMetadata {
 
         self.file_signatures.extend(other.file_signatures);
         self.test_files.extend(other.test_files);
-        self.project_files.extend(other.project_files);
+        self.application_files.extend(other.application_files);
         self.dev_packages.extend(other.dev_packages);
         self.safe_symbols.extend(other.safe_symbols);
         self.safe_symbol_members.extend(other.safe_symbol_members);
@@ -3179,7 +3210,7 @@ impl CodebaseMetadata {
         self.standard_library_files.extend(other.standard_library_files.iter().copied());
         self.uses_only_files.extend(other.uses_only_files.iter().copied());
         self.test_files.extend(other.test_files.iter().copied());
-        self.project_files.extend(other.project_files.iter().copied());
+        self.application_files.extend(other.application_files.iter().copied());
         self.dev_packages.extend(other.dev_packages.iter().map(|(file, packages)| (*file, packages.clone())));
         self.safe_symbols.extend(other.safe_symbols.iter().copied());
         self.safe_symbol_members.extend(other.safe_symbol_members.iter().copied());
@@ -3563,7 +3594,7 @@ impl CodebaseMetadata {
             self.standard_library_files.remove(k);
             self.uses_only_files.remove(k);
             self.test_files.remove(k);
-            self.project_files.remove(k);
+            self.application_files.remove(k);
             self.dev_packages.remove(k);
         }
 
@@ -3806,7 +3837,7 @@ impl CodebaseMetadata {
                 standard_library_files,
                 uses_only_files,
                 test_files,
-                project_files,
+                application_files,
                 dev_packages,
                 scanned_class_likes,
             } = part;
@@ -3833,7 +3864,7 @@ impl CodebaseMetadata {
             self.standard_library_files.extend(standard_library_files);
             self.uses_only_files.extend(uses_only_files);
             self.test_files.extend(test_files);
-            self.project_files.extend(project_files);
+            self.application_files.extend(application_files);
             self.dev_packages.extend(dev_packages);
         }
         for declarations in self.externs.values_mut() {

@@ -65,7 +65,19 @@ pub enum Json<F> {
     Value(F),
     /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
     /// without one that `[Key(omitNull: true)]` marks and that holds null.
-    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<Member<F>> },
+    /// A `Secret`, which writes its value's field encrypted.
+    Secret(F),
+}
+
+/// A field of a JSON object [`Json`] writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member<F> {
+    pub key: Vec<u8>,
+    pub held: F,
+    pub omits_null: bool,
+    /// The name a `Secret` it holds is encrypted for, or empty when its type holds none.
+    pub sealed: Vec<u8>,
 }
 
 impl<F> Json<F> {
@@ -73,11 +85,17 @@ impl<F> Json<F> {
     pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
         Some(match self {
             Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Secret(field) => Json::Secret(resolve(field)?),
             Json::Object { tag, fields } => Json::Object {
                 tag: tag.clone(),
                 fields: fields
                     .iter()
-                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .map(|member| {
+                        let held = resolve(&member.held)?;
+                        let (key, sealed) = (member.key.clone(), member.sealed.clone());
+
+                        Some(Member { key, held, omits_null: member.omits_null, sealed })
+                    })
                     .collect::<Option<_>>()?,
             },
         })
@@ -96,6 +114,26 @@ pub struct Unset {
     pub message: String,
 }
 
+/// A field of a PHP class as the program finds it by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: Vec<u8>,
+    /// Who reads it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it.
+    pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
+    /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
+    pub word: Option<FunctionId>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
+    /// Who may write it, as `sharp/runtime`'s writers number them.
+    pub writers: u8,
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -112,6 +150,8 @@ pub struct Class {
     pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether the class has a `__destruct`, which an object runs before it is freed.
+    pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
@@ -121,9 +161,8 @@ pub struct Class {
     pub writes: Option<FunctionId>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each field of a PHP class, in the order of the fields.
+    pub properties: Vec<Property>,
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
@@ -147,6 +186,16 @@ pub struct Taken {
     /// The types a value of it may have, as `sharp/runtime`'s check numbers them, or none where any passes.
     pub mask: Option<u64>,
     pub default: Option<Expression>,
+    /// The class an object of it must be of, checked while the program runs.
+    pub object: Option<ClassCheck>,
+}
+
+/// What [`Expression::Instance`] checks a value against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassCheck {
+    pub classes: Vec<ClassId>,
+    pub name: Vec<u8>,
+    pub told: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +354,12 @@ pub enum Statement {
     Goto(Vec<u8>),
     /// Where the statement after it is written, which what that statement throws says.
     Line(Site),
+    /// The function is a method of an object, as a trace writes it with `->`.
+    Instance,
+    /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
+    Frame(Expression, Expression),
+    /// Keeps the arguments again, after a parameter was written to.
+    Reframe(Expression),
     Set(Local, Expression),
     /// The locals of a PHP function or script that are the globals of these names, until it returns.
     Global(Vec<(Vec<u8>, Local)>),
@@ -411,6 +466,8 @@ pub enum Exception {
     Type,
     /// PHP's `ArgumentCountError`.
     ArgumentCount,
+    /// PHP's `PDOException`, which a database's driver throws.
+    Database,
 }
 
 impl Exception {
@@ -426,7 +483,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 11] = [
+    pub const ALL: [Exception; 12] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -438,6 +495,7 @@ impl Exception {
         Exception::Error,
         Exception::Type,
         Exception::ArgumentCount,
+        Exception::Database,
     ];
 
     #[must_use]
@@ -454,6 +512,7 @@ impl Exception {
             Exception::Error => "Error",
             Exception::Type => "TypeError",
             Exception::ArgumentCount => "ArgumentCountError",
+            Exception::Database => "PDOException",
         }
     }
 }
@@ -713,4 +772,13 @@ pub enum MixedOperator {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    ShiftLeft,
+    ShiftRight,
+    /// `~` of the first value. The second is not read.
+    BitwiseNot,
+    Compare,
+    Power,
 }
