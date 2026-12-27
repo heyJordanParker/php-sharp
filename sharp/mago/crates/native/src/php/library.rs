@@ -84,7 +84,7 @@ impl Front<'_> {
         let mut passed = vec![mir::Expression::Int(place * 2)];
         // It asks the class that calls it, so its row is handed that class.
         if name == b"is_callable" {
-            passed[0] = mir::Expression::Int(place * 2 | SCOPED_ROW);
+            passed[0] = mir::Expression::Int((place * 2) | SCOPED_ROW);
             for class in [self.class, self.class_named_by_static()] {
                 let name = mir::Expression::Text(self.classes[class].full.to_vec());
                 passed.push(boxed(mir::Type::Text, name));
