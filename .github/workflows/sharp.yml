@@ -61,7 +61,6 @@ jobs:
       rust: ${{ steps.rust.outputs.version }}
       lean: ${{ steps.lean.outputs.changed }}
       version: ${{ steps.version.outputs.version }}
-      mac: ${{ steps.mac.outputs.line }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
       # a full checkout fetched all 36,443 files, 306.8 MB, in every job, 2.2 to 9.2 s of each checkout on staging run
@@ -112,9 +111,6 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # MAC_TESTS joins the group mac-1 on an odd run and mac-2 on an even one, and an expression divides no number.
-      - id: mac
-        run: echo "line=$((2 - GITHUB_RUN_NUMBER % 2))" >> "$GITHUB_OUTPUT"
       # A land push's changes start at the commit of master its branch started from, and a push to master's at the
       # commit it moved master from.
       - name: Find the commit this push's changes start at
@@ -1935,6 +1931,44 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
+  # The one line for the two Macs, which MAC_TESTS asks a Mac after, as sharp/bin/mac-turn explains. It waits on a
+  # hosted runner, so no Mac is held by a run that waits.
+  MAC_TURN:
+    needs: CHANGES
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &mac-turn-checkout
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *mac-turn-checkout
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Wait for a Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/mac-turn
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
   # The Mac's checks, which a landing waits on through CI_PASSED, so it lands once its checks pass, and a release builds
   # in release.yml's own run: staging runs 45885782543, 45891373320 and 45896663080 landed at 40.1 to 40.3 min, after
   # the Mac's profile-guided build, where every check had passed by 21.5 (#952). It runs only in a land run, on the
@@ -1943,15 +1977,9 @@ jobs:
   # on macOS: the JIT, which Apple silicon has no thread-safe build of, as ext/opcache/config.m4 warns, and the upstream
   # tests, whose sharp/baseline/linux holds Linux's results.
   MAC_TESTS:
-    needs: CHANGES
+    needs: [CHANGES, MAC_TURN]
     if: github.event_name != 'pull_request'
     runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
-    # Two machines, first come, first served: every job that runs on them joins the group mac-1 or mac-2, where GitHub
-    # starts them one at a time in the order each began to wait, and queue: max keeps up to 100 waiting where the default
-    # cancels all but the newest. One group for both machines would run one job at a time.
-    concurrency:
-      group: mac-${{ needs.CHANGES.outputs.mac }}
-      queue: max
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).
     timeout-minutes: 45
@@ -2141,6 +2169,7 @@ jobs:
       - BOOT_IMAGE
       - PHP_HTTP
       - ARCHIVE
+      - MAC_TURN
       - MAC_TESTS
       - NATIVE_LIBRARY
       - NATIVE
@@ -2240,7 +2269,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS, SPEED' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TURN, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS, SPEED' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
