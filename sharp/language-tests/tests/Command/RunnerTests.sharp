@@ -152,8 +152,9 @@ namespace Tests;
 
 final class Signals
 {
-    // Handles SIGTERM as a native handler does, which also calls the one that stood there before.
-    public static function handle(): void
+    // Handles SIGTERM as a native handler does, which also calls the one that stood there before. It returns that one,
+    // which the test puts back, because the next test can run in the same process.
+    public static function handle(): mixed
     {
         pcntl_async_signals(true);
         /** @var mixed $before */
@@ -163,6 +164,14 @@ final class Signals
                 $before($signal, $info);
             }
         });
+
+        return $before;
+    }
+
+    public static function restore(mixed $before): void
+    {
+        /** @var int|callable $before */
+        pcntl_signal(SIGTERM, $before);
     }
 
     public static function terminate(): bool
@@ -183,8 +192,9 @@ public class SignalTests
     [Test]
     public void handled()
     {
-        Signals.handle();
+        const before = Signals.handle();
         Expect.that(Signals.terminate());
+        Signals.restore(before);
     }
 
     [Test]
@@ -196,7 +206,7 @@ public class SignalTests
 `,
             ]);
 
-        const result = await project.sharp(["test"]);
+        const result = await project.sharp(["--threads", "1", "test"]);
 
         const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
         Expect.that(blocks.count() == 1);
