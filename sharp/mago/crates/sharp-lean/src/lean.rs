@@ -368,16 +368,16 @@ impl Lean {
                 }
             }
             let record = package.directory.with_file_name(PROOFS);
-            let (found, tests) = solve::check(&translations, &asked, Path::new(&library), &record, self.threads)?;
-            for (translation, issue) in found {
+            let found = solve::check(&translations, &asked, Path::new(&library), &record, self.threads)?;
+            for (translation, issue) in found.issues {
                 report(&mut issues, translation, issue);
             }
             let mut claimed = ProvedTests::default();
-            for claim in tests {
+            for claim in found.tests {
                 claimed.add(claim, &Judgment::Proved);
             }
             claimed.report(&mut issues);
-            return Ok(Checked { issues, outcomes_kept: true });
+            return Ok(Checked { issues, outcomes_kept: found.kept });
         }
 
         let keying = Instant::now();

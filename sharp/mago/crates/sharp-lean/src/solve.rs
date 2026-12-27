@@ -387,8 +387,17 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     Ok(solved)
 }
 
-/// Proves each law of `asked`, and returns the issue of each written one that is not proven, with the claim of each
-/// test's law that is. A law whose question is the one `record` holds as proven is not asked again, unless its proof
+/// What the solver found of the laws it was asked.
+pub(crate) struct Found<'translation> {
+    /// The issue of each written law that is not proven.
+    pub(crate) issues: Vec<(&'translation Translation, Issue)>,
+    /// The claim of each test's law that is proven.
+    pub(crate) tests: Vec<&'translation TestClaim>,
+    /// Whether every law ended as it ends again: none was given up on, and no question failed.
+    pub(crate) kept: bool,
+}
+
+/// Proves each law of `asked`. A law whose question is the one `record` holds as proven is not asked again, unless its proof
 /// calls a law that changed.
 pub(crate) fn check<'translation>(
     translations: &'translation [std::sync::Arc<Translation>],
@@ -396,7 +405,7 @@ pub(crate) fn check<'translation>(
     library: &'translation Path,
     record: &Path,
     threads: usize,
-) -> io::Result<(Vec<(&'translation Translation, Issue)>, Vec<&'translation TestClaim>)> {
+) -> io::Result<Found<'translation>> {
     let wall = Instant::now();
     let process = processor();
     let mut declarations = Declarations::new(translations, library);
@@ -638,7 +647,7 @@ pub(crate) fn check<'translation>(
         slowest.confirm,
     );
 
-    Ok((issues, tests))
+    Ok(Found { issues, tests, kept: unknown == 0 && failed == 0 })
 }
 
 fn unproven(law: &Law, why: &str) -> Issue {
