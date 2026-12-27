@@ -190,11 +190,17 @@ impl Front<'_> {
         let name = numbered(self.script);
         let mut defaults = Vec::with_capacity(parameters.parameters.len());
         for parameter in parameters.parameters.iter() {
-            let default = match &parameter.default_value {
+            let mut default = match &parameter.default_value {
                 Some(default) => Some(self.value_of(&mut Body::default(), default.value, Type::Mixed)?),
                 None => None,
             };
-            let taken = parameter.variable.name.to_vec();
+            let mut taken = parameter.variable.name.to_vec();
+            // A call by name gathers the arguments of a variadic parameter, and gives it none as an empty array.
+            if parameter.ellipsis.is_some() {
+                let none = mir::Expression::ArrayOf(Vec::new());
+                default = Some(mir::Expression::Boxed(Type::Array, Box::new(none)));
+                taken.splice(0..0, *b"...");
+            }
             defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default, object: None });
         }
         self.lambdas.push(Lambda { class, invoke, name: name.clone(), taken: defaults });
