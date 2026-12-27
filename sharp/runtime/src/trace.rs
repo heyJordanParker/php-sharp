@@ -79,8 +79,13 @@ pub unsafe extern "C" fn sharp_trace_table(table: *const Table) {
     let held = unsafe { std::slice::from_raw_parts(table.functions, table.count as usize) };
     let mut functions: Vec<_> = held.iter().collect();
     functions.sort_by_key(|function| function.start);
-    // SAFETY: the table holds `sites_count` sites.
-    let sites = unsafe { std::slice::from_raw_parts(table.sites, table.sites_count as usize) };
+    // A program that lists no site has no array of them.
+    let sites = if table.sites_count == 0 {
+        &[]
+    } else {
+        // SAFETY: the table holds `sites_count` sites.
+        unsafe { std::slice::from_raw_parts(table.sites, table.sites_count as usize) }
+    };
 
     let _ = TRACED.set(Traced { functions, sites });
 }
