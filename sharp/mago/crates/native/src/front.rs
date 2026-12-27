@@ -6990,6 +6990,9 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return Ok(builtin.returns);
         }
+        if let Expression::NameOf(_) = expression.unparenthesized() {
+            return Ok(Type::Text);
+        }
         // `??` of a function value is that function's type, since the value after it takes the same.
         if let Expression::Binary(binary) = expression.unparenthesized()
             && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
@@ -7331,8 +7334,23 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             None => {
                 let element = self.element_of(body, each.expression)?;
+                // A written list the loop reads is a `List`, though the checker types it by its items.
+                let list = match each.expression.unparenthesized() {
+                    Expression::Array(array) if array.colon.is_none() => {
+                        let mut items = Vec::with_capacity(array.elements.len());
+                        for value in array.elements.iter() {
+                            items.push(match value {
+                                ArrayElement::Value(value) => (false, value.value),
+                                ArrayElement::Variadic(value) => (true, value.value),
+                                _ => return self.refuse(each.expression, "A literal that has keys or holes"),
+                            });
+                        }
+                        self.listed(body, each.expression, element, &items)?
+                    }
+                    _ => self.expression(body, each.expression)?,
+                };
 
-                vec![(element, self.expression(body, each.expression)?)]
+                vec![(element, list)]
             }
         };
         let index = body.temporary(Type::Int);
