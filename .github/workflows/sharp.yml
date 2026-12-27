@@ -1966,6 +1966,11 @@ jobs:
     needs: CHANGES
     if: github.event_name != 'pull_request'
     runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
+    # One Mac, first come, first served: every job that runs on it joins the group mac, where GitHub starts them in the
+    # order each began to wait, and queue: max keeps up to 100 waiting where the default cancels all but the newest.
+    concurrency:
+      group: mac
+      queue: max
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).
     timeout-minutes: 45
@@ -1986,6 +1991,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
+      - name: Give up the Mac when this land run can no longer merge
+        if: startsWith(github.ref, 'refs/heads/land/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/can-merge
       # sharp's cache folder, where sharp unpacks the law checker, in the checkout's build folder, as
       # sharp/docker/run puts it on Linux, so no job reads a build an earlier job left in the runner's home.
       - name: Keep mago's cache folder in the checkout
