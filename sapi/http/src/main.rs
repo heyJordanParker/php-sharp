@@ -239,7 +239,7 @@ const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 web host, and exits with its exit code. The program's output goes to standard output.
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
-composer.json's extra.sharp.server, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
+composer.json's extra.sharp.server, 127.0.0.1:3000 by default, and over HTTPS alone with the certificate of its
 certificate.
 A GET or HEAD of a path that names a file under the project's `public/` gets that file when its extension is a web type,
 such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the

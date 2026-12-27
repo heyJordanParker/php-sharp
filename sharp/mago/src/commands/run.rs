@@ -1,13 +1,20 @@
 //! `sharp run` builds the project, then starts it with the install's programs: `app/Web.sharp` under `php-http`, or the
 //! program file it is given under the engine, as `dotnet run` builds a project, then runs it. The app's environment
-//! variables come from the project's `.env` in development, as the web frameworks that share the file read it, and a run
-//! with `--no-build`, the production run, never reads it.
+//! variables come from the project's `.env` in development, as the web frameworks that share the file read it, where the
+//! shell doesn't set them, and a run with `--no-build`, the production run, never reads it. A web app that nobody gave an
+//! address listens on port 3000, or in development on the next free one, as Bun's does.
 
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
+use std::net::TcpListener;
+use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::ColorChoice;
 use clap::Parser;
@@ -24,6 +31,9 @@ use crate::error::Error;
 
 /// What `sharp run` prints when the project holds nothing to run and the command line names no program.
 const NOTHING_TO_RUN: &str = "error: this project has no app/Web.sharp or app/Commands.sharp to run. Write one, or run a program: sharp run <file.sharp>";
+
+/// The port a web app listens on while somebody develops, when nobody chose one, and the first one tried.
+const DEVELOPMENT_PORT: u16 = 3000;
 
 /// What a project starts: its web front controller under `php-http`, or a program under the engine.
 enum Program {
@@ -50,12 +60,14 @@ pub struct App {
 impl App {
     /// The app of the project at `root` for `arguments`, the program file and its arguments or none for the project's
     /// own `app/Web.sharp` or `app/Commands.sharp`, served at `urls` when it is a web app. The error is what `sharp`
-    /// prints before it exits 1.
+    /// prints before it exits 1. In `development`, the app reads `.env`, and a web app that neither `urls` nor the
+    /// `configured` `[server] listen` gives an address takes the first free port from 3000.
     pub fn resolve(
         root: &Path,
         arguments: &[String],
         urls: Option<&str>,
-        read_environment: bool,
+        configured: Option<&str>,
+        development: bool,
     ) -> Result<Self, String> {
         let program = match arguments.split_first() {
             Some((file, rest)) => Program::File { file: file.clone(), arguments: rest.to_vec() },
@@ -65,9 +77,12 @@ impl App {
             }
             None => return Err(NOTHING_TO_RUN.to_owned()),
         };
-        let listen = urls.map(listen_address).transpose()?;
+        let mut listen = urls.map(listen_address).transpose()?;
+        if listen.is_none() && configured.is_none() && development && matches!(program, Program::Web) {
+            listen = free_port(DEVELOPMENT_PORT).map(|port| format!("127.0.0.1:{port}"));
+        }
         let install = Install::find()?;
-        let environment = if read_environment { read_environment_file(&root.join(".env"))? } else { Vec::new() };
+        let environment = if development { development_environment(root)? } else { Vec::new() };
 
         Ok(Self { install, root: root.to_path_buf(), directory: root.to_path_buf(), program, listen, environment })
     }
@@ -124,15 +139,37 @@ impl App {
     }
 }
 
-/// The address `php-http` listens on for `--urls`, one URL as `http://127.0.0.1:8080`.
+/// The address `php-http` listens on for `--urls`, one URL as `http://127.0.0.1:3000`.
 fn listen_address(urls: &str) -> Result<String, String> {
     let address = urls.strip_prefix("http://").or_else(|| urls.strip_prefix("https://")).unwrap_or(urls);
     let address = address.trim_end_matches('/');
     if address.is_empty() || address.contains([';', ',', '/']) {
-        return Err(format!("error: --urls takes one URL, as http://127.0.0.1:8080, not {urls}."));
+        return Err(format!("error: --urls takes one URL, as http://127.0.0.1:3000, not {urls}."));
     }
 
     Ok(address.to_owned())
+}
+
+/// The first port from `first` that no program listens on: one that can be bound, as `php-http` binds it, and where
+/// nothing answers on either loopback address, since a program that listens on every address leaves it bindable on macOS.
+fn free_port(first: u16) -> Option<u16> {
+    (first..=u16::MAX).find(|&port| {
+        let answers = |ip: std::net::IpAddr| {
+            TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(100)).is_ok()
+        };
+
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+            && !answers(Ipv4Addr::LOCALHOST.into())
+            && !answers(Ipv6Addr::LOCALHOST.into())
+    })
+}
+
+/// The variables of the project's `.env` that the shell doesn't set, so the shell's value wins.
+fn development_environment(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut environment = read_environment_file(&root.join(".env"))?;
+    environment.retain(|(name, _)| std::env::var_os(name).is_none());
+
+    Ok(environment)
 }
 
 /// The `NAME=value` lines of the `.env` file at `path`, none when there is no file. A blank line and a line that begins
@@ -239,7 +276,7 @@ fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, Strin
 #[derive(Parser, Debug)]
 #[command(name = "run", about = "Build the project and run it")]
 pub struct RunCommand {
-    /// The URL a web app listens on, as `http://127.0.0.1:8080`.
+    /// The URL a web app listens on, as `http://127.0.0.1:3000`.
     #[arg(long, value_name = "URL")]
     pub urls: Option<String>,
 
@@ -277,7 +314,13 @@ impl RunCommand {
                 let copy = root.join("app").join(file.file_name().unwrap_or_default());
                 Ok(App::lone(install, &root, &directory, &copy, &self.arguments[1..]))
             }
-            _ => App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build),
+            _ => App::resolve(
+                &root,
+                &self.arguments,
+                self.urls.as_deref(),
+                configuration.server.listen.as_deref(),
+                !self.no_build,
+            ),
         };
         let app = match resolved {
             Ok(app) => app,
@@ -359,8 +402,14 @@ pub fn run_generated(
     source: &str,
 ) -> Result<ExitCode, Error> {
     let root = configuration.source.workspace.clone();
-    let app = match Install::find() {
-        Ok(install) => App::script(install, &root, file),
+    let app = Install::find().and_then(|install| {
+        let mut app = App::script(install, &root, file);
+        app.environment = development_environment(&root)?;
+
+        Ok(app)
+    });
+    let app = match app {
+        Ok(app) => app,
         Err(message) => {
             eprintln!("{message}");
 
@@ -438,6 +487,28 @@ mod tests {
         assert_eq!(listen_address("http://0.0.0.0:8080/").unwrap(), "0.0.0.0:8080");
         assert!(listen_address("http://a:1;http://b:2").is_err());
         assert!(listen_address("http://").is_err());
+    }
+
+    #[test]
+    fn a_taken_port_gives_the_next_free_one() {
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let elsewhere = TcpListener::bind("0.0.0.0:0").unwrap();
+        let other = elsewhere.local_addr().unwrap().port();
+
+        assert!(free_port(port).unwrap() > port);
+        assert!(free_port(other).unwrap() > other);
+    }
+
+    #[test]
+    fn the_shell_wins_over_the_env_file() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(".env"), "PATH=from-the-file\nSHARP_UNSET_BY_ANY_SHELL=1\n").unwrap();
+
+        assert_eq!(
+            development_environment(project.path()).unwrap(),
+            [("SHARP_UNSET_BY_ANY_SHELL".to_owned(), "1".to_owned())]
+        );
     }
 
     #[test]
