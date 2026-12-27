@@ -148,7 +148,7 @@ public effect abstract class Greeter
 `);
         await hello.write("app/Shop/Loud.sharp", `namespace App.Shop;
 
-public effect class Loud : Greeter
+public class Loud : Greeter
 {
     public override string greet() => "HELLO";
 }
