@@ -1959,16 +1959,16 @@ impl Tables {
                             let Some(Concrete::Object(result)) = written.with(&[]) else {
                                 return Err(unheld());
                             };
-                            let id = classes.get(&result).map(|info| info.id).ok_or_else(unheld)?;
+                            let id = classes.get(&result).map(|info| info.id).ok_or_else(|| format!("DBG class {result:?}"))?;
                             let tag = templates
                                 .get(b"sharp\\result\\ok".as_slice())
                                 .and_then(|ok| match ok.cases.first() {
                                     Some((_, Some(mir::CaseValue::Int(tag)))) => Some(*tag),
                                     _ => None,
                                 })
-                                .ok_or_else(unheld)?;
+                                .ok_or_else(|| format!("DBG tag {:?}", templates.keys().filter(|k| k.starts_with(b"sharp\\result")).map(|k| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>()))?;
                             let error = Instance { class: b"sharp\\error".to_vec(), arguments: Vec::new() };
-                            let message = slots.get(&(error, b"message".to_vec())).ok_or_else(unheld)?.index;
+                            let message = slots.get(&(error, b"message".to_vec())).ok_or_else(|| format!("DBG slot {:?}", slots.keys().filter(|k| k.1 == b"message").collect::<Vec<_>>()))?.index;
                             let held = mir::Local(container.locals.len());
                             container.locals.push(Type::Object);
                             // Each case holds its value in the one field after the tag.
