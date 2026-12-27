@@ -51,14 +51,15 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
             }
         }
         const body = Internal.requestBody();
-        const request = new HttpRequest(
-            HttpMethod.from(Internal.requestMethod()),
-            Internal.requestUrl(),
-            headers: headers,
-            body: body == "" ? null : body.toBytes(),
-            remoteAddress: Internal.requestRemoteAddress(),
-            host: Internal.requestHost(),
-        );
+        const request =
+            new HttpRequest(
+                HttpMethod.from(Internal.requestMethod()),
+                Internal.requestUrl(),
+                headers: headers,
+                body: body == "" ? null : body.toBytes(),
+                remoteAddress: Internal.requestRemoteAddress(),
+                host: Internal.requestHost(),
+            );
 
         return new HttpContext(request, new HttpResponseWriter(feature));
     }
