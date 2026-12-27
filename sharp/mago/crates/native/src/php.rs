@@ -3769,8 +3769,19 @@ impl<'program> Front<'program> {
         (rhs, right): Value,
     ) -> Result<Value, Unsupported> {
         if left == Type::Object || right == Type::Object {
-            let identity = matches!(operator, MixedOperator::Identical | MixedOperator::NotIdentical);
-            if !identity {
+            let compares = matches!(
+                operator,
+                MixedOperator::Identical
+                    | MixedOperator::NotIdentical
+                    | MixedOperator::Equal
+                    | MixedOperator::NotEqual
+                    | MixedOperator::Less
+                    | MixedOperator::LessOrEqual
+                    | MixedOperator::Greater
+                    | MixedOperator::GreaterOrEqual
+                    | MixedOperator::Compare
+            );
+            if !compares {
                 return self.refuse(node, "This operator on an object");
             }
         }

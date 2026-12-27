@@ -9,7 +9,9 @@ use std::sync::atomic::AtomicUsize;
 use crate::Scalar;
 use crate::Warn;
 use crate::classes::date_time;
+use crate::classes::std_class;
 use crate::cycles::Each;
+use crate::names;
 use crate::number;
 use crate::resource::Resource;
 use crate::shared::Shared;
@@ -311,7 +313,7 @@ impl Mixed {
             (Mixed::Null | Mixed::Bool(_), _) | (_, Mixed::Null | Mixed::Bool(_)) => {
                 self.to_bool().cmp(&other.to_bool())
             }
-            (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => order,
+            (Mixed::Object(_), Mixed::Object(_)) => object_order(self, other).unwrap_or(Ordering::Greater),
             (Mixed::Object(_), _) | (_, Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing an object needs its class");
 
@@ -384,17 +386,29 @@ impl Mixed {
                 }
             }
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
-            (Mixed::Object(one), Mixed::Object(two)) => {
-                if let Some(order) = date_time::compared(one, two) {
-                    return order == Ordering::Equal;
-                }
-                assert!(self.identical(other), "comparing two objects needs their classes' properties");
-
-                true
-            }
+            (Mixed::Object(_), Mixed::Object(_)) => object_order(self, other) == Some(Ordering::Equal),
             _ => false,
         }
     }
+}
+
+/// PHP's order of two objects, or none where they have none. Two dates order by their instants, and two other objects
+/// of one class by their properties, in turn. Objects of two classes, and two closures, have no order.
+pub(crate) fn object_order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
+    if one.identical(two) {
+        return Some(Ordering::Equal);
+    }
+    if let (Mixed::Object(one), Mixed::Object(two)) = (one, two)
+        && let Some(order) = date_time::compared(one, two)
+    {
+        return Some(order);
+    }
+    let class = names::type_name(one);
+    if class != names::type_name(two) || class == "Closure" {
+        return None;
+    }
+
+    Some(compare_arrays(&std_class::to_array(one), &std_class::to_array(two)))
 }
 
 /// PHP's `===` of two arrays where `strict`, and else `==`. It keeps the arrays still to compare in a list of its own,

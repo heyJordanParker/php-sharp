@@ -9351,3 +9351,54 @@ class Counted
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_comparison_of_two_objects_gives_php_s_order() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Price
+{
+    public function __construct(public int $units = 0, private string $currency = 'eur')
+    {
+    }
+
+    private static function compared(object $one, object $two): string
+    {
+        $seen = ($one < $two ? 'l' : '-') . ($one <= $two ? 'L' : '-') . ($one > $two ? 'g' : '-');
+        $seen .= ($one >= $two ? 'G' : '-') . ($one == $two ? 'e' : '-') . ($one != $two ? 'n' : '-');
+
+        return $seen . ($one <=> $two) . ';';
+    }
+
+    public static function run(): string
+    {
+        $seen = self::compared(new Price(1), new Price(2)) . self::compared(new Price(2), new Price(2));
+        $seen .= self::compared(new Price(3, 'eur'), new Price(3, 'chf'));
+        $seen .= self::compared(new Price(1), new ArrayObject([]));
+        $early = new DateTimeImmutable('2026-01-01');
+        $seen .= self::compared($early, new DateTime('2026-02-01'));
+
+        return $seen . self::compared($early, $early);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Price.php", source)], b"Price", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "lL---n-1;-L-Ge-0;--gG-n1;-----n1;lL---n-1;-L-Ge-0;\n");
+
+    Ok(())
+}
