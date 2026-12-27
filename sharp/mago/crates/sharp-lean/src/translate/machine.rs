@@ -104,7 +104,16 @@ impl Translator<'_, '_> {
         from: Option<&[u8]>,
         method: &Method,
         call: String,
-    ) -> TraceStep {
+    ) -> Option<TraceStep> {
+        let small = method.parameter_list.parameters.iter().all(|parameter| {
+            parameter
+                .hint
+                .as_ref()
+                .is_some_and(|hint| self.takes_small_values(body, machine.full, method.name.span, hint))
+        });
+        if !small {
+            return None;
+        }
         let parameters = method
             .parameter_list
             .parameters
@@ -133,7 +142,7 @@ impl Translator<'_, '_> {
             .collect();
         let from = from.map(|from| machine.constructor(from));
 
-        TraceStep { from, method: String::from_utf8_lossy(method.name.value).into_owned(), parameters, call }
+        Some(TraceStep { from, method: String::from_utf8_lossy(method.name.value).into_owned(), parameters, call })
     }
 
     /// The questions for a run of `steps`, an entry point and then moves, that ends in a value of the case `given` the
@@ -286,12 +295,12 @@ impl Translator<'_, '_> {
                 };
                 let call = names::member(lean, method.name.value);
                 uses.push(self.own_use(&call, short.to_owned()));
-                steps.push(self.step(&mut body, &machine, None, method, call));
+                steps.extend(self.step(&mut body, &machine, None, method, call));
             }
             for from in machine.cases() {
                 for (_, method, call) in machine.moves_from(from) {
                     uses.push(self.own_use(&call, short.to_owned()));
-                    steps.push(self.step(&mut body, &machine, Some(from.item.name().value), method, call));
+                    steps.extend(self.step(&mut body, &machine, Some(from.item.name().value), method, call));
                 }
             }
             let traces = Self::traces(lean, &claim, &given, &steps);

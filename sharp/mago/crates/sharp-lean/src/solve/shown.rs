@@ -415,7 +415,8 @@ impl Shown {
             .iter()
             .zip(values)
             .map(|(field, value)| {
-                let value = self.write(value).map_or_else(|| "…".to_owned(), |value| value.text);
+                let written = self.write(value).map(|value| value.text);
+                let value = written.filter(|written| !written.starts_with('[')).unwrap_or_else(|| "…".to_owned());
                 format!("{}: {value}", last(field))
             })
             .collect();
