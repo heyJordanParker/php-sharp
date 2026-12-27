@@ -487,21 +487,21 @@ pub fn bcround_by(number: &[u8], precision: i64, mode: RoundingMode) -> Result<V
     let mut digits = number.digits[..kept].to_vec();
     // The first digit dropped is a zero the number leaves out when the precision drops more digits than it has.
     let (first, rest) = if dropped > number.digits.len() {
-        (0, &number.digits[..])
+        (0, &*number.digits)
     } else {
         (number.digits[kept], &number.digits[kept + 1..])
     };
-    let more = rest.iter().any(|&digit| digit != 0);
+    let inexact = rest.iter().any(|&digit| digit != 0);
     let odd = digits.last().is_some_and(|digit| digit % 2 == 1);
     let up = match mode {
         RoundingMode::HalfAwayFromZero => first >= 5,
-        RoundingMode::HalfTowardsZero => first > 5 || (first == 5 && more),
-        RoundingMode::HalfEven => first > 5 || (first == 5 && (more || odd)),
-        RoundingMode::HalfOdd => first > 5 || (first == 5 && (more || !odd)),
+        RoundingMode::HalfTowardsZero => first > 5 || (first == 5 && inexact),
+        RoundingMode::HalfEven => first > 5 || (first == 5 && (inexact || odd)),
+        RoundingMode::HalfOdd => first > 5 || (first == 5 && (inexact || !odd)),
         RoundingMode::TowardsZero => false,
-        RoundingMode::AwayFromZero => first > 0 || more,
-        RoundingMode::NegativeInfinity => number.negative && (first > 0 || more),
-        RoundingMode::PositiveInfinity => !number.negative && (first > 0 || more),
+        RoundingMode::AwayFromZero => first > 0 || inexact,
+        RoundingMode::NegativeInfinity => number.negative && (first > 0 || inexact),
+        RoundingMode::PositiveInfinity => !number.negative && (first > 0 || inexact),
     };
     if up {
         digits = added(&digits, &[1]);
