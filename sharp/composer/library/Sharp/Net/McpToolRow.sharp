@@ -7,6 +7,6 @@ internal struct McpToolRow
         internal string description { get; },
         internal Class<Any?> argument { get; },
         internal string method { get; },
-        internal Object handler { get; },
+        internal Function<Any?(Any?)> handler { get; },
     ) {}
 }

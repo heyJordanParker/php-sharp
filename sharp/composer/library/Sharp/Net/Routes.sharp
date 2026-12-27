@@ -75,7 +75,7 @@ public final class Routes
 
     public Routes tool<TArgument : Object, TAnswer>(Function<TAnswer(TArgument)> handler)
     {
-        if (this.serving == this.scope) {
+        if (this.serving === this.scope) {
             this.serve(Internal.tool(handler), typeof(TAnswer), [:]);
         }
 
@@ -180,7 +180,7 @@ public final class Routes
         bool disableAntiforgery = false,
     ) {
         this.under(path.pattern);
-        if (this.serving == this.scope) {
+        if (this.serving === this.scope) {
             this.serve(Internal.tool(handler), typeof(TAnswer), defaults);
         }
         if (this.describing) {
@@ -234,7 +234,7 @@ public final class Routes
     }
 
     /// Whether this line answers the request, which it then does: one for another method is refused.
-    private bool matches(Endpoint path, HttpMethod method)
+    private bool matches<TRoute : Object>(RoutePath<TRoute> path, HttpMethod method)
     {
         if (this.answered || this.outside || path.values(this.requestSegments) is null) {
             return false;
