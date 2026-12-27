@@ -1,7 +1,7 @@
 name: Landed
 
-# master moves by sharp/bin/merge, which merges a builder's land branch whose sharp.yml run passed, as Google submits
-# a tested change to its trunk. This workflow runs on that push to master. It finds the land run that passed at the
+# master moves by the merge call sharp/bin/land prints, which merges a builder's land branch whose sharp.yml run passed,
+# as Google submits a tested change to its trunk. This workflow runs on that push to master. It finds the land run that passed at the
 # merge's second parent, the builder's branch, and then counts what the merge cost: the rises that run's SPEED and
 # request bench counted, and the CPU of the newest landed runs, each a red-master issue, as rustc-perf counts each
 # merged commit and turns a rise into an issue. master's own sharp.yml run checks the sum. A push releases nothing:
@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
-      contents: read
+      contents: write
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -55,17 +55,27 @@ jobs:
         run: |
           merged=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty')
           id=
+          branch=
           if [[ -n $merged ]]; then
-            id=$(sharp/bin/network gh api \
+            read -r id branch <<< "$(sharp/bin/network gh api \
               "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?event=push&head_sha=$merged&status=success&per_page=100" \
-              --jq '[.workflow_runs[] | select(.head_branch | startswith("land/"))][0].id // empty')
+              --jq '[.workflow_runs[] | select(.head_branch | startswith("land/"))][0] // empty | "\(.id) \(.head_branch)"')"
           fi
           if [[ -z $id ]]; then
             echo "::error::$GITHUB_SHA merges no branch a sharp.yml land run passed, so master holds a change no land run checked."
             exit 1
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $merged, which $GITHUB_SHA merges."
+      # master holds the merged branch's commits, so the branch has served. A branch already deleted passes.
+      - name: Delete the merged land branch
+        env:
+          BRANCH: ${{ steps.run.outputs.branch }}
+        run: |
+          if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/$BRANCH") ]]; then
+            sharp/bin/network gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+          fi
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for a push no land run checked
         if: failure()

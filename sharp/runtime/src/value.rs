@@ -17,6 +17,9 @@ use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -30,14 +33,46 @@ use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::parallel;
 use crate::shared::SHARED;
 
 /// The start of every object, as compiled code lays it out.
+/// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
+const LASTING: i64 = 1 << 61;
+
 #[repr(C)]
 pub struct Header {
     pub(crate) holders: Cell<i64>,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
     pub(crate) table: Cell<&'static Table>,
+}
+
+impl Header {
+    /// The count of holders as threads that share the object read and write it.
+    fn counted(&self) -> &AtomicI64 {
+        // SAFETY: a `Cell<i64>` is one aligned `i64`, and while threads share the object, each reads and writes it here.
+        unsafe { AtomicI64::from_ptr(self.holders.as_ptr()) }
+    }
+
+    fn holders(&self) -> i64 {
+        self.counted().load(Ordering::Relaxed)
+    }
+
+    /// Counts `holders` more, or fewer, and gives how many there are then.
+    fn count(&self, holders: i64) -> i64 {
+        if parallel::running() {
+            // A text the source writes and a case are never freed, so no thread writes their counts.
+            let held = self.holders();
+            if held >= LASTING {
+                return held;
+            }
+            return self.counted().fetch_add(holders, Ordering::AcqRel) + holders;
+        }
+        let counted = self.holders.get() + holders;
+        self.holders.set(counted);
+
+        counted
+    }
 }
 
 /// The first entries of an object's table, which free it and visit what it holds. A class's methods follow.
@@ -53,11 +88,14 @@ pub(crate) struct Table {
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
     /// for an object of no class of the program.
     pub(crate) value: usize,
+    /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
+    pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0 };
+    pub(crate) const NOTHING: Self =
+        Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0, shared: Self::keep };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -76,6 +114,7 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, numbered),
         offset_of!(Table, json),
         offset_of!(Table, value),
+        offset_of!(Table, shared),
     ],
     size: Some(size_of::<Table>()),
 };
@@ -97,9 +136,30 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0, json: None, value: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0, json: None, value: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0, json: None, value: 0 },
+            green: Table {
+                free: Object::<T>::drop_box,
+                visit: None,
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::drop_box,
+            },
+            colored: Table {
+                free: Object::<T>::free,
+                visit: Some(visit),
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
+            buffered: Table {
+                free: Object::<T>::free,
+                visit: None,
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
         }
     }
 
@@ -158,7 +218,8 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0 };
+    const TABLE: &'static Table =
+        &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0, shared: Self::free };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -204,7 +265,14 @@ impl Table {
     where
         T: 'static,
     {
-        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1, json: None, value: 0 }
+        Self {
+            free: Object::<Numbered<T>>::free,
+            visit: None,
+            numbered: 1,
+            json: None,
+            value: 0,
+            shared: Object::<Numbered<T>>::free,
+        }
     }
 }
 
@@ -221,9 +289,17 @@ impl Reference {
     /// `object` is live.
     pub(crate) unsafe fn hold(object: NonNull<Header>) -> Self {
         // SAFETY: the caller's contract above.
-        let holders = unsafe { &object.as_ref().holders };
-        holders.set(holders.get() + 1);
+        unsafe { object.as_ref() }.count(1);
 
+        Self(object)
+    }
+
+    /// The holder of `object` that the caller gives.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live, and nothing else takes the holder.
+    pub(crate) unsafe fn given(object: NonNull<Header>) -> Self {
         Self(object)
     }
 
@@ -335,7 +411,7 @@ impl Reference {
     /// How many hold the object.
     #[must_use]
     pub fn holders(&self) -> i64 {
-        self.header().holders.get()
+        self.header().holders()
     }
 
     /// The text of the object's class value, or none for an object of no class of the program.
@@ -415,7 +491,7 @@ impl Reference {
 
 impl Clone for Reference {
     fn clone(&self) -> Self {
-        self.header().holders.set(self.holders() + 1);
+        self.header().count(1);
 
         Self(self.0)
     }
@@ -423,12 +499,12 @@ impl Clone for Reference {
 
 impl Drop for Reference {
     fn drop(&mut self) {
-        let holders = self.holders() - 1;
-        self.header().holders.set(holders);
-        if holders == 0 {
+        let table = self.header().table.get();
+        if self.header().count(-1) == 0 {
+            let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
-            unsafe { (self.header().table.get().free)(self.0) };
-        } else if self.header().table.get().visit.is_some() {
+            unsafe { free(self.0) };
+        } else if table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
@@ -1484,7 +1560,65 @@ pub const HANDLES: Layout = Layout {
 
 unsafe extern "C" {
     safe fn sharp_handles_here() -> *mut Handles;
-    safe fn sharp_handles_grow();
+    safe fn sharp_handles_grow_list(list: *mut Handles);
+}
+
+/// This thread's own list of object numbers.
+pub(crate) fn handles_here() -> *mut c_void {
+    sharp_handles_here().cast()
+}
+
+/// Runs `with` on the list this thread takes object numbers from: its own, or the one the threads of a `parallel()`
+/// share, one thread at a time.
+fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
+    static SHARED_LIST: Mutex<()> = Mutex::new(());
+
+    let Some(list) = parallel::numbers() else {
+        return with(sharp_handles_here());
+    };
+    let _one = SHARED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+
+    with(list.cast())
+}
+
+/// A number for a new object, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_take")]
+#[must_use]
+pub extern "C" fn take_handle() -> u32 {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &mut *list };
+        if handles.count == 0 {
+            handles.last += 1;
+
+            handles.last
+        } else {
+            handles.count -= 1;
+            // SAFETY: `back` holds `count` numbers that were given.
+            let slot = unsafe { handles.back.add(handles.count as usize) };
+            // SAFETY: the slot holds the number.
+            unsafe { slot.read() }
+        }
+    })
+}
+
+/// Gives the number of a freed object back, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_give")]
+pub extern "C" fn give_handle(handle: u32) {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &*list };
+        if handles.count == handles.room {
+            sharp_handles_grow_list(list);
+        }
+        // SAFETY: as above, and `grow`, which writes the list, has returned.
+        let handles = unsafe { &mut *list };
+        // SAFETY: `back` has room for one more than it holds.
+        let slot = unsafe { handles.back.add(handles.count as usize) };
+        // SAFETY: the slot is inside `back`.
+        unsafe { slot.write(handle) };
+        handles.count += 1;
+    });
 }
 
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
@@ -1502,21 +1636,7 @@ struct Number {
 
 impl Number {
     fn take() -> Self {
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &mut *sharp_handles_here() };
-        let handle = if handles.count == 0 {
-            handles.last += 1;
-
-            handles.last
-        } else {
-            handles.count -= 1;
-            // SAFETY: `back` holds `count` numbers that were given.
-            let slot = unsafe { handles.back.add(handles.count as usize) };
-            // SAFETY: the slot holds the number.
-            unsafe { slot.read() }
-        };
-
-        Self { handle: Cell::new(handle), flags: Cell::new(0) }
+        Self { handle: Cell::new(take_handle()), flags: Cell::new(0) }
     }
 
     const fn none() -> Self {
@@ -1533,19 +1653,7 @@ impl Number {
         if self.flags.replace(0) & WATCHED != 0 {
             crate::classes::weak_map::sharp_weak_freed(handle);
         }
-        let list = sharp_handles_here();
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &*list };
-        if handles.count == handles.room {
-            sharp_handles_grow();
-        }
-        // SAFETY: as above, and `grow`, which writes the list, has returned.
-        let handles = unsafe { &mut *list };
-        // SAFETY: `back` has room for one more than it holds.
-        let slot = unsafe { handles.back.add(handles.count as usize) };
-        // SAFETY: the slot is inside `back`.
-        unsafe { slot.write(handle) };
-        handles.count += 1;
+        give_handle(handle);
     }
 }
 
@@ -1560,9 +1668,11 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table =
+    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
 
-static FIELDS: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table =
+    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
 
 /// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
 unsafe extern "C" fn free_fields(object: NonNull<Header>) {
@@ -1623,7 +1733,14 @@ impl Drop for Own {
     }
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1, json: None, value: 0 };
+static OWN: Table = Table {
+    free: Object::<Own>::free,
+    visit: Some(visit_own),
+    numbered: 1,
+    json: None,
+    value: 0,
+    shared: Object::<Own>::free,
+};
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.

@@ -622,6 +622,8 @@ enum Use {
     Named(Concrete),
     /// The program calls `makeGenericMethod`.
     MakesGeneric,
+    /// The program calls a `defaultValue` of a property or a field.
+    ReadsInitials,
     Class(Instance),
     Method(Instance, Vec<u8>, Vec<Concrete>),
 }
@@ -680,11 +682,11 @@ pub struct Declared {
     bounds: Vec<Option<Written>>,
     fields: Vec<(Vec<u8>, Written)>,
     statics: Vec<(Vec<u8>, Written)>,
+    /// The statics whose first value runs as code, in the order they are declared.
+    code_statics: Vec<Vec<u8>>,
     static_constructor: bool,
     /// The `late` fields it declares, which hold no value until their first write.
     unset: Vec<Vec<u8>>,
-    /// The statics whose first value runs as code, so it may throw and leave them unwritten.
-    computed: Vec<Vec<u8>>,
     /// The properties it declares `abstract`, each held as a field a subclass's own takes the place of.
     abstract_fields: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
@@ -775,6 +777,8 @@ struct DeclaredMethod {
     when_used: bool,
     /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
     receives: bool,
+    /// Whether that receiver is `ref`, so the method changes what the call is made on.
+    by_ref: bool,
     /// Whether `sharp test` runs it, as `[Test]` marks it.
     /// Each run of a `[Test]` method, with the argument it takes when the attribute gives arguments. None for a method
     /// that is no test.
@@ -791,6 +795,9 @@ pub struct Tables {
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
     interfaces: HashMap<Vec<u8>, Declared>,
+    /// The function that gives each initial value that runs code, by its class and its member's name, where the program
+    /// reads initial values.
+    initials: HashMap<(Instance, Vec<u8>), mir::FunctionId>,
     /// The interface methods, by interface with its type arguments and name, each with its slot in every class's table.
     slots: HashMap<(Instance, Vec<u8>), Slot>,
     /// Each type the program names in a `typeof` or declares a member of its own as.
@@ -870,6 +877,8 @@ struct Slot {
 struct Signature {
     id: mir::FunctionId,
     parameters: Vec<Type>,
+    /// The type of a `ref` receiver, which the first parameter holds in a cell.
+    by_ref: Option<Type>,
     returns: Option<Type>,
     /// What an `async` method's body returns, which its `Async` gives. None for a method that is not `async`.
     gives: Option<Option<Type>>,
@@ -898,7 +907,7 @@ fn unset_fields(
     templates: &HashMap<Vec<u8>, Declared>,
     template: &Declared,
     fields: &[mir::Type],
-) -> Result<Vec<mir::Late>, String> {
+) -> Result<Vec<mir::Unset>, String> {
     let mut late = Vec::new();
     let mut declared = Some(template);
     while let Some(class) = declared {
@@ -914,11 +923,12 @@ fn unset_fields(
             if !flagged && !fields.get(index).is_some_and(|kind| kind.is_counted()) {
                 return Err(format!("`late` of the type of `{dotted}.{name}` is not compiled yet."));
             }
-            late.push(mir::Late {
+            late.push(mir::Unset {
                 field: index,
-                flag: None,
-                thrown: mir::Exception::InvalidOperation,
+                flag: flagged.then_some(index + 1),
+                exception: mir::Exception::InvalidOperation,
                 message: format!("{dotted}.{name} is read before its first write."),
+                by_reference: None,
             });
         }
         declared = class.base.as_ref().and_then(|base| templates.get(base));
@@ -939,11 +949,12 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
 
 /// What `method` takes and gives with `arguments` for the type parameters it reads.
 fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: mir::FunctionId) -> Option<Signature> {
-    let parameters = method
+    let mut parameters = method
         .parameters
         .iter()
         .map(|written| written.with(&arguments).map(|parameter| parameter.kind()))
         .collect::<Option<Vec<_>>>()?;
+    let by_ref = parameters.first_mut().filter(|_| method.by_ref).map(|held| std::mem::replace(held, Type::Object));
     let variadic = match method.parameters.last() {
         Some(last) if method.variadic => match last.with(&arguments)? {
             Concrete::List(element) => Some(element.slot()),
@@ -968,6 +979,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
     Some(Signature {
         id,
         parameters,
+        by_ref,
         returns,
         gives,
         yields,
@@ -1018,8 +1030,15 @@ pub fn bindings(
     codebase: &CodebaseMetadata,
     tests: bool,
 ) -> Result<Vec<Bound>, Unsupported> {
-    let front =
-        Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        tests,
+        changing: HashSet::default(),
+        received: HashSet::default(),
+        effects: None,
+    };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
@@ -1479,7 +1498,7 @@ impl Tables {
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
-            Use::Named(_) | Use::MakesGeneric | Use::Class(_) | Use::Method(..) => None,
+            Use::Named(_) | Use::MakesGeneric | Use::ReadsInitials | Use::Class(_) | Use::Method(..) => None,
         }));
         // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
         // has a slot for each of its methods.
@@ -1782,25 +1801,35 @@ impl Tables {
                     fields.insert(name.clone(), (kinds.len(), held.kind()));
                     kinds.push(held.kind());
                 }
-                // A static constructor keeps a throw, so without one each static a throw may leave unwritten is checked.
+                // A throw in a first value leaves its static unset, and each after it whose first value runs as code.
+                // With a static constructor, every later use throws instead.
                 let mut late = Vec::new();
-                for name in template.computed.iter().filter(|_| !template.static_constructor) {
-                    let Some(&(field, _)) = fields.get(name) else {
-                        continue;
-                    };
+                if !template.static_constructor {
                     let class = String::from_utf8_lossy(&template.name).replace('.', "\\");
-                    let name = String::from_utf8_lossy(name);
-                    let element_write =
-                        format!("Cannot access uninitialized non-nullable property {class}::${name} by reference");
-                    late.push(mir::Late {
-                        field,
-                        flag: Some((kinds.len(), element_write)),
-                        thrown: mir::Exception::Error,
-                        message: format!(
+                    // The engine gives a generic class's statics its own error.
+                    let exception = if template.type_parameters.is_empty() {
+                        mir::Exception::Error
+                    } else {
+                        mir::Exception::InvalidOperation
+                    };
+                    for name in &template.code_statics {
+                        let (index, _) = fields[name];
+                        let name = String::from_utf8_lossy(name);
+                        let message = format!(
                             "Typed static property {class}::${name} must not be accessed before initialization"
-                        ),
-                    });
-                    kinds.push(Type::Bool);
+                        );
+                        let by_reference = Some(format!(
+                            "Cannot access uninitialized non-nullable property {class}::${name} by reference"
+                        ));
+                        late.push(mir::Unset {
+                            field: index,
+                            flag: Some(kinds.len()),
+                            exception,
+                            message,
+                            by_reference,
+                        });
+                        kinds.push(Type::Bool);
+                    }
                 }
                 let class = mir::ClassId(count + statics_layouts.len());
                 let function = mir::FunctionId(next);
@@ -2071,6 +2100,18 @@ impl Tables {
                 equality_functions.push((function, value_equality(getter.id, getter.returns, name)));
             }
         }
+        let mut initials = HashMap::default();
+        if used.iter().any(|specialization| matches!(specialization.0, Use::ReadsInitials)) {
+            let mut instances: Vec<(&Instance, &Arc<ClassInfo>)> = classes.iter().collect();
+            instances.sort_by_key(|(_, info)| info.id.0);
+            for (instance, _) in instances {
+                let members = templates.get(&instance.class).into_iter().flat_map(|template| &template.members);
+                for member in members.filter(|member| member.runs_initial()) {
+                    initials.insert((instance.clone(), member.name.clone()), mir::FunctionId(next));
+                    next += 1;
+                }
+            }
+        }
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
@@ -2101,6 +2142,7 @@ impl Tables {
             signatures,
             interfaces,
             slots,
+            initials,
             equalities,
             equality_functions,
             start,
@@ -3444,7 +3486,15 @@ pub fn declare(
     effects: &Effects,
 ) -> Result<Vec<Declared>, Unsupported> {
     let effects = Some(effects);
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        tests,
+        changing: HashSet::default(),
+        received: HashSet::default(),
+        effects,
+    };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -3480,7 +3530,9 @@ pub fn lower(
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
-    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, effects: None };
+    let received = received_by_ref(checked, tables);
+    let front =
+        Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, received, effects: None };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -3489,8 +3541,9 @@ pub fn lower(
         instances.sort_by_key(|(_, info)| info.id.0);
         for (instance, info) in instances {
             if let Some(statics) = &info.statics {
-                functions.extend(front.statics(tables, class, info, statics)?);
+                functions.extend(front.statics(tables, class, instance, info, statics)?);
             }
+            functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
                 .signatures
                 .iter()
@@ -3588,6 +3641,8 @@ struct Front<'program, 'check> {
     /// The declaration offsets of the locals a lambda captures and code changes, each held in an object of its own, so
     /// the lambda and the code around it share the variable.
     changing: HashSet<u32>,
+    /// The names a call of a `ref` extension's method may be made on, whose locals are cells.
+    received: HashSet<Vec<u8>>,
     /// The effects the analysis solved, which each declared method records. Lowering a body reads none.
     effects: Option<&'check Effects>,
 }
@@ -3605,6 +3660,31 @@ fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
         .flat_map(|lambda| names.captures(lambda))
         .filter(|(_, local)| names.is_written(local))
         .map(|(_, local)| local.declaration.start.offset)
+        .collect()
+}
+
+/// The names of what the file calls a method of a `ref` extension on.
+fn received_by_ref(checked: &CheckedProgram<'_>, tables: &Tables) -> HashSet<Vec<u8>> {
+    let declared = tables.templates.values().flat_map(|template| &template.methods);
+    let changes: HashSet<&[u8]> =
+        declared.filter(|method| method.by_ref).map(|method| method.name.as_slice()).collect();
+    if changes.is_empty() {
+        return HashSet::default();
+    }
+
+    Node::Program(checked.program())
+        .filter_map(|node| match node {
+            Node::MethodCall(call) => match (call.object.unparenthesized(), &call.method) {
+                (Expression::ConstantAccess(object), ClassLikeMemberSelector::Identifier(method))
+                    if changes.contains(method.value) =>
+                {
+                    Some(object.name.value().to_vec())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .into_iter()
         .collect()
 }
 
@@ -3996,6 +4076,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
+                        by_ref: false,
                         test: None,
                     });
                 }
@@ -4035,9 +4116,9 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds,
             fields: Vec::new(),
             statics: Vec::new(),
+            code_statics: Vec::new(),
             static_constructor: false,
             unset: Vec::new(),
-            computed: Vec::new(),
             abstract_fields: Vec::new(),
             methods,
             defaults,
@@ -4133,6 +4214,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
         })
     }
@@ -4176,6 +4258,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: self.test_runs(method)?,
         })
     }
@@ -4237,10 +4320,12 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(receiver) = extension.receiver_parameter() else {
                 return self.refuse(method, "A method of an extension with no receiver");
             };
-            // A library's `ref` receiver is one whose members the compiler runs itself.
             if receiver.ampersand.is_some() {
                 return self.refuse(method, "A method of a `ref` extension");
             }
+            // A library's `ref` receiver is one whose members the compiler runs itself.
+            declared.by_ref = !self.checked.file().is_standard_library
+                && receiver.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Ref(_)));
             declared.parameters.insert(0, self.parameter(receiver, &scope)?);
             declared.is_static = true;
             declared.receives = true;
@@ -4272,6 +4357,7 @@ impl<'program, 'check> Front<'program, 'check> {
             computed: false,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
             is_async: false,
             yields: false,
@@ -4359,6 +4445,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
         })
     }
@@ -4869,9 +4956,9 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut fields = Vec::new();
         let mut constants = Vec::new();
         let mut statics = Vec::new();
+        let mut code_statics = Vec::new();
         let mut static_constructor = false;
         let mut unset = Vec::new();
-        let mut computed = Vec::new();
         let mut methods = Vec::new();
         let mut cases = Vec::new();
         let backed_struct = class.kind == Kind::Struct && class.backing.is_some();
@@ -4909,6 +4996,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: !union && self.key(class).starts_with(b"sharp\\"),
             receives: false,
+            by_ref: false,
             test: None,
         };
         let mut constructs = false;
@@ -4988,7 +5076,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.push(declared);
                 }
                 ClassLikeMember::Property(property) => {
-                    let (name, hint, value) = self.property(property)?;
+                    let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
                     if property.modifiers().contains_late() {
                         // A null could not say whether a `T?` was written.
@@ -5002,8 +5090,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     // Each set of type arguments has a class of its own, and so statics of its own.
                     if is_static_property(property) {
-                        if value.is_some_and(|value| !cannot_throw(value)) {
-                            computed.push(field.0.clone());
+                        let parameters: Vec<&[u8]> = type_parameters.iter().map(Vec::as_slice).collect();
+                        if property.initial_value_runs_after_class(&parameters) {
+                            code_statics.push(field.0.clone());
                         }
                         statics.push(field);
                     } else {
@@ -5156,9 +5245,9 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds,
             fields,
             statics,
+            code_statics,
             static_constructor,
             unset,
-            computed,
             abstract_fields,
             methods,
             defaults: Vec::new(),
@@ -5410,6 +5499,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
+                        by_ref: false,
                         test: None,
                     });
                     item.name.value
@@ -5433,9 +5523,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 bounds: self.bounds_of(class.type_parameters, &type_parameters),
                 fields,
                 statics: Vec::new(),
+                code_statics: Vec::new(),
                 static_constructor: false,
                 unset: Vec::new(),
-                computed: Vec::new(),
                 abstract_fields: Vec::new(),
                 methods,
                 defaults: Vec::new(),
@@ -5628,48 +5718,6 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
-    /// The value `default` writes, the default of `parameter`.
-    fn written_default(
-        &self,
-        parameter: &FunctionLikeParameter<'_>,
-        default: &Expression<'_>,
-    ) -> Result<Fallback, Unsupported> {
-        let written = |name: &mago_syntax::cst::Identifier<'_>| self.checked.names().get(name).to_ascii_lowercase();
-
-        Ok(match default {
-            Expression::Instantiation(made) => {
-                let name = match made.class {
-                    Expression::ConstantAccess(name) => &name.name,
-                    Expression::Identifier(name) => name,
-                    _ => return self.refuse(parameter, "A default value other than a written one"),
-                };
-                let mut arguments = Vec::new();
-                for argument in made.argument_list.iter().flat_map(|list| list.arguments.iter()) {
-                    let Argument::Positional(argument) = argument else {
-                        return self.refuse(parameter, "A named argument");
-                    };
-                    arguments.push(self.written_default(parameter, argument.value)?);
-                }
-
-                Fallback::Made(written(name), arguments)
-            }
-            // A static method with nothing to give it runs each time a call leaves the parameter out.
-            Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
-                (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
-                    if call.argument_list.arguments.is_empty()
-                        && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
-                {
-                    Fallback::Static(written(&name.name), method.value.to_vec())
-                }
-                _ => return self.refuse(parameter, "A default value other than a written one"),
-            },
-            _ => match self.written_value(default) {
-                Ok(value) => value,
-                Err(refused) => return self.refuse(parameter, refused),
-            },
-        })
-    }
-
     /// The value of each parameter of `method` that has one.
     fn optional(&self, method: &Method<'_>) -> Result<Vec<Fallback>, Unsupported> {
         let mut optional = Vec::new();
@@ -5680,7 +5728,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 continue;
             };
-            optional.push(self.written_default(parameter, default.value)?);
+            match self.written_value(default.value) {
+                Ok(value) => optional.push(value),
+                Err(refused) => return self.refuse(parameter, refused),
+            }
         }
 
         Ok(optional)
@@ -5709,6 +5760,33 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     let class = self.checked.names().get(&name.name).to_ascii_lowercase();
                     Fallback::Case(class, case.value.to_vec())
+                }
+                _ => return Err(OTHER),
+            },
+            Expression::Instantiation(made) => {
+                let name = match made.class {
+                    Expression::ConstantAccess(name) => &name.name,
+                    Expression::Identifier(name) => name,
+                    _ => return Err(OTHER),
+                };
+                let mut arguments = Vec::new();
+                for argument in made.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                    let Argument::Positional(argument) = argument else {
+                        return Err("A named argument");
+                    };
+                    arguments.push(self.written_value(argument.value)?);
+                }
+
+                Fallback::Made(self.checked.names().get(name).to_ascii_lowercase(), arguments)
+            }
+            // A static method with nothing to give it runs each time a call leaves the parameter out.
+            Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
+                (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
+                    if call.argument_list.arguments.is_empty()
+                        && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                {
+                    let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                    Fallback::Static(class, method.value.to_vec())
                 }
                 _ => return Err(OTHER),
             },
@@ -6021,6 +6099,7 @@ impl<'program, 'check> Front<'program, 'check> {
         &self,
         tables: &Tables,
         class: Item<'program>,
+        instance: &Instance,
         info: &ClassInfo,
         statics: &Statics,
     ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
@@ -6044,10 +6123,10 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut initial = vec![write(STARTED, mir::Expression::Bool(true))];
         let mut constructor = None;
-        // Without a static constructor, the values written as they are come first, since a throw in one that runs
-        // code leaves each after it unwritten.
-        let mut computed = Vec::new();
-        // Whether the first values may throw, which the class keeps for each later use.
+        // Each constant first value is there before any that runs as code.
+        let mut code = Vec::new();
+        let parameters: Vec<&[u8]> = info.arguments.iter().map(|(name, _)| name.as_slice()).collect();
+        // Whether a first value that is not compiled fails, which the class keeps for each later use.
         let mut fails = false;
         for member in class.members {
             match member {
@@ -6056,10 +6135,10 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (Some(value), Some((index, kind))) = (value, statics.fields.get(&name).copied()) else {
                         return self.refuse(property, "A static field with no initial value");
                     };
-                    // A library class declares more than any one program uses, so a first value that is not compiled
-                    // yet fails where the statics are first used.
-                    let first = match self.expression_as(&mut body, value, Some(kind)) {
+                    let written = match self.expression_as(&mut body, value, Some(kind)) {
                         Ok(value) => write(index, value),
+                        // A library class declares more than any one program uses, so a first value that is not
+                        // compiled yet fails where the statics are first used.
                         Err(unsupported) if self.checked.file().is_standard_library => {
                             fails = true;
 
@@ -6067,10 +6146,10 @@ impl<'program, 'check> Front<'program, 'check> {
                         }
                         Err(unsupported) => return Err(unsupported),
                     };
-                    if statics.constructor.is_none() && !cannot_throw(value) {
-                        computed.push(first);
+                    if property.initial_value_runs_after_class(&parameters) {
+                        code.push(written);
                     } else {
-                        initial.push(first);
+                        initial.push(written);
                     }
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
@@ -6079,7 +6158,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => {}
             }
         }
-        initial.append(&mut computed);
+        initial.append(&mut code);
         let name = |part: &[u8]| [class.name.value, b"::", part].concat();
         let mut functions = Vec::new();
         if let Some(id) = statics.constructor {
@@ -6148,6 +6227,18 @@ impl<'program, 'check> Front<'program, 'check> {
             ))],
         };
         let used = mir::Statement::If { condition: read(STARTED), then: vec![failed], otherwise: initial };
+        let mut body_statements = Vec::new();
+        // A use of a class's statics is a use of those of each class above it first.
+        let above = inheritance::lineage(&tables.templates, &instance.class).into_iter().skip(1).find_map(|above| {
+            let above = Instance { class: above.key.clone(), arguments: Vec::new() };
+
+            tables.classes.get(&above)?.statics.as_ref()
+        });
+        if let Some(above) = above {
+            body_statements.push(mir::Statement::Evaluate(mir::Expression::Call(above.function, Vec::new())));
+        }
+        body_statements.push(used);
+        body_statements.push(mir::Statement::Return(Some(mir::Expression::Statics(statics.class))));
         functions.push((
             statics.function,
             mir::Function {
@@ -6157,7 +6248,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 returns: Some(Type::Object),
                 asynchronous: false,
                 yields: None,
-                body: vec![used, mir::Statement::Return(Some(mir::Expression::Statics(statics.class)))],
+                body: body_statements,
             },
         ));
 
@@ -6183,16 +6274,28 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Some((mir::Expression::Call(mir::FunctionId(0), Vec::new()), info.id, index, kind));
         }
-        let (statics, (index, kind)) =
-            inheritance::lineage(&body.tables.templates, &named.class).into_iter().find_map(|class| {
-                let arguments = if class.key == named.class { named.arguments.clone() } else { Vec::new() };
-                let instance = Instance { class: class.key.clone(), arguments };
-                let statics = body.tables.classes.get(&instance)?.statics.as_ref()?;
+        let lineage = inheritance::lineage(&body.tables.templates, &named.class);
+        let mut held = lineage.into_iter().filter_map(|class| {
+            let arguments = if class.key == named.class { named.arguments.clone() } else { Vec::new() };
+            let instance = Instance { class: class.key.clone(), arguments };
 
-                Some((statics, statics.fields.get(name.value).copied()?))
-            })?;
+            body.tables.classes.get(&instance)?.statics.as_ref()
+        });
+        // The statics of the lowest class that has some are set up, with those above it, whichever class declares it.
+        let lowest = held.next()?;
+        let (statics, (index, kind)) = std::iter::once(lowest)
+            .chain(held)
+            .find_map(|statics| Some((statics, statics.fields.get(name.value).copied()?)))?;
+        let declaring = mir::Expression::Call(statics.function, Vec::new());
+        let object = if lowest.function == statics.function {
+            declaring
+        } else {
+            let lowest = mir::Expression::Call(lowest.function, Vec::new());
 
-        Some((mir::Expression::Call(statics.function, Vec::new()), statics.class, index, kind))
+            mir::Expression::Then(Box::new(lowest), Box::new(declaring))
+        };
+
+        Some((object, statics.class, index, kind))
     }
 
     /// The body of one of the class's functions, holding its object when it has one.
@@ -6260,10 +6363,16 @@ impl<'program, 'check> Front<'program, 'check> {
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
         let written = method.receiver.into_iter().chain(written);
         let mut declared = Vec::new();
-        for (parameter, kind) in written.zip(&signature.parameters) {
+        for (place, (parameter, kind)) in written.zip(&signature.parameters).enumerate() {
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, *kind);
-            declared.push((name, parameter.variable.span.start.offset, local));
+            match signature.by_ref.filter(|_| place == 0) {
+                Some(held) => {
+                    let cell = tables.add_class(b"cell", vec![held], None);
+                    body.cells.insert(local, (cell, held));
+                }
+                None => declared.push((name, parameter.variable.span.start.offset, local)),
+            }
         }
         if let (Some(offset), Some(kind)) = (method.assigned, signature.parameters.last()) {
             let local = body.declare(b"value", *kind);
@@ -6290,25 +6399,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let initial = self.checked.file().is_standard_library
             && owner == b"ClassMembers"
             && matches!(method.name, b"hasDefaultValue" | b"defaultValue");
-        // What `TimeZone` asks PHP's `DateTimeZone`, which timelib answers.
-        let zone = match method.name {
-            b"listed" => Some(("sharp_zone_names", Type::List(mir::Element::Counted))),
-            b"offsetSeconds" => Some(("sharp_zone_offset", Type::Int)),
-            b"changes" => Some(("sharp_zone_changes", Type::Bool)),
-            b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
-            _ => None,
-        };
-        let zone = zone.filter(|_| owner == b"TimeZone");
-        // What `Query` asks PHP's `parse_str`.
-        let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
-        let native = native.filter(|_| self.checked.file().is_standard_library);
         let statements = match method.body {
-            _ if let Some((symbol, gives)) = native => {
-                let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
-
-                vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
-            }
             _ if initial => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
                 let read = self.initial_read(body.tables, values, method.name == b"defaultValue");
@@ -6773,9 +6864,40 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Result<Vec<mir::Statement>, Unsupported> {
         body.scopes.push(HashMap::default());
         let mut written = Vec::new();
+        self.until_disposed(body, statements, &mut written)?;
+        body.scopes.pop();
+
+        Ok(written)
+    }
+
+    /// Writes each of `statements`. Those after a `using` run before its value is disposed, however they end, so the
+    /// newest `using` is disposed first.
+    fn until_disposed(
+        &self,
+        body: &mut Body<'_>,
+        statements: &[Statement<'_>],
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
         let (scopes, loops) = (body.scopes.len(), body.loops.len());
-        for statement in statements {
-            match self.statement(body, statement, &mut written) {
+        for (place, statement) in statements.iter().enumerate() {
+            let used = match statement {
+                Statement::LocalDeclaration(declaration) if declaration.is_using() => {
+                    Some(self.used_until_disposed(body, declaration, written))
+                }
+                _ => None,
+            };
+            let lowered = match used {
+                Some(Ok(disposed)) => {
+                    let mut rest = Vec::new();
+                    self.until_disposed(body, &statements[place + 1..], &mut rest)?;
+                    written.push(mir::Statement::Try { body: rest, catches: Vec::new(), finally: vec![disposed] });
+
+                    return Ok(());
+                }
+                Some(Err(unsupported)) => Err(unsupported),
+                None => self.statement(body, statement, written),
+            };
+            match lowered {
                 Ok(()) => {}
                 // A library's statement that is not compiled yet throws where the program reaches it.
                 Err(unsupported) if self.checked.file().is_standard_library => {
@@ -6788,9 +6910,42 @@ impl<'program, 'check> Front<'program, 'check> {
                 Err(unsupported) => return Err(unsupported),
             }
         }
-        body.scopes.pop();
 
-        Ok(written)
+        Ok(())
+    }
+
+    /// Declares the local of a `using`, and gives the statement that disposes its value.
+    fn used_until_disposed(
+        &self,
+        body: &mut Body<'_>,
+        declaration: &LocalDeclaration<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let LocalTarget::Name(name) = &declaration.target else {
+            return self.refuse(declaration.value, "A `using` of several locals");
+        };
+        let kind = self.type_of(body, declaration.value)?;
+        let held = body.temporary(kind);
+        written.push(mir::Statement::Set(held, self.expression_as(body, declaration.value, Some(kind))?));
+        let read = || mir::Expression::Local(held);
+        written.push(self.declare(body, name.value, name.span.start.offset, kind, read()));
+        let Some(instance) = self.class_of(body, declaration.value) else {
+            return self.refuse(declaration.value, "A `using` of this type");
+        };
+        let dispose = if let Some(slot) = inheritance::virtual_slot(body.tables, &instance.class, b"dispose") {
+            mir::Expression::Invoke(slot.index, slot.returns, vec![read()])
+        } else if let Some(signature) = self.method_of(body.tables, &instance, b"dispose", Vec::new()) {
+            mir::Expression::Call(signature.id, vec![read()])
+        } else {
+            return self.refuse(declaration.value, "A `using` of this type");
+        };
+        let missing = mir::Expression::IsNull(Box::new(read()));
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Unary(mir::Unary::Not, Box::new(missing)),
+            then: vec![mir::Statement::Evaluate(dispose)],
+            otherwise: Vec::new(),
+        })
     }
 
     /// A loop's condition, where `continue` and `break` leave that loop, which `label` names.
@@ -7484,7 +7639,7 @@ impl<'program, 'check> Front<'program, 'check> {
         kind: Type,
         value: mir::Expression,
     ) -> mir::Statement {
-        if !self.changing.contains(&offset) {
+        if !self.changing.contains(&offset) && !self.received.contains(name) {
             return mir::Statement::Set(body.declare(name, kind), value);
         }
         let class = body.tables.add_class(b"cell", vec![kind], None);
@@ -8925,7 +9080,11 @@ impl<'program, 'check> Front<'program, 'check> {
         if self.class_of(body, value).is_some_and(|instance| {
             instance.arguments.is_empty() && instance.class.eq_ignore_ascii_case(self.checked.names().get(name))
         }));
+        // A built-in that gives `false` where it fails gives no value here, so a test of its `T|false` for `T` tests that
+        // it holds one.
+        let failed = self.checked.types().expression_type(value).is_falsable() && kind.is_counted();
         let names_it = its_class
+            || failed
             || matches!(hint, Hint::Integer(_) | Hint::String(_))
             || matches!(&found, Some(Concrete::Nullable(held))
                 if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&**held));
@@ -8970,9 +9129,16 @@ impl<'program, 'check> Front<'program, 'check> {
         if !names_it {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
-        if !kind.is_maybe() && !(kind.is_counted() && (builtin_of(value).is_some() || self.may_be_null(body, value))) {
+        let gives_none = builtin_of(value).is_some() || failed || self.may_be_null(body, value);
+        if !(kind.is_maybe() || kind.is_counted() && gives_none) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
+        let written = self.expression(body, value)?;
+        // A local holds such a result as the built-in gave it.
+        let kind = match &written {
+            mir::Expression::Local(local) if failed => body.locals[local.0],
+            _ => kind,
+        };
         let held = body.temporary(kind);
         let read = match read {
             Some(read) => read,
@@ -9906,6 +10072,18 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 return self.field_used(body, &read);
             }
+            if self.names_internal(object) && matches!(name.value, b"readField" | b"writeField") {
+                let read: Vec<_> = arguments
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| match argument {
+                        Argument::Positional(value) => Some(value.value),
+                        Argument::Named(_) => None,
+                    })
+                    .collect();
+
+                return self.field_used(body, &read);
+            }
             if self.names_internal(object)
                 && name.value == b"isAssignable"
                 && let [Argument::Positional(given), Argument::Positional(wanted)] = arguments.arguments.as_slice()
@@ -9949,11 +10127,26 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(mut builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
+            // `intval` of a `float` cuts it toward zero, where the built-in reads a text.
+            if name.value == b"intval"
+                && names_global(object)
+                && let [Argument::Positional(first)] = arguments.arguments.as_slice()
+                && self.type_of(body, first.value)? == Type::Float
+            {
+                return Ok(mir::Expression::FloatToInt(Box::new(self.expression(body, first.value)?)));
+            }
             if name.value == b"abs"
                 && let Some(Argument::Positional(first)) = arguments.arguments.first()
                 && self.type_of(body, first.value)? == Type::Int
             {
                 builtin = builtins::INT_ABS;
+            }
+            if names_global(object)
+                && let [Argument::Positional(first), Argument::Positional(_)] = arguments.arguments.as_slice()
+                && let Some(floats) = builtins::of_floats(name.value)
+                && self.type_of(body, first.value)? == Type::Float
+            {
+                builtin = floats;
             }
             if builtin.symbol == "sharp_intval"
                 && let Some(Argument::Positional(first)) = arguments.arguments.first()
@@ -10753,7 +10946,28 @@ impl<'program, 'check> Front<'program, 'check> {
             && target.and_then(|class| tables.templates.get(&class)).is_some_and(|template| {
                 template.methods.iter().any(|method| method.name == name.value && method.receives)
             });
+        let mut written_back = None;
         match object {
+            Some(object) if extends && signature.by_ref.is_some() => {
+                let held = match object.unparenthesized() {
+                    Expression::ConstantAccess(name) => {
+                        body.local(name.name.value()).filter(|local| body.cells.contains_key(local))
+                    }
+                    _ => None,
+                };
+                values.push(match (held, object.unparenthesized()) {
+                    (Some(local), _) => mir::Expression::Local(local),
+                    (None, Expression::Access(Access::Property(access)))
+                        if self.written_through(body, access)?.is_none() =>
+                    {
+                        let (holder, class, index, _) = self.field(body, access)?;
+                        written_back = Some((class, index));
+
+                        holder
+                    }
+                    _ => return self.refuse(object, "A `ref` extension of other than a local or a field"),
+                });
+            }
             Some(object) if extends => values.push(match receiver {
                 Some(receiver) => receiver,
                 None => self.expression_as(body, object, signature.parameters.first().copied())?,
@@ -10778,13 +10992,60 @@ impl<'program, 'check> Front<'program, 'check> {
             signature.variadic,
             &signature.optional,
         )?);
-        let called = mir::Expression::Call(signature.id, values);
+        let function = match (written_back, signature.by_ref) {
+            (Some((class, index)), Some(held)) => Self::through_cell(tables, &signature, held, class, index),
+            _ => signature.id,
+        };
+        let called = mir::Expression::Call(function, values);
 
         // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
         Ok(match signature.returns {
             Some(returns) if !safely => self.narrowed(body, expression, returns, called),
             _ => called,
         })
+    }
+
+    /// The function that calls a `ref` extension on the field `index` of an object: it gives the method the field's value
+    /// in a cell, and writes back what the cell holds however the method ends.
+    fn through_cell(
+        tables: &Tables,
+        signature: &Signature,
+        held: Type,
+        class: mir::ClassId,
+        index: usize,
+    ) -> mir::FunctionId {
+        let cell = tables.add_class(b"cell", vec![held], None);
+        let mut locals = signature.parameters.clone();
+        let parameters = locals.len();
+        let holder = mir::Local(0);
+        let kept = mir::Local(parameters);
+        let result = mir::Local(parameters + 1);
+        let returns = signature.returns.unwrap_or(Type::Bool);
+        locals.extend([Type::Object, returns]);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let mut arguments = vec![mir::Expression::Local(kept)];
+        arguments.extend((1..parameters).map(|place| mir::Expression::Local(mir::Local(place))));
+        let applied = mir::Expression::Call(signature.id, arguments);
+        let called = match signature.returns {
+            Some(_) => mir::Statement::Set(result, applied),
+            None => mir::Statement::Evaluate(applied),
+        };
+        let value = mir::Expression::Field(read(kept), cell, 0);
+        let back = mir::Expression::SetField(read(holder), class, index, Box::new(value));
+        let none = signature.returns.is_none().then_some(mir::Statement::Set(result, mir::Expression::Bool(true)));
+        let field = mir::Expression::Field(read(holder), class, index);
+        let mut body = vec![mir::Statement::Set(kept, cell_of(cell, field))];
+        body.push(mir::Statement::Try {
+            body: vec![called],
+            catches: Vec::new(),
+            finally: vec![mir::Statement::Evaluate(back)],
+        });
+        body.extend(none);
+        body.push(mir::Statement::Return(Some(mir::Expression::Local(result))));
+        // `holder` is the first parameter, whose type `signature` gives as the receiver's cell.
+        locals[0] = Type::Object;
+
+        tables.written("ref", parameters, locals, returns, body)
     }
 
     /// Whether the call of `name` on a `List` runs a method written in PHP#: an extension of the program's own, or one
@@ -10807,6 +11068,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         | b"fold"
                         | b"toCsv"
                         | b"toBytes"
+                        | b"parallel"
                 )
         })
     }
@@ -12237,6 +12499,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
         takes_console: false,
         when_used: false,
         receives: false,
+        by_ref: false,
         test: None,
     }
 }
@@ -12277,36 +12540,6 @@ fn is_static_property(property: &Property<'_>) -> bool {
     };
 
     modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_)))
-}
-
-/// Whether the call `value` gives a `T?`.
-fn gives_maybe(body: &Body<'_>, value: &mir::Expression) -> bool {
-    match value {
-        mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
-        mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
-        mir::Expression::Call(id, _) => body
-            .tables
-            .signatures
-            .values()
-            .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
-        _ => false,
-    }
-}
-
-/// Whether working out `value` can't throw: it writes its values itself.
-fn cannot_throw(value: &Expression<'_>) -> bool {
-    match value.unparenthesized() {
-        Expression::Literal(_) => true,
-        Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) => {
-            matches!(unary.operand, Expression::Literal(_))
-        }
-        Expression::Array(array) => array.elements.iter().all(|element| match element {
-            ArrayElement::Value(element) => cannot_throw(element.value),
-            ArrayElement::KeyValue(element) => cannot_throw(element.key) && cannot_throw(element.value),
-            _ => false,
-        }),
-        _ => false,
-    }
 }
 
 /// An arm's pattern and guard, or none for the default.
@@ -12617,4 +12850,18 @@ fn operator_of_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> 
         AssignmentOperator::RightShift(_) => mir::Binary::ShiftRight,
         _ => return None,
     })
+}
+
+/// Whether the call `value` gives a `T?`.
+fn gives_maybe(body: &Body<'_>, value: &mir::Expression) -> bool {
+    match value {
+        mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
+        mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
+        mir::Expression::Call(id, _) => body
+            .tables
+            .signatures
+            .values()
+            .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
+        _ => false,
+    }
 }

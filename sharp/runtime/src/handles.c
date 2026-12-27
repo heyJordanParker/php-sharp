@@ -20,13 +20,18 @@ struct sharp_handles *sharp_handles_here(void) {
     return &sharp_handles;
 }
 
-/* Makes room for one more number given back. */
-void sharp_handles_grow(void) {
-    uint32_t room = sharp_handles.room == 0 ? 64 : sharp_handles.room * 2;
-    uint32_t *back = realloc(sharp_handles.back, (size_t)room * sizeof(uint32_t));
+/* Makes room in the list for one more number given back. */
+void sharp_handles_grow_list(struct sharp_handles *list) {
+    uint32_t room = list->room == 0 ? 64 : list->room * 2;
+    uint32_t *back = realloc(list->back, (size_t)room * sizeof(uint32_t));
     if (back == NULL) {
         abort();
     }
-    sharp_handles.back = back;
-    sharp_handles.room = room;
+    list->back = back;
+    list->room = room;
+}
+
+/* The same for this thread's list, which compiled code calls. */
+void sharp_handles_grow(void) {
+    sharp_handles_grow_list(&sharp_handles);
 }

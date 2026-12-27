@@ -107,6 +107,19 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     value::Text::new(format!("{namespace}{name}").into_bytes())
 }
 
+/// The class value of an exception object, as a class's table holds it, with `\` between its namespace's parts.
+///
+/// # Safety
+///
+/// As [`sharp_exception_class`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_class_value(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let named = unsafe { sharp_exception_class(exception) };
+
+    value::Text::new(named.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect())
+}
+
 thread_local! {
     /// The exception on its way through a call by name, which returns no place for one.
     static THROWN: std::cell::Cell<*const std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null()) };
