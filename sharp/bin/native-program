@@ -152,7 +152,7 @@ fi
 echo "The native program of the standard library ran as expected."
 
 # A native of `Internal` is sharp/runtime's function. Only the standard library names `Internal`, so a project of its
-# package name calls it, and reads the count from the error an index of that count throws.
+# package name calls it. That project is the library, with no console to write to, so it throws what it read.
 (cd .. && "$sharp" new console natives)
 /usr/bin/sed 's|^name = .*|name = "heyjordanparker/php-sharp-composer"|' ../natives/sharp.toml > natives.toml
 mv natives.toml ../natives/sharp.toml
@@ -160,29 +160,31 @@ cat > ../natives/app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Internal;
-import Sharp.IO.Console;
 extern Internal.processorCount uses none;
 extern Internal.directoryEntries uses none;
 extern Internal.silencedWarning uses none;
 extern Internal.text uses none;
+extern global.preg_match uses none;
+extern TypeError uses none;
 
 public class Commands
 {
-    public Commands(private Console console) {}
-
     public void main()
     {
+        string listed = "";
         const entries = Internal.directoryEntries("listed");
         if (entries != null) {
             for (const [name, folder] of entries) {
-                this.console.writeLine(`${name} ${folder ? "folder" : "other"}`);
+                listed = `${listed}${name} ${folder ? "folder" : "other"}\n`;
             }
         }
-        this.console.writeLine(`${Internal.directoryEntries("listed/A") == null}`);
+        listed = `${listed}${Internal.directoryEntries("listed/A") == null}\n`;
         const matched = global.preg_match("/(/", "") == 1;
-        this.console.writeLine(`${matched} ${Internal.silencedWarning() ?? "none"}`);
+        listed = `${listed}${matched} ${Internal.silencedWarning() ?? "none"}\n`;
         List<int> one = [0];
-        int past = one[Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0];
+        const processors = Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0;
+
+        throw new TypeError(`${listed}processors ${processors}`);
     }
 }
 SHARP
@@ -193,9 +195,10 @@ mkdir -p listed/c
 ln -s c listed/d
 processors="$(getconf _NPROCESSORS_ONLN)"
 output="$("$project/natives.out" 2>&1 || true)"
-listed=$'A other\nb other\nc folder\nd other\n1\n'
-listed+=$' preg_match(): Compilation failed: missing closing parenthesis at offset 1\n'
-if [[ $output != "$listed"*"Undefined array key $processors"$'\n'* ]]; then
+listed=$'A other\nb other\nc folder\nd other\ntrue\n'
+listed+=$'false preg_match(): Compilation failed: missing closing parenthesis at offset 1\n'
+listed+="processors $processors"
+if [[ $output != *"$listed"* ]]; then
   echo "The native program of a native printed: $output" >&2
   exit 1
 fi
