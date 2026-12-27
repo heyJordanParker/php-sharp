@@ -1831,7 +1831,10 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
                 let (opened, writer) = mpsc::channel();
                 let path = fifo.path.clone();
                 std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
-                let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads within 30 s");
+                let writer = writer.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+                    let held = Command::new("sh").args(["-c", "cat /proc/$PPID/task/$PPID/children; for p in $(pgrep -x php-http); do echo pid $p; for t in /proc/$p/task/*; do echo $(cat $t/comm $t/wchan); done | sort | uniq -c; ls -l /proc/$p/fd | grep -E 'in-a-call'; done"]).output().expect("sh");
+                    panic!("{parameter} worker {worker} never read: {}", String::from_utf8_lossy(&held.stdout))
+                });
                 (client, writer.expect("the FIFO opens"), fifo)
             })
             .collect()
