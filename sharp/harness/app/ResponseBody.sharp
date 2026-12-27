@@ -2,5 +2,5 @@ namespace App;
 
 public class ResponseBody
 {
-    public string type { get; set; } = "json";
+    public string? type { get; set; } = "json";
 }
