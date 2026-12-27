@@ -1,9 +1,10 @@
-//! What a copy that `parallel()` runs only reads, and so counts nowhere, as Swift counts no argument it only reads.
+//! What a function only reads, and so counts nowhere, as Swift counts no argument.
 //!
-//! A caller holds what it passes until the call returns, so a copy counts neither its parameters nor `this`. What is
-//! read from them stays held while no code changes it: a field no code writes after its object is made, and an element
-//! of a `List` held that way. A local that only ever holds such values counts nothing either. Every other value counts
-//! as it does anywhere, as does a lent one once it is kept.
+//! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
+//! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
+//! no code changes it: a field no code writes after its object is made, and an element of a `List` held that way. A
+//! local that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
+//! is kept.
 
 use std::collections::BTreeSet;
 
@@ -19,20 +20,23 @@ use crate::mir::Statement;
 /// The class and the index of each field that some code writes after its object is made.
 pub(super) type Written = BTreeSet<(usize, usize)>;
 
-/// What a copy of one function lends.
+/// What one function lends.
 pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
     written: &'program Written,
-    /// Whether what is read from a field is lent, which a constructor, still writing them, doesn't do.
-    reads_fields: bool,
+    /// Whether the function is the copy that `parallel()` runs.
+    shared: bool,
+    constructs: bool,
 }
 
 impl<'program> Lender<'program> {
-    pub(super) fn new(function: &Function, constructs: bool, written: &'program Written) -> Self {
+    pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
-        let mut lender = Self { locals: vec![lends; function.locals.len()], written, reads_fields: !constructs };
+        // Only a copy lends what a local took from elsewhere.
+        let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
+        let mut lender = Self { locals, written, shared, constructs };
         if !lends {
             return lender;
         }
@@ -55,10 +59,11 @@ impl<'program> Lender<'program> {
         match expression {
             Expression::Local(local) => self.local(*local),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
+            // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
-                self.reads_fields && !self.written.contains(&(class.0, *index)) && self.lends(object)
+                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.lends(object)
             }
-            Expression::Index(list, ..) => self.lends(list),
+            Expression::Index(list, ..) => self.shared && self.lends(list),
             Expression::At(_, value) | Expression::Then(_, value) => self.lends(value),
             Expression::Conditional(_, then, otherwise) => self.lends(then) && self.lends(otherwise),
             _ => false,

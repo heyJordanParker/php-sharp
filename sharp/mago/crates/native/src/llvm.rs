@@ -343,7 +343,8 @@ fn emit<'context>(
             (json, writes) => {
                 let other = module.add_global(pointer, None, "json.shared").as_pointer_value();
                 let plain = |id: FunctionId| functions[id.0];
-                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, None, other)?;
+                let lent = counting.release;
+                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, lent, other)?;
                 descriptions.push((index, other, held));
                 held
             }
@@ -412,8 +413,9 @@ fn emit<'context>(
         closes,
         closing: false,
     };
-    for (function, value) in program.functions.iter().zip(&functions) {
-        writer(*value).write(function)?;
+    for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
+        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields));
+        Writer { lender, ..writer(*value) }.write(function)?;
     }
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
@@ -595,7 +597,7 @@ fn emit<'context>(
         let read = if shares {
             let (class, layout) = (&program.classes[index], &classes[index]);
             let atomically = |id: FunctionId| copies.function(id);
-            let lent = Some(atomic.release);
+            let lent = atomic.release;
             any::described(context, module, layout, class.json.as_ref(), class.writes, &atomically, lent, other)?
         } else {
             held
@@ -606,7 +608,7 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), &written_fields));
+            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields));
             let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
@@ -1486,7 +1488,7 @@ struct Writer<'context, 'program, 'body> {
     facts: PointerValue<'context>,
     /// The coroutine of an `async` method.
     coroutine: Option<coroutine::Frame<'context>>,
-    /// What the function lends, in a copy of a function of the program's.
+    /// What the function lends, in a function of the program's.
     lender: Option<borrow::Lender<'body>>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
@@ -1531,7 +1533,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         for (index, (local, parameter)) in given.into_iter().enumerate() {
             self.builder.build_store(local, parameter)?;
-            // A copy's caller holds what it passes, so the copy holds it once more only where it keeps it itself.
+            // The caller holds what it passes, so the function holds it once more only where it keeps it itself.
             if self.lender.as_ref().is_some_and(|lender| !lender.local(Local(index))) {
                 self.retain(parameter)?;
             }
@@ -3337,7 +3339,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The value of the expression, and whether another holder keeps it: then it is not counted, and no code releases
-    /// it. Only a copy borrows.
+    /// it.
     fn lend(&mut self, expression: &'body Expression) -> Result<(BasicValueEnum<'context>, bool), Failure> {
         if !self.lender.as_ref().is_some_and(|lender| lender.lends(expression)) {
             return Ok((self.value(expression)?, false));
@@ -3397,12 +3399,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if lent { Ok(()) } else { self.release(value) }
     }
 
-    /// The values a call passes, each held until the call takes it. A copy's callee borrows them all, so the caller
-    /// releases those it holds itself once the call returns.
+    /// The values a call passes, which the function borrows. The caller holds each until the call returns.
     fn passed(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
-        if !self.shared {
-            return self.values(expressions);
-        }
         expressions
             .iter()
             .map(|expression| {
@@ -3415,13 +3413,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .collect()
     }
 
-    /// Ends the call whose values are kept since `mark`: a plain callee took them, and a copy's borrowed them.
+    /// Releases what the caller held for the call whose values are kept since `mark`.
     fn returned(&mut self, mark: usize) -> Result<(), Failure> {
-        let held = self.kept.split_off(mark);
-        if self.shared {
-            for value in held {
-                self.release(value)?;
-            }
+        for value in self.kept.split_off(mark) {
+            self.release(value)?;
         }
 
         Ok(())
@@ -4073,25 +4068,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if self.declared[class.0].exception.is_some() {
             self.describe(object, Exception::tag_of(class), &self.declared[class.0].name)?;
         }
-        // The constructor holds the object too, and releases it when it returns. A copy's only borrows it.
-        if !self.shared {
-            self.retain(object.into())?;
-        }
         let mark = self.kept.len();
         self.keep(object.into());
-        if !self.shared {
-            self.keep(object.into());
-        }
         let arguments = self.passed(arguments)?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
         values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
         let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
         // The caller's own count of the object stays kept while the constructor runs.
-        if self.shared {
-            self.returned(mark + 1)?;
-        } else {
-            self.kept.truncate(mark + 1);
-        }
+        self.returned(mark + 1)?;
         self.result(call.try_as_basic_value().basic())?;
         self.kept.truncate(mark);
 
