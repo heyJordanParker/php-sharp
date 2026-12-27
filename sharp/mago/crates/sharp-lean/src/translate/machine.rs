@@ -305,7 +305,11 @@ impl Translator<'_, '_> {
                         .collect();
                 }
                 for (tests, split) in parts {
-                    closes.push([lines.as_slice(), &tests].concat().join("\n"));
+                    // The claim is a case's last command, which the second check of a proof holds the other way round.
+                    let mut asked = lines.clone();
+                    let claim = asked.len() - 1;
+                    asked.splice(claim..claim, tests);
+                    closes.push(asked.join("\n"));
                     after.push(written_call(method));
                     splits.push(split);
                 }
