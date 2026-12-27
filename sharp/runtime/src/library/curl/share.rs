@@ -34,14 +34,14 @@ const UNSHARE: c_int = 2;
 
 struct Share {
     curl: &'static Curl,
-    share: *mut c_void,
+    handle: *mut c_void,
     code: Cell<c_int>,
 }
 
 impl Drop for Share {
     fn drop(&mut self) {
         // SAFETY: each handle that used it holds it, so none reads it any more.
-        unsafe { (self.curl.share_cleanup)(self.share) };
+        unsafe { (self.curl.share_cleanup)(self.handle) };
     }
 }
 
@@ -68,7 +68,7 @@ fn of(value: &Mixed) -> Option<&Share> {
 
 /// libcurl's share of the value, or none for any other value.
 pub(super) fn shared(value: &Mixed) -> Option<*mut c_void> {
-    of(value).map(|share| share.share)
+    of(value).map(|share| share.handle)
 }
 
 fn share<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Share, Refused> {
@@ -129,8 +129,10 @@ fn insert(array: &mut Array, name: &str, value: Mixed) {
 }
 
 fn version(curl: &Curl) -> Mixed {
+    // SAFETY: libcurl started.
+    let given = unsafe { (curl.version)() };
     // SAFETY: libcurl gives its own constant data.
-    let Some(found) = (unsafe { (curl.version)().as_ref() }) else {
+    let Some(found) = (unsafe { given.as_ref() }) else {
         return Mixed::Bool(false);
     };
     let Info { age, features, .. } = *found;
@@ -201,7 +203,7 @@ pub(crate) const SHARE_ROWS: &[(&str, Function)] = &[
         // SAFETY: libcurl started.
         let share = unsafe { (curl.share_init)() };
 
-        Ok(Mixed::Object(Reference::built_in(&TABLE, Share { curl, share, code: Cell::new(0) })))
+        Ok(Mixed::Object(Reference::built_in(&TABLE, Share { curl, handle: share, code: Cell::new(0) })))
     }),
     // PHP frees a share once nothing holds it, so this does nothing.
     ("curl_share_close(mixed $share_handle)", |a| {
@@ -222,7 +224,7 @@ pub(crate) const SHARE_ROWS: &[(&str, Function)] = &[
             return Err((b"ValueError", why.to_owned()));
         };
         // SAFETY: the share is open, and both options take an int.
-        let code = unsafe { (share.curl.share_set)(share.share, option, int(at(a, 2)) as c_int) };
+        let code = unsafe { (share.curl.share_set)(share.handle, option, int(at(a, 2)) as c_int) };
         share.code.set(code);
 
         Ok(Mixed::Bool(code == 0))
