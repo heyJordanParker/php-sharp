@@ -628,18 +628,28 @@ impl Front<'_> {
         let Access::Property(property) = access else {
             return Ok(None);
         };
-        let ClassLikeMemberSelector::Identifier(name) = &property.property else {
+        let held = self.any_property(body, property)?;
+
+        Ok(held.map(|[object, name]| (self.property_read(object, name, access), Type::Mixed)))
+    }
+
+    /// The object and the name of a property of an object that only its own working out shows to be of any type.
+    fn any_property(
+        &mut self,
+        body: &mut Body,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<[mir::Expression; 2]>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return Ok(None);
         };
-        if super::is_this(property.object) {
+        if super::is_this(access.object) {
             return Ok(None);
         }
-        let (object, Type::Mixed) = self.value(body, property.object)? else {
+        let (object, Type::Mixed) = self.value(body, access.object)? else {
             return Ok(None);
         };
-        let name = mir::Expression::Text(name.value.to_vec());
 
-        Ok(Some((self.property_read(object, name, access), Type::Mixed)))
+        Ok(Some([object, mir::Expression::Text(name.value.to_vec())]))
     }
 
     /// PHP's `?->name`: null where the object is null. An object of a known class is never null.
@@ -750,7 +760,12 @@ impl Front<'_> {
         let Expression::Access(held @ Access::Property(access)) = target else {
             return Ok(None);
         };
-        let Some([object, name]) = self.named_property(body, access)? else {
+        let named = match self.named_property(body, access)? {
+            Some(named) => Some(named),
+            None if !self.script => self.any_property(body, access)?,
+            None => None,
+        };
+        let Some([object, name]) = named else {
             return Ok(None);
         };
         let operand = match value {
