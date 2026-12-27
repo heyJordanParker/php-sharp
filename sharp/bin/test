@@ -1835,10 +1835,55 @@ check_supplied_database() {
   rm -r "$shop"
 }
 
+# `sharp run` of a project that reads a SQLite path nobody gave: it names a file in .data/, applies the migrations to
+# it, and keeps its rows for the next run.
+check_supplied_sqlite() {
+  local scratch="$TMPDIR/supplied-sqlite" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemSqliteDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) =' \
+    '        new SystemSqliteDatabase(environment.require<string>("DATABASE_PATH"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id INTEGER PRIMARY KEY)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private Database database,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits DEFAULT VALUES");' \
+    "        const seen = await this.database.scalar(\"SELECT 'visit ' || count(*) FROM visits\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Applied M20261201000000_Visits."* || $first != *"visit 1"* || $second != *"visit 2"* ||
+    $second == *"Applied "* || ! -f $shop/.data/database_path.sqlite || ! -f $shop/.data/.gitignore ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    failed+=("sharp run supplies a SQLite file nobody named")
+  fi
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
   add_unit 1 "sharp run starts a database nobody gave an address for" '' "$root" check_supplied_database
+  ready_unit "$unit"
+  add_unit 1 "sharp run names a SQLite file nobody gave a path for" '' "$root" check_supplied_sqlite
   ready_unit "$unit"
 fi
 

@@ -95,7 +95,11 @@ fn password(root: &Path) -> PathBuf {
 }
 
 /// Makes the folder's `.data/`, which keeps itself out of version control.
-fn prepare(root: &Path) -> io::Result<()> {
+///
+/// # Errors
+///
+/// When it can't be written.
+pub fn prepare(root: &Path) -> io::Result<()> {
     fs::create_dir_all(data(root))?;
     let ignore = data(root).join(".gitignore");
     if !ignore.exists() {

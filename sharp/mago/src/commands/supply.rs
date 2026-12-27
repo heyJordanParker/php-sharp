@@ -33,12 +33,20 @@ const CHANNEL: &str = "https://conda.anaconda.org/conda-forge";
 pub struct Supplied {
     /// The variables nobody gave, each with what `sharp` sets it to.
     pub variables: Vec<(String, String)>,
-    /// The PostgreSQL whose address is among them, which `sharp` migrates.
-    pub database: Option<Database>,
+    /// The databases among them, which `sharp` brings up to date.
+    pub databases: Option<Databases>,
+}
+
+/// The databases `sharp` supplies to a project.
+pub struct Databases {
+    /// The variables that reach one as its owner, which the migrations connect with.
+    pub owner: Vec<(String, String)>,
+    /// The PostgreSQL among them.
+    pub postgres: Option<PostgreSql>,
 }
 
 /// A PostgreSQL `sharp` supplies to a project.
-pub struct Database {
+pub struct PostgreSql {
     /// The folder its programs are installed in.
     pub programs: PathBuf,
     /// The port its session listens at.
@@ -47,13 +55,12 @@ pub struct Database {
     pub password: String,
     /// The users the code connects as.
     pub users: Vec<String>,
-    /// The variables that hold its address, with the address of its owner, which the migrations connect to.
-    pub owner: Vec<(String, String)>,
 }
 
-/// The variables the project at `root` needs a server for and nobody gave, each with the address of one that is
-/// started when the app first connects, and each password of a connection to it. `given` holds the variables `.env`
-/// sets, over those of the shell. The error is what `sharp` prints before it exits 1.
+/// The variables the project at `root` needs a database for and nobody gave. A PostgreSQL's address is that of a server
+/// started when the app first connects, with each password of a connection to it, and a SQLite path is a file in
+/// `.data/`. `given` holds the variables `.env` sets, over those of the shell. The error is what `sharp` prints before
+/// it exits 1.
 pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, String> {
     let set = |name: &str| {
         std::env::var_os(name)
@@ -63,14 +70,42 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     if set("SHARP_ENV").as_deref() == Some("Production") || !root.join(project::FILE).is_file() {
         return Ok(Supplied::default());
     }
-    let unset: Vec<(String, Reached)> = read(root)?
-        .into_iter()
-        .filter(|(name, reached)| reached.server == Server::Postgres && set(name).is_none())
-        .collect();
-    if unset.is_empty() {
-        return Ok(Supplied::default());
+    let (mut servers, mut files) = (Vec::new(), Vec::new());
+    for (name, reached) in read(root)? {
+        match reached.server {
+            _ if set(&name).is_some() => {}
+            Server::Postgres => servers.push((name, reached)),
+            Server::Sqlite => files.push(name),
+            Server::MySql | Server::Redis => {}
+        }
+    }
+    let mut supplied = Supplied::default();
+    if !files.is_empty() {
+        folder::prepare(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
+        for name in files {
+            let path = root.join(".data").join(format!("{}.sqlite", name.to_ascii_lowercase()));
+            supplied.variables.push((name, path.to_string_lossy().into_owned()));
+        }
+        supplied.databases = Some(Databases { owner: Vec::new(), postgres: None });
+    }
+    if !servers.is_empty() {
+        let (variables, owner, postgres) = postgresql_server(root, servers, set)?;
+        supplied.variables.extend(variables);
+        supplied.databases = Some(Databases { owner, postgres: Some(postgres) });
     }
 
+    Ok(supplied)
+}
+
+type Variables = Vec<(String, String)>;
+
+/// The variables of the PostgreSQL that `unset` reaches, those of its owner, and the server itself. `set` reads a
+/// variable somebody gave.
+fn postgresql_server(
+    root: &Path,
+    unset: Vec<(String, Reached)>,
+    set: impl Fn(&str) -> Option<String>,
+) -> Result<(Variables, Variables, PostgreSql), String> {
     if runs_as_root()
         && let Some(closed) =
             closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
@@ -108,9 +143,9 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         .map(|(name, _)| (name, address(APP)))
         .chain(passwords.into_iter().map(|name| (name, password.clone())))
         .collect();
-    let database = Database { programs, port, password, users: users.into_iter().collect(), owner };
+    let postgres = PostgreSql { programs, port, password, users: users.into_iter().collect() };
 
-    Ok(Supplied { variables, database: Some(database) })
+    Ok((variables, owner, postgres))
 }
 
 /// The settings that reach a server's address, as the last build listed them.
