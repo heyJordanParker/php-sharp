@@ -135,19 +135,6 @@ pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
     encoder.stored(value)
 }
 
-/// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
-pub(crate) fn holds_object(value: &Mixed) -> bool {
-    match value {
-        Mixed::Object(object) => match std_class::properties(object) {
-            Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
-            None => object.described().is_none(),
-        },
-        Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
-        Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
-        _ => false,
-    }
-}
-
 /// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
 /// of them are what it holds. The part is given by its path from `value`, `[1]` in a list and `["key"]` in a map, and
 /// by `NAN`, `INF`, `-INF` or its type's name in dots.
