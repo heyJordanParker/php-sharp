@@ -178,6 +178,7 @@ pub(super) fn described<'context>(
     json: Option<&mir::Json<mir::JsonRead>>,
     writes: Option<mir::FunctionId>,
     functions: &dyn Fn(mir::FunctionId) -> FunctionValue<'context>,
+    releases: Option<FunctionValue<'context>>,
     copy: PointerValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
@@ -191,7 +192,7 @@ pub(super) fn described<'context>(
 
         [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
     };
-    let call = |function: mir::FunctionId| read_into(context, module, functions(function));
+    let call = |function: mir::FunctionId| read_into(context, module, functions(function), releases);
     let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool| -> Result<_, Failure> {
         let (offset, shape, read) = match held {
             mir::JsonRead::Slot(slot, shape) => {
@@ -276,6 +277,7 @@ fn read_into<'context>(
     context: &'context Context,
     module: &Module<'context>,
     function: FunctionValue<'context>,
+    releases: Option<FunctionValue<'context>>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
@@ -287,6 +289,10 @@ fn read_into<'context>(
     let out = written.get_nth_param(1).ok_or_else(missing)?.into_pointer_value();
     let given = builder.build_call(function, &[object.into()], "")?.try_as_basic_value().basic();
     let given = given.ok_or_else(missing)?.into_struct_value();
+    // The runtime gives the object a holder, which a copy only borrows.
+    if let Some(release) = releases {
+        builder.build_call(release, &[object.into()], "")?;
+    }
     let value = builder.build_extract_value(given, 0, "")?;
     builder.build_store(out, value)?;
     let thrown = builder.build_extract_value(given, 1, "")?;

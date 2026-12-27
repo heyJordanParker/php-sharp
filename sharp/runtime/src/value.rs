@@ -37,6 +37,9 @@ use crate::parallel;
 use crate::shared::SHARED;
 
 /// The start of every object, as compiled code lays it out.
+/// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
+const LASTING: i64 = 1 << 61;
+
 #[repr(C)]
 pub struct Header {
     pub(crate) holders: Cell<i64>,
@@ -58,6 +61,11 @@ impl Header {
     /// Counts `holders` more, or fewer, and gives how many there are then.
     fn count(&self, holders: i64) -> i64 {
         if parallel::running() {
+            // A text the source writes and a case are never freed, so no thread writes their counts.
+            let held = self.holders();
+            if held >= LASTING {
+                return held;
+            }
             return self.counted().fetch_add(holders, Ordering::AcqRel) + holders;
         }
         let counted = self.holders.get() + holders;
