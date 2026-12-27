@@ -112,7 +112,8 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
 
 /// Whether the class is PHP code that stands for a built-in class, which a text declares where no program compiled it.
 pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
-    built_in_of(class).is_some() || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator" | b"PropertyHookType")
+    built_in_of(class).is_some()
+        || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator" | b"PropertyHookType")
         || class == b"Random\\IntervalBoundary"
 }
 

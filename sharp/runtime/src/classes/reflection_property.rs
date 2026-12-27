@@ -17,9 +17,9 @@ use crate::names::ReflectedProperty;
 use crate::names::State;
 use crate::names::Visibility;
 use crate::names::Words;
-use crate::var;
 use crate::value::Reference;
 use crate::value::Table;
+use crate::var;
 
 const NAME: &[u8] = b"ReflectionProperty";
 
@@ -198,9 +198,7 @@ fn hook(held: &ReflectedProperty, values: &[Mixed]) -> Option<Vec<u8>> {
 
 unsafe extern "C" fn has_hook(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held, values| {
-        Words::new(Mixed::Bool(hook(held, &values).is_some()))
-    })
+    method(unsafe { passed(arguments, count) }, |held, values| Words::new(Mixed::Bool(hook(held, &values).is_some())))
 }
 
 unsafe extern "C" fn get_hook(_: *const c_void, arguments: *const Words, count: usize) -> Words {
