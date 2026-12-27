@@ -10966,14 +10966,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let read = |local| Box::new(mir::Expression::Local(local));
         let mut arguments = vec![mir::Expression::Local(kept)];
         arguments.extend((1..parameters).map(|place| mir::Expression::Local(mir::Local(place))));
-        let call = mir::Expression::Call(signature.id, arguments);
+        let applied = mir::Expression::Call(signature.id, arguments);
         let called = match signature.returns {
-            Some(_) => mir::Statement::Set(result, call),
-            None => mir::Statement::Evaluate(call),
+            Some(_) => mir::Statement::Set(result, applied),
+            None => mir::Statement::Evaluate(applied),
         };
         let value = mir::Expression::Field(read(kept), cell, 0);
         let back = mir::Expression::SetField(read(holder), class, index, Box::new(value));
-        let none = signature.returns.is_none().then(|| mir::Statement::Set(result, mir::Expression::Bool(true)));
+        let none = signature.returns.is_none().then_some(mir::Statement::Set(result, mir::Expression::Bool(true)));
         let field = mir::Expression::Field(read(holder), class, index);
         let mut body = vec![mir::Statement::Set(kept, cell_of(cell, field))];
         body.push(mir::Statement::Try {
