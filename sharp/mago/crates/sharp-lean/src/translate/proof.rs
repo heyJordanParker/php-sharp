@@ -801,7 +801,8 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                     })
                     .collect(),
             };
-            if cases.is_empty() {
+            // A value of one case needs no split, and a case's own class lists only itself.
+            if cases.len() < 2 {
                 continue;
             }
             scopes = scopes
