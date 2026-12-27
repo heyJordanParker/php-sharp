@@ -4340,7 +4340,7 @@ impl<'program> Front<'program> {
         // A parent constructor that keeps `$this` to itself reaches only the parent's properties, which it sets.
         let kept = constructs && {
             let id = self.use_class(held)?;
-            !(hands_out_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
+            !self.may_reach_below(held, self.class, method, &mut Vec::new())
                 || body.unset.iter().all(|index| *index < self.used[id.0].properties.len())
         };
         if matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this())
