@@ -2240,6 +2240,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok((object, found.try_as_basic_value().unwrap_basic().into_pointer_value()))
     }
 
+    /// The one word the runtime takes a key of the type as, and whether it is a `string`, which a key held as a value of
+    /// any type says in its tag.
+    fn word(
+        &self,
+        key: BasicValueEnum<'context>,
+        kind: Type,
+    ) -> Result<(IntValue<'context>, IntValue<'context>), Failure> {
+        let truth = self.context.bool_type();
+        if kind == Type::Mixed {
+            let held = key.into_struct_value();
+            let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+            let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+            let string = self.context.i64_type().const_int(COUNTED_TAG, false);
+            let text = self.builder.build_int_compare(IntPredicate::EQ, tag, string, "")?;
+
+            return Ok((word, text));
+        }
+        let word = match key {
+            BasicValueEnum::PointerValue(object) => {
+                self.builder.build_ptr_to_int(object, self.context.i64_type(), "")?
+            }
+            key => key.into_int_value(),
+        };
+
+        Ok((word, truth.const_int(u64::from(kind == Type::Text), false)))
+    }
+
     /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
     fn slot_type(&self) -> BasicTypeEnum<'context> {
         layouts::slot(self.context)
