@@ -38,29 +38,6 @@ const FINDS: &[&[u8]] = &[
 /// The functions whose answer depends on the class that calls them, which compiled code hands them none of.
 const SCOPED: &[&[u8]] = &[b"get_called_class", b"get_class_methods", b"get_object_vars", b"is_callable"];
 
-/// The functions a call may name the arguments of: their parameters, how many a call must give, and what each
-/// other holds where the call leaves it out, none for one the function only writes.
-type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
-
-const NAMED: &[Named] = &[
-    (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
-    (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
-    (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),
-    (b"preg_replace", &[b"pattern", b"replacement", b"subject", b"limit", b"count"], 3, &[Some(-1), None]),
-    (
-        b"preg_replace_callback",
-        &[b"pattern", b"callback", b"subject", b"limit", b"count", b"flags"],
-        3,
-        &[Some(-1), None, Some(0)],
-    ),
-    (
-        b"preg_replace_callback_array",
-        &[b"pattern", b"subject", b"limit", b"count", b"flags"],
-        2,
-        &[Some(-1), None, Some(0)],
-    ),
-];
-
 /// The place of the function's row, and what it writes and reads first.
 fn row(name: &[u8]) -> Option<(i64, (u32, u32))> {
     (0..).zip(ROWS.lines()).find_map(|(place, line)| {
@@ -174,3 +151,26 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed), mir::Type::Mixed))
     }
 }
+
+/// The functions a call may name the arguments of: their parameters, how many a call must give, and what each
+/// other holds where the call leaves it out, none for one the function only writes.
+type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
+
+const NAMED: &[Named] = &[
+    (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
+    (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
+    (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),
+    (b"preg_replace", &[b"pattern", b"replacement", b"subject", b"limit", b"count"], 3, &[Some(-1), None]),
+    (
+        b"preg_replace_callback",
+        &[b"pattern", b"callback", b"subject", b"limit", b"count", b"flags"],
+        3,
+        &[Some(-1), None, Some(0)],
+    ),
+    (
+        b"preg_replace_callback_array",
+        &[b"pattern", b"subject", b"limit", b"count", b"flags"],
+        2,
+        &[Some(-1), None, Some(0)],
+    ),
+];
