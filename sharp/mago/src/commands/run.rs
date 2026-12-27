@@ -148,15 +148,9 @@ impl App {
             ExitCode::FAILURE
         };
         if !supply::migrations(&self.root).map_err(failed)?.is_empty() {
-            let as_owner: Vec<(String, String)> = self
-                .environment
-                .iter()
-                .map(|(name, value)| {
-                    let owner = if database.addresses.contains(name) { ";sharp_owner=1" } else { "" };
-
-                    (name.clone(), format!("{value}{owner}"))
-                })
-                .collect();
+            // Each address the database gave the app gives the migrations its owner's.
+            let mut as_owner = self.environment.clone();
+            as_owner.extend_from_slice(&database.owner);
             let source = database_update_source("");
             let code = run_generated(configuration.clone(), color_choice, DATABASE_UPDATE_FILE, &source, &as_owner)
                 .map_err(|error| failed(format!("error: {error}")))?;

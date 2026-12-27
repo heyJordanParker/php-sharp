@@ -53,11 +53,24 @@ fn postgresql_from_conda_forge_answers_through_a_session() {
     );
 
     give_logins(&programs, port, "secret", &["shop_a".to_owned(), "reports".to_owned(), "sharp".to_owned()]).unwrap();
+    // Each run gives them again.
+    give_logins(&programs, port, "secret", &[]).unwrap();
+    // The app's own login creates its tables, and a policy its own table forces holds it too.
+    query(
+        "sharp_app",
+        "create table notes (shop text); insert into notes values ('a'), ('b'); \
+        alter table notes enable row level security; alter table notes force row level security; \
+        create policy own on notes using (shop = 'a')",
+    );
+    assert_eq!(query("sharp_app", "select string_agg(shop, ' ') from notes"), "a\n");
 
     assert_eq!(query("shop_a", "select string_agg(shop, ' ') from orders"), "a\n");
     // A user no migration made reads the tables made after it too, and row security applies to it.
     assert_eq!(query("reports", "select count(*) from orders"), "0\n");
     query("sharp", "create table later (x int); insert into later values (1)");
     assert_eq!(query("reports", "select x from later"), "1\n");
-    assert_eq!(query("sharp", "select rolsuper from pg_roles where rolname in ('shop_a', 'reports')"), "f\nf\n");
+    assert_eq!(
+        query("sharp", "select rolsuper from pg_roles where rolname in ('shop_a', 'reports', 'sharp_app')"),
+        "f\nf\nf\n"
+    );
 }
