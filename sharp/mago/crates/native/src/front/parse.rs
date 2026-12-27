@@ -208,7 +208,7 @@ fn scalars(kind: &Concrete) -> bool {
         Concrete::Nullable(held) => scalars(held),
         // A list of a `T?` holds each element as a value of any type, which is not read here yet.
         Concrete::List(element) => !matches!(**element, Concrete::Nullable(_)) && scalars(element),
-        Concrete::Map(key, value) => key.kind() == Type::Text && scalars(value),
+        Concrete::Map(key, value) => matches!(key.kind(), Type::Int | Type::Text) && scalars(value),
         Concrete::Set(element) => matches!(**element, Concrete::Value(Type::Int | Type::Text)),
         _ => false,
     }
