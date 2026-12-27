@@ -96,7 +96,7 @@ FROM public.ecr.aws/docker/library/alpine:3.23 AS sqlite
 RUN apk add --no-cache build-base zlib-dev
 RUN set -eux; \
 	wget -q -O sqlite.tar.gz https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz; \
-	echo "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e  sqlite.tar.gz" | sha3sum -a 256 -c; \
+	echo "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e  sqlite.tar.gz" | sha256sum -c; \
 	mkdir source; \
 	tar -xzf sqlite.tar.gz -C source --strip-components 1; \
 	cd source; \
