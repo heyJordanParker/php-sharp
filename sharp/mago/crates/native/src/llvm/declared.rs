@@ -164,9 +164,9 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             };
             let mut body = body;
             if let Some(name) = &listing {
-                let given = i64::try_from(count.saturating_sub(first)).unwrap_or(i64::MAX);
+                let count_given = i64::try_from(count.saturating_sub(first)).unwrap_or(i64::MAX);
                 let none = Expression::ArrayOf(Vec::new());
-                let passed = vec![name.clone(), Expression::Int(given), none];
+                let passed = vec![name.clone(), Expression::Int(count_given), none];
                 body.insert(0, Statement::Evaluate(Expression::Given("sharp_passed", Type::Bool, passed)));
             }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };

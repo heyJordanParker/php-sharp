@@ -129,7 +129,8 @@ impl Front<'_> {
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
         let listing = self.is_listing(function.name.value);
-        let taken = if variadic.is_some() || listing { written.len().min(fixed) } else { written.len() };
+        let cut = variadic.is_some() || (listing && !super::parameters::spreads(written));
+        let taken = if cut { written.len().min(fixed) } else { written.len() };
         let (first, rest) = written.split_at(taken);
         if super::parameters::spreads(first) {
             let list = &function.parameter_list;

@@ -4335,7 +4335,7 @@ impl<'program> Front<'program> {
     ) -> (&'call [Argument<'arena>], &'call [Argument<'arena>]) {
         let parameters = &method.parameter_list.parameters;
         let variadic = parameters.iter().any(|parameter| parameter.ellipsis.is_some());
-        if variadic || !self.is_listing(method.name.value) {
+        if variadic || parameters::spreads(written) || !self.is_listing(method.name.value) {
             return (written, &[]);
         }
 

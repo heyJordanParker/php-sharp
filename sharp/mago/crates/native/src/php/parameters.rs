@@ -263,12 +263,26 @@ impl Front<'_> {
             let optional = parameter.default_value.is_some() || parameter.ellipsis.is_some();
             signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
         }
-        let spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let mut spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let name = written.rsplit(|byte| matches!(byte, b':' | b'\\')).next().unwrap_or(written).to_ascii_lowercase();
+        let mut setup = Vec::new();
+        let mut said = None;
+        if self.is_listing(&name) {
+            let held = body.temporary((Type::Mixed, None));
+            setup.push(mir::Statement::Set(held, spread));
+            spread = mir::Expression::Local(held);
+            let fixed = list.parameters.iter().filter(|parameter| parameter.ellipsis.is_none()).count();
+            let declared = i64::try_from(fixed).map_err(|_| self.unsupported("This many parameters"))?;
+            let passed =
+                vec![mir::Expression::Text(name), mir::Expression::Local(held), mir::Expression::Int(declared)];
+            let passed = mir::Expression::Runtime("sharp_passed_spread", Type::Bool, passed);
+            said = Some(mir::Statement::Evaluate(passed));
+        }
         let given = body.temporary((Type::Mixed, None));
         self.raises = true;
         let ordered = vec![mir::Expression::Text(signature), spread];
         let ordered = mir::Expression::Runtime("sharp_spread", Type::Mixed, ordered);
-        let mut setup = vec![mir::Statement::Set(given, ordered)];
+        setup.push(mir::Statement::Set(given, ordered));
         let mut values = Vec::with_capacity(kinds.len());
         for (position, (parameter, &(kind, class))) in list.parameters.iter().zip(kinds).enumerate() {
             let at = i64::try_from(position).map_err(|_| self.unsupported("This many parameters"))?;
@@ -301,6 +315,12 @@ impl Front<'_> {
             };
             self.enter(outer);
             values.push(value?);
+        }
+        // It is said once the last parameter has its value, since a default may call a function of the same name.
+        if let Some(said) = said
+            && let Some(last) = values.pop()
+        {
+            values.push(mir::Expression::Around(Vec::new(), Box::new(last), vec![said]));
         }
         let Some(first) = values.first_mut() else {
             return self.refuse(node, "A spread argument into a call that takes none");

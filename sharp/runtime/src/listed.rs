@@ -165,6 +165,21 @@ pub extern "C" fn sharp_passed(name: Text, count: i64, extra: Array) -> bool {
     false
 }
 
+/// Says what a call that spreads `arguments` passes to a function of the name with `declared` parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_passed_spread(name: ManuallyDrop<Text>, arguments: &Words, declared: i64) -> bool {
+    let Mixed::Array(arguments) = arguments.value() else {
+        return false;
+    };
+    let declared = usize::try_from(declared).unwrap_or(0);
+    let extra = arguments.iter().enumerate().skip(declared);
+    let extra = extra.filter(|(_, (key, _))| matches!(key, Key::Word(_))).map(|(_, (_, value))| value).collect();
+    let count = i64::try_from(arguments.len()).unwrap_or(i64::MAX);
+    SAID.set(Some(Said { name: name.to_vec(), count, extra }));
+
+    false
+}
+
 /// Keeps the arguments past the `total` that a call by name gives its function.
 ///
 /// # Safety

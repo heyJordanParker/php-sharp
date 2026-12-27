@@ -58,7 +58,7 @@ impl Front<'_> {
 
     /// Takes what the caller passed before the function's first statement.
     pub(super) fn open_arguments(
-        &mut self,
+        &self,
         body: &mut Body,
         node: Node<'_, '_>,
         name: &[u8],
@@ -97,11 +97,9 @@ impl Front<'_> {
         mut arguments: Vec<mir::Expression>,
         call: impl FnOnce(Vec<mir::Expression>) -> mir::Expression,
     ) -> Result<mir::Expression, Unsupported> {
-        if !self.is_listing(name) {
+        // A spread says what it passes where the array is put in the parameters' order.
+        if !self.is_listing(name) || super::parameters::spreads(written) {
             return Ok(call(arguments));
-        }
-        if super::parameters::spreads(written) {
-            return Err(self.unsupported("A spread into a function that reads its arguments"));
         }
         let mut more = Vec::with_capacity(extra.len());
         for argument in extra {
