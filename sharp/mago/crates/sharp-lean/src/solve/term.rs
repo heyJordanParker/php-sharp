@@ -647,7 +647,7 @@ fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Optio
     let lemma = |fact: Term, steps: Vec<Vec<Term>>| {
         let checks = steps.into_iter().map(|step| Term::list([declared.clone(), step].concat()));
 
-        call_of("lemma", [vec![fact], checks.collect()].concat())
+        call_of("filter-lemma", [vec![fact], checks.collect()].concat())
     };
 
     Some([lemma(fact, steps), lemma(fact_back, back)])

@@ -887,7 +887,8 @@ impl Builder {
                 // SAFETY: the function's own parameters and a body of its range.
                 unsafe { Z3_add_rec_def(self.c, function, count(&parameters), parameters.as_mut_ptr(), body) };
             }
-            "lemma" => self.lemma(&items[1], &items[2..])?,
+            "lemma" => self.lemma(&items[1], &items[2..], false)?,
+            "filter-lemma" => self.lemma(&items[1], &items[2..], true)?,
             "assert" => {
                 let claim = self.term(&items[1])?;
                 // SAFETY: a term of this context.
@@ -900,19 +901,22 @@ impl Builder {
     }
 
     /// Asserts `claim` where each of `steps` is proven, each the commands of one check in a scope of its own.
-    fn lemma(&mut self, claim: &Term, steps: &[Term]) -> Result<(), String> {
+    fn lemma(&mut self, claim: &Term, steps: &[Term], alone: bool) -> Result<(), String> {
         let proof = Term::list(steps.to_vec());
         if !self.lemmas.contains_key(&proof) {
             let within = self.within.take();
             let mut proven = true;
-            // A step holds of every value, so a solver of its own asks it, without what the case asks.
-            // SAFETY: a solver of this context, released once the steps are asked.
-            let alone = unsafe {
-                let alone = Z3_mk_solver(self.c);
-                Z3_solver_inc_ref(self.c, alone);
-                alone
-            };
-            let asked = std::mem::replace(&mut self.solver, alone);
+            // A filter's step holds of every value, so a solver of its own asks it, without what the case asks, which
+            // its steps run out of time beside.
+            let asked = self.solver;
+            if alone {
+                // SAFETY: a solver of this context, released once the steps are asked.
+                self.solver = unsafe {
+                    let solver = Z3_mk_solver(self.c);
+                    Z3_solver_inc_ref(self.c, solver);
+                    solver
+                };
+            }
             for step in steps {
                 self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
                 step.items().unwrap_or_default().iter().try_for_each(|command| self.command(command))?;
@@ -920,9 +924,11 @@ impl Builder {
                 proven &= matches!(self.check(), Answer::Proven);
                 self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
             }
-            self.solver = asked;
-            // SAFETY: the solver of the steps, not used again.
-            unsafe { Z3_solver_dec_ref(self.c, alone) };
+            if alone {
+                // SAFETY: the solver of the steps, not used again.
+                unsafe { Z3_solver_dec_ref(self.c, self.solver) };
+                self.solver = asked;
+            }
             self.within = within;
             self.lemmas.insert(proof.clone(), proven);
         }
