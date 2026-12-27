@@ -10607,7 +10607,7 @@ public enum ShopFilter
     case Tenant;
 }
 
-public class Shop : DbContext
+public class Store : DbContext
 {
     public int tenantId { get; set; } = 1;
     public late DbSet<Product> products { get; set; }
@@ -10618,9 +10618,9 @@ public class Shop : DbContext
 
 public class Stock
 {
-    public Stock(private Shop shop) {}
+    public Stock(private Store store) {}
 
-    public async int sellOne() => await this.shop.products
+    public async int sellOne() => await this.store.products
         .filter(product => product.stock > 0)
         .executeUpdate(row => row.set(product => product.stock, product => product.stock - 1));
 }
