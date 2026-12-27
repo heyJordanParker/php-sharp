@@ -42,7 +42,7 @@ import Sharp.Net.HttpContext;
 
 public class Web
 {
-    public Web(private Courier courier) { }
+    public Web(Courier courier) { }
 
     public void main(HttpContext context)
     {

@@ -129,7 +129,7 @@ public class OrdersController
     [Route("/limited", middleware: [new Throttle(this.limit())])]     // compile error: an attribute argument is a constant or a new of constants, and this.limit() runs code
     public void limited() { }
 
-    private int limit() => 60;
+    public int limit() => 60;
 }
 ```
 
@@ -176,7 +176,7 @@ let total = 0;
 **A local can also be declared with its type written,** when the right side cannot say it, such as `null`. A typed local can be reassigned like `let`, and `const` can carry a type too.
 
 <!-- example typed-locals: statements alone
-private Plan plan() => new Plan();
+public Plan plan() => new Plan();
 -->
 ```csharp
 let total = 0;              // type inferred, can be reassigned
@@ -275,7 +275,7 @@ Never assign to a parameter. Declare a local for the new value with `let`, and r
 
 <!-- example guide-parameters: members -->
 ```csharp
-private static int next(int n)
+public static int next(int n)
 {
     let changed = n;
     changed = changed + 1;
@@ -288,12 +288,12 @@ private static int next(int n)
 
 <!-- example parameters-never-change: members -->
 ```csharp
-private static void add(Map<string, List<string>> index, string name)
+public static void add(Map<string, List<string>> index, string name)
 {
     index[name] = [name];        // compile error: `index` is a parameter, so it never changes, and its caller never sees this write. Change the caller's map with a `ref` extension, or return a changed copy.
 }
 
-private static int next(int n)
+public static int next(int n)
 {
     n = n + 1;                   // compile error: `n` is a parameter, so it never changes. Declare a local: `let changed = n + 1;`
     return n;
@@ -437,7 +437,8 @@ public class Billing {
     };
     public const int RATE = Rates.current();                               // compile error: a constant's value is known before the code runs, and Rates.current() runs code
     public const Money PRICE = new Money(999);                             // compile error: a constant's value is known before the code runs, and new Money(999) runs code
-    private static int rate = Rates.current();                             // compiles: a static field's initial value may call code
+    private static int rate = Rates.current();                            // compiles: a static field's initial value may call code
+    public static int current() => Billing.rate;
 }
 ```
 
@@ -776,6 +777,7 @@ Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public string name { get; internal set => field = value.trim(); } = "";
 public string slug => Str.slug(this.name);                      // computed
+public int plans => this.cache.count();                          // reads the field
 ```
 
 ### Initial values
@@ -789,6 +791,7 @@ Write a field's or an auto-property's starting value after its declaration, as `
 Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public List<Tag> tags { get; set; } = [];
+public int plans => this.cache.count();                          // reads the field
 ```
 
 Initial values run before the parent's constructor, in the order the members are declared, and can't read `this`.
@@ -820,6 +823,8 @@ public class Profile
     public string? handle { get; }           // compile error: give handle an initial value, or set it on every path through the constructor
     public int level { get; set; }           // compiles: the constructor sets it
     public int rank { get; set; }            // compile error: give rank an initial value, or set it on every path through the constructor
+
+    public int? sum() => this.total;
 
     public Profile(string? note, bool claimed)
     {
@@ -928,11 +933,11 @@ public class Visits
 
 <!-- example static-initial-values: members -->
 ```csharp
-private static int hits = 0;                     // compiles
+public static int hits { get; } = 0;             // compiles
 private static int misses;                       // compile error: give misses an initial value
 public static string? region { get; set; } = null;   // compiles: starts as null
 public static string? zone { get; set; }         // compile error: give zone an initial value
-private static List<int> sizes = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
+public static List<int> sizes { get; } = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
 public static int limit { get; } = 10;           // compiles: get-only, set only by its initial value and the static constructor
 ```
 
@@ -1273,6 +1278,7 @@ public class OrdersController
     public string index() => "orders";
     public string show(int id) => `order ${id}`;
     private string audit() => "audit";
+    public string log() => this.audit();
 }
 ```
 
@@ -1740,6 +1746,8 @@ public StoreService(
 ) {
     if (!account.active) { throw new InactiveAccount(account); }
 }
+
+public Planner plans() => this.planner;
 ```
 
 **A member declared on a parameter is a property like one declared in the class body:** its access levels, accessors, accessor bodies, observers, behaviors and attributes, and a default after its accessors and behaviors, which the call may leave out. A default before the accessors, as PHP orders a promoted property, is a compile error that says to write it after them. The argument is a write while the constructor runs, so a `set` body and the behaviors run on it, and on the default too, while the observers wait until the object is built, as section 6.2 says. A parameter without a default is required by every call, so `required` on one is a compile error. A computed property and `lazy` compute their own value, and a parameter receives one, and `static` belongs to no one object, so each goes on a member in the class body:
@@ -2291,7 +2299,7 @@ public class Basket<TItem : Priced>
 
 **Declaring type parameters:**
 
-- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a naming warning, as a name out of its case is (section 24).
+- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a compile error, as a name out of its case is (section 24).
 - **The bound is written inline:** `<TItem : DatabaseEntity>`.
 - **Several bounds use `&`:** `<TItem : DatabaseEntity & Shareable>`.
 - **`Object` bounds a type parameter to any object,** `<TValue : Object>`. It joins other bounds with `&`, as in `<TValue : Object & Shareable>`.
@@ -2982,7 +2990,7 @@ stock[sku] = counts;                          // stores the changed list back
 
 <!-- example map-reads: statements alone
 string plan = "pro";
-private void charge(int price) { }
+public void charge(int price) { }
 -->
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
@@ -3457,7 +3465,8 @@ for (const order of bag) { count += 1; }                   // compiles: a Bag<Or
 bag.filter(o => o.paid).toList().count();                  // compiles: Iterable<T>'s lazy operations
 report.tally(bag);                                         // compiles: tally takes an Iterable<Order>
 for (const [name, n] of new Tally()) { count += n; }       // compiles: each element is a [string, int]
-bag is Iterable<Order>;                                    // true, read from Bag's type argument with no element read
+Any? held = bag;
+held is Iterable<Order>;                                   // true, read from Bag's type argument with no element read
 ```
 
 **Plain PHP receives the object as a `Traversable` whose `foreach` reads `elements()`.** An element that is a `[key, value]` tuple comes as that key and value, as a `Map` reaches plain PHP as the array of its entries, and any other element comes under the keys 0, 1, 2 and on. So plain PHP's `foreach ($tally as $pair)` gets only the value of each pair, as it does for a `Map`:
@@ -3567,7 +3576,7 @@ public class Order
 
 public void render(readonly Order order)
 {
-    order.number;              // compiles: a get accessor
+    const number = order.number;   // compiles: a get accessor
     order.totalIn("USD");      // compiles: totalIn is marked readonly
     order.markPaid();          // compile error: markPaid is not marked readonly
     order.number = "A-1";      // compile error: order is readonly
@@ -3613,15 +3622,21 @@ public class Square : Shape
 }
 ```
 
-### `readonly` methods and warnings
+### `readonly` methods
 
-Write `readonly` on a method that changes nothing, and drop a `readonly` that warns because it cannot matter.
+Write `readonly` on a method that changes nothing, and drop a `readonly` that cannot matter, which is a compile error.
 
-**A `readonly` that can't matter warns,** as a `?` that can't matter does, and the code compiles: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
+<!-- example readonly-method: members -->
+```csharp
+public int size { get; set; } = 0;
+public int doubled() readonly => this.size * 2;      // compiles: it changes nothing
+```
+
+**A `readonly` that can't matter is a compile error,** as a `?` that can't matter is: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
 
 <!-- example readonly-cannot-matter: members -->
 ```csharp
-public int count(readonly List<int> numbers) => 0;   // compiles, and warns: a List<int> never changes, so write List<int>
+public int count(readonly List<int> numbers) => 0;   // compile error: a List<int> never changes, so write List<int>
 ```
 
 **A method's `readonly` is its last clause,** after `on` and `uses`, because it talks about the `this` inside the body. Anywhere else it is a compile error that says to write it last:
@@ -3736,9 +3751,9 @@ A function type is written as `Function<ReturnType(ParameterTypes)>`, in the sam
 
 <!-- example function-types: members -->
 ```csharp
-Function<Money?(readonly Line, string)> priceOf = (line, currency) => null
-Function<void(Order)>? onPaid = null
-public Function<bool(Order)> eligibleFor(Account account)
+public Function<Money?(readonly Line, string)> priceOf { get; } = (line, currency) => null;
+public Function<void(Order)>? onPaid { get; } = null;
+public Function<bool(Order)> eligibleFor(Account account);
 ```
 
 **A function fits a function type when it takes every parameter the type passes.** A function for a type that returns `void` gives no value, and the result of a call that returns `void` is no value to use:
@@ -3921,7 +3936,7 @@ load().name;                 // "Ada"
 loaded.name;                 // "Ada"
 -->
 
-A read typed `Any?` this way compiles with no warning, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
+A read typed `Any?` this way compiles as written, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
 
 A declared property the code can't read, such as an Eloquent model's protected `table` or `hidden`, is the property `__get` reads, as plain PHP reads it from outside the class.
 
@@ -4089,6 +4104,7 @@ public class Invoice : Ledger
     public extern string reference { get; set; }        // compiles: __set stores it
     private int printed = 0;                            // compiles: the class's own memory
     public string number { get; set; } = "";            // compile error: `Invoice`'s parent `Ledger` stores properties through `__get` and `__set`, so a public `number` would never be saved.
+    public int prints() => this.printed;
 }
 ```
 
@@ -4110,7 +4126,7 @@ Write `a ?? b` for a fallback, `a?.b` to read through a possible `null`, and `??
 
 - **`a ?? b`:** `b` when `a` is null.
 - **`a ??= b`:** assigns `b` only when `a` is null.
-- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null warns.
+- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null is a compile error.
 - **`a?.b = c`:** writes `b` only when `a` is not null, as `=`, every compound assignment, `++`, `--` and an index write such as `a?.tags["vip"] = true` do.
 - **`f?.(x)`:** calls `f` only when it is not null.
 - **`a ?? throw …`, `a ?? return`, `a ?? continue` and `a ?? break`:** leave when `a` is null. `return` takes a value when the method returns one.
@@ -4183,7 +4199,7 @@ order?.total += this.fee();                          // compiles: fee() runs onl
 order?.customer.name = "Ada";                        // compiles: skips when order is null; customer is not nullable
 ```
 
-**A `?` or a null check that cannot matter warns,** and the code compiles: a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles with no warning.
+**A `?` or a null check that cannot matter is a compile error:** a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles.
 
 <!-- example needless-null-checks: members
 private Customer customer = new Customer();
@@ -4191,8 +4207,8 @@ private Customer customer = new Customer();
 ```csharp
 public void renew(Customer customer, Plan plan)
 {
-    if (customer != null) { … }                     // compiles, and warns: customer is Customer, so it can never be null
-    int price = plan.price ?? 0;                     // compiles, and warns: plan.price is int, so ?? never applies
+    if (customer != null) { … }                     // compile error: customer is Customer, so it can never be null
+    int price = plan.price ?? 0;                     // compile error: plan.price is int, so ?? never applies
 }
 public Customer? current() { return this.customer; } // compiles: a caller handles a null it never gets
 ```
@@ -5343,16 +5359,17 @@ public class Permissions
 bool isAdmin = true;
 bool isOwner = false;
 int count = -1;
+private int stored() => 0;
 -->
 ```csharp
-const READ = 1;
-const WRITE = 2;
-const DELETE = 4;
-let permissions = READ | WRITE;               // compiles
-permissions |= DELETE;                        // compiles
-if (permissions & WRITE != 0) { … }           // compiles: means (permissions & WRITE) != 0
-if ((permissions & WRITE) != 0) { … }         // compiles: the same meaning
-if (permissions & WRITE) { … }                // compile error: int is not bool
+const canRead = 1;
+const canWrite = 2;
+const canDelete = 4;
+let permissions = this.stored() | canRead | canWrite;               // compiles
+permissions |= canDelete;                        // compiles
+if (permissions & canWrite != 0) { … }           // compiles: means (permissions & canWrite) != 0
+if ((permissions & canWrite) != 0) { … }         // compiles: the same meaning
+if (permissions & canWrite) { … }                // compile error: int is not bool
 const shown = isAdmin | isOwner;              // compile error: | takes int; write ||
 const mask = 1 << count;                      // throws ArithmeticError when count is negative
 ```
@@ -5389,7 +5406,7 @@ const mask = 1 << count;                      // throws ArithmeticError when cou
 
 PHP's `and`, `xor` and `or` do not exist (section 21).
 
-**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are naming warnings, as a name out of its case is (section 24).
+**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are compile errors, as a name out of its case is (section 24).
 
 ## 20. Enums
 
@@ -5987,7 +6004,7 @@ Payment result = new Paid();
 int? code = 7;
 -->
 ```csharp
-if (result is not Paid or Refunded) { … }      // compiles: (not Paid) or Refunded
+if (result is not Paid or Refunded) { … }      // compile error: (not Paid) or Refunded, so `or Refunded` adds no case
 if (result is not (Paid or Refunded)) { … }    // compiles: neither Paid nor Refunded
 if (code is not null and not 0) { … }          // compiles: (not null) and (not 0)
 ```
@@ -6005,6 +6022,21 @@ private Circle next() => new Circle();
 if (x is int?) { … }                   // compiles: an int or null
 Circle circle = this.next();
 if (circle is Square) { … }            // compile error: This pattern never matches the value it tests.
+```
+
+**A check knows a value from three facts alone:** its declared type, a literal written in the expression, and the narrowing of this section. A named constant, a local and a computed value read as their declared or widened type, so `let n = 5;` then `if (n > 3)` compiles, as `Billing.TRIAL_DAYS > 7 ? 3 : 1` does, and `if (true)` is a compile error. A law may state what always holds, since its proof judges it, so only a test that can never match is an error there.
+
+<!-- example decided-tests: members
+public const int TRIAL_DAYS = 14;
+-->
+```csharp
+public int grace()
+{
+    let days = 5;
+    if (true) { days += 1; }                                   // compile error: a written literal decides the test
+    if (days > 3) { days = Example.TRIAL_DAYS > 7 ? 3 : 1; }    // compiles: a local and a constant are read by their type
+    return days;
+}
 ```
 
 ### Testing function and generic types
@@ -6772,7 +6804,7 @@ Reflection lists a class's traits, just as it lists the class's interfaces.
 
 Write `namespace App.Shop;` and `import Vendor.Name;`, with `.` between the parts and each part in Pascal case.
 
-Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a naming warning and `namespace App.Store;` is none.
+Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a compile error and `namespace App.Store;` compiles.
 
 <!-- example namespace-and-import -->
 ```csharp
@@ -7427,9 +7459,9 @@ namespace App.Billing;
 public event InvoicePaid(int invoiceId, Money amount);         // event
 ```
 
-A name that breaks the rule is a warning, as in "Method name `TotalIn` should be in camel case."
+A name that breaks the rule is a compile error, as in "Method name `TotalIn` should be in camel case."
 
-**Names are case-sensitive,** so names that differ only in case are two names: `total()` and `Total()` are two methods, and `Order` and `order` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
+**Names are case-sensitive,** so names that differ only in case are two names: `toJson()` and `toJSON()` are two methods, and `HtmlPage` and `HTMLPage` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
 
 <!-- example exact-names: statements
 public int totalIn(string currency) => 1;
@@ -7439,7 +7471,7 @@ this.totalIn("EUR");        // compiles
 this.TotalIn("EUR");        // compile error: no member TotalIn; did you mean totalIn?
 ```
 
-**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `total()` and `Total()` may declare `Total()`, which overrides `Total()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
+**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `toJson()` and `toJSON()` may declare `toJSON()`, which overrides `toJSON()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
 
 ### Nullable and union types
 
@@ -7463,6 +7495,7 @@ A `null` default needs the `?` too, for every type, on a field, a property or a 
 ```csharp
 private string name = null;              // compile error: write string? name = null
 private string? nickname = null;         // compiles
+public string? nick() => this.nickname;
 public void tag(string label = null)     // compile error: write string? label = null
 ```
 
@@ -7889,7 +7922,7 @@ string body = "{}";
 Any? payload = Json.parse<JsonValue>(body).unwrap().value;
 payload.order;                              // compile error: check what payload is first
 if (payload is WebhookPayload) {
-    payload.order.total;                    // narrowed to WebhookPayload
+    const total = payload.order.total;      // narrowed to WebhookPayload
 }
 ```
 
@@ -8248,6 +8281,7 @@ public class Product
     [Field] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
+    public int stocked() => this.tags.count() + (this.stock ?? 0);
 }
 ```
 
@@ -8749,6 +8783,8 @@ internal class FieldAudit : Audit
 {
     private int count = 1;
 
+    public int reads() => this.count;
+
     public Any? read(Object target) => typeof(FieldAudit).fields()[0].get(target);   // compiles: a field's read runs no code
 }
 ```
@@ -8981,10 +9017,11 @@ public class Pages
 <!-- example class-value-equality: statements
 public class Box<T> { }
 public class Invoice { }
+Class<Any?> invoices = typeof(Box<Invoice>);
 -->
 ```csharp
 typeof(Box<Order>) == typeof(Box<Order>);       // true
-typeof(Box<Order>) == typeof(Box<Invoice>);     // false: the same class with other type arguments
+typeof(Box<Order>) == invoices;                 // false: the same class with other type arguments
 ```
 
 ### `Self`
@@ -9894,7 +9931,7 @@ Run `sharp build`. It checks the whole project, and no `.sharp` file runs until 
 sharp build
 ```
 
-**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
+**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. **PHP# has no warnings.** Every check of PHP# code is a compile error. It errs only on what this page defines, so a newer compiler refuses code that built only when this page changes (section 21). A check an extension adds keeps the level the extension gives it, and a plain PHP file's issues keep theirs. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a plain PHP file's warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
 
 <!-- example a-comment-hides-no-error: members -->
 ```csharp
@@ -11222,7 +11259,7 @@ Take an effect object as a constructor or method parameter, and return it, like 
 ```csharp
 public class TenantCache
 {
-    public TenantCache(private SessionStore store) { }
+    public TenantCache(SessionStore store) { }
 }
 ```
 
@@ -11292,8 +11329,8 @@ public interface PaymentGateway
     Charge charge(Cart cart) uses Http;              // implementations may reach Http, nothing else
 }
 
-Function<Money(Offer)> priceOf = (offer) => Money.zero("USD");      // a pure function value
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();   // may reach Http
+public Function<Money(Offer)> priceOf { get; } = (offer) => Money.zero("USD");      // a pure function value
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();   // may reach Http
 ```
 
 ### Effects in function types
@@ -11304,10 +11341,10 @@ List a function type's effects inside its brackets, after the parameter types.
 
 <!-- example function-type-effects: members -->
 ```csharp
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();          // compiles
-Function<Charge(Cart) uses Http>? fallback = null;                          // compiles
-Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];         // compiles: Http and Mail are both effects
-Function<int(Function<int(int) uses Http>)> apply = (step) => 0;            // compiles
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();  // compiles
+public Function<Charge(Cart) uses Http>? fallback { get; } = null;                  // compiles
+public Map<string, Function<Charge(Cart) uses Http, Mail>> handlers { get; } = [:]; // compiles: Http and Mail are both effects
+public Function<int(Function<int(int) uses Http>)> apply { get; } = (step) => 0;    // compiles
 ```
 
 An implementation that calls plain PHP fits the declaration only through an `extern` line that names effects the declaration allows:
@@ -11584,6 +11621,7 @@ public class Rates
 public class Pricing
 {
     private Function<int(int)> rate = (cents) => cents;          // a field: no uses means pure, as today
+    public int price(int cents) => this.rate(cents);
 
     public void setRate(Function<int(int) uses none> rate)
         => this.rate = rate;                                      // compiles: the type states it's pure
@@ -11626,7 +11664,7 @@ public [Money, int] totals() { return [this.total, this.count]; }   // compiles:
 const [money, items] = order.totals();                              // unpack an unnamed tuple
 ```
 
-- **A tuple can have any number of elements.** The checker suggests a struct past four.
+- **A tuple can have any number of elements.**
 - **Names are optional in a tuple type.** `[Money, int]` compiles.
 - **A named element that holds a function is called by its name,** as a property that holds one is (section 14): `entry.twice(2)` on a `[Function<int(int)> twice, string name]` runs the element's function, checked by its function type.
 - **A list literal becomes a tuple** when the declared type is a tuple, whatever its elements are: an element a lambda gives, as `[data, media.values().map((Media r) => Reference.copy(r))]`, and a literal a lambda returns through a generic method into a declared tuple. A tuple a `Map` holds stays one through `get(k) ?? throw`, so `const [tag, named, value] = tags.get(k) ?? throw …` unpacks it.
@@ -11850,7 +11888,7 @@ import App.Features.Flags;          // compiles: App.Mail imports App.Features, 
 
 public class FlaggedMailer : Mailer
 {
-    public FlaggedMailer(private Flags flags) { }
+    public FlaggedMailer(Flags flags) { }
 }
 ```
 
@@ -12084,7 +12122,7 @@ import App.PaymentGateway;
 
 public class Checkout
 {
-    public Checkout(private Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(Mailer mailer, PaymentGateway gateway) { }
 }
 ```
 
@@ -12626,7 +12664,7 @@ Run `sharp test`. It prints each test that fails, with its file and line.
 sharp test
 ```
 
-- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints its errors and warnings alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
+- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints what it reports alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
 - **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on. A test that ends its process fails alone. The tests after either one run in a new process.
 - **A test run stops after 20 failed tests,** or as many as `--maximum-failed-tests` gives. The tests that didn't run run the next time.
 - **Stopping `sharp` stops what it started.** Ctrl+C's signal, a hangup, as closing a terminal sends, or `kill` ends `sharp watch` with the app and the build it runs, `sharp build --watch` with its build, and `sharp test`, `--watch` included, with its test processes and what runs in their process groups. A program a test starts through `Process` runs in a group of its own. `kill -9` ends `sharp` alone.

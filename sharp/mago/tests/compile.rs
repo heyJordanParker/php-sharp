@@ -1059,7 +1059,7 @@ fn a_command_after_another_does_what_it_does_repeated_alone() {
         "namespace Tests;\n\nimport App.Word;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n\
          public class WordTests\n{\n    [Test]\n    public void says()\n    {\n        int n = 1;\n        \
          while (n < 100) {\n            n = n * (Word.text().length() + 2);\n        }\n        \
-         Expect.that(n > 0);\n    }\n}\n",
+         Expect.that(Word.text().length() < n);\n    }\n}\n",
     );
     let edit = &mut 0;
     let build: &[&str] = &["build"];
@@ -6454,7 +6454,7 @@ fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_
     write(
         root,
         "support/lib/Link.sharp",
-        "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n",
+        "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(internal Runtime runtime { get; }) { }\n\n    public void main()\n    {\n    }\n}\n",
     );
     compile_succeeds(root);
     let link = compiled_bytes(root, "support/lib/Link.sharp");
@@ -7081,9 +7081,9 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     let listed = store_module("App.Shop.Loyalty, App.Shop.Records, Illuminate.Support");
     let misspelled = store_module("App.Shop.Loyalty, App.Shop.Records, Illuminate.Suport");
     // `App.Shop.Loyalty` imports `StoreService` back, and no list allows or refuses a cycle.
-    let points = "namespace App.Shop.Loyalty;\n\nimport App.Tenant.Store.StoreService;\n\npublic class Points\n{\n    public Points(private StoreService store) { }\n}\n";
+    let points = "namespace App.Shop.Loyalty;\n\nimport App.Tenant.Store.StoreService;\n\npublic class Points\n{\n    public Points(internal StoreService store { get; }) { }\n}\n";
     let ways_out = "Move the code, or declare an interface in one namespace that the other implements.";
-    let service = "namespace App.Tenant.Store;\n\nimport App.Shop.Loyalty.Member;\nimport Illuminate.Support.Facades.DB;\nimport App.Shared.Ledger.Entry;\n\npublic class StoreService\n{\n    public StoreService(private Member member, private DB db, private Entry entry) { }\n}\n";
+    let service = "namespace App.Tenant.Store;\n\nimport App.Shop.Loyalty.Member;\nimport Illuminate.Support.Facades.DB;\nimport App.Shared.Ledger.Entry;\n\npublic class StoreService\n{\n    public StoreService(internal Member member { get; }, internal DB db { get; }, internal Entry entry { get; }) { }\n}\n";
     let refused = "app/Tenant/Store/StoreService.sharp:5:8:error - unlisted-import: `App.Tenant.Store` imports only `App.Shop.Loyalty`, `App.Shop.Records` and `Illuminate.Support`.";
     for (modules, expected) in [
         (vec![("app/Tenant/Store/Module.sharp", listed.as_str())], vec![refused.to_owned()]),
@@ -8528,7 +8528,8 @@ fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops(
     assert!(sharp("build").status.success(), "{}", printed(&sharp("build")));
 }
 
-const CART_WITH_A_WARNING: &str = "namespace App.Shop;\n\npublic class Cart\n{\n    public int count()\n    {\n        let unused = 1;\n        return 2;\n    }\n}\n";
+const SHOP_CART: &str =
+    "namespace App.Shop;\n\npublic class Cart\n{\n    public int count()\n    {\n        return 2;\n    }\n}\n";
 
 /// A project builds the same from its `mago.toml` as from the `composer.json` `sharp format` moves it into: the build
 /// prints the same and writes the same compiled files.
@@ -8546,7 +8547,7 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
         .unwrap()
     };
     let project = || {
-        let directory = lawful_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", CART_WITH_A_WARNING)]);
+        let directory = lawful_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", SHOP_CART)]);
         write(
             directory.path(),
             "mago.toml",
@@ -9055,7 +9056,7 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
 #[test]
 fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
     let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
-    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
+    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(internal int id { get; }) {}\n}\n";
     let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
     let directory = lawful_project(&[
         ("app/Models/Catalog.sharp", catalog),
@@ -9605,10 +9606,59 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
     }
 }
 
-/// `avoid-catching-error` warns on a catch of a PHP engine `Error`, and never on an exception PHP# code declares, as
-/// `ArgumentException`, though it extends `ValueError`, or a project exception that extends it.
+/// Spec section 27: PHP# has no warnings, so each check of its code fails the build. A check knows a value from its
+/// declared type, a written literal and the narrowing of section 21, so a test of a named constant or of an assigned
+/// local is none of its mistakes, and a deprecated call compiles.
 #[test]
-fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
+fn every_check_of_php_sharp_code_is_an_error() {
+    let directory = lawful_project(&[
+        (
+            "app/Bill.sharp",
+            "namespace App;\n\ninternal class Bill\n{\n    internal const int DAYS = 14;\n\n    private string text = \"\";\n\n    internal string note() => this.text;\n}\n",
+        ),
+        (
+            "app/Total.php",
+            "<?php\n\nnamespace App;\n\nfinal class Total\n{\n    /** @deprecated Call `of` instead. */\n    public static function old(): int\n    {\n        return 1;\n    }\n\n    public static function days(int $days): void {}\n}\n",
+        ),
+        (
+            "app/Program.sharp",
+            "namespace App;\n\nextern Total uses none;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n        let n = 5;\n        if (n > 3) {\n            Total.days(n);\n        }\n        let on = true;\n        if (on && n != 0) {\n            Total.days(n);\n        }\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
+        ),
+    ]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    for code in ["method-name-case", "redundant-nullsafe-operator", "redundant-null-coalesce"] {
+        assert!(text.contains(&format!("error[{code}]")), "{code}: {text}");
+    }
+    assert!(text.contains("found 3 issues: 3 error(s)"), "{text}");
+    for code in ["redundant-comparison", "redundant-condition", "redundant-logical-operation", "deprecated-method"] {
+        assert!(!text.contains(code), "{code}: {text}");
+    }
+}
+
+/// A literal written in a test decides it, so the test is an error.
+#[test]
+fn a_test_of_a_written_literal_is_an_error() {
+    let directory = lawful_project(&[(
+        "app/Program.sharp",
+        "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        if (true) {\n            this.main();\n        }\n        if (1 > 2) {\n            this.main();\n        }\n    }\n}\n",
+    )]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    for code in ["redundant-condition", "redundant-comparison"] {
+        assert!(text.contains(&format!("error[{code}]")), "{code}: {text}");
+    }
+}
+
+/// PHP# keeps no `avoid-catching-error` check, so a catch of a PHP engine `Error` compiles as one of an exception does.
+#[test]
+fn a_catch_of_an_engine_error_compiles_with_no_issue() {
     let directory = lawful_project(&[
         ("app/BadAmount.sharp", "namespace App;\n\npublic class BadAmount : ArgumentException\n{\n}\n"),
         (
@@ -9620,8 +9670,8 @@ fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
     let output = compile(directory.path());
 
     let text = printed(&output);
-    assert_eq!(text.matches("warning[avoid-catching-error]").count(), 1, "{text}");
-    assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("avoid-catching-error"), "{text}");
 }
 
 /// Spec section 7: a method's `when` is part of its signature, so a build after only the `when` changed checks its
@@ -9915,4 +9965,277 @@ fn each_edit_of_a_project_gives_the_errors_and_compiled_files_of_a_first_build()
     projects.extend(found.into_iter().map(|(files, (name, code))| (files, vec![vec![(name, Some(code))]])));
 
     each_edit_builds_as_a_first_build(&projects);
+}
+
+/// The plain PHP the lines of the two tests below call.
+const KIT: &str = r"<?php
+
+namespace App;
+
+final class Kit
+{
+    public static function orNull(): ?int { return null; }
+    /** @return int|list<int> */
+    public static function either(): int|array { return 1; }
+    /** @return array<int>|false */
+    public static function rows(): array|false { return []; }
+    /** @return array<int>|int */
+    public static function mixedRows(): array|int { return []; }
+    /** @return array<int, int> */
+    public static function keyed(): array { return [1 => 2]; }
+    public static function box(): Box|int { return 1; }
+    public static function any(): mixed { return 1; }
+    /** @return array{x: int, y: int} */
+    public static function point(): array { return ['x' => 1, 'y' => 2]; }
+    /** @return resource */
+    public static function stream() { return fopen('php://stdin', 'r'); }
+    public static function two(int $a, int $b = 0): void {}
+    public static function many(int ...$values): void {}
+    public static function untyped(): object { return new Box(); }
+    public static function suit(): Suit { return Suit::Hearts; }
+    public static function name(): Named { return new Named(); }
+    public static function magic(): Magic { return new Magic(); }
+    public static function mixin(): Mixing { return new Mixing(); }
+    /** @deprecated */
+    public static function old(): void {}
+    #[\Deprecated]
+    public static function older(): void {}
+    /** @deprecated */
+    public const OLD = 1;
+    /** @experimental */
+    public static function trial(): void {}
+}
+
+/** @deprecated */
+final class Gone
+{
+    public static function go(): void {}
+}
+
+enum Suit
+{
+    case Hearts;
+}
+
+final class Broke extends \Error {}
+
+final class Box
+{
+    public int $size = 1;
+    public const A = 1;
+    public function open(): void {}
+}
+
+final class Named
+{
+    public function __toString(): string { return 'a'; }
+}
+
+/** @method void magic() */
+class Magic
+{
+}
+
+final class Mixed_
+{
+    public int $extra = 1;
+}
+
+/** @mixin Mixed_ */
+class Mixing
+{
+}
+";
+
+/// The `check`ed output of a build of a project with one file for each of `lines`, its `body` in a method `run` beside
+/// its `members`: each file's issues as `level code`, in the order of `lines`.
+fn issues_of_each_line(lines: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let externs: String = ["Kit", "Box", "Named", "Magic", "Mixing", "Gone", "Broke"]
+        .iter()
+        .map(|class| format!("extern {class} uses any;\n"))
+        .collect();
+    let calls: String = (0..lines.len()).map(|line| format!("        new Line{line}().run();\n")).collect();
+    let mut files = vec![
+        ("app/Kit.php".to_owned(), KIT.to_owned()),
+        (
+            "app/Program.sharp".to_owned(),
+            format!(
+                "namespace App;\n\n{externs}\npublic class Program\n{{\n    public void main()\n    {{\n{calls}    }}\n}}\n"
+            ),
+        ),
+    ];
+    files.extend(lines.iter().enumerate().map(|(line, (body, members))| {
+        (
+            format!("app/Line{line}.sharp"),
+            format!(
+                "namespace App;\n\ninternal class Line{line}\n{{\n    internal void run()\n    {{\n        {body}\n    }}\n{members}}}\n"
+            ),
+        )
+    }));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
+    let directory = lawful_project(&files);
+    let text = printed(&compile(directory.path()));
+
+    let mut issues = vec![Vec::new(); lines.len()];
+    for line in text.lines() {
+        if let Some((_, location)) = line.split_once("app/Line")
+            && let Some((number, rest)) = location.split_once(".sharp:")
+            && let Some((_, issue)) = rest.split_once(": ")
+            && let Some((level, code)) = issue.split_once('[')
+            && let Some((code, _)) = code.split_once(']')
+        {
+            issues[number.parse::<usize>().unwrap()].push(format!("{level} {code}"));
+        }
+    }
+
+    issues
+}
+
+/// Each check of spec section 27 that no test in the analyzer raises: the code, a line that asks for it, the members
+/// beside it, and what that line gives. Where it gives another code, PHP# refuses the line before the check can judge
+/// it. Where it gives nothing, the line is correct PHP# by the spec, and no PHP# line reaches the check.
+#[test]
+fn each_check_of_a_line_of_php_sharp_is_an_error() {
+    let lines: [(&str, &str, &str, &str); 32] = [
+        ("redundant-cast", "let a = (float) 1.5; Kit.two((int) a);", "", "redundant-cast"),
+        ("type-confirmation", "Mago.confirm(5, `int`);", "", "non-existent-class-like"),
+        (
+            "unreachable-match-default-arm",
+            "let a = Kit.orNull() is null; Kit.two(match (a) { true => 1, false => 2, default => 3 });",
+            "",
+            "",
+        ),
+        ("null-operand", "Kit.two(null + 1);", "", "null-operand"),
+        ("false-operand", "Kit.two(false + 1);", "", "false-operand"),
+        ("possibly-invalid-operand", "Kit.two(Kit.either() + 1);", "", "possibly-invalid-operand"),
+        ("possibly-invalid-iterator", "for (const x of Kit.either()) { Kit.two(1); }", "", "possibly-invalid-iterator"),
+        ("possibly-false-array-access", "Kit.two(Kit.rows()[0]);", "", "possibly-false-array-access"),
+        ("possibly-invalid-array-access", "Kit.two(Kit.mixedRows()[0]);", "", "possibly-invalid-array-access"),
+        ("possibly-null-array-index", "Kit.two(Kit.keyed()[Kit.orNull()]);", "", "mismatched-array-index"),
+        ("possibly-invalid-clone", "let a = clone Kit.box();", "", "parse"),
+        ("mixed-clone", "let a = clone Kit.any();", "", "parse"),
+        (
+            "possibly-invalid-property-write",
+            "this.size = 2;",
+            "    public int size { get; } = 1;\n",
+            "invalid-property-write",
+        ),
+        ("possibly-non-existent-method", "Kit.magic().magic();", "", "possibly-non-existent-method"),
+        ("possibly-non-existent-property", "Kit.two(Kit.mixin().extra);", "", "possibly-non-existent-property"),
+        (
+            "possibly-undefined-variable",
+            "if (Kit.orNull() is null) { let a = 1; Kit.two(a); } Kit.two(a);",
+            "",
+            "semantics",
+        ),
+        ("ambiguous-class-like-constant-access", "Kit.two(Kit.untyped().A);", "", "ambiguous-object-property-access"),
+        (
+            "ambiguous-instantiation-target",
+            "let kind = Kit.orNull() is null ? typeof(Line0) : typeof(Line1); let a = new (kind)();",
+            "",
+            "ambiguous-instantiation-target",
+        ),
+        ("array-to-string-conversion", "let a = `${Kit.either()}`;", "", "invalid-operand"),
+        ("implicit-to-string-cast", "let a = `${Kit.name()}`;", "", ""),
+        ("implicit-resource-to-string-cast", "let a = `${Kit.stream()}`;", "", "invalid-operand"),
+        ("invalid-type-cast", "Kit.two((int) Kit.untyped());", "", "invalid-operand"),
+        ("list-destructure-string-key", "let [a, b] = Kit.point(); Kit.two(a, b);", "", "invalid-destructuring-source"),
+        ("named-argument-after-positional", "Kit.many(1, values: 2);", "", ""),
+        ("enum-iteration", "for (const x of Kit.suit()) { Kit.two(1); }", "", "invalid-iterator"),
+        ("generic-object-iteration", "for (const x of Kit.untyped()) { Kit.two(1); }", "", "invalid-iterator"),
+        ("non-iterable-object-iteration", "for (const x of Kit.box()) { Kit.two(1); }", "", "invalid-iterator"),
+        (
+            "hidden-generator-return",
+            "for (const x of this.counts()) { Kit.two(x); }",
+            "    private Iterable<int> counts() { yield 1; return 2; }\n",
+            "semantics",
+        ),
+        ("useless-control-flow", "for (const x of [1]) { Kit.two(x); continue; }", "", ""),
+        ("missing-constant-type", "Kit.two(Line29.A);", "    private const A = 1;\n", ""),
+        ("missing-property-type", "Kit.two(this.a);", "    private a = 1;\n", "parse"),
+        ("missing-return-type", "this.go();", "    private go() {}\n", "semantics"),
+    ];
+
+    let asked: Vec<_> = lines.iter().map(|(_, body, members, _)| (*body, *members)).collect();
+    let wrong: Vec<_> = lines
+        .iter()
+        .zip(issues_of_each_line(&asked))
+        .filter(|((_, _, _, expected), issues)| {
+            if expected.is_empty() {
+                !issues.is_empty()
+            } else {
+                !issues.contains(&format!("error {expected}"))
+                    || !issues.iter().all(|issue| issue.starts_with("error "))
+            }
+        })
+        .map(|((code, ..), issues)| format!("{code}: {issues:?}"))
+        .collect();
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One line for each gone check that PHP# has the syntax for. `duplicate-switch-case`,
+/// `reference-reused-from-confusing-scope`, `reference-to-undefined-variable`, `unsafe-instantiation`,
+/// `string-member-selector` and `clone-inside-loop` have none. A check that is off without a setting stays off, since
+/// no PHP# project can set it.
+#[test]
+fn a_check_that_is_gone_says_nothing() {
+    let lines: [(&str, &str, &str); 30] = [
+        ("deprecated-class", "Gone.go();", ""),
+        ("deprecated-closure", "let a = Kit.old; a();", ""),
+        ("deprecated-constant", "Kit.two(Kit.OLD);", ""),
+        ("deprecated-feature", "Kit.older();", ""),
+        ("deprecated-function", "let a = Kit.older; a();", ""),
+        ("deprecated-method", "Kit.old();", ""),
+        (
+            "rejected-nullable-parameter",
+            "this.need(Kit.orNull());",
+            "    private void need(int? value) { if (value is null) { return; } Kit.two(value); }\n",
+        ),
+        ("avoid-catching-error", "try { Kit.two(1); } catch (Broke e) { throw e; }", ""),
+        ("unused-template-parameter", "this.tell<int>();", "    private void tell<T>() {}\n"),
+        ("unused-parameter", "this.take(1);", "    private void take(int value) {}\n"),
+        ("mixed-assignment", "let a = Kit.any(); if (a is int) { Kit.two(a); }", ""),
+        ("side-effects-in-condition", "let seen = [1]; if (seen.remove(1)) { Kit.two(1); }", ""),
+        ("overly-wide-return-type", "Kit.two(this.size() ?? 0);", "    private int? size() => 1;\n"),
+        ("experimental-usage", "Kit.trial();", ""),
+        ("possibly-undefined-int-array-index", "List<int> items = [1]; Kit.two(items[0]);", ""),
+        (
+            "possibly-undefined-string-array-index",
+            "this.read([\"a\": 1], `a`);",
+            "    private void read(Map<string, int> prices, string key) { Kit.two(prices[key] ?? 0); }\n",
+        ),
+        (
+            "a tuple of more than four",
+            "let [a, b, c, d, e] = this.five(); Kit.two(a + b + c + d + e);",
+            "    private [int, int, int, int, int] five() => [1, 2, 3, 4, 5];\n",
+        ),
+        (
+            "condition-is-too-complex",
+            "if (Kit.orNull() == 1 || Kit.orNull() == 2 || Kit.orNull() == 3) { Kit.two(1); }",
+            "",
+        ),
+        ("expression-is-too-complex", "Kit.two(1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12);", ""),
+        ("imprecise-type", "this.take([1]);", "    private void take(List<int> values) { Kit.two(values.count()); }\n"),
+        ("possibly-array-append-overflow", "let items = [1]; items.add(2); Kit.two(items.count());", ""),
+        ("class-must-be-final", "Kit.two(1);", ""),
+        ("missing-api-or-internal", "Kit.two(1);", ""),
+        ("non-documented-constant", "Kit.two(Line23.A);", "    private const int A = 1;\n"),
+        ("non-documented-method", "this.go();", "    private void go() {}\n"),
+        ("non-documented-property", "Kit.two(this.a);", "    private int a = 1;\n"),
+        ("docblock-type-mismatch", "this.go();", "    /** @return string */\n    private void go() {}\n"),
+        ("redundant-docblock-type", "Kit.two(this.go());", "    /** @return int */\n    private int go() => 1;\n"),
+        ("psalm-trace", "let a = 1; Kit.two(a);", ""),
+        ("type-inspection", "Kit.two(1);", ""),
+    ];
+
+    let asked: Vec<_> = lines.iter().map(|(_, body, members)| (*body, *members)).collect();
+    let wrong: Vec<_> = lines
+        .iter()
+        .zip(issues_of_each_line(&asked))
+        .filter(|(_, issues)| !issues.is_empty())
+        .map(|((code, ..), issues)| format!("{code}: {issues:?}"))
+        .collect();
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
