@@ -67,7 +67,11 @@ pub fn unseen(why: String) {
 
 /// The totals as "<work> <in line>", then a line for each server that doesn't tell them.
 pub fn totals() -> String {
-    let mut totals = format!("{} {}", WORK.load(Ordering::Relaxed), IN_LINE.load(Ordering::Relaxed));
+    let mut totals = format!(
+        "{} {}",
+        WORK.load(Ordering::Relaxed),
+        IN_LINE.load(Ordering::Relaxed)
+    );
     for why in lock(&UNSEEN).iter() {
         totals.push('\n');
         totals.push_str(why);
