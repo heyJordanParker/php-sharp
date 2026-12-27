@@ -4012,6 +4012,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 Statement::Module(_) if !self.checked.file().is_standard_library && binds_dispatcher(statement) => {
                     return self.refuse(statement, "A binding of `Dispatcher`");
                 }
+                // The `#!` line names the program that runs the file, and is no code.
+                Statement::Inline(inline) if inline.kind.is_shebang() => {}
                 // An `extern` line states effects, which the checker reads.
                 Statement::Use(_) | Statement::Module(_) | Statement::Extern(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
