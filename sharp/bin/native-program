@@ -9528,6 +9528,75 @@ child_processes() {
 cd "$project"
 "$sharp" new console processes-app
 cd processes-app
+# A class that keeps a program reads it in one call and types into it in another.
+cat > app/Relay.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Bytes;
+import Sharp.System.ChildProcess;
+
+public class Relay
+{
+    public Relay(
+        private ChildProcess child,
+    ) {}
+
+    // What the program said up to `until`, which was typed while the read waited.
+    public async string talk(string typed, string until)
+    {
+        const results = await Async.parallel(this.heard(until), this.typed(typed));
+
+        return results[0];
+    }
+
+    // Writes `first`, then `second` and `third` at once, closes the input, and gives all the program wrote.
+    public async string through(string first, string second, string third)
+    {
+        const results = await Async.parallel(this.rest(), this.send(first, second, third));
+
+        return results[0];
+    }
+
+    private async string heard(string until)
+    {
+        let read = "";
+        while (await this.child.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+            if (read.contains(until)) {
+                break;
+            }
+        }
+
+        return read;
+    }
+
+    private async string typed(string text)
+    {
+        await this.child.writeInput(text);
+
+        return "";
+    }
+
+    private async string rest()
+    {
+        let read = "";
+        while (await this.child.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+        }
+
+        return read;
+    }
+
+    private async string send(string first, string second, string third)
+    {
+        await this.child.writeInput(first);
+        await Async.parallel(this.child.writeInput(second), this.child.writeInput(third));
+        await this.child.closeInput();
+
+        return "";
+    }
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -9636,6 +9705,13 @@ public class Commands
         } catch (IOException error) {
             this.console.writeLine(error.getMessage());
         }
+        const spoken = await new Relay(await this.process.startInTerminal("cat")).talk("hello\n", "hello");
+        this.console.writeLine(spoken.contains("hello") ? "typed while read" : "not typed");
+        const big = "0123456789abcde\n".repeat(65536);
+        const second = "a".repeat(262144);
+        const third = "b".repeat(262144);
+        const through = await new Relay(this.process.start("cat")).through(big, second, third);
+        this.console.writeLine(through == big + second + third ? "all of it in order" : `lost: ${through.length}`);
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
         this.console.writeLine(`killed ${await endless.wait()}`);
@@ -9692,6 +9768,8 @@ nothing kept
 0
 -1
 Process.startInTerminal: no-such-program: No such file or directory (os error 2)
+typed while read
+all of it in order
 killed -1
 told to stop
 OUTPUT
@@ -9699,6 +9777,7 @@ OUTPUT
 cd "$project"
 "$sharp" new console fakes-app
 cd fakes-app
+cp ../processes-app/app/Relay.sharp app/Relay.sharp
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -9710,6 +9789,7 @@ SHARP
 cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
+import App.Relay;
 import Sharp.Bytes;
 import Sharp.System.ProcessResult;
 import Sharp.System.TerminalSize;
@@ -9759,6 +9839,14 @@ public class CommandsTests
     }
 
     [Test]
+    public async void talks()
+    {
+        const opened = new FakeTerminalProcess("heard");
+        const said = await new Relay(opened).talk("typed", "heard");
+        Expect.that(said == "heard" && opened.written == ["typed"]);
+    }
+
+    [Test]
     public async void keeps()
     {
         const opened = new FakeTerminalProcess("ready", 4);
@@ -9776,9 +9864,9 @@ public class CommandsTests
 }
 SHARP
 "$sharp" debug native "$project/processes-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\CommandsTests::runs","Tests\\\\CommandsTests::starts","Tests\\\\CommandsTests::turns","Tests\\\\CommandsTests::keeps"]' > list.json
+printf '["Tests\\\\CommandsTests::runs","Tests\\\\CommandsTests::starts","Tests\\\\CommandsTests::turns","Tests\\\\CommandsTests::keeps","Tests\\\\CommandsTests::talks"]' > list.json
 SHARP_TEST_LIST=list.json "$project/processes-tested" run 0 1 > processes-tested.out
-if (($(grep -c '"failure":null}' processes-tested.out) != 4)); then
+if (($(grep -c '"failure":null}' processes-tested.out) != 5)); then
   cat processes-tested.out >&2
   exit 1
 fi
