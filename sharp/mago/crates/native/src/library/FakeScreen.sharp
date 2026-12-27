@@ -6,7 +6,9 @@ import Sharp.System.TerminalSize;
 
 internal class FakeScreen : Screen
 {
-    internal FakeScreen(private FakeConsole console) {}
+    internal FakeScreen(
+        private FakeConsole console,
+    ) {}
 
     public override async (KeyEvent|TerminalSize)? read() => this.console.nextKey();
 

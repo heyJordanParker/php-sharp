@@ -295,10 +295,10 @@ pub extern "C" fn sharp_process_run(
             command.process_group(0);
         }
         let restore = move || {
-            interrupts.into_iter().for_each(|before| {
+            for before in interrupts {
                 restore_interrupts(before);
                 tty::take_back();
-            });
+            }
         };
         match command.spawn() {
             Ok(child) => Run::Running(std::thread::spawn(move || {

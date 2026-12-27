@@ -49,7 +49,8 @@ pub extern "C" fn sharp_console_write_bytes(bytes: ManuallyDrop<Text>) -> bool {
 
 /// `text` as the stream `descriptor` takes it: without its styles where that is no terminal, or `NO_COLOR` is set.
 fn styled(descriptor: i64, text: &[u8]) -> Cow<'_, [u8]> {
-    if !text.contains(&0x1b) || posix_isatty(descriptor) && std::env::var_os("NO_COLOR").is_none_or(|set| set.is_empty())
+    if !text.contains(&0x1b)
+        || posix_isatty(descriptor) && std::env::var_os("NO_COLOR").is_none_or(|set| set.is_empty())
     {
         return Cow::Borrowed(text);
     }

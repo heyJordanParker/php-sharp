@@ -7,7 +7,11 @@ internal class SystemProgress : Progress
 
     private bool open = true;
 
-    internal SystemProgress(private Console console, private string label, private int? total) {}
+    internal SystemProgress(
+        private Console console,
+        private string label,
+        private int? total,
+    ) {}
 
     public override void advance(int by = 1)
     {

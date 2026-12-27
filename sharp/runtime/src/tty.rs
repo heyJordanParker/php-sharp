@@ -48,7 +48,7 @@ fn fill(input: &mut Input) -> bool {
     if unsafe { libc::poll(&raw mut polled, 1, 0) } <= 0 {
         return false;
     }
-    let mut piece = [0_u8; 4096];
+    let mut piece = [0u8; 4096];
     // SAFETY: the call writes at most as many bytes as `piece` holds.
     let read = unsafe { libc::read(0, piece.as_mut_ptr().cast(), piece.len()) };
     match usize::try_from(read) {
@@ -272,7 +272,7 @@ pub extern "C" fn sharp_console_rows() -> i64 {
 pub extern "C" fn sharp_console_resized() -> bool {
     let resized = RESIZED.swap(false, Ordering::Relaxed);
     let window = WINDOW_READ.load(Ordering::Relaxed);
-    let mut drained = [0_u8; 64];
+    let mut drained = [0u8; 64];
     // SAFETY: the pipe is nonblocking, and the call writes at most as many bytes as `drained` holds.
     while window >= 0 && unsafe { libc::read(window, drained.as_mut_ptr().cast(), drained.len()) } > 0 {}
 
@@ -282,7 +282,7 @@ pub extern "C" fn sharp_console_resized() -> bool {
 extern "C" fn window_changed(_signal: libc::c_int) {
     RESIZED.store(true, Ordering::Relaxed);
     // SAFETY: `write` may run in a signal handler, and the pipe is nonblocking.
-    unsafe { libc::write(WINDOW_WRITE.load(Ordering::Relaxed), [0_u8].as_ptr().cast(), 1) };
+    unsafe { libc::write(WINDOW_WRITE.load(Ordering::Relaxed), [0u8].as_ptr().cast(), 1) };
 }
 
 fn set(state: &libc::termios) {
@@ -333,11 +333,15 @@ extern "C" fn at_exit() {
 
 extern "C" fn killed(signal: libc::c_int) {
     give_back();
-    // SAFETY: both may run in a signal handler, and the signal ends the program as it would have.
-    unsafe {
-        libc::signal(signal, libc::SIG_DFL);
-        libc::raise(signal);
-    }
+    handle(signal, libc::SIG_DFL);
+    // SAFETY: `raise` may run in a signal handler, and the signal ends the program as it would have.
+    unsafe { libc::raise(signal) };
+}
+
+/// Has `signal` call `handler`, and gives what it did before.
+fn handle(signal: libc::c_int, handler: libc::sighandler_t) -> libc::sighandler_t {
+    // SAFETY: each handler here calls only what a signal handler may.
+    unsafe { libc::signal(signal, handler) }
 }
 
 /// Sets up, once, what gives the terminal back however the program ends, and what wakes a read on a new size.
@@ -348,28 +352,26 @@ fn watch() {
         // SAFETY: `pipe` holds the two descriptors the call writes.
         if unsafe { libc::pipe(pipe.as_mut_ptr()) } == 0 {
             for descriptor in pipe {
-                // SAFETY: the calls set the flags of a descriptor this function opened.
-                unsafe {
-                    libc::fcntl(descriptor, libc::F_SETFL, libc::O_NONBLOCK);
-                    libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
+                // SAFETY: the call sets a flag of a descriptor this function opened.
+                unsafe { libc::fcntl(descriptor, libc::F_SETFL, libc::O_NONBLOCK) };
+                // SAFETY: as above.
+                unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
             }
             WINDOW_READ.store(pipe[0], Ordering::Relaxed);
             WINDOW_WRITE.store(pipe[1], Ordering::Relaxed);
         }
         let changed: extern "C" fn(libc::c_int) = window_changed;
         let ended: extern "C" fn(libc::c_int) = killed;
-        // SAFETY: each handler calls only what a signal handler may, and `at_exit` is a function of no arguments.
-        unsafe {
-            libc::signal(libc::SIGWINCH, changed as libc::sighandler_t);
-            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
-                // A signal the program ignores or catches stays as it is.
-                if libc::signal(signal, ended as libc::sighandler_t) != libc::SIG_DFL {
-                    libc::signal(signal, libc::SIG_DFL);
-                }
+        handle(libc::SIGWINCH, changed as libc::sighandler_t);
+        for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+            // A signal the program ignores or catches stays as it is.
+            let before = handle(signal, ended as libc::sighandler_t);
+            if before != libc::SIG_DFL {
+                handle(signal, before);
             }
-            libc::atexit(at_exit);
         }
+        // SAFETY: `at_exit` is a function of no arguments.
+        unsafe { libc::atexit(at_exit) };
     });
 }
 

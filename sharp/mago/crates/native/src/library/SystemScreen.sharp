@@ -10,7 +10,9 @@ internal class SystemScreen : Screen
 {
     private bool open = true;
 
-    internal SystemScreen(private SystemConsole console) {}
+    internal SystemScreen(
+        private SystemConsole console,
+    ) {}
 
     public override async (KeyEvent|TerminalSize)? read()
     {

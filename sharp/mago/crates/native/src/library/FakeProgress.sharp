@@ -6,7 +6,10 @@ internal class FakeProgress : Progress
 {
     private int done = 0;
 
-    internal FakeProgress(private FakeConsole console, private string label) {}
+    internal FakeProgress(
+        private FakeConsole console,
+        private string label,
+    ) {}
 
     public override void advance(int by = 1)
     {
