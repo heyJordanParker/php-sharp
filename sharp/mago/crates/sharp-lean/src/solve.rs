@@ -590,7 +590,14 @@ pub(crate) fn check<'translation>(
             if failing.is_empty() {
                 issues.push((*translation, unproven(law, "no case of it was asked")));
             }
+            let is_call = |place: usize| law.proof.asked_calls.iter().any(|(case, _)| *case == place);
+            let failed: HashSet<usize> = failing.iter().map(|failing| failing.at).collect();
             for Failing { at, ended, goal } in failing {
+                // A case that stands on a call whose condition is not shown says nothing more than that call does.
+                let mut before = (0..at).rev().take_while(|&place| is_call(place));
+                if !is_call(at) && before.any(|place| failed.contains(&place)) {
+                    continue;
+                }
                 // A case's place among the law's questions is a call's condition or a case of its body.
                 let call = law.proof.asked_calls.iter().find(|(case, _)| *case == at);
                 let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
