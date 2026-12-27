@@ -1005,8 +1005,8 @@ impl Builder {
 
     /// Values that break the last broken case with each int near 0, and as many of them 0 as can be, or `None` where
     /// none is found: a developer reads a small value faster than the first one the solver met. `case` is the case's
-    /// commands.
-    pub(crate) fn smaller(&mut self, case: &[Term]) -> Result<Option<Answer>, String> {
+    /// commands. The search ends after `steps` of the solver's own count, with the smallest values found until then.
+    pub(crate) fn smaller(&mut self, case: &[Term], steps: u64) -> Result<Option<Answer>, String> {
         self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
         self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
         self.limits.clear();
@@ -1016,7 +1016,12 @@ impl Builder {
         for constant in constants {
             self.leaves(constant, 3, &mut ints, &mut lists)?;
         }
+        self.used();
+        let mut left = steps;
         for bound in [1, 16, 1024] {
+            if left == 0 {
+                break;
+            }
             // SAFETY: the solver of this context, and claims of its terms.
             unsafe {
                 Z3_solver_push(self.c, self.solver);
@@ -1031,11 +1036,14 @@ impl Builder {
                     Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, length, most));
                 }
             }
-            let mut found = self.check();
+            let mut found = self.check_of(&mut left);
             let broken = matches!(found, Answer::Broken(_));
             let mut zeroed = 0;
             for &int in ints.iter().take(if broken { 16 } else { 0 }) {
                 for zero in [true, false] {
+                    if left == 0 {
+                        break;
+                    }
                     // SAFETY: as above.
                     unsafe {
                         Z3_solver_push(self.c, self.solver);
@@ -1043,7 +1051,7 @@ impl Builder {
                         let held = if zero { Z3_mk_eq(self.c, int, none) } else { Z3_mk_le(self.c, none, int) };
                         Z3_solver_assert(self.c, self.solver, held);
                     }
-                    match self.check() {
+                    match self.check_of(&mut left) {
                         answer @ Answer::Broken(_) => {
                             found = answer;
                             zeroed += 1;
@@ -1062,6 +1070,16 @@ impl Builder {
         }
 
         Ok(None)
+    }
+
+    /// One check of a search that has `left` steps, which the check's own come out of. Z3 reads a limit of 0 as none,
+    /// so a search with no step left asks nothing.
+    fn check_of(&mut self, left: &mut u64) -> Answer {
+        self.limit(u32::try_from(*left).unwrap_or(u32::MAX));
+        let answer = self.check();
+        *left = left.saturating_sub(self.used());
+
+        answer
     }
 
     fn numeral(&self, value: i64) -> Ptr {

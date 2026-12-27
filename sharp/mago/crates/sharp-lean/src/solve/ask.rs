@@ -165,6 +165,8 @@ pub(crate) const BUILD_STEPS: u32 = 600_000;
 pub(crate) const LAST_STEPS: u32 = 1_800_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
+/// The steps of the whole search for smaller values, so that a false law ends within a processor second on a save.
+const SMALLER_STEPS: u64 = 300_000;
 
 /// Asks the commands of one job, whose laws have `counts` cases each, of one solver of `context`. `firsts` holds the
 /// steps the first check of each law's cases gets.
@@ -267,8 +269,8 @@ pub(crate) fn ask(
             let mut shown = None;
             if matches!(&answer, build::Answer::Broken(values) if !values.is_empty()) && !shallow {
                 let before = spent();
-                builder.limit(short);
-                if let Some(smaller) = builder.smaller(&commands[opened + 1..at])? {
+                let steps = u64::from(setting("SHARP_Z3_SMALLER", SMALLER_STEPS as u32));
+                if let Some(smaller) = builder.smaller(&commands[opened + 1..at], steps)? {
                     answer = smaller;
                 }
                 parts.confirm += spent() - before;
