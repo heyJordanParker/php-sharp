@@ -9320,6 +9320,19 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)));
         }
+        // A value of the type the test asks for, which holds no null, is one of it.
+        let own = matches!(
+            (hint, kind),
+            (Hint::Integer(_), Type::Int)
+                | (Hint::Float(_), Type::Float)
+                | (Hint::Bool(_), Type::Bool)
+                | (Hint::String(_), Type::Text)
+        );
+        if own && variable.is_none() && builtin_of(value).is_none() && !self.may_be_null(body, value) {
+            let value = self.expression(body, value)?;
+
+            return Ok(mir::Expression::Then(Box::new(value), Box::new(mir::Expression::Bool(!negated))));
+        }
         if !names_it {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
