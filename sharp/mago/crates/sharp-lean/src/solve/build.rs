@@ -275,6 +275,22 @@ impl Builder {
         self.walk(&first)?;
         let mut group = vec![first];
         group.append(&mut self.pending);
+        // Z3 takes no datatype whose every constructor holds a list of it, though the empty list builds one. Such a one
+        // gets a constructor no law names, so a law proves of one value more than the program makes.
+        for waiting in &mut group {
+            let mut based = false;
+            for (_, fields) in &waiting.rows {
+                let mut held = false;
+                for (_, of) in fields {
+                    let sort = self.sort(of, &waiting.parameters)?;
+                    held |= self.lists.contains(&sort) && self.open.contains(&sort);
+                }
+                based |= !held;
+            }
+            if !based {
+                waiting.rows.push((format!("{}.none", waiting.name), Vec::new()));
+            }
+        }
 
         let mut names = Vec::new();
         let mut lists = Vec::new();
