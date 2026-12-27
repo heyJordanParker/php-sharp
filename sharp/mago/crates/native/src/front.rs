@@ -4753,8 +4753,12 @@ impl<'program, 'check> Front<'program, 'check> {
         expression: &Expression<'_>,
         access: &PropertyAccess<'_>,
     ) -> Option<mir::Expression> {
-        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
-            (access.object, &access.property)
+        // With type arguments written, as `Lookup<int>.Missing`, the case takes those, and otherwise the result's.
+        let (object, given_by) = match access.object {
+            Expression::GenericClass(generic) => (generic.class, access.object),
+            object => (object, expression),
+        };
+        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) = (object, &access.property)
         else {
             return None;
         };
@@ -4762,7 +4766,7 @@ impl<'program, 'check> Front<'program, 'check> {
             return None;
         }
         let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-        if let Some((found, template)) = self.data_case(body, expression, &class, case.value) {
+        if let Some((found, template)) = self.data_case(body, given_by, &class, case.value) {
             return (!template.methods.iter().any(|method| method.name == CONSTRUCTOR))
                 .then_some(mir::Expression::Case(found.id, 0));
         }
