@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Assertion;
-
-public enum VariableAssertionKind
-{
-    case IsLessThan;
-    case IsLessThanOrEqual;
-    case IsGreaterThan;
-    case IsGreaterThanOrEqual;
-}
