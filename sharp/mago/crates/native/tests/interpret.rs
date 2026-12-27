@@ -482,6 +482,59 @@ class Forms
     Ok(())
 }
 
+/// What PHP prints: a compiled program that links SQLite writes rows and reads them back through PDO.
+#[cfg(all(feature = "llvm", target_os = "linux"))]
+#[test]
+fn a_program_that_links_sqlite_reads_a_database_through_pdo() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class User
+{
+    public int $id;
+    public string $name;
+
+    public function __construct(public string $role = 'reader') {}
+}
+
+class Read
+{
+    public static function run(int $n): int
+    {
+        $db = new PDO('sqlite::memory:');
+        $db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+        $insert = $db->prepare('INSERT INTO users (name) VALUES (:name)');
+        foreach (['ann', 'bob'] as $name) {
+            $insert->execute(['name' => $name]);
+        }
+        echo $db->lastInsertId(), ' ', $insert->rowCount(), PHP_EOL;
+        foreach ($db->query('SELECT * FROM users')->fetchAll(PDO::FETCH_CLASS, User::class) as $user) {
+            echo $user->id, ' ', $user->name, ' ', $user->role, PHP_EOL;
+        }
+        foreach ($db->query('SELECT name, id FROM users', PDO::FETCH_NUM) as $row) {
+            echo $row[0], $row[1], PHP_EOL;
+        }
+        try {
+            $db->query('SELECT * FROM nope');
+        } catch (PDOException $e) {
+            echo $e->getMessage(), ' ', $e->getCode(), ' ', $e->errorInfo[1], PHP_EOL;
+        }
+
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Read.php", &source[..])], b"Read", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    let printed = "2 1\n1 ann reader\n2 bob reader\nann1\nbob2\n\
+                   SQLSTATE[HY000]: General error: 1 no such table: nope HY000 1\n0\n";
+    assert_eq!(compiled(&program)?, printed);
+
+    Ok(())
+}
+
 /// A compiled program that links libcurl fetches from a server, with a callback the transfer calls.
 #[cfg(all(feature = "llvm", target_os = "linux"))]
 #[test]
