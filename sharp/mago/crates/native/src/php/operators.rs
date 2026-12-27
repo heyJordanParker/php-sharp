@@ -211,6 +211,13 @@ impl Front<'_> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        // A quiet read of a variable that may hold nothing takes its local, whose nothing is null.
+        if let Expression::Variable(Variable::Direct(variable)) = expression
+            && self.is_unsettled(variable.name)
+            && let Some(&local) = body.names.get(variable.name)
+        {
+            return Ok(Some(mir::Expression::Local(local)));
+        }
         let (held, property) = match expression {
             Expression::Access(access @ Access::StaticProperty(_)) => {
                 return Ok(Some(self.field_quiet(body, access)?));

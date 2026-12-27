@@ -94,6 +94,7 @@ mod set_hook;
 mod switch;
 mod traits;
 mod unset;
+mod unsettled;
 
 pub use attributes::Attribute;
 pub use included::REST;
@@ -196,6 +197,7 @@ pub fn lower_package(
         bound: 0,
         script: false,
         widened: HashSet::default(),
+        unsettled: Vec::new(),
         later: Vec::new(),
         later_functions: Vec::new(),
         hook: None,
@@ -511,6 +513,8 @@ struct Front<'program> {
     /// Whether the function being written is a script's, whose variables hold values of any type.
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
+    /// The variables of the function being written that may hold nothing where they are read.
+    unsettled: Vec<Vec<u8>>,
     script: bool,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
@@ -2307,6 +2311,7 @@ impl<'program> Front<'program> {
             }
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.declare_unsettled(&mut body, &mut statements);
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
@@ -2647,16 +2652,12 @@ impl<'program> Front<'program> {
             {
                 written.push(unset);
             }
-            // `unset` of a variable held by reference lets go of the shared value and takes one of its own.
             Statement::Unset(unset)
-                if !self.interpreted() && unset.values.iter().all(|value| reference::shared(body, value).is_some()) =>
+                if !self.script
+                    && unset.values.iter().all(|value| matches!(value, Expression::Variable(Variable::Direct(_)))) =>
             {
                 for value in unset.values.iter() {
-                    if let Some(holder) = reference::shared(body, value) {
-                        let null = vec![mir::Expression::Null(Type::Mixed)];
-                        let own = mir::Expression::Runtime("sharp_shared_new", Type::Object, null);
-                        written.push(mir::Statement::Set(holder, own));
-                    }
+                    written.push(self.variable_unset(body, value)?);
                 }
             }
             Statement::Unset(unset) if self.interpreted() => {
@@ -3842,6 +3843,11 @@ impl<'program> Front<'program> {
                     let read = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, held);
                     return Ok((read, mir::Type::Mixed));
                 }
+                if self.is_unsettled(variable.name)
+                    && let Some(&local) = body.names.get(variable.name)
+                {
+                    return Ok((self.unsettled_read(expression, variable.name, local), mir::Type::Mixed));
+                }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, _)) if self.interpreted() => Ok((defined(local), mir::Type::Mixed)),
@@ -3855,6 +3861,7 @@ impl<'program> Front<'program> {
                         body.set.remove(variable.name);
                         Ok((defined(local), mir::Type::Mixed))
                     }
+                    None if !self.script => self.unsettle(expression, variable.name),
                     None => self.refuse(expression, "A variable that may not be set"),
                 }
             }

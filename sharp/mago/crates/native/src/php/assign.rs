@@ -26,10 +26,12 @@ impl Front<'_> {
     /// The function, written again for each variable it turns out to give more than one type.
     pub(super) fn retyped(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.widened.clear();
+        self.unsettled.clear();
         loop {
-            let (called, lambdas, known) = (self.called.len(), self.lambdas.len(), self.widened.len());
+            let (called, lambdas) = (self.called.len(), self.lambdas.len());
+            let known = self.widened.len() + self.unsettled.len();
             let written = self.function(class, name);
-            if written.is_ok() || self.widened.len() == known {
+            if written.is_ok() || self.widened.len() + self.unsettled.len() == known {
                 return written;
             }
             self.called.truncate(called);

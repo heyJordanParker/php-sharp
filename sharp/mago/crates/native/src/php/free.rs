@@ -219,6 +219,7 @@ impl Front<'_> {
             }
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.declare_unsettled(&mut body, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {
