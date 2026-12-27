@@ -619,6 +619,10 @@ struct Body {
     names: HashMap<Vec<u8>, mir::Local>,
     /// The variables every path to here has set. PHP reads one that is not set as null, which is not compiled.
     set: HashSet<Vec<u8>>,
+    /// By each label written, what every path to it had set.
+    labels: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
+    /// By each label not yet written, what every `goto` to it had set.
+    jumped: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
     /// The variables a `global` of a method's body names, which may be unset as a script's own.
     globals: HashSet<Vec<u8>>,
     returns: Option<Kind>,
@@ -749,6 +753,27 @@ fn hands_out_this(node: Node<'_, '_>) -> bool {
     node.visit_children(&mut |child| hands_out |= hands_out_this(child));
 
     hands_out
+}
+
+impl Body {
+    /// Takes what is set here to the label a `goto` names, and says whether it holds what the label's code reads as set.
+    fn goes_to(&mut self, label: &[u8]) -> bool {
+        if let Some(there) = self.labels.get(label) {
+            return there.is_subset(&self.set);
+        }
+        let set = &self.set;
+        self.jumped.entry(label.to_vec()).and_modify(|held| held.retain(|name| set.contains(name))).or_insert_with(|| set.clone());
+
+        true
+    }
+
+    /// At a label, what is set is what every way to it set.
+    fn reaches(&mut self, label: &[u8]) {
+        if let Some(from) = self.jumped.remove(label) {
+            self.set.retain(|name| from.contains(name));
+        }
+        self.labels.insert(label.to_vec(), self.set.clone());
+    }
 }
 
 /// Whether no path runs past the statements.
@@ -2904,8 +2929,20 @@ impl<'program> Front<'program> {
             }
             Statement::Break(out) => written.push(mir::Statement::Break(self.loops_out(statement, out.level)?)),
             Statement::Continue(on) => written.push(mir::Statement::Continue(self.loops_out(statement, on.level)?)),
-            Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
-            Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
+            Statement::Goto(goto) => {
+                if !body.unset.is_empty() {
+                    return self.refuse(statement, "A `goto` before every property is set");
+                }
+                let name = goto.label.value.to_vec();
+                if !self.dynamic() && !body.goes_to(&name) {
+                    return self.refuse(statement, "A `goto` back past where a variable may not be set");
+                }
+                written.push(mir::Statement::Goto(name));
+            }
+            Statement::Label(label) => {
+                body.reaches(label.name.value);
+                written.push(mir::Statement::Label(label.name.value.to_vec()));
+            }
             // The body's start already holds it.
             Statement::Global(global)
                 if global.variables.iter().all(
