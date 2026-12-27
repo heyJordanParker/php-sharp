@@ -1765,8 +1765,47 @@ check_untraced_address() {
   fi
 }
 
+# `sharp run` of a project that reads a database's address nobody gave: it installs PostgreSQL from conda-forge, has the
+# folder's session start it and sets the variable, and the next run uses the same server. An address in the shell wins.
+check_supplied_database() {
+  local scratch="$TMPDIR/supplied-database" shop install sharp first second given
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton SystemPostgresDatabase(Environment environment) = new SystemPostgresDatabase(' \
+    '        environment.require<string>("DATABASE_URL"),' '    );' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private SystemPostgresDatabase database,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    "        const at = await this.database.scalar(\"select 'port ' || inet_server_port()\");" \
+    '        if (at is string) {' '            this.console.writeLine(at);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  given="$(cd "$shop" && env -u SHARP_ENV DATABASE_URL='host=127.0.0.1;port=1;dbname=shop' "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"port "[0-9]* || $second == *"Installed "* ||
+    $(grep '^port ' <<< "$second") != "$(grep '^port ' <<< "$first")" || $given != *"cannot connect"* ]]; then
+    printf '%s\n' "$first" "$second" "$given" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a database nobody gave an address for")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a database nobody gave an address for" '' "$root" check_supplied_database
   ready_unit "$unit"
 fi
 

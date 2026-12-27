@@ -3007,6 +3007,7 @@ dependencies = [
  "mago-bytes",
  "mago-codex",
  "mago-composer",
+ "mago-conda",
  "mago-converter",
  "mago-database",
  "mago-engine",

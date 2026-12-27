@@ -181,6 +181,11 @@ pub(crate) const EXPORTS: &str = "exports.php";
 /// the app, as [`settings::check_source`] writes it. A project that reads none has no such file.
 pub(crate) const SETTINGS: &str = "settings.php";
 
+/// The list in the `.sharp` folder of each setting whose text reaches a server's address, as JSON of its name and the
+/// server, which `sharp run` supplies one for when nobody gave the setting. A project that reaches none has no such
+/// file.
+pub(crate) const SERVERS: &str = "servers.json";
+
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
 /// compile that was interrupted or had a file refused by the law checker leaves none, and so does one whose
@@ -3398,8 +3403,11 @@ fn compiled_unless_overtaken(
                 }
                 written.insert(path);
             }
-            if let Some(bytes) = settings_check(&server, &accepted)? {
-                let path = compiled_folder.join(SETTINGS);
+            let of_settings =
+                [(SETTINGS, settings_check(&server, &accepted)?), (SERVERS, server_list(&server, &accepted)?)];
+            for (name, bytes) in of_settings {
+                let Some(bytes) = bytes else { continue };
+                let path = compiled_folder.join(name);
                 let hash = unit::source_hash(&bytes);
                 write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
                 if let Some(record) = record.as_mut() {
@@ -4809,6 +4817,23 @@ fn listener_inputs(
 /// `accepted`, or one of the standard library, which PHP# compiled at its release.
 fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_id: &FileId) -> bool {
     accepted.contains(file_id) || database.get_ref(file_id).is_ok_and(|file| file.is_standard_library)
+}
+
+/// The [`SERVERS`] list of the accepted files of the last analysis, none when none of them reaches a server.
+fn server_list(server: &Server, accepted: &HashSet<FileId>) -> Result<Option<Vec<u8>>, Error> {
+    let servers: BTreeMap<String, _> = server
+        .settings()
+        .into_iter()
+        .filter(|(file_id, _)| accepted.contains(file_id))
+        .filter_map(|(_, setting)| {
+            Some((String::from_utf8_lossy(setting.name.as_bytes()).into_owned(), setting.server?))
+        })
+        .collect();
+    if servers.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(serde_json::to_vec(&servers)?))
 }
 
 /// The settings check of the accepted files of the last analysis, none when none of them reads a setting.

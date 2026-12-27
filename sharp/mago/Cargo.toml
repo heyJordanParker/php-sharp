@@ -305,6 +305,7 @@ mago-formatter = { workspace = true, features = ["serde"] }
 mago-text-edit = { workspace = true }
 mago-php-version = { workspace = true }
 mago-composer = { workspace = true }
+mago-conda = { workspace = true }
 mago-packages = { workspace = true }
 mago-session = { workspace = true }
 chrono = { workspace = true }
