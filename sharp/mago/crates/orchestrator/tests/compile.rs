@@ -4795,3 +4795,51 @@ fn a_save_that_changes_only_a_visibility_reports_what_a_first_build_reports() {
         assert_eq!(found, messages(&fresh.analyze().expect("the analysis runs").issues), "{before:?} {after:?}");
     }
 }
+
+#[test]
+fn a_save_that_gives_up_a_name_stores_what_a_first_build_stores() {
+    let class = |name: &str| format!("namespace App.Shop;\n\ninternal class {name}\n{{\n}}\n");
+    let user = "namespace App.Shop;\n\ninternal class User\n{\n    internal Twin make() => new Twin();\n}\n";
+    let files = [
+        ("app/Shop/A.sharp", class("Twin")),
+        ("app/Shop/B.sharp", class("Twin")),
+        ("app/Shop/User.sharp", user.to_string()),
+    ];
+    let database = |files: &[(&str, String)]| {
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        wide_project_of(&files)
+    };
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let held = |service: &IncrementalAnalysisService, database: &Database<'static>| {
+        let mut again = restored(service, &objects, database);
+        let result = again.analyze_incremental(None).expect("the stored state rechecks");
+        let mut issues: Vec<String> = result.issues.iter().map(|issue| issue.message.clone()).collect();
+        issues.sort();
+
+        issues
+    };
+    let renamed = |at: usize| {
+        let mut files = files.clone();
+        files[at].1 = class("Other");
+        files.to_vec()
+    };
+    let without = |at: usize| {
+        let mut files = files.to_vec();
+        files.remove(at);
+        files
+    };
+
+    for (edit, saved) in [
+        ("the first owner gives the name up", renamed(0)),
+        ("the second declaration goes", renamed(1)),
+        ("the first owner is removed", without(0)),
+        ("the second declaring file is removed", without(1)),
+    ] {
+        let saved = database(&saved);
+        let mut later = restored(&analyzed(&database(&files)), &objects, &saved);
+        later.analyze_incremental(None).expect("the save's recheck runs");
+
+        assert_eq!(held(&later, &saved), held(&analyzed(&saved), &saved), "{edit}");
+    }
+}
