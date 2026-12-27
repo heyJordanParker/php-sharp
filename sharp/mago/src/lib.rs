@@ -126,7 +126,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let logger_start = Instant::now();
     // A test run prints what failed, so its build says only what is wrong.
     let level = match &arguments.command {
-        SharpCommand::Test(test) if !test.no_run => LevelFilter::WARN,
+        SharpCommand::Test(test) if !test.no_run && !test.watch => LevelFilter::WARN,
         _ => LevelFilter::INFO,
     };
     initialize_logger(level, "MAGO_LOG", arguments.colors);

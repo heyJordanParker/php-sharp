@@ -17339,6 +17339,20 @@ static void sharp_command_run(zval *ran)
 	ZVAL_COPY_VALUE(ran, &returned);
 }
 
+/* `Sharp\Internal\runCommand(): mixed`: runs the command `Commands` recorded, and gives what its handler returns. */
+ZEND_FUNCTION(Sharp_Internal_runCommand)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	/* A route that answered with a response records no handler. */
+	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY
+		|| Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(SHARP_G(route_endpoint)), 1)) == IS_NULL) {
+		zend_throw_error(NULL, "No command is recorded to run");
+		RETURN_THROWS();
+	}
+	sharp_command_run(return_value);
+}
+
 /* Puts back the route state of the program that ran this one, as sharp_run_program found it. */
 static void sharp_route_restore(zval *groups, zval *endpoint)
 {
@@ -17480,13 +17494,6 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			/* Spec section 29: the route `main` matched runs once `main` returns, its filters and handler awaited. */
 			if (!EG(exception) && context != NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
 				sharp_route_dispatch(context);
-			}
-			/* The command `main`'s Commands matched runs once `main` returns, and its exit code is the program's. */
-			if (!EG(exception) && context == NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
-				zval ran;
-				sharp_command_run(&ran);
-				zval_ptr_dtor(&returned);
-				ZVAL_COPY_VALUE(&returned, &ran);
 			}
 		} zend_catch {
 			sharp_route_restore(&outer_groups, &outer_endpoint);

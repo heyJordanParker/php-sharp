@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
 use rustls::pki_types::pem::PemObject;
@@ -813,6 +813,85 @@ fn a_connection_accepted_before_a_new_generation_gets_its_answer() {
     assert_eq!(built, worker_threads(), "{:?}", server.output());
     assert_eq!((served.status, served.body.as_str()), (200, "generation 1"));
     assert!(closed(&mut reader), "the connection stays open");
+}
+
+/// Plain PHP that returns one large array, as a framework's cached configuration does.
+fn cached_array(save: usize) -> String {
+    let mut text = String::from("<?php\n\nreturn [\n");
+    for field in 0..20000 {
+        text.push_str(&format!(
+            "    'field-{field}-{save}' => ['name' => 'field {field}', 'rules' => ['required']],\n"
+        ));
+    }
+    text.push_str("];\n");
+    text
+}
+
+/// Each save rewrites a large plain PHP file, so opcache holds each old copy until it restarts, which it can't while a
+/// worker keeps its request open. php-http then moves to a new process of itself, so opcache takes files again, and each
+/// request meanwhile is answered.
+#[test]
+fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
+    let index = |save: usize| {
+        format!(
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
+             public void main(HttpContext context)\n    {{\n        context.response.write(`{save} ${{Probe.state()}}`);\n    \
+             }}\n}}\n"
+        )
+    };
+    let probe = "<?php\n\nnamespace App;\n\nfinal class Probe\n{\n    public static function state(): string\n    {\n        \
+                 require __DIR__ . '/../cache.php';\n        $status = opcache_get_status(false);\n\n        \
+                 return getmypid() . ' ' . (int) $status['restart_pending'];\n    }\n}\n";
+    let project = Project::new("full-opcache", &[("app/Probe.php", probe), ("app/Web.sharp", &index(0))]);
+    project.write("cache.php", &cached_array(0));
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Probe.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.write(
+        "ini/opcache.ini",
+        "opcache.enable_cli=1\nopcache.memory_consumption=32\nopcache.file_update_protection=0\nopcache.jit=disable\n",
+    );
+    let ini = project.root.join("ini");
+    let server = Server::serving(
+        &project.root.join("app/Web.sharp"),
+        &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))],
+    );
+    let first = server.get("/", &[]).body;
+    let mut processes = vec![first.split(' ').nth(1).expect("the process").to_owned()];
+
+    let mut last = first;
+    for save in 1..=12 {
+        project.write("cache.php", &cached_array(save));
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + save as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(project.root.join("cache.php"))
+            .and_then(|file| file.set_modified(modified))
+            .expect("the file's time");
+        project.write("app/Web.sharp", &index(save));
+        project.compile();
+        let served = within_two_seconds(
+            || server.get("/", &[]),
+            |reply| reply.status != 200 || reply.body.starts_with(&format!("{save} ")),
+        );
+        assert_eq!(served.status, 200, "save {save}: {}", server.stderr.lock().expect("the stderr buffer"));
+        assert!(served.body.starts_with(&format!("{save} ")), "save {save}: {}", served.body);
+        let process = served.body.split(' ').nth(1).expect("the process").to_owned();
+        if !processes.contains(&process) {
+            processes.push(process);
+        }
+        last = served.body;
+    }
+
+    assert!(processes.len() > 1, "one process served all 12 saves: {last}");
+    // The requests after the last switch can fill opcache, which the next save moves from.
+    project.write("app/Web.sharp", &index(13));
+    project.compile();
+    let moved = within_two_seconds(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
+    assert!(moved.ends_with(" 0"), "opcache waits for its restart: {moved}");
 }
 
 /// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's
@@ -2627,9 +2706,9 @@ fn messages(fields: &[(u64, Field)], number: u64) -> Vec<&[u8]> {
 fn key_value(bytes: &[u8]) -> (String, Option<String>) {
     let fields = protobuf_fields(bytes);
     let key = String::from_utf8(messages(&fields, 1)[0].to_vec()).expect("a key");
-    let value = messages(&fields, 2)
-        .first()
-        .and_then(|value| messages(&protobuf_fields(value), 1).first().map(|text| String::from_utf8_lossy(text).into_owned()));
+    let value = messages(&fields, 2).first().and_then(|value| {
+        messages(&protobuf_fields(value), 1).first().map(|text| String::from_utf8_lossy(text).into_owned())
+    });
     (key, value)
 }
 
@@ -2672,7 +2751,11 @@ fn exported_records(body: &[u8]) -> Vec<ExportedRecord> {
                     .unwrap_or(0);
                 let body = messages(&fields, 5)
                     .first()
-                    .and_then(|body| messages(&protobuf_fields(body), 1).first().map(|text| String::from_utf8_lossy(text).into_owned()))
+                    .and_then(|body| {
+                        messages(&protobuf_fields(body), 1)
+                            .first()
+                            .map(|text| String::from_utf8_lossy(text).into_owned())
+                    })
                     .unwrap_or_default();
                 let attributes = messages(&fields, 6).into_iter().map(key_value).collect();
                 records.push(ExportedRecord { service: service.clone(), severity, body, attributes });
@@ -2728,7 +2811,10 @@ fn the_library_logger_exports_a_throwing_requests_record_over_otlp_and_none_for_
     assert_eq!(record.attribute("method"), Some("GET"));
     assert_eq!(record.attribute("path"), Some("/throw"));
     assert_eq!(record.attribute("exception.type"), Some("Sharp.ArgumentException"));
-    assert!(stderr.contains(r#""message":"An unhandled exception has occurred while executing the request.""#), "{stderr}");
+    assert!(
+        stderr.contains(r#""message":"An unhandled exception has occurred while executing the request.""#),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2747,7 +2833,10 @@ fn php_http_starts_only_with_an_otlp_log_exporter_it_knows_and_an_endpoint_it_ca
         "{unset}"
     );
     let unknown = stops_before_listening(&front, &[("OTEL_LOGS_EXPORTER", "zipkin")]);
-    assert!(unknown.contains(r#"OTEL_LOGS_EXPORTER is "zipkin", which is not one of otlp, console and none"#), "{unknown}");
+    assert!(
+        unknown.contains(r#"OTEL_LOGS_EXPORTER is "zipkin", which is not one of otlp, console and none"#),
+        "{unknown}"
+    );
     let relative = stops_before_listening(
         &front,
         &[("OTEL_LOGS_EXPORTER", "otlp"), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "otlp.example.com/v1/logs")],
@@ -2787,13 +2876,17 @@ fn a_full_export_queue_drops_records_and_says_how_many_in_the_loggers_shape() {
 
     assert_eq!(server.get("/flood", &[]).status, 200);
 
-    let warning = r#""level":"Warning","message":"OTLP log export dropped records: the queue was full","fields":{"dropped":"#;
+    let warning =
+        r#""level":"Warning","message":"OTLP log export dropped records: the queue was full","fields":{"dropped":"#;
     let ceiling = Instant::now() + Duration::from_secs(20);
     while !server.stderr.lock().expect("the stderr buffer").contains(warning) && Instant::now() < ceiling {
         std::thread::park_timeout(Duration::from_millis(20));
     }
     let stderr = server.stderr.lock().expect("the stderr buffer").clone();
-    let line = stderr.lines().find(|line| line.contains(warning)).unwrap_or_else(|| panic!("no warning:\n{}", &stderr[stderr.len().saturating_sub(2000)..]));
+    let line = stderr
+        .lines()
+        .find(|line| line.contains(warning))
+        .unwrap_or_else(|| panic!("no warning:\n{}", &stderr[stderr.len().saturating_sub(2000)..]));
     assert!(line.starts_with(r#"{"timestamp":""#) && line.ends_with(r#"},"exception":null}"#), "{line}");
 }
 
@@ -2827,9 +2920,10 @@ fn a_stopped_server_sends_the_records_still_queued_before_it_exits() {
 
     // php-http waited for the receiver's answer before it exited, so the record is there already.
     let records = receiver.records(0);
-    assert_eq!(records.iter().map(|record| record.body.as_str()).collect::<Vec<_>>(), [
-        "An unhandled exception has occurred while executing the request."
-    ]);
+    assert_eq!(
+        records.iter().map(|record| record.body.as_str()).collect::<Vec<_>>(),
+        ["An unhandled exception has occurred while executing the request."]
+    );
 }
 
 #[test]
@@ -3003,8 +3097,10 @@ fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
     let send = |body: &str| server.post("/mcp", "application/json", body.as_bytes());
 
     let listed = send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-    let called = send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3}}}"#);
-    let refused = send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add","arguments":{"a":"two"}}}"#);
+    let called =
+        send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3}}}"#);
+    let refused =
+        send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add","arguments":{"a":"two"}}}"#);
 
     let stderr = server.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!(listed.status, 200, "{stderr}");
@@ -3057,7 +3153,8 @@ public class LibraryTools
 
 const MCP_ASK: &str = "namespace App;\n\ninternal struct Ask\n{\n    public Ask(internal int id { get; }) {}\n}\n";
 
-const MCP_SWIPE: &str = "namespace App;\n\ninternal struct Swipe\n{\n    public Swipe(internal int id { get; }) {}\n}\n";
+const MCP_SWIPE: &str =
+    "namespace App;\n\ninternal struct Swipe\n{\n    public Swipe(internal int id { get; }) {}\n}\n";
 
 const MCP_BLOCK: &str = r#"namespace App;
 
@@ -3169,8 +3266,7 @@ const ORDER_ROUTE: &str =
 
 #[test]
 fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {
-    let project =
-        Project::new("endpoint", &[("app/Web.sharp", ENDPOINT_WEB), ("app/OrderRoute.sharp", ORDER_ROUTE)]);
+    let project = Project::new("endpoint", &[("app/Web.sharp", ENDPOINT_WEB), ("app/OrderRoute.sharp", ORDER_ROUTE)]);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let matched = server.get("/orders/5", &[]);
@@ -3229,7 +3325,8 @@ public class Web
 }
 "#;
 
-const TENANT: &str = "namespace App;\n\ninternal class Tenant\n{\n    public Tenant(public string file { get; }) {}\n}\n";
+const TENANT: &str =
+    "namespace App;\n\ninternal class Tenant\n{\n    public Tenant(public string file { get; }) {}\n}\n";
 
 const APP_TENANTS: &str = r#"namespace App;
 

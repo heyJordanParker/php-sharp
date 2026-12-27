@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
+#[cfg(unix)]
+use mago_database::clock::WATCH_DEADLINE;
 use mago_database::process;
 
 const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public int total() => 1;\n}\n";
@@ -389,6 +391,66 @@ fn migrations_add_writes_an_empty_migration_named_by_its_time() {
     assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
 }
 
+/// `migrations add` and `database update` each write a class of their own into the compiled folder, build the project
+/// with it and run it, so the build keeps it, in a library as in an app.
+#[test]
+fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
+    let install = crate::common::compiling::linked_install();
+    let libexec = install.sharp.parent().unwrap().with_file_name("libexec").join("sharp");
+    crate::common::script(&libexec.join("php-http"), "test -f \"$2\" && echo \"ran $2\"\n");
+    std::fs::write(libexec.join("composer.phar"), "").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("app/Data")).unwrap();
+    std::fs::write(
+        root.join("sharp.toml"),
+        "[workspace]\nname = \"acme/store\"\nnamespace = \"App\"\nlibrary = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Data/Word.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n[Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public late int id { get; private set; }\n\n    public string text { get; set; } = \"\";\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Data/AppData.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.DbContext;\nimport Sharp.Data.DbSet;\n\npublic class AppData : DbContext\n{\n    public AppData(Database database) : super(database) {}\n\n    public DbSet<Word> words => this.set<Word>();\n}\n",
+    )
+    .unwrap();
+    let module = |imports: &str, bindings: &str| {
+        std::fs::write(
+            root.join("app/Module.sharp"),
+            format!("namespace App;\n\nimport Sharp.Data.Database;\n{imports}import Sharp.Data.SystemSqliteDatabase;\n\nmodule\n{{\n    singleton Database = new SystemSqliteDatabase(\"app.db\");\n{bindings}}}\n"),
+        )
+        .unwrap();
+    };
+    module("", "");
+    let ran = |arguments: &[&str], program: &str| {
+        let output = process::output(
+            Command::new(&install.sharp)
+                .args(["--no-version-check", "--colors", "never"])
+                .args(arguments)
+                .current_dir(root),
+        )
+        .unwrap();
+
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{printed}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(printed.contains(&format!("ran {program}")), "{printed}");
+    };
+
+    ran(&["migrations", "add", "First"], ".sharp/migrations-add/SharpMigrationsAdd.sharp");
+    // The engine here is a script, so `migrations add` wrote no migration.
+    std::fs::create_dir_all(root.join("app/Migrations")).unwrap();
+    std::fs::write(
+        root.join("app/Migrations/M20261226000000_First.sharp"),
+        "namespace App.Migrations;\n\nimport Sharp.Data.Migration;\nimport Sharp.Data.MigrationBuilder;\n\npublic class M20261226000000_First : Migration\n{\n    public override string id => \"M20261226000000_First\";\n\n    public override void up(MigrationBuilder schema) => schema.sql(\"CREATE TABLE words (id INTEGER PRIMARY KEY)\");\n\n    public override void down(MigrationBuilder schema) => schema.dropTable(\"words\");\n}\n",
+    )
+    .unwrap();
+    module("import Sharp.Data.Migrations;\n", "    transient Migrations = Migrations;\n");
+    ran(&["database", "update"], ".sharp/database-update/SharpDatabaseUpdate.sharp");
+}
+
 /// The project's sources are `composer.json`'s: each `autoload` and `autoload-dev` folder and file, less
 /// `autoload.exclude-from-classmap`, with no `mago.toml`.
 #[test]
@@ -446,6 +508,52 @@ fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
     assert_eq!(output.status.code(), Some(0), "{printed}");
     assert!(!printed.contains("PHPUnit"), "{printed}");
     assert!(!root.join("vendor").exists(), "{printed}");
+}
+
+/// `sharp test --no-run --watch` checks the tests again on each save, and prints each save's result between its
+/// "changed." line and its "Watching for changes." line, on one pipe, as a program that reads it needs.
+#[cfg(unix)]
+#[test]
+fn a_test_watch_prints_each_save_s_errors_as_one_round() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let test = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class StepTests\n{\n    [Test]\n    public void steps()\n    {\n        Expect.that(this.one() == 1);\n    }\n\n    private int one() => 1;\n}\n";
+    crate::common::compiling::write(root, "sharp.toml", "[workspace]\nname = \"app/stepped\"\nnamespace = \"App\"\n");
+    crate::common::compiling::write(
+        root,
+        "app/Commands.sharp",
+        "namespace App;\n\nimport Sharp.System.ExitCode;\n\npublic class Commands\n{\n    public ExitCode main() => ExitCode.success;\n}\n",
+    );
+    crate::common::compiling::write(root, "tests/StepTests.sharp", test);
+    let watch = crate::common::Watch::start(
+        Command::new("sh")
+            .args(["-c", "exec \"$0\" \"$@\" >&2", env!("CARGO_BIN_EXE_sharp")])
+            .args(["--no-version-check", "--colors", "never", "test", "--no-run", "--watch"])
+            .env("MAGO_LOG", "info")
+            .current_dir(root),
+        WATCH_DEADLINE,
+    );
+    let rounds = |seen: &str| seen.matches("Watching for changes").count();
+    let round = |number: usize| watch.log().split("Watching for changes").nth(number).unwrap_or_default().to_owned();
+
+    assert!(watch.until(|seen| rounds(seen) >= 1), "{}", watch.log());
+    crate::common::compiling::write(
+        root,
+        "tests/StepTests.sharp",
+        &test.replace("private int one", "private string one"),
+    );
+    assert!(watch.until(|seen| rounds(seen) >= 2), "{}", watch.log());
+    crate::common::compiling::write(root, "tests/StepTests.sharp", test);
+    assert!(watch.until(|seen| rounds(seen) >= 3), "{}", watch.log());
+
+    let (first, broken, repaired) = (round(0), round(1), round(2));
+    let log = watch.stop();
+    assert!(first.contains("No issues found."), "{log}");
+    assert!(broken.contains("tests/StepTests.sharp changed."), "{log}");
+    // The message alone: under GitHub Actions the errors print as its annotations.
+    assert!(broken.contains("`==` cannot compare `string` with `int`."), "{log}");
+    assert!(repaired.contains("tests/StepTests.sharp changed."), "{log}");
+    assert!(repaired.contains("No issues found."), "{log}");
 }
 
 /// A new project's `[dependencies]` lists nothing, and no restore has written a sharp.lock yet.
@@ -546,7 +654,6 @@ mod stops {
     use std::process::Stdio;
     use std::time::Duration;
 
-    use mago_database::clock::WATCH_DEADLINE;
     use mago_database::clock::poll_until;
 
     use super::*;
@@ -590,14 +697,15 @@ mod stops {
         }
 
         /// Starts `sharp <command>` in the project, and waits until its engine host recorded `count` processes.
-        fn start(&self, command: &str, count: usize) -> Running {
+        fn start(&self, command: &[&str], count: usize) -> Running {
             let processes = self.project.path().join("processes");
             std::fs::write(&processes, "").unwrap();
             let printed = self.project.path().join("printed");
             let log = std::fs::File::create(&printed).unwrap();
             let sharp = process::spawn(
                 Command::new(&self.install.sharp)
-                    .args(["--no-version-check", "--colors", "never", command])
+                    .args(["--no-version-check", "--colors", "never"])
+                    .args(command)
                     .current_dir(self.project.path())
                     .stdin(Stdio::null())
                     .stdout(log.try_clone().unwrap())
@@ -611,7 +719,7 @@ mod stops {
 
                 written.ends_with('\n') && running.processes.len() == count
             });
-            assert!(recorded, "sharp {command}: {}", std::fs::read_to_string(&printed).unwrap());
+            assert!(recorded, "sharp {command:?}: {}", std::fs::read_to_string(&printed).unwrap());
 
             running
         }
@@ -656,7 +764,7 @@ mod stops {
         let stopped = Stopped::new("echo $$ >> \"$processes\"\nexec sleep 1000");
 
         for (signal, code) in [(libc::SIGHUP, None), (libc::SIGINT, Some(0)), (libc::SIGTERM, Some(0))] {
-            let mut running = stopped.start("watch", 1);
+            let mut running = stopped.start(&["watch"], 1);
             // The server stays in `sharp`'s process group, so it reads what the developer types.
             // SAFETY: `getpgid` only reads the group of a process.
             let groups = [running.processes[0], libc::pid_t::try_from(running.sharp.id()).unwrap()]
@@ -675,12 +783,14 @@ mod stops {
         // A test that never ends, which started a program of its own.
         let stopped = Stopped::new("sleep 1000 &\necho $$ $! >> \"$processes\"\nwait");
 
-        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
-            let mut running = stopped.start("test", 2);
+        for command in [&["test"][..], &["test", "--watch"]] {
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
+                let mut running = stopped.start(command, 2);
 
-            running.stop(signal);
+                running.stop(signal);
 
-            assert!(running.ended(), "a test process ran on after signal {signal}");
+                assert!(running.ended(), "a test process of {command:?} ran on after signal {signal}");
+            }
         }
     }
 }
