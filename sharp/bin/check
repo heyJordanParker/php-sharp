@@ -968,19 +968,19 @@ image_leaves_sharp_as_given() {
 }
 # sharp/bin/version gives a commit with a Version trailer that version, and counts one patch for each merge after it, or
 # the next minor for a merge whose title has `!` before its colon, and nothing for a commit pushed straight to master.
-# A repository with no trailer counts from the newest public release, which the check's gh prints, and a depth-1 clone,
-# as a CI checkout of master is, fetches the history since it (#2649, #2861).
+# A repository with no trailer counts from the newest public release, the tag at origin's production branch, not a newer
+# tag no release published, and a depth-1 clone, as a CI checkout of master is, fetches the history since it (#2649,
+# #2861).
 versions_follow_history() {
   local folder="$TMPDIR/version" repository origin bare printed case expected commit title
   repository="$folder/repository" origin="$folder/origin.git" bare="$folder/none"
-  mkdir -p "$folder/bin" "$repository/sharp/bin"
-  printf '#!/bin/sh\nprintf "v0.1.4\\nv0.1.3\\nv0.0.9\\nnightly\\n"\n' > "$folder/bin/gh"
-  chmod +x "$folder/bin/gh"
+  mkdir -p "$repository/sharp/bin"
   git init -q -b master "$repository"
   cp "$root/sharp/bin/version" "$root/sharp/bin/network" "$repository/sharp/bin/"
   fixture_git "$repository" add sharp
   fixture_git "$repository" commit -q -m "release: 0.1.4" -m "Version: 0.1.4"
-  fixture_git "$repository" tag v0.1.4
+  fixture_git "$repository" tag -a -m v0.1.4 v0.1.4
+  fixture_git "$repository" branch production
   for case in "fix: a|0.1.5" "feat!: b|0.2.0" "fix: c|0.2.1"; do
     IFS='|' read -r title expected <<< "$case"
     fixture_git "$repository" switch -q -c work
@@ -1000,18 +1000,29 @@ versions_follow_history() {
     echo "sharp/bin/version printed '$printed' for a commit pushed straight to master, not 0.2.1." >&2
     return 1
   fi
+  fixture_git "$repository" tag v0.9.0
   git clone -q --bare "$repository" "$origin"
   git clone -q --depth 1 "file://$origin" "$folder/shallow"
-  printed=$(cd "$folder/shallow" && PATH="$folder/bin:$PATH" sharp/bin/version HEAD 2>&1)
+  printed=$(cd "$folder/shallow" && sharp/bin/version HEAD 2>&1)
   if [[ $printed != 0.2.1 ]]; then
     echo "sharp/bin/version printed '$printed' in a depth-1 clone, not 0.2.1." >&2
     return 1
   fi
   git init -q -b master "$bare"
   fixture_git "$bare" commit -q --allow-empty -m base
-  printed=$(cd "$bare" && PATH="$folder/bin:$PATH" "$root/sharp/bin/version" HEAD)
+  fixture_git "$bare" tag v0.1.4
+  fixture_git "$bare" branch production
+  fixture_git "$bare" commit -q --allow-empty -m newer
+  fixture_git "$bare" tag v0.9.0
+  git -C "$bare" remote add origin .
+  printed=$(cd "$bare" && "$root/sharp/bin/version" HEAD)
   if [[ $printed != 0.1.4 ]]; then
     echo "sharp/bin/version printed '$printed' with no trailer in history, not the newest public release 0.1.4." >&2
+    return 1
+  fi
+  fixture_git "$bare" tag -d v0.1.4 > /dev/null
+  if printed=$(cd "$bare" && "$root/sharp/bin/version" HEAD 2>&1) || [[ $printed != *"no public release to count from"* ]]; then
+    echo "sharp/bin/version didn't stop with no version tag at production, and printed: $printed" >&2
     return 1
   fi
 }
