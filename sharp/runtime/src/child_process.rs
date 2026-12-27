@@ -369,9 +369,12 @@ impl Started {
     }
 }
 
+// PHP lets go of a program the same way: its pipes close, and only one that ended is collected.
 impl Drop for Started {
     fn drop(&mut self) {
-        self.wait(None);
+        self.input = None;
+        self.output = None;
+        drop(self.child.try_wait());
     }
 }
 

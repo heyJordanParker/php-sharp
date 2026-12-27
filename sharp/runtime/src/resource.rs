@@ -31,7 +31,7 @@ enum Holding {
     /// The program, and the pipes `proc_close` closes before it waits.
     Process(Process, Vec<Resource>),
     Context(Context),
-    /// A program `Process.start` started, which is waited for once nothing holds it.
+    /// A program `Process.start` started.
     Started(Started),
 }
 
