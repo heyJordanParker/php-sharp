@@ -776,6 +776,16 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
+    if let Some(options) = curl::share_property(object, b"options") {
+        let options = Property {
+            name: b"options".to_vec(),
+            visibility: Visibility::Public,
+            declared_by: Vec::new(),
+            value: options,
+        };
+
+        return Some(Shape { class: curl::PERSISTENT_CLASS.name.to_vec(), properties: vec![options] });
+    }
     if let Some(properties) = date_time::interval_properties(object) {
         let properties = properties.into_iter().map(|(name, value)| Property {
             name: name.to_vec(),
