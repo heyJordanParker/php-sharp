@@ -285,9 +285,8 @@ macro_rules! on_database {
 macro_rules! on_statement {
     ($name:ident, $answer:expr) => {
         unsafe extern "C" fn $name(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-            // SAFETY: a method's call passes its arguments so.
             let answer: fn(&Query, &Mixed, &[Mixed]) -> Mixed = $answer;
-            // SAFETY: as above.
+            // SAFETY: a method's call passes its arguments so.
             unsafe {
                 method::<Box<Query>>(&STATEMENT, arguments, count, |query, object, rest| answer(query, object, rest))
             }
@@ -1056,7 +1055,7 @@ on_statement!(column_meta, |query: &Query, _, rest| {
         tell("table", Mixed::text(&table));
     }
     let flags = declared.map(|flag| Mixed::text(flag.as_bytes()));
-    tell("flags", Mixed::Array(Array::list(flags.into_iter())));
+    tell("flags", Mixed::Array(Array::list(flags)));
     tell("name", Mixed::text(&name_of(query, column)));
     tell("len", Mixed::Int(-1));
     tell("precision", Mixed::Int(0));
