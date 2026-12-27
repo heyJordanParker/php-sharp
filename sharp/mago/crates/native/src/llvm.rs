@@ -2394,7 +2394,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(match place {
             Place::Local(local) => (None, self.locals[local.0]),
             Place::Field(object, class, index) => {
-                let (object, slot, _) = self.field(object, *class, *index)?;
+                let (object, lent, slot, _) = self.field(object, *class, *index)?;
+                // What changes the place releases the object, so it holds a lent one itself.
+                if lent {
+                    self.retain(object)?;
+                }
                 (Some(object), slot)
             }
             Place::Element(outer, index) => {
