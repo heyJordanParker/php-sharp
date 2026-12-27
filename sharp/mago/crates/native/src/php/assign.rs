@@ -23,13 +23,16 @@ use crate::mir::Type;
 pub(super) const CHANGES: &str = "A variable that changes its type";
 
 impl Front<'_> {
-    /// The function, written again for each variable it turns out to give more than one type.
+    /// The function, written again for each variable it turns out to give more than one type, or to pass where the
+    /// reference is kept.
     pub(super) fn retyped(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.widened.clear();
+        self.kept.clear();
         loop {
-            let (called, lambdas, known) = (self.called.len(), self.lambdas.len(), self.widened.len());
+            let (called, lambdas) = (self.called.len(), self.lambdas.len());
+            let known = self.widened.len() + self.kept.len();
             let written = self.function(class, name);
-            if written.is_ok() || self.widened.len() == known {
+            if written.is_ok() || self.widened.len() + self.kept.len() == known {
                 return written;
             }
             self.called.truncate(called);
