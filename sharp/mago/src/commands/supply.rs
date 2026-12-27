@@ -39,6 +39,8 @@ pub struct Supplied {
     pub variables: Vec<(String, String)>,
     /// The databases among them, which `sharp` brings up to date.
     pub databases: Option<Databases>,
+    /// The folders of the programs of `[conda-dependencies]`, which each task finds first.
+    pub programs: Vec<PathBuf>,
 }
 
 /// The databases `sharp` supplies to a project.
@@ -77,7 +79,8 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     }
     let failed = |error: String| format!("error: {error}");
     let runs_on = project::read_runs_on(root, project::this_platform()).map_err(failed)?;
-    let services = Services::of(runs_on.services, programs(root)?, set);
+    let programs = programs(root)?;
+    let services = Services::of(runs_on.services, programs.clone(), set);
     let (mut servers, mut mysql, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, reached) in read(root)? {
         match reached.server {
@@ -88,7 +91,7 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
             Server::Redis => caches.push(name),
         }
     }
-    let mut supplied = Supplied::default();
+    let mut supplied = Supplied { programs, ..Supplied::default() };
     if !files.is_empty() {
         folder::prepare(root).map_err(|error| format!("error: {}/.data can't be written: {error}.", root.display()))?;
         for name in files {

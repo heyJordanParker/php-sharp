@@ -21,6 +21,8 @@ use clap::Parser;
 
 use mago_analyzer::effects::Server;
 use mago_database::process;
+use mago_database::project;
+use mago_extension_api::ForegroundProcess;
 use mago_session::mysql;
 use mago_session::postgres;
 use mago_sharp_bridge::unit;
@@ -28,6 +30,7 @@ use mago_sharp_bridge::unit;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::supply;
+use crate::commands::task;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
 use crate::config::Environment;
@@ -57,6 +60,9 @@ enum Program {
     },
 }
 
+/// The program of a project's commands.
+const COMMANDS: &str = "app/Commands.sharp";
+
 /// The app `sharp run` and `sharp watch` start: what runs, from which install, in which folder and with which
 /// environment variables.
 pub struct App {
@@ -68,6 +74,8 @@ pub struct App {
     environment: Vec<(String, String)>,
     /// The databases `sharp` supplied, which it brings up to date before the app starts.
     databases: Option<supply::Databases>,
+    /// The folders of the programs `sharp` supplied, which the project's tasks find first.
+    programs: Vec<PathBuf>,
 }
 
 impl App {
@@ -99,7 +107,7 @@ impl App {
 
         let (root, directory) = (root.to_path_buf(), root.to_path_buf());
 
-        Ok(Self { install, root, directory, program, listen, environment, databases: None })
+        Ok(Self { install, root, directory, program, listen, environment, databases: None, programs: Vec::new() })
     }
 
     fn script(install: Install, root: &Path, file: &str) -> Self {
@@ -111,6 +119,7 @@ impl App {
             listen: None,
             environment: Vec::new(),
             databases: None,
+            programs: Vec::new(),
         }
     }
 
@@ -124,6 +133,7 @@ impl App {
             listen: None,
             environment: Vec::new(),
             databases: None,
+            programs: Vec::new(),
         }
     }
 
@@ -133,6 +143,7 @@ impl App {
         let supplied = supply::servers(&self.root, &self.environment)?;
         self.environment.extend(supplied.variables);
         self.databases = supplied.databases.or_else(|| self.databases.take());
+        self.programs = supplied.programs;
 
         Ok(())
     }
@@ -141,27 +152,36 @@ impl App {
     /// gives each user the code connects to a PostgreSQL as its login. The error is the code `sharp` exits with, after it printed what
     /// is wrong.
     pub fn prepare_database(&self, configuration: &Configuration, color_choice: ColorChoice) -> Result<(), ExitCode> {
-        let Some(databases) = &self.databases else {
+        if self.databases.is_none() {
             return Ok(());
-        };
-        let failed = |message: String| {
-            eprintln!("{message}");
-
-            ExitCode::FAILURE
-        };
+        }
         if !supply::migrations(&self.root).map_err(failed)?.is_empty() {
-            // Each address the database gave the app gives the migrations its owner's.
-            let mut as_owner = self.environment.clone();
-            as_owner.extend_from_slice(&databases.owner);
-            let source = database_update_source("");
-            let code = run_generated(configuration.clone(), color_choice, DATABASE_UPDATE_FILE, &source, &as_owner)
-                .map_err(|error| failed(format!("error: {error}")))?;
-            if code != ExitCode::SUCCESS {
-                return Err(code);
-            }
+            self.update_database(configuration, color_choice, "")?;
         }
 
-        for logins in &databases.servers {
+        self.give_logins()
+    }
+
+    /// Runs `sharp database update`'s program with `options`, as the owner of each database `sharp` supplied.
+    fn update_database(
+        &self,
+        configuration: &Configuration,
+        color_choice: ColorChoice,
+        options: &str,
+    ) -> Result<(), ExitCode> {
+        // Each address the database gave the app gives the migrations its owner's.
+        let mut as_owner = self.environment.clone();
+        as_owner.extend(self.databases.iter().flat_map(|databases| databases.owner.clone()));
+        let source = database_update_source(options);
+        let code = run_generated(configuration.clone(), color_choice, DATABASE_UPDATE_FILE, &source, &as_owner)
+            .map_err(|error| failed(format!("error: {error}")))?;
+
+        if code == ExitCode::SUCCESS { Ok(()) } else { Err(code) }
+    }
+
+    /// Gives each user the code connects to a database `sharp` supplied as its login.
+    fn give_logins(&self) -> Result<(), ExitCode> {
+        for logins in self.databases.iter().flat_map(|databases| &databases.servers) {
             let give = if logins.server == Server::MySql { mysql::give_logins } else { postgres::give_logins };
             give(&logins.programs, logins.port, &logins.password, &logins.users).map_err(|error| {
                 failed(format!("error: sharp can't give the database's users their logins: {error}"))
@@ -169,6 +189,37 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Runs the tasks of `[workspace] depends-on`, with the app's variables. The error is the code `sharp` exits with,
+    /// after it printed what is wrong.
+    pub fn run_tasks_before(&self) -> Result<(), ExitCode> {
+        let runs_on = project::read_runs_on(&self.root, project::this_platform())
+            .map_err(|error| failed(format!("error: {error}")))?;
+        let names: Vec<&str> = runs_on.depends_on.iter().map(String::as_str).collect();
+
+        task::run_first(&self.root, &names, &self.environment, &self.programs).map_err(failed)
+    }
+
+    /// Each process of the app: the app itself, then each command of `[workspace] workers`.
+    pub fn commands(&self) -> Result<Vec<Command>, String> {
+        let runs_on =
+            project::read_runs_on(&self.root, project::this_platform()).map_err(|error| format!("error: {error}"))?;
+        if !runs_on.workers.is_empty() && !self.root.join(COMMANDS).is_file() {
+            return Err(format!("error: [workspace] workers names commands of {COMMANDS}, which this project lacks."));
+        }
+        let mut commands = vec![self.command()];
+        for worker in &runs_on.workers {
+            let mut command = self.install.program();
+            command
+                .arg(COMMANDS)
+                .args(worker.split_whitespace())
+                .current_dir(&self.directory)
+                .envs(self.environment.iter().map(|(name, value)| (name, value)));
+            commands.push(command);
+        }
+
+        Ok(commands)
     }
 
     /// Runs the project's settings check before the app starts. The error is the code the check exits with, after it
@@ -229,6 +280,27 @@ impl App {
     }
 }
 
+/// Prints what is wrong, and gives the code `sharp` then exits with.
+fn failed(message: String) -> ExitCode {
+    eprintln!("{message}");
+
+    ExitCode::FAILURE
+}
+
+/// Runs the processes of an app until the first of them, the app itself, ends, and exits as it did.
+fn run_beside(commands: Vec<Command>) -> ExitCode {
+    let started: std::io::Result<Vec<ForegroundProcess>> =
+        commands.into_iter().map(|mut command| ForegroundProcess::spawn(&mut command)).collect();
+    let status = started.and_then(|mut processes| match processes.first_mut() {
+        Some(app) => app.wait(),
+        None => Err(std::io::Error::other("there is no app")),
+    });
+    match status {
+        Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from),
+        Err(error) => failed(format!("error: sharp can't start the app: {error}.")),
+    }
+}
+
 /// The address `php-http` listens on for `--urls`, one URL as `http://127.0.0.1:3000`.
 fn listen_address(urls: &str) -> Result<String, String> {
     let address = urls.strip_prefix("http://").or_else(|| urls.strip_prefix("https://")).unwrap_or(urls);
@@ -255,7 +327,7 @@ fn free_port(first: u16) -> Option<u16> {
 }
 
 /// The variables of the project's `.env` that the shell doesn't set, so the shell's value wins.
-fn development_environment(root: &Path) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn development_environment(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut environment = read_environment_file(&root.join(".env"))?;
     environment.retain(|(name, _)| std::env::var_os(name).is_none());
 
@@ -433,16 +505,27 @@ impl RunCommand {
             if let Err(code) = app.prepare_database(&configuration, color_choice) {
                 return Ok(code);
             }
+            if let Err(code) = app.run_tasks_before() {
+                return Ok(code);
+            }
         }
 
         if let Err(code) = app.check_settings() {
             return Ok(code);
         }
 
+        let mut commands = match app.commands() {
+            Ok(commands) => commands,
+            Err(message) => return Ok(failed(message)),
+        };
+        if commands.len() > 1 {
+            return Ok(run_beside(commands));
+        }
+
         // The app takes the place of `sharp`, so a signal sent to `sharp`, as a container's stop sends it, reaches the app,
         // and the app's exit status is `sharp`'s.
         #[allow(clippy::disallowed_methods, reason = "exec starts no second process, so SPAWNING has nothing to hold")]
-        let error = app.command().exec();
+        let error = commands.remove(0).exec();
         eprintln!("error: sharp can't start the app: {error}.");
 
         Ok(ExitCode::FAILURE)
@@ -491,7 +574,28 @@ impl DatabaseUpdateCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        run_generated(configuration, color_choice, DATABASE_UPDATE_FILE, &database_update_source(&options), &[])
+        // The build names the servers the code reaches.
+        let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+        let root = configuration.source.workspace.clone();
+        let app = Install::find().and_then(|install| {
+            let mut app = App::script(install, &root, DATABASE_UPDATE_FILE);
+            app.environment = development_environment(&root)?;
+            app.supply_servers()?;
+
+            Ok(app)
+        });
+        let app = match app {
+            Ok(app) => app,
+            Err(message) => return Ok(failed(message)),
+        };
+        if let Err(code) = app.update_database(&configuration, color_choice, &options) {
+            return Ok(code);
+        }
+
+        Ok(app.give_logins().err().unwrap_or(ExitCode::SUCCESS))
     }
 }
 

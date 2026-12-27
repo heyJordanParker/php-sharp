@@ -124,6 +124,10 @@ Goes to: the program, until it ends.
 Sees: `sharp run` prints "Installed redis-server 8.2.1." for each program of `[conda-dependencies]` a computer takes for the first time, and "Installed mercure." for an archive it downloads, runs the tasks the service depends on, then the program. The service starts when something first connects to it, and writes to `.data/services/<name>/log`. A service that ends before it listens fails that connection, and `.data/session.log` names its log.
 Goes to: the program, until it ends.
 
+## Run a project with workers
+Sees: `sharp run` runs each task of `[workspace] depends-on`, as "css: bun run css" or "css: up to date", then the app, with each worker's output among its own. `sharp watch` starts the app and its workers again after each build. A task that fails stops the run.
+Goes to: the app, until it ends, which ends its workers.
+
 ## Run a project with a setting missing or wrong
 Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production` a missing setting is an error too.
 Goes to: the program, or the shell after an error.

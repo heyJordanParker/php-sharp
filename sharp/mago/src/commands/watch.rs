@@ -47,23 +47,33 @@ impl WatchCommand {
             .chain([OsString::from("build")])
             .collect();
         let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
-        let mut running: Option<ForegroundProcess> = None;
+        let mut running: Vec<ForegroundProcess> = Vec::new();
         loop {
             if !changes.build()? {
                 eprintln!("error: the build failed. The app keeps running until the next save.");
             } else if let Err(message) = app.supply_servers() {
                 eprintln!("{message}");
-            } else if app.prepare_database(&configuration, ColorChoice::Auto).is_ok() && app.check_settings().is_ok() {
-                // Dropping the last app stops it, so the next one can listen where it did.
-                drop(running.take());
-                running = match ForegroundProcess::spawn(&mut app.command()) {
-                    Ok(app) => Some(app),
-                    Err(error) => {
-                        eprintln!("error: sharp can't start the app: {error}.");
+            } else if app.prepare_database(&configuration, ColorChoice::Auto).is_ok()
+                && app.run_tasks_before().is_ok()
+                && app.check_settings().is_ok()
+            {
+                match app.commands() {
+                    Ok(commands) => {
+                        // Dropping the last app stops it, so the next one can listen where it did.
+                        running.clear();
+                        for mut command in commands {
+                            match ForegroundProcess::spawn(&mut command) {
+                                Ok(process) => running.push(process),
+                                Err(error) => {
+                                    eprintln!("error: sharp can't start the app: {error}.");
 
-                        return Ok(ExitCode::FAILURE);
+                                    return Ok(ExitCode::FAILURE);
+                                }
+                            }
+                        }
                     }
-                };
+                    Err(message) => eprintln!("{message}"),
+                }
             }
             changes.follow_the_last_build();
             let changed = changes.wait()?;
