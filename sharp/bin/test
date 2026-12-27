@@ -1878,12 +1878,48 @@ check_supplied_sqlite() {
   fi
 }
 
+# `sharp run` of a project that reads a Redis address nobody gave: it installs Redis from conda-forge, has the folder's
+# session start it, and keeps its keys for the next run.
+check_supplied_redis() {
+  local scratch="$TMPDIR/supplied-redis" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton RedisConnection(Environment environment) =' \
+    '        new RedisConnection(environment.require<string>("REDIS_URL"));' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private RedisConnection redis,' \
+    '        private Console console,' '    ) {}' '' '    public void main()' '    {' \
+    '        const visits = this.redis.command(["INCR", "visits"]);' '        if (visits is int) {' \
+    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"visit 1"* || $second != *"visit 2"* || $second == *"Installed "* ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a Redis nobody gave an address for")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
   add_unit 1 "sharp run starts a database nobody gave an address for" '' "$root" check_supplied_database
   ready_unit "$unit"
   add_unit 1 "sharp run names a SQLite file nobody gave a path for" '' "$root" check_supplied_sqlite
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a Redis nobody gave an address for" '' "$root" check_supplied_redis
   ready_unit "$unit"
 fi
 

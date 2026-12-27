@@ -37,6 +37,7 @@ use serde::Serialize;
 use crate::Server;
 use crate::Session;
 use crate::postgres::Postgres;
+use crate::redis::Redis;
 
 /// A server stops once no connection has used it for this long.
 const SERVER_IDLE: Duration = Duration::from_mins(15);
@@ -186,6 +187,7 @@ pub fn backend(wanted: &Wanted, data: &Path, password: &str) -> io::Result<Box<d
         "postgresql" => {
             Ok(Box::new(Postgres::new(wanted.programs.clone(), data.join("postgresql"), password.to_owned())))
         }
+        "redis" => Ok(Box::new(Redis::new(wanted.programs.clone(), data.join("redis"), password.to_owned()))),
         other => Err(io::Error::other(format!("sharp runs no server named {other}."))),
     }
 }

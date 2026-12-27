@@ -70,13 +70,14 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     if set("SHARP_ENV").as_deref() == Some("Production") || !root.join(project::FILE).is_file() {
         return Ok(Supplied::default());
     }
-    let (mut servers, mut files) = (Vec::new(), Vec::new());
+    let (mut servers, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new());
     for (name, reached) in read(root)? {
         match reached.server {
             _ if set(&name).is_some() => {}
             Server::Postgres => servers.push((name, reached)),
             Server::Sqlite => files.push(name),
-            Server::MySql | Server::Redis => {}
+            Server::Redis => caches.push(name),
+            Server::MySql => {}
         }
     }
     let mut supplied = Supplied::default();
@@ -88,64 +89,83 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
         }
         supplied.databases = Some(Databases { owner: Vec::new(), postgres: None });
     }
-    if !servers.is_empty() {
-        let (variables, owner, postgres) = postgresql_server(root, servers, set)?;
-        supplied.variables.extend(variables);
-        supplied.databases = Some(Databases { owner, postgres: Some(postgres) });
-    }
+    start_servers(root, servers, caches, set, &mut supplied)?;
 
     Ok(supplied)
 }
 
-type Variables = Vec<(String, String)>;
-
-/// The variables of the PostgreSQL that `unset` reaches, those of its owner, and the server itself. `set` reads a
-/// variable somebody gave.
-fn postgresql_server(
+/// Starts the session of `root` for the PostgreSQL that `databases` reach and the Redis that `caches` reach, and adds
+/// their variables to `supplied`. `set` reads a variable somebody gave.
+fn start_servers(
     root: &Path,
-    unset: Vec<(String, Reached)>,
+    databases: Vec<(String, Reached)>,
+    caches: Vec<String>,
     set: impl Fn(&str) -> Option<String>,
-) -> Result<(Variables, Variables, PostgreSql), String> {
-    if runs_as_root()
-        && let Some(closed) =
-            closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
-    {
-        return Err(format!(
-            "error: PostgreSQL refuses to run as root, and the user nobody can't enter {}. Keep the project in a \
-             folder every user can enter, such as /app, or give the database's address.",
-            closed.display()
-        ));
+    supplied: &mut Supplied,
+) -> Result<(), String> {
+    let mut wanted = Vec::new();
+    if !databases.is_empty() {
+        if runs_as_root()
+            && let Some(closed) =
+                closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
+        {
+            return Err(format!(
+                "error: PostgreSQL refuses to run as root, and the user nobody can't enter {}. Keep the project in a \
+                 folder every user can enter, such as /app, or give the database's address.",
+                closed.display()
+            ));
+        }
+        wanted.push(Wanted { server: "postgresql".to_owned(), programs: postgresql(root)? });
     }
-    let programs = postgresql(root)?;
+    if !caches.is_empty() {
+        wanted.push(Wanted { server: "redis".to_owned(), programs: installed(root, "redis-server", &[])? });
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+
     let executable =
         std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
-    let wanted = [Wanted { server: "postgresql".to_owned(), programs: programs.clone() }];
     let connected = folder::connect(root, std::process::id(), &wanted, || {
         let mut session = Command::new(executable);
         session.arg("session").arg(root);
         folder::start(session, root)
     })
-    .map_err(|error| format!("error: sharp can't start PostgreSQL: {error}"))?;
-    let Some(&port) = connected.ports.first() else {
+    .map_err(|error| format!("error: sharp can't start a server: {error}"))?;
+    if connected.ports.len() != wanted.len() {
         return Err("error: the session of this folder gave no port.".to_owned());
-    };
+    }
     let password = connected.password;
-    let address = |user| format!("host=127.0.0.1;port={port};dbname=postgres;user={user};password={password}");
-    let users: BTreeSet<String> = unset.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
-    let passwords: BTreeSet<String> = unset
-        .iter()
-        .flat_map(|(_, reached)| reached.passwords.iter().cloned())
-        .filter(|name| set(name).is_none())
-        .collect();
-    let owner = unset.iter().map(|(name, _)| (name.clone(), format!("{};sharp_owner=1", address(OWNER)))).collect();
-    let variables = unset
-        .into_iter()
-        .map(|(name, _)| (name, address(APP)))
-        .chain(passwords.into_iter().map(|name| (name, password.clone())))
-        .collect();
-    let postgres = PostgreSql { programs, port, password, users: users.into_iter().collect() };
+    let mut ports = connected.ports.into_iter();
+    let mut wanted = wanted.into_iter();
+    if !databases.is_empty()
+        && let (Some(server), Some(port)) = (wanted.next(), ports.next())
+    {
+        let address = |user| format!("host=127.0.0.1;port={port};dbname=postgres;user={user};password={password}");
+        let users: BTreeSet<String> = databases.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
+        let passwords: BTreeSet<String> = databases
+            .iter()
+            .flat_map(|(_, reached)| reached.passwords.iter().cloned())
+            .filter(|name| set(name).is_none())
+            .collect();
+        let owner =
+            databases.iter().map(|(name, _)| (name.clone(), format!("{};sharp_owner=1", address(OWNER)))).collect();
+        supplied.variables.extend(databases.into_iter().map(|(name, _)| (name, address(APP))));
+        supplied.variables.extend(passwords.into_iter().map(|name| (name, password.clone())));
+        let postgres = PostgreSql {
+            programs: server.programs,
+            port,
+            password: password.clone(),
+            users: users.into_iter().collect(),
+        };
+        supplied.databases = Some(Databases { owner, postgres: Some(postgres) });
+    }
+    if let Some(port) = ports.next() {
+        let address = format!("redis://:{password}@127.0.0.1:{port}");
+        supplied.variables.extend(caches.into_iter().map(|name| (name, address.clone())));
+    }
 
-    Ok((variables, owner, postgres))
+    Ok(())
 }
 
 /// The settings that reach a server's address, as the last build listed them.
