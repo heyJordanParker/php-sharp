@@ -409,7 +409,9 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
-        return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr)).into());
+        let said = [output.stderr, output.stdout].concat();
+
+        return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&said)).into());
     }
 
     Ok(String::from_utf8(output.stdout)?)
