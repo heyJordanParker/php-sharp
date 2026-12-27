@@ -1,6 +1,7 @@
 //! `Class<T>.properties()` and `fields()`: a `Property` or a `Field` of each member the class of a class value
 //! declares, its own first and then those it inherits, in the order they are declared, spec section 25.
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Call;
@@ -20,6 +21,7 @@ use mago_word::word;
 
 use super::Body;
 use super::CONSTRUCTOR;
+use super::ClassInfo;
 use super::Concrete;
 use super::Declared;
 use super::Fallback;
@@ -30,6 +32,7 @@ use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
+use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
@@ -74,6 +77,29 @@ pub(super) struct Member {
     pub(super) initial: Option<Option<Fallback>>,
 }
 
+impl Member {
+    /// Whether its initial value is no written one, so a function of its class gives it.
+    pub(super) fn runs_initial(&self) -> bool {
+        self.initial.as_ref().is_some_and(|initial| initial.as_ref().and_then(boxed_default).is_none())
+    }
+}
+
+/// The initial value `class` declares for its member `name`.
+fn initial_of<'program>(class: Item<'program>, name: &[u8]) -> Option<&'program Expression<'program>> {
+    class.members.iter().find_map(|member| match member {
+        ClassLikeMember::Property(Property::Plain(plain)) => plain.items.iter().find_map(|item| match item {
+            PropertyItem::Concrete(item) if variable_name(item.variable.name) == name => Some(item.value),
+            _ => None,
+        }),
+        ClassLikeMember::Property(Property::Hooked(hooked)) => {
+            let initial = hooked.initial_value.as_ref().filter(|_| variable_name(hooked.item.variable().name) == name);
+
+            initial.map(|initial| initial.value)
+        }
+        _ => None,
+    })
+}
+
 /// What a declaration writes of one member.
 struct Declaration<'declaration, 'arena> {
     name: Vec<u8>,
@@ -91,6 +117,58 @@ struct Declaration<'declaration, 'arena> {
 pub(super) type Listed<'tables> = (Vec<(&'tables [u8], &'tables Member)>, Vec<(Vec<u8>, Concrete)>);
 
 impl<'program> Front<'program, '_> {
+    /// The function of each initial value of `instance` that runs code, which `defaultValue` calls.
+    pub(super) fn initials(
+        &self,
+        tables: &Tables,
+        class: Item<'program>,
+        instance: &Instance,
+        info: &ClassInfo,
+    ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
+        let mut wanted: Vec<(&Vec<u8>, mir::FunctionId)> =
+            tables.initials.iter().filter(|((of, _), _)| of == instance).map(|((_, name), &id)| (name, id)).collect();
+        wanted.sort_by_key(|(_, id)| id.0);
+
+        let mut functions = Vec::new();
+        for (name, id) in wanted {
+            let Some(value) = initial_of(class, name) else {
+                return self.refuse(class.name, "The default value of this member");
+            };
+            let mut body = Body {
+                tables,
+                this: None,
+                arguments: &info.arguments,
+                locals: Vec::new(),
+                scopes: vec![HashMap::default()],
+                loops: Vec::new(),
+                cells: HashMap::default(),
+                captured: Vec::new(),
+                returns: Some(Type::Mixed),
+                yields: None,
+                field: None,
+            };
+            let held = info.fields.get(name).or_else(|| info.statics.as_ref()?.fields.get(name));
+            let kind = match held {
+                Some(&(_, kind)) => kind,
+                None => self.type_of(&body, value)?,
+            };
+            let written = self.expression_as(&mut body, value, Some(kind))?;
+            let boxed = self.boxed_as(&body, value, kind, written)?;
+            let function = mir::Function {
+                name: [class.name.value, b"::", name.as_slice(), b"#initial"].concat(),
+                parameters: 0,
+                locals: body.locals,
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(boxed))],
+            };
+            functions.push((id, function));
+        }
+
+        Ok(functions)
+    }
+
     /// The properties and fields `class` declares, in the order it declares them.
     pub(super) fn declared_members(&self, class: Item<'program>, type_parameters: &[Vec<u8>]) -> Vec<Member> {
         let mut members = Vec::new();

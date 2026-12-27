@@ -110,16 +110,18 @@ impl<F> Json<F> {
     }
 }
 
-/// A field that holds no value until its first write: a `late` field, or a static whose first value may throw.
+/// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
+/// run, unset while its flag is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Late {
+pub struct Unset {
     pub field: usize,
-    /// The `bool` field that says whether the field was written, and what a write into the value throws before that.
-    /// With none, the field is null until it is written.
-    pub flag: Option<(usize, String)>,
-    /// What a read before the first write throws, and its message.
-    pub thrown: Exception,
+    /// The `Bool` field that a write of a static sets.
+    pub flag: Option<usize>,
+    /// What a read throws, and its message.
+    pub exception: Exception,
     pub message: String,
+    /// What a write into the value of a static throws, as an element of its `List`, while it is unset.
+    pub by_reference: Option<String>,
 }
 
 /// A field of a PHP class as the program finds it by name.
@@ -150,8 +152,8 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
-    /// The fields that hold no value until their first write.
-    pub late: Vec<Late>,
+    /// Each field a read may find unset.
+    pub late: Vec<Unset>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
@@ -591,6 +593,9 @@ pub enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
+    /// Calls the function with the values and each index below the count, on every core, and gives the `List` of the
+    /// `List`s the calls gave, in the indexes' order.
+    Parallel(FunctionId, Vec<Expression>, Box<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.

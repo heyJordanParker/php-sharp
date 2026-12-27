@@ -60,10 +60,13 @@ pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[pointer.into(), pointer.into(), context.i64_type().into(), pointer.into(), pointer.into()],
+        &[pointer.into(), pointer.into(), context.i64_type().into(), pointer.into(), pointer.into(), pointer.into()],
         false,
     )
 }
+
+/// Where [`table`] holds the function that frees an object while its holders are counted atomically.
+pub(super) const SHARED_DROP: u32 = 5;
 
 /// The thread's numbers of its objects: the last one, how many were given back and have room, and those.
 pub(super) fn handles(context: &Context) -> StructType<'_> {

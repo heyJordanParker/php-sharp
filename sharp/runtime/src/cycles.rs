@@ -21,6 +21,7 @@ use hashbrown::HashSet;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::parallel;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
@@ -98,7 +99,11 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
         roots.insert(object);
         // SAFETY: the caller's contract above.
         let table = unsafe { &object.as_ref().table };
-        if let Some(recorded) = value::recorded(table.get()) {
+        // Other threads read the object while a `parallel()` runs, so nothing is written to it then. Both this and
+        // the collection ask whether one runs only once there is something to do, so a root costs no more for it.
+        if let Some(recorded) = value::recorded(table.get())
+            && !parallel::running()
+        {
             table.set(recorded);
         }
         roots.len()
@@ -106,7 +111,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
         return;
     };
     let threshold = THRESHOLD.get();
-    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() {
+    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() && !parallel::running() {
         // PHP's `gc_adjust_threshold`: runs that free little come further apart.
         let next = if gc_collect_cycles() < TOO_FEW {
             (threshold + THRESHOLD_STEP).min(THRESHOLD_MOST)
@@ -119,7 +124,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
 
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
-    if COLLECTING.get() || ROOTS.with_borrow(HashSet::is_empty) {
+    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
@@ -181,6 +186,17 @@ pub fn gc_status() -> Array {
     });
 
     status
+}
+
+/// Takes what this thread keeps to look at later, for the thread that waits on it.
+pub(crate) fn take_roots() -> Vec<usize> {
+    ROOTS.take().into_iter().map(|object| object.as_ptr().expose_provenance()).collect()
+}
+
+/// Keeps what `take_roots` took from another thread.
+pub(crate) fn keep_roots(roots: Vec<usize>) {
+    let roots = roots.into_iter().filter_map(|object| NonNull::new(std::ptr::with_exposed_provenance_mut(object)));
+    ROOTS.with_borrow_mut(|kept| kept.extend(roots));
 }
 
 /// Forgets `object`, which is about to be freed.

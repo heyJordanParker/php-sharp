@@ -1,7 +1,7 @@
 name: PHP#
 on:
   # A builder's land/<thread id>-<commit> branch, which sharp/bin/land pushes, runs every check on the builder's own
-  # commits, the Mac's among them, and sharp/bin/merge then merges it into whatever master is by then, as Google tests a
+  # commits, the Mac's among them, and GitHub's merge call then merges it into whatever master is by then, as Google tests a
   # change and submits it to the trunk. master's own run checks the sum, and sharp/bin/release releases only a commit
   # whose run passed.
   push:
