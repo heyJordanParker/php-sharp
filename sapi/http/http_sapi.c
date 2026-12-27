@@ -144,9 +144,23 @@ static __thread bool response_flushed;
 /* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
 static __thread bool response_finished;
 
+static void answer_throw(void);
+
+/* Sends the response's head, once. PHP sends a head before the first byte a request prints, and a print here is no
+ * response, so a request runs with no_headers set, which holds PHP's send back, until its response sends its head
+ * through this: writeResponse, flush, fastcgi_finish_request and the request's end. A thread that runs no request keeps
+ * the flag as it set it, and PHP's own rules of its head. */
+static void send_head(void) {
+  if (current_request) {
+    SG(request_info).no_headers = 0;
+  }
+  php_header();
+}
+
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
- * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
- * unless it called ignore_user_abort(true). */
+ * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request stops here,
+ * unless it called ignore_user_abort(true). It stops as a `timeout` stops a call, where PHP's servers jump out of it, so
+ * its `finally` blocks run. It stops once: a write of those blocks goes nowhere. */
 static void flush_to_connection(void) {
   if (!current_request || response_finished) {
     return;
@@ -160,8 +174,12 @@ static void flush_to_connection(void) {
     ZSTR_LEN(response_body.s) = 0;
   }
   response_flushed = true;
-  if (gone) {
-    php_handle_aborted_connection();
+  if (gone && !(PG(connection_status) & PHP_CONNECTION_ABORTED)) {
+    PG(connection_status) = PHP_CONNECTION_ABORTED;
+    php_output_set_status(PHP_OUTPUT_DISABLED);
+    if (!PG(ignore_user_abort)) {
+      sharp_stop_program();
+    }
   }
 }
 
@@ -188,7 +206,7 @@ static int http_send_headers(sapi_headers_struct *sapi_headers) {
 /* frankenphp_sapi_flush: PHP's flush() sends the response's head and what the request wrote so far. */
 static void http_sapi_flush(void *context) {
   (void)context;
-  sapi_send_headers();
+  send_head();
   flush_to_connection();
 }
 
@@ -201,7 +219,8 @@ static ZEND_FUNCTION(fastcgi_finish_request) {
     RETURN_FALSE;
   }
   php_output_end_all();
-  php_header();
+  send_head();
+  answer_throw();
   smart_str_0(&response_headers);
   http_connection_finish(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
                          response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
@@ -230,7 +249,7 @@ static ZEND_FUNCTION(writeResponse) {
   if (response_finished || !current_request) {
     return;
   }
-  php_header();
+  send_head();
   smart_str_appendl_ex(&response_body, ZSTR_VAL(text), ZSTR_LEN(text), true);
   if (ZSTR_LEN(response_body.s) > 16 * 1024) {
     flush_to_connection();
@@ -320,9 +339,20 @@ void http_fetch_init(void) {
   }
 }
 
+/* A request that ends its worker's PHP request sends its head as PHP's shutdown reaches its modules, after its shutdown
+ * functions and output buffers. */
+static PHP_RSHUTDOWN_FUNCTION(http) {
+  (void)type;
+  (void)module_number;
+  if (current_request) {
+    send_head();
+  }
+  return SUCCESS;
+}
+
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
-    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, PHP_RSHUTDOWN(http), NULL, PHP_VERSION,
     STANDARD_MODULE_PROPERTIES};
 
 /* The extensions the build's extensions.json lists, which http_extensions sets before the engine starts. */
@@ -671,6 +701,10 @@ static int worker_request_startup(void) {
     PG(header_is_being_sent) = 0;
     PG(connection_status) = PHP_CONNECTION_NORMAL;
     sapi_activate();
+    /* No print sends the head: send_head does. A HEAD request's prints reach the log as any request's do, and the
+     * server leaves the body out of its response. */
+    SG(request_info).no_headers = 1;
+    SG(request_info).headers_only = 0;
     if (PG(expose_php)) {
       sapi_add_header(SAPI_PHP_VERSION_HEADER, sizeof(SAPI_PHP_VERSION_HEADER) - 1, 1);
     }
@@ -740,6 +774,8 @@ static void restore_ini_entries(void) {
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
+  zend_end_try();
+  zend_try { send_head(); }
   zend_end_try();
   zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
   if (filter && filter->request_shutdown_func) {
@@ -1527,6 +1563,34 @@ static void respond_problem(http_response *response, int status) {
   response->body_len = status == 504 ? sizeof(gateway_timeout) - 1 : sizeof(internal_error) - 1;
 }
 
+/* What a request whose program threw answers, unless its response already started: the refusal's problem details, else
+ * those of a 500, and none of the request's headers. The server writes it over what the request held, at the request's
+ * end, or at the response's end where the program still runs what `onCompleted` kept. */
+static void answer_throw(void) {
+  if (EG(exit_status) != 101 || response_flushed) {
+    return;
+  }
+  http_response problem;
+  if (refused_status != 0 && refused_body.s != NULL) {
+    problem = (http_response){.status = refused_status,
+                              .headers = PROBLEM_HEADERS,
+                              .headers_len = sizeof(PROBLEM_HEADERS) - 1,
+                              .body = ZSTR_VAL(refused_body.s),
+                              .body_len = ZSTR_LEN(refused_body.s)};
+  } else {
+    respond_problem(&problem, atomic_load(&timer.fired) ? 504 : 500);
+  }
+  response_status = problem.status;
+  if (response_headers.s) {
+    ZSTR_LEN(response_headers.s) = 0;
+  }
+  if (response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
+  smart_str_appendl_ex(&response_headers, problem.headers, problem.headers_len, true);
+  smart_str_appendl_ex(&response_body, problem.body, problem.body_len, true);
+}
+
 /* SIGURG's handler, which does nothing: its arrival alone makes the worker's blocking call return EINTR. */
 static void interrupted(int signal) { (void)signal; }
 
@@ -1653,19 +1717,13 @@ bool http_handle(const http_request *request, http_response *response) {
     worker_request_shutdown();
   }
 
-  if (panicked && !response_flushed && response_body.s) {
-    ZSTR_LEN(response_body.s) = 0;
+  if (panicked) {
+    answer_throw();
   }
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
-  if (ended && refused_status != 0 && refused_body.s != NULL && !response_flushed) {
-    response->status = refused_status;
-    response->headers = PROBLEM_HEADERS;
-    response->headers_len = sizeof(PROBLEM_HEADERS) - 1;
-    response->body = ZSTR_VAL(refused_body.s);
-    response->body_len = ZSTR_LEN(refused_body.s);
-  } else if (ended && !sent) {
+  if (ended && !sent) {
     respond_problem(response, atomic_load(&timer.fired) ? 504 : 500);
   } else {
     response->status = response_status;

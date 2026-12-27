@@ -1281,6 +1281,8 @@ function callTool(object $tools, string $name, mixed $argument): \Generator {}
  */
 function reportException(\Throwable $thrown): void {}
 
+function kept(\Closure $callback): \Closure {}
+
 /**
  * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
