@@ -1518,7 +1518,7 @@ check_library_tests() {
   local mode=$1 scratch="$TMPDIR/library-tests-$1" install
   rm -rf "$scratch"
   mkdir -p "$scratch"
-  tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$scratch" -xf -
+  tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar --ignore-zeros -C "$scratch" -xf -
   install=$(lay_out_install "$scratch/install")
   # The engine reads the code of the files of Sharp.Analysis from the analysis-code folder only when mago's host names
   # it, so the library's own tests run on a copy of php-http whose library-code holds that code too.
@@ -1689,14 +1689,34 @@ check_language_tests() {
   done
   rm -rf "$scratch"
   mkdir -p "$scratch"
-  tar -C "$root/sharp" --exclude=.sharp -cf - language-tests | tar -C "$scratch" -xf -
+  tar -C "$root/sharp" --exclude=.sharp -cf - language-tests | tar --ignore-zeros -C "$scratch" -xf -
   install=$(lay_out_install "$scratch/install")
   write_mode_ini "$mode" "$scratch/ini"
   run_project_tests sharp/language-tests "$scratch/ini" "$install/bin/sharp" \
     --workspace "$scratch/language-tests" test --test-timeout 300 --maximum-failed-tests 1000000
 }
 
+# The extract sharp/bin/build-mago installs a crates package with reads past the archive's end marker to the end of its
+# input, so its writer never meets a closed pipe. The 30,720 zero bytes behind the marker stand for what a writer still
+# holds as tar reaches it, and wc counts what tar left of them.
+check_extract_reads_its_whole_input() {
+  local scratch="$TMPDIR/extract" extract left
+  rm -rf "$scratch"
+  mkdir -p "$scratch/in" "$scratch/out"
+  echo "a file" > "$scratch/in/file"
+  tar -C "$scratch/in" -cf "$scratch/archive.tar" file
+  head -c 30720 /dev/zero >> "$scratch/archive.tar"
+  extract=$(grep -m1 -oE 'tar [^|]*-xf - -C "\$2"' "$root/sharp/bin/build-mago")
+  # The pipe is the point: a tar that reads the file itself leaves nothing for its writer.
+  left=$(cat "$scratch/archive.tar" | { bash -c "$extract" bash "" "$scratch/out"; wc -c; })
+  if ! cmp -s "$scratch/in/file" "$scratch/out/file" || ((left != 0)); then
+    failed+=("build-mago's extract reads its whole input: it left $((left)) bytes unread")
+  fi
+}
+
 if $projects; then
+  add_unit 1 "build-mago's extract reads its whole input" '' "$root" check_extract_reads_its_whole_input
+  ready_unit "$unit"
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
   add_unit 1 "a workspace of three projects under one sharp.lock" '' "$root" check_workspace
