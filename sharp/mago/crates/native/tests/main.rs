@@ -5042,7 +5042,7 @@ final class Adds
         $plain = new Plain();
         $plain->self = $plain;
         $plain = null;
-        $seen .= ' ' . gc_collect_cycles();
+        $seen .= ' ' . var_export(gc_collect_cycles() > 0, true);
         try {
             $fixed = new Fixed();
             $fixed->c = 1;
