@@ -105,6 +105,7 @@
 - A PHP# developer can open the database a project runs on, or get its address.
 - A PHP# developer can move the database's rows to a new major version.
 - A PHP# developer can print a key for the key ring SHARP_KEYS.
+- A PHP# developer can run an app that keeps secrets with no key written.
 
 ## Inspect
 - A PHP# developer can read how a part of the language works, with no network.
