@@ -51,7 +51,7 @@ High. He asks for ambitious work on the core architecture, and calls four smalle
 
 ### A: Today's checker asks less
 
-The accepted design of the save, [a-save-reads-what-the-edit-reaches](../a-save-reads-what-the-edit-reaches/design.md). A builder worked it out and measured it.
+The design of the save that came before, `a-save-reads-what-the-edit-reaches`. A builder worked it out and measured it.
 
 | Part | Mechanism | Flag |
 |------|-----------|:----:|

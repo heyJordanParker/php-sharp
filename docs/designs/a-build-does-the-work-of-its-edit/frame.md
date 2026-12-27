@@ -54,7 +54,7 @@ A compiler written for this question lists the same files, and checks and compil
 
 ## Less about
 
-- Asking today's questions less often. That is what the accepted design of the save does.
+- Asking today's questions less often. That is what the design of the save before this one does.
 
 ## More about
 
