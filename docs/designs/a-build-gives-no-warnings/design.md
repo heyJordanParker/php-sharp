@@ -45,7 +45,7 @@ Whoever reads PHP# code finds one way to write it, and a passed build leaves not
 
 ## Solution
 
-Every check of PHP# code is a compile error. A check that flags correct code is gone.
+Every check of PHP# code carries one call, an error or gone, and [checks.md](checks.md) makes each of them. A check errs only on what `docs/spec.md` defines, so a newer `sharp` refuses code that built only when the spec changes.
 
 ## Ways
 
@@ -55,18 +55,21 @@ Every check of PHP# code is a compile error. A check that flags correct code is 
 | "just leave the correct way no nuance" | no | yes | yes | no |
 | "3rd party code might want to add MORE chekcs on top" | yes | yes | yes | no |
 | a check written later can't warn | no | yes | no | yes |
+| each check's call is made, none left to a default | no | yes | yes | no |
+| code that built still builds on a newer `sharp` with the same spec | yes | yes | yes | yes |
 | the errors say what to write, and `sharp build` fixes what it fixes today | yes | yes | yes | yes |
 
 - **CURRENT:** the run above.
-- **By hand:** plain PHP shares the checks and keeps its levels. 43 checks were triggered with PHP# code, and more places exist that no line reached.
-- **Fails on a warning:** it would still print "warning", for an extension's advice too. This follows from what the setting compares, and was not run.
+- **By hand:** plain PHP shares the checks and keeps its levels, so a check written later has to remember the rule.
+- **Fails on a warning:** a check nobody judged fails the build, and it still prints "warning", for an extension's advice too. This follows from the setting, and was not run.
+- **A newer `sharp`:** each way but CURRENT passes only with the rule under "What a check knows".
 
 ## User's perspective
 
 - **They can** trust a passed build.
 - **They no longer** read a list of warnings and decide which ones matter.
 - **Stays:** each message, its help, and every fix `sharp build` applies. Plain PHP files and extensions keep their levels.
-- **They give up** nothing they typed. A project with warnings corrects them when it updates, and the release notes list which. The project of 3,400 files has 36.
+- **They give up** nothing they typed. A project with warnings corrects them when it updates, and the release notes list each code with its count on the project of about 3,400 files.
 
 ## UX
 
@@ -94,30 +97,31 @@ The language owner asked for this change in the Request.
 + refuse_sharp_issues, in crates/semantics
 +   an extension's issue: as it is
 +   an issue in a plain PHP file: as it is
-+   a check that is gone: dropped
-+   every other issue in a PHP# file: an error
++   an issue in a PHP# file: IssueCode::in_sharp() says error or gone
   the report, and the exit code
 ```
 
-**The fault today:** the level belongs to each check, though only the language can say what fails a PHP# build. The rule now stands in one place, which every issue passes on its way to the report. Builds and watches both read their issues behind it.
+**The fault today:** each check picks its level, though only the language can say what fails a PHP# build. The rule now stands where every issue passes, for builds and watches alike.
+
+**Each call is written once, beside the code.** `IssueCode::in_sharp()`, in `crates/analyzer` beside `IssueCode`, is a `match` that names every code and has no `_` arm, so a new code fails the Rust build until it has a call. PHP#'s own checks in `crates/semantics` each become `Issue::error`, or are deleted.
 
 ### Which checks stay
 
-43 checks were triggered with one line of PHP# each. They end so:
+[checks.md](checks.md) makes the call for each of the 110 checks that give a PHP# file a warning, a help or a note today, found by reading every place that raises one: 79 errors and 30 gone. An error today stays one.
 
-- **Errors, 37:** names, `?` and tests that can't matter, `match` arms that never run, values that may not fit, code that does nothing, and code its package marks `@deprecated`. The deprecation error shows the package's own text.
-- **Gone, 6,** because correct code triggers each one, or another error covers it:
-  - `rejected-nullable-parameter`: the library's `Expect.require` exists to refuse null.
-  - `avoid-catching-error`: the library's container catches an error to throw it again.
-  - `unused-template-parameter`: a type parameter may only tell two types apart.
-  - `condition-is-too-complex`: it reports a limit of the checker.
-  - `possibly-undefined-string-array-index`: an error already refuses the line.
-  - The advice to write a struct for a tuple of more than four.
+### What a check knows
 
-Two rules keep correct code free of errors:
+A check of PHP# code knows a value from three facts alone, and section 21 of `docs/spec.md` says so:
 
-- **A test of a named constant isn't flagged,** as in `Billing.TRIAL_DAYS > 7 ? 3 : 1`. A constant is a setting, and the code has to be right for each value somebody gives it. A test of a literal, as `if (true)`, is an error.
-- **A law may state what always holds,** because its proof judges it. The twelve checks that say a test has one result don't run there, but for a type that can never match.
+- its declared type,
+- a literal written in the expression, as in `if (true)`,
+- the narrowing of section 21, by `is`, a null test, and a branch that leaves.
+
+So a named constant, a local and a computed value read as their declared or widened type, as TypeScript widens a `let`'s literal.
+
+**A newer `sharp` refuses code that built only when the spec changes,** as Go's compiler refuses only what its spec makes illegal. A spec change that adds an error is the language owner's, and its release names what to write.
+
+**A law may state what always holds,** because its proof judges it. The twelve checks that say a test has one result don't run there, but for a type that can never match.
 
 ### Breadboard
 
@@ -127,7 +131,7 @@ None.
 
 1. **One Precedent?** The Go compiler, which has errors and no warnings.
 2. **For the whole Module?** Yes. How an error reads stays Rust's. Go decides only that there is one level.
-3. **What does the work need?** One fact for each check: PHP# has it, or it hasn't. No level.
+3. **What does the work need?** One fact for each check, its call: an error, or gone. And one fact for what a check may know: what the spec defines.
 4. **Does today's Architecture support it?** It gives each check a level, and plain PHP needs that. So the language's rule goes behind the checks.
 5. **One simple call?** Yes: `sharp build`.
 
@@ -137,7 +141,7 @@ Data and files: none.
 
 A new one, `no-warnings`, in `docs/decisions/`, under the next free number:
 
-> PHP# has no warnings. A check of PHP# code is a compile error, or it doesn't exist. So a new check has to be right each time it fires, and one that needs a person to judge is no part of the language. An extension adds advice of its own, at the level it chooses. A setting that picks what fails a build was refused, because two projects would then speak two languages.
+> PHP# has no warnings. A check of PHP# code is a compile error, or it doesn't exist, and it errs only on what the spec defines, so a newer compiler refuses code that built only when the spec changes. So a new check has to be right each time it fires, and one that needs a person to judge is no part of the language. An extension adds advice of its own, at the level it chooses. A setting that picks what fails a build was refused, because two projects would then speak two languages.
 
 ## sharp, `sharp/mago`
 
@@ -292,9 +296,11 @@ None.
 ## Verification
 
 1. The command tests build the app of the Problem and get three errors and exit 1. An extension's warning stays a warning, and so does an issue in a plain PHP file.
-2. One line of PHP# for each of the 43 checks: 37 errors, and nothing for the 6.
-3. `sharp/bin/spec` accepts `docs/spec.md`, whose sections 11, 13, 14.4, 19, 23 and 24 no longer say that code warns.
-4. `sharp build` in `sharp/composer`, and in a new web and a new console project, prints no issue.
+2. One line of PHP# for each error of `checks.md` that a PHP# line can reach gives that error, and one line for each code it calls gone gives nothing.
+3. A code added to `IssueCode` without a call in `in_sharp()` fails `cargo build` of `crates/analyzer`.
+4. `Billing.TRIAL_DAYS > 7 ? 3 : 1` and `var n = 5; if (n > 3) {}` build with no issue, and `if (true) {}` is an error.
+5. `sharp/bin/spec` accepts `docs/spec.md`, whose sections 11, 13, 14.4, 19, 23 and 24 no longer say that code warns, and whose section 21 names what a check knows.
+6. `sharp build` in `sharp/composer`, and in a new web and a new console project, prints no issue.
 
 ## Done when
 
@@ -304,4 +310,5 @@ None.
 
 ## Revisions
 
+- 2: each check carries its own call, and a check knows only what the spec defines. Revision 1 made an error of each check nobody judged, and left open what a newer `sharp` refuses.
 - 1: the first.
