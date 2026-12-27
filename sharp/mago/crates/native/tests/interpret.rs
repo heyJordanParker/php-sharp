@@ -9610,3 +9610,62 @@ class Voided
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_property_of_a_computed_name_is_read_and_written() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Keyed
+{
+    public $days = 1;
+    protected $weeks = 2;
+    private $months = 3;
+
+    public static function run(): string
+    {
+        $made = new self();
+        $seen = '';
+        foreach (['days', 'weeks', 'months'] as $key) {
+            $value = $made->$key;
+            $made->$key = $value * 10;
+            $seen .= $made->{$key} . ';';
+            $made->$key += 1;
+            $seen .= $made->$key . (isset($made->$key) ? 'y' : 'n') . ';';
+        }
+        foreach (['days' => 4, 'months' => 5] as $key => $value) {
+            $made->$key = $value;
+        }
+
+        return $seen . $made->sum();
+    }
+
+    private function sum(): int
+    {
+        foreach (['weeks' => 6] as $key => $value) {
+            $this->$key = $value;
+        }
+
+        return $this->days + $this->weeks + $this->months;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Keyed.php", source)], b"Keyed", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "10;11y;20;21y;30;31y;15\n");
+
+    Ok(())
+}

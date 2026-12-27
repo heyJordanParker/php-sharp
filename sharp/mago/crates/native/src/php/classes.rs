@@ -568,6 +568,7 @@ impl Front<'_> {
         if !found {
             return Ok(None);
         }
+        self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {
             ClassLikeMemberSelector::Identifier(name) => mir::Expression::Text(name.value.to_vec()),
@@ -581,14 +582,14 @@ impl Front<'_> {
         Ok(Some([object, name]))
     }
 
-    /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or a text
-    /// computes its name.
+    /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or its
+    /// name is computed.
     fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
             ClassLikeMemberSelector::Identifier(_) => {
                 self.loose(body, access.object) || self.hooked(access) || self.overloaded(body, access)
             }
-            ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => self.script,
+            ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => true,
             ClassLikeMemberSelector::Missing(_) => false,
         }
     }
