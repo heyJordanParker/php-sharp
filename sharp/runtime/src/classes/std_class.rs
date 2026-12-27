@@ -132,12 +132,8 @@ pub fn isset(object: &Mixed, name: &Text, kept: &AtomicUsize) -> bool {
     })
 }
 
-/// Runs PHP's `unset` of `$object->name`.
-///
-/// # Panics
-///
-/// Panics on an object whose class declares its properties.
-pub fn unset(object: &Mixed, name: &Text) {
+/// Runs PHP's `unset` of `$object->name` as code of the class `from` does, or of none.
+pub fn unset(object: &Mixed, name: &Text, from: &[u8]) {
     let Mixed::Object(held) = object else {
         return;
     };
@@ -147,10 +143,12 @@ pub fn unset(object: &Mixed, name: &Text) {
     {
         return;
     }
-    let removed = held.edit_properties(|properties| {
-        properties.remove(&Key::Text(name.clone()));
-    });
-    assert!(removed, "a property of a declared class is unset on a value of any type");
+    if !names::refused_unset(held, name, from) {
+        // An object of a declared class holds no property but those it declares.
+        held.edit_properties(|properties| {
+            properties.remove(&Key::Text(name.clone()));
+        });
+    }
 }
 
 /// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.
@@ -366,10 +364,14 @@ pub unsafe extern "C" fn sharp_property_isset(
 ///
 /// `object` points at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_property_unset(object: *const Slot, name: ManuallyDrop<Text>) -> names::Words {
+pub unsafe extern "C" fn sharp_property_remove(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    from: ManuallyDrop<Text>,
+) -> names::Words {
     // SAFETY: the caller's contract above.
     let object = borrowed(unsafe { &*object });
-    unset(&object, &name);
+    unset(&object, &name, &from);
 
     names::Words::default()
 }

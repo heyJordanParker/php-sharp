@@ -3137,6 +3137,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     *symbol,
                     "sharp_property_set"
                         | "sharp_property_write"
+                        | "sharp_property_remove"
                         | "sharp_unpack"
                         | "sharp_constant"
                         | "sharp_define"

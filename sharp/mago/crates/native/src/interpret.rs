@@ -1648,7 +1648,7 @@ fn turns(
                                 Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
                             }
                             (By::Remove, [held, Mixed::String(name)]) => {
-                                std_class::unset(held, name);
+                                std_class::unset(held, name, &[]);
                                 Mixed::Null
                             }
                             (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),

@@ -1215,6 +1215,41 @@ fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
     true
 }
 
+/// Refuses PHP's `unset` of `$object->name` from code of the class `from` where the object's class declares the
+/// property, with PHP's `Error`, and gives whether it did.
+pub(crate) fn refused_unset(object: &Reference, name: &[u8], from: &[u8]) -> bool {
+    let Some((class, places)) = places(object) else {
+        return false;
+    };
+    let Some(place) = places.iter().rev().find(|place| place.name == name) else {
+        return false;
+    };
+    let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let (class, name) = (shown(&class), shown(name));
+    let narrowed = match place.writers {
+        Writers::Readers => None,
+        Writers::Protected => (!reaches(Visibility::Protected, &place.declared_by, from)).then_some("protected(set)"),
+        Writers::Private => (!reaches(Visibility::Private, &place.declared_by, from)).then_some("private(set)"),
+        Writers::Once => Some("readonly"),
+    };
+    let message = if !reaches(place.visibility, &place.declared_by, from) {
+        let kind = if place.visibility == Visibility::Private { "private" } else { "protected" };
+        format!("Cannot access {kind} property {class}::${name}")
+    } else if let Some(narrowed) = narrowed {
+        let scope = match place.writers {
+            Writers::Once => String::new(),
+            _ if from.is_empty() => " from global scope".to_owned(),
+            _ => format!(" from scope {}", shown(from)),
+        };
+        format!("Cannot unset {narrowed} property {class}::${name}{scope}")
+    } else {
+        format!("An `unset` of the declared property {class}::${name} is not answered yet")
+    };
+    assert!(raise(b"error", &message), "{message}");
+
+    true
+}
+
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
