@@ -94,6 +94,25 @@ pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &st
 
             return define(read, &binder, sort, &term, false);
         }
+        if variant == "itep" && range.starts_with("(forall ((") {
+            let (head, rest) = range.split_once(" Int)) ").unwrap_or((range, ""));
+            let at = head.trim_start_matches("(forall ((");
+            let body = rest.strip_suffix(')').unwrap_or(rest);
+            let patterned = format!("{head} Int)) (! {body} :pattern ((seq.nth given {at}))))");
+            let term = format!("(let ((given ({raw} {parameter}))) (ite {patterned} given {empty}))");
+
+            return define(read, &binder, sort, &term, false);
+        }
+        if variant == "rec" && sort == "(Seq Int)" {
+            let all = names::member(read, b"$all");
+            let holds = "(and (<= (- 9223372036854775808) (seq.nth l i)) (<= (seq.nth l i) 9223372036854775807))";
+            let term = format!("(let ((given ({raw} {parameter}))) (ite ({all} given 0) given {empty}))");
+
+            return format!(
+                "(define-fun-rec {all} ((l (Seq Int)) (i Int)) Bool (ite (< i (seq.len l)) (and {holds} ({all} l (+ i 1))) true))\n{}",
+                define(read, &binder, sort, &term, false)
+            );
+        }
         if variant == "nolink" {
             return format!(
                 "(declare-fun {read} ({domain}) {sort})\n\
