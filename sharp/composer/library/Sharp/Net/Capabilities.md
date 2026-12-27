@@ -26,6 +26,8 @@
 
 ## Agents
 - A PHP# developer can let an agent call a method as an MCP tool.
+- A PHP# developer can serve an agent the routes of an app as tools, with no second list of them.
+- A PHP# developer can give an agent a tool that has no address.
 - A PHP# developer can give an MCP tool its own name.
 - A PHP# developer can answer an MCP tool's call with structured content, or with a refusal.
 - A PHP# developer can await in an MCP tool.
