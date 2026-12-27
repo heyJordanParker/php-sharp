@@ -355,6 +355,15 @@ pub(crate) fn questions(law: &Law) -> (Vec<String>, String) {
     (used, quote(&hoisted(&cases)))
 }
 
+/// The names an invariant's traces use and their questions, as [`questions`] writes a law's cases.
+pub(crate) fn traces(law: &Law) -> (Vec<String>, String) {
+    let used = law.proof.uses.iter().map(|used| plain(&used.key)).collect();
+    let asked: String =
+        law.proof.traces.iter().map(|trace| format!("(push 1)\n{trace}\n(check-sat)\n(pop 1)\n")).collect();
+
+    (used, quote(&hoisted(&asked)))
+}
+
 pub(crate) fn plain(key: &str) -> String {
     quote(key).replace('|', "")
 }

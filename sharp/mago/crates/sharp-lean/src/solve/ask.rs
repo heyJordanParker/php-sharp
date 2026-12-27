@@ -283,8 +283,13 @@ pub(crate) fn ask(
                     _ => true,
                 };
                 let lines = values.split('\n').filter_map(|line| line.split_once(" = "));
-                let lines: Vec<String> =
-                    lines.map(|(name, value)| format!("{name} = {}", printer.value(value))).collect();
+                let lines: Vec<String> = lines
+                    .map(|(name, value)| {
+                        let value =
+                            if name.starts_with("trace!state") { printer.state(value) } else { printer.value(value) };
+                        format!("{name} = {value}")
+                    })
+                    .collect();
                 shown = confirmed.then(|| lines.join(", "));
                 took.confirm = spent() - before;
                 parts.confirm += spent() - before;

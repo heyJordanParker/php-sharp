@@ -345,6 +345,46 @@ fn barred(text: &str) -> Vec<String> {
     text.split('|').skip(1).step_by(2).map(str::to_owned).collect()
 }
 
+/// The shortest run of entry points and moves that breaks the invariant `law`, as its error writes it:
+/// `` `open() → Draft`, `pay(cents: 0) → Paid(cents: 0)` ``. None for another law, and where no short run breaks it.
+fn broken_by(declarations: &Declarations<'_>, law: &Law) -> Result<Option<String>, String> {
+    if law.proof.traces.is_empty() {
+        return Ok(None);
+    }
+    let question = crate::smt::traces(law);
+    let (order, missing) = declarations.reached(&question.0, &question.1);
+    let cases = law.proof.traces.len();
+    let job =
+        Job { file: 0, laws: vec![0], questions: vec![question], order, missing, cases, firsts: vec![ask::LAST_STEPS] };
+    let solved = solve(declarations, &job, None)?;
+    let Some(Ended::Broken(Some(values))) = solved.failing.into_iter().flatten().map(|failing| failing.ended).next()
+    else {
+        return Ok(None);
+    };
+    // Each constant by its name after `trace!`, the values holding commas of their own.
+    let values = values.strip_prefix("trace!").unwrap_or(&values);
+    let values: HashMap<&str, &str> = values.split(", trace!").filter_map(|value| value.split_once(" = ")).collect();
+    let value = |name: String| values.get(name.as_str()).copied();
+    let mut taken = Vec::new();
+    for at in 1.. {
+        let Some(state) = value(format!("state{at}")) else {
+            break;
+        };
+        let picked = value(format!("pick{at}")).and_then(|step| step.parse::<usize>().ok());
+        let Some((method, parameters)) = picked.and_then(|step| law.proof.steps.get(step)) else {
+            return Ok(None);
+        };
+        let step = picked.unwrap_or_default();
+        let arguments: Vec<String> = parameters
+            .iter()
+            .filter_map(|name| Some(format!("{name}: {}", value(format!("{at}!{step}!{name}"))?)))
+            .collect();
+        taken.push(format!("`{method}({}) → {state}`", arguments.join(", ")));
+    }
+
+    Ok((!taken.is_empty()).then(|| taken.join(", ")))
+}
+
 /// Asks a job's laws, each with its cases, of one solver of `context`.
 fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
     let started = spent();
@@ -584,6 +624,10 @@ pub(crate) fn check<'translation>(
             }
             // A test's law that is not proven says nothing: its test runs.
             if law.test.is_some() {
+                continue;
+            }
+            if let Some(trace) = broken_by(declarations, law)? {
+                issues.push((*translation, crate::issues::broken_invariant(law, &trace)));
                 continue;
             }
             // A law with no case to ask fails as a whole.
