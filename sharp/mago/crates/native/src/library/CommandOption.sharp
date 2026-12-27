@@ -15,6 +15,7 @@ internal class CommandOption
         public bool isFlag { get; },
         public bool isList { get; },
         public bool isRequired { get; },
+        public bool hasDefault { get; },
         public string? preset { get; },
         public List<string> choices { get; },
         public List<CommandOption> children { get; },
@@ -53,7 +54,8 @@ internal class CommandOption
             const isFlag = held == typeof(bool);
             const isList = held.name().startsWith("List<");
             const omitted = parameter.isOptional || parameter.type.isNullable();
-            const preset = parameter.hasConstantDefault ? CommandOption.text(parameter.defaultValue()) : null;
+            // Only a default a word writes is shown.
+            const written = parameter.hasConstantDefault && !isFlag && !isList && !nested && !parameter.type.isNullable();
             options.add(
                 new CommandOption(
                     name: parameter.name,
@@ -64,7 +66,8 @@ internal class CommandOption
                     isFlag: isFlag,
                     isList: isList,
                     isRequired: !omitted && !isFlag && !isList && !nested,
-                    preset: preset,
+                    hasDefault: parameter.isOptional,
+                    preset: written ? CommandOption.text(parameter.defaultValue()) : null,
                     choices: CommandOption.cases(isList ? held.typeArguments()[0] : held),
                     children: nested ? CommandOption.of(held, `${key}.`) : [],
                 ),

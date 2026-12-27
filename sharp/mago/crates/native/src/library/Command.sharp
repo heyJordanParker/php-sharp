@@ -63,7 +63,7 @@ internal class Command
     private static string about(CommandOption option)
     {
         let text = option.description;
-        if (option.preset is string preset && preset != "" && !option.isFlag) {
+        if (option.preset is string preset && preset != "") {
             text += ` [default: ${preset}]`;
         }
         if (option.choices.isNotEmpty()) {

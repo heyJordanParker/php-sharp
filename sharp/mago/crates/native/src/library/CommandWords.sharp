@@ -166,9 +166,9 @@ internal class CommandWords
                 made[option.name] = many;
             } else if (this.values.get(option.key) is string one) {
                 made[option.name] = one;
-            } else if (option.preset == null && option.isFlag) {
+            } else if (!option.hasDefault && option.isFlag) {
                 made[option.name] = "false";
-            } else if (option.preset == null && option.isList) {
+            } else if (!option.hasDefault && option.isList) {
                 List<string> none = [];
                 made[option.name] = none;
             }
