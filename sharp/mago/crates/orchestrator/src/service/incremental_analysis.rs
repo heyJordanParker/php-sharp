@@ -426,6 +426,9 @@ struct Persisted<'state> {
     /// The name of the reach one compile's laws phase made each law check of the [`CHECKED_LAWS`] blob over, when one
     /// did.
     checked_laws: Option<[u8; 32]>,
+    /// The key of the extension hosts the analysis ran with, when it ran with them over no analysis without them, so
+    /// only a service with those hosts takes it.
+    hosted_alone: Option<Cow<'state, [u8]>>,
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
@@ -1248,7 +1251,7 @@ pub struct IncrementalAnalysisService {
     last_change: Option<PassChange>,
     /// Whether [`Self::analyze_with_hosts`] analyzed with the hosts with no analysis without them under it, which
     /// [`Self::persist`] then never stores, since the analysis a compile lowers from never holds what the hosts gave.
-    hosted_alone: bool,
+    hosted_alone: Option<Vec<u8>>,
     /// The [`HOSTED`] blob of the tree [`Self::restore`] took without the extension hosts' key, which it can't decode,
     /// after the state's key, with the files analyses without the hosts changed since, so [`Self::persist`] stores it
     /// again under its own key beside each part that kept the hosts' copy of its file, and those files.
@@ -1364,7 +1367,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("hosted", &self.hosted.as_ref().map(|hosted| hosted.files.len()))
             .field("plain", &self.plain.as_ref().map(|plain| plain.file_states.len()))
             .field("last_change", &self.last_change.as_ref().map(|change| change.deleted.len()))
-            .field("hosted_alone", &self.hosted_alone)
+            .field("hosted_alone", &self.hosted_alone.is_some())
             .field("kept_hosted", &self.kept_hosted.lock().unwrap_or_else(PoisonError::into_inner).is_some())
             .field("stale_hosted", &self.stale_hosted.len())
             .field("analyzed_files", &self.analyzed_files.len())
@@ -1513,7 +1516,7 @@ impl IncrementalAnalysisService {
             hosted: None,
             plain: None,
             last_change: None,
-            hosted_alone: false,
+            hosted_alone: None,
             kept_hosted: Mutex::default(),
             stale_hosted: HashSet::default(),
             analyzed_files: HashSet::default(),
@@ -1647,7 +1650,7 @@ impl IncrementalAnalysisService {
         self.hosted = None;
         self.plain = None;
         self.last_change = None;
-        self.hosted_alone = false;
+        self.hosted_alone = None;
         *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
         self.stale_hosted.clear();
         self.codebase_scan_files.clear();
@@ -1696,20 +1699,23 @@ impl IncrementalAnalysisService {
     /// [`HOSTED`] blob after the hosts' key. Every object it adds goes into one pack, which it writes before it gives the
     /// tree. Each vendor file the autoloader served is recorded with the status the autoloader took before it read the
     /// file, the hash of what it read, and `marker`, the start of the compile that stores it, as `Record::start` takes
-    /// it. None before the first analysis, and when a vendor file the autoloader served has no path or no status to
-    /// read it again by.
+    /// it. An analysis with the extension hosts over none without them is stored with their key, so only a restore
+    /// with those hosts takes it.
     ///
     /// # Errors
     ///
-    /// Returns [`OrchestratorError`] when the state does not encode, or an object can't be written.
-    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<Option<ObjectId>, OrchestratorError> {
-        if !self.initialized || self.hosted_alone {
-            return Ok(None);
+    /// Returns [`OrchestratorError`] when no analysis ran, when a vendor file the autoloader served has no path or no
+    /// status to read it again by, when the state does not encode, or when an object can't be written.
+    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, OrchestratorError> {
+        if !self.initialized {
+            return Err(OrchestratorError::General("no analysis ran".to_string()));
         }
         let plain = self.plain.as_deref();
         let autoloaded = plain.map_or(&self.autoloaded, |plain| &plain.autoloaded);
         let Some(autoloaded) = self.served_files(autoloaded, marker) else {
-            return Ok(None);
+            return Err(OrchestratorError::General(
+                "a vendor file the analysis read has no path or status to read it again by".to_string(),
+            ));
         };
         let mut owners: Vec<(&FileId, &Shared<FileState>)> =
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
@@ -1926,6 +1932,7 @@ impl IncrementalAnalysisService {
             use_findings: use_findings.map(|(name, _)| *name.as_bytes()),
             reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
             checked_laws: checked_laws.and_then(|(reach, _)| reach).map(|name| *name.as_bytes()),
+            hosted_alone: self.hosted_alone.as_deref().map(Cow::Borrowed),
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
@@ -1933,7 +1940,9 @@ impl IncrementalAnalysisService {
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
             let Some(hosted_autoloaded) = self.served_files(&self.autoloaded, marker) else {
-                return Ok(None);
+                return Err(OrchestratorError::General(
+                    "a vendor file the extension hosts read has no path or status to read it again by".to_string(),
+                ));
             };
             let project = HostedProject {
                 autoloaded: hosted_autoloaded,
@@ -2032,7 +2041,7 @@ impl IncrementalAnalysisService {
             summaries: (summaries_tree, summaries_held),
         });
 
-        Ok(Some(root))
+        Ok(root)
     }
 
     /// For each of `owners`, the files of `plain`, the analysis without the extension hosts, with their states there:
@@ -2106,6 +2115,10 @@ impl IncrementalAnalysisService {
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
+        let hosted_alone = state.hosted_alone.map(Cow::into_owned);
+        if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
+            return Ok(false);
+        }
         let Some((references_id, Ok(references))) = tree
             .get(REFERENCES)
             .and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?)))
@@ -2235,7 +2248,7 @@ impl IncrementalAnalysisService {
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
         self.last_change = None;
-        self.hosted_alone = false;
+        self.hosted_alone = hosted_alone;
         self.file_states = file_states;
         let Ok(prelude) = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES) else {
             return Ok(false);
@@ -2319,8 +2332,8 @@ impl IncrementalAnalysisService {
     /// vendor file the autoloader served it is gone, every file is analyzed with the hosts from scratch, from the scans
     /// the last pass kept. The service then holds the analysis with the hosts, whose files take the project-wide passes'
     /// issues from the analysis without them, which ran those passes, so the hosts' analysis runs none. One with no
-    /// analysis without the hosts under it analyzes with the hosts alone, the passes included, and [`Self::persist`]
-    /// stores none of it. The recheck classifies each vendor file with `folders`, the run's real paths.
+    /// analysis without the hosts under it analyzes with the hosts alone, the passes included, and each later call
+    /// rechecks only what changed since it. The recheck classifies each vendor file with `folders`, the run's real paths.
     ///
     /// # Errors
     ///
@@ -2335,9 +2348,19 @@ impl IncrementalAnalysisService {
         self.plugin_registry = plugin_registry;
         self.keeps_lowering_inputs = false;
         if !self.initialized {
-            self.hosted_alone = true;
+            self.hosted_alone = Some(hosts);
 
             return self.analyze();
+        }
+        if self.hosted_alone.is_some() {
+            self.codebase_scan_plan = self
+                .plugin_registry
+                .external_codebase_scan_plan()
+                .map_err(mago_analyzer::error::AnalysisError::from)?
+                .map(Arc::new);
+            let pass = self.recheck(None, &HashSet::default(), None, folders)?;
+
+            return Ok(self.checked(pass));
         }
         let mut hosted = self.hosted.take();
         let mut served = Vec::new();
@@ -2663,8 +2686,7 @@ impl IncrementalAnalysisService {
                 _ => None,
             }));
         }
-        // A law the file's type owes for its `==` stands past the file's source, so it writes no name of the file's.
-        references.retain(|(start, _)| (*start as usize) < file.sharp_source().len());
+        references.retain(|(start, _)| program.writes(*start));
 
         references
     }
@@ -3857,6 +3879,27 @@ impl IncrementalAnalysisService {
                     .map(|declaration| declaration.span.file_id),
             );
             naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| renaming.contains(file_id)));
+        }
+        // A file that declares a class-like name an edit or a removal gave up is scanned again, so the codebase holds
+        // its declaration as a first build does. Only such a save reads what every file declares.
+        let lowercase = |name: &mago_word::Word| mago_word::ascii_lowercase_word(name.as_bytes());
+        let mut given_up = WordSet::default();
+        for ((file_id, metadata, _, _), _) in &scans {
+            if let Some(state) = self.file_states.get(file_id) {
+                let declared: WordSet = declared_in(metadata).iter().map(|(name, _)| lowercase(name)).collect();
+                let names = state.entry_keys.class_like_names.iter().map(lowercase);
+                given_up.extend(names.filter(|name| !declared.contains(name)));
+            }
+        }
+        for (_, state) in self.file_states.iter().filter(|(file_id, _)| !current_file_ids.contains(file_id)) {
+            given_up.extend(state.entry_keys.class_like_names.iter().map(lowercase));
+        }
+        if !given_up.is_empty() {
+            naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| {
+                self.file_states.get(file_id).is_some_and(|state| {
+                    state.declared_class_likes.iter().any(|(name, _)| given_up.contains(&lowercase(name)))
+                })
+            }));
         }
         // Population refuses a PHP# bound that names a missing type, and only a scan reads the bound again, so each
         // unchanged file with a bound that names a class-like a changed file now declares is scanned again too.

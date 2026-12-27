@@ -66,7 +66,7 @@ This section adds to /build's step 4. `master` takes a thread whole, once its pr
 4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as the thread is built: no builder waits for another.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
 6. Once that run passed, check every Done when line on the `sharp` that run built. When a line fails, fix it on the thread's branch and repeat from step 1. When all pass, hand the thread over with /build's step 7.
-7. Once the orchestrator accepted the proof, run `sharp/bin/merge <thread id> <title>`, then complete the thread. When it names a file that conflicts, repeat from step 3. The rebase keeps the accept, and a new commit needs a new one.
+7. Once the orchestrator accepted the proof, run the merge call `sharp/bin/land` printed, then complete the thread. When GitHub answers that it conflicts, repeat from step 3. The rebase keeps the accept, and a new commit needs a new one.
 
 Start your next thread on its own branch while CI runs and while the proof is read: a failed job's fix goes first. A fix is a new commit, never a force-push.
 

@@ -266,14 +266,9 @@ impl<'arena> FunctionLikeParts<'arena> {
         for attribute_list in self.attribute_lists {
             attributes.push(attribute_list.format(f));
             attributes.push(Document::Line(Line::hard()));
-
-            // Closures add BreakParent after attributes
-            if self.static_keyword.is_some() || self.use_clause.is_some() {
-                attributes.push(Document::BreakParent);
-            }
         }
 
-        Document::Group(Group::new(attributes))
+        Document::Array(attributes)
     }
 
     fn should_use_inlined_braces(&self, f: &FormatterState<'_, 'arena>, settings: FunctionLikeSettings) -> bool {
@@ -515,12 +510,14 @@ impl<'arena> FunctionLikeParts<'arena> {
 
         let body = self.format_body(f, settings, signature_id, parameter_list_will_break, dangling_comments);
 
-        Document::Group(Group::new(vec_in![f.arena;
+        // The attributes and comments end in line breaks of their own, so they stay outside the group whose width
+        // decides where the signature and the body break. No group may stand for them when there are none, because
+        // the printer measures only the first group after a line break.
+        Document::Array(vec_in![f.arena;
             attributes,
             leading_comments.unwrap_or_else(Document::empty),
-            signature,
-            body,
-        ]))
+            Document::Group(Group::new(vec_in![f.arena; signature, body])),
+        ])
     }
 }
 

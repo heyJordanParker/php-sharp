@@ -433,8 +433,7 @@ fn write_analysis(
     let path = ref_folder.join(ANALYSIS);
     let objects = objects(store_folder);
     let root = match server.persist(key, marker, &objects) {
-        Ok(Some(root)) => root,
-        Ok(None) => return Ok(false),
+        Ok(root) => root,
         Err(error) => {
             tracing::warn!(
                 "The analysis isn't kept, since mago's cache can't store it in {}: {error}",
