@@ -11,6 +11,11 @@ public final class HttpContext
         internal set;
     } = null;
 
+    internal List<RouteScope> scopes {
+        get;
+        set;
+    } = [];
+
     public HttpContext(HttpRequest request, HttpResponseWriter response)
     {
         this.request = request;
