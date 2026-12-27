@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use std::sync::LazyLock;
 
+use mago_analyzer::effects::Server;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
 use mago_database::Database;
@@ -4842,4 +4843,84 @@ fn a_save_that_gives_up_a_name_stores_what_a_first_build_stores() {
 
         assert_eq!(held(&later, &saved), held(&analyzed(&saved), &saved), "{edit}");
     }
+}
+
+/// A variable whose text reaches a database's address names the server it holds, so `sharp run` can supply one:
+/// written in the `new` itself, before a `??`, through a local and through a subclass's `super(…)`. Any other setting
+/// names none.
+#[test]
+fn a_setting_that_reaches_a_database_address_names_its_server() {
+    let environment = "namespace Sharp.System;\n\npublic effect abstract class Environment\n{\n    public abstract T? variable<T>(string name);\n\n    public abstract T require<T>(string name);\n}\n";
+    let database = |class: &str| {
+        format!(
+            "namespace Sharp.Data;\n\npublic class {class}\n{{\n    public {class}(string connection, string? user = null) {{ }}\n}}\n"
+        )
+    };
+    let postgres = database("SystemPostgresDatabase");
+    let mysql = database("SystemMySqlDatabase");
+    let sqlite = database("SystemSqliteDatabase");
+    let redis = database("RedisConnection");
+    let reporting = "namespace App;\n\nimport Sharp.Data.SystemPostgresDatabase;\nimport Sharp.System.Environment;\n\npublic class Reporting : SystemPostgresDatabase\n{\n    public Reporting(Environment environment) : super(environment.require<string>(\"REPORTING_URL\")) { }\n}\n";
+    let app = r#"namespace App;
+
+import Sharp.Data.RedisConnection;
+import Sharp.Data.SystemMySqlDatabase;
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.System.Environment;
+
+public class Wiring
+{
+    public void databases(Environment environment)
+    {
+        const main = new SystemPostgresDatabase(environment.require<string>("DATABASE_URL"), environment.require<string>("DATABASE_USER"));
+        const legacy = new SystemMySqlDatabase(environment.variable<string>("LEGACY_URL") ?? "mysql:host=localhost");
+        const path = environment.require<string>("DATABASE_PATH");
+        const file = new SystemSqliteDatabase(path);
+        const cache = new RedisConnection((environment.require<string>("REDIS_URL")));
+    }
+}
+"#;
+    let folder = "vendor/heyjordanparker/php-sharp-composer/library/Sharp";
+    let paths = [
+        format!("{folder}/System/Environment.sharp"),
+        format!("{folder}/Data/SystemPostgresDatabase.sharp"),
+        format!("{folder}/Data/SystemMySqlDatabase.sharp"),
+        format!("{folder}/Data/SystemSqliteDatabase.sharp"),
+        format!("{folder}/Data/RedisConnection.sharp"),
+    ];
+    let database = project(&[
+        (&paths[0], environment),
+        (&paths[1], &postgres),
+        (&paths[2], &mysql),
+        (&paths[3], &sqlite),
+        (&paths[4], &redis),
+        ("app/App/Reporting.sharp", reporting),
+        ("app/App/Wiring.sharp", app),
+    ]);
+    let service = analyzed(&database);
+    for file in ["app/App/Reporting.sharp", "app/App/Wiring.sharp"] {
+        assert_eq!(messages(&service.analyze_file(FileId::new(file.as_bytes()))), Vec::<String>::new());
+    }
+
+    let servers = service
+        .settings()
+        .into_iter()
+        .map(|(_, setting)| (setting.name.to_string(), setting.server))
+        .collect::<BTreeMap<_, _>>();
+
+    assert_eq!(
+        servers,
+        BTreeMap::from(
+            [
+                ("REPORTING_URL", Some(Server::Postgres)),
+                ("DATABASE_URL", Some(Server::Postgres)),
+                ("DATABASE_USER", None),
+                ("LEGACY_URL", Some(Server::MySql)),
+                ("DATABASE_PATH", Some(Server::Sqlite)),
+                ("REDIS_URL", Some(Server::Redis)),
+            ]
+            .map(|(name, server)| (name.to_string(), server))
+        )
+    );
 }

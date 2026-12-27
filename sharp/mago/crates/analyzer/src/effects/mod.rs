@@ -450,6 +450,17 @@ pub struct SettingRead {
     pub span: Span,
     /// True for `require`, which refuses a missing variable.
     pub required: bool,
+    /// The server whose address the text reaches, none for any other setting.
+    pub server: Option<Server>,
+}
+
+/// A server a PHP# program reaches at an address, spec section 29.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Server {
+    Postgres,
+    MySql,
+    Sqlite,
+    Redis,
 }
 
 /// A call of `Database.transaction`, spec section 29: the database can refuse the transaction and run its body again.
