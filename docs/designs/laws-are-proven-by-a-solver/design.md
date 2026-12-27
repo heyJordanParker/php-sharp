@@ -81,7 +81,7 @@ The other 103 false laws take no value.
 - **They download** about 90 MB less.
 - **Stays:** every law, proof body and error text.
 - **Every law ends as it does today.** The prototype proves every true law and refuses each one turned false. The 212 law tests and the spec's 492 examples pass. 1 of 720 false laws loses its values and stays refused.
-- **A question `sharp` writes wrong can't prove a law.** Each proof is asked once more the other way round, which caught all three wrong proofs of the prototype.
+- **A question `sharp` writes wrong can't prove a law.** Each proof is asked once more the other way round, which caught all three wrong proofs of the prototype, and twins catch one that drops part of a claim, as `questions.md` says.
 - **A fault in Z3 itself** could pass a false law, as in Dafny. cvc5 gave the same answers on every law and false twin, and is asked once more before this ships. Asking it in every build would add 5.9 processor seconds.
 
 ## UX
@@ -199,7 +199,8 @@ A proven question is asked once more with its whole case held true. When that is
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
  - A PHP# developer can have a project's laws proven.
- - A PHP# developer can see the smallest value tried that breaks a law. (not built)
+- - A PHP# developer can see the smallest value tried that breaks a law. (not built)
++ - A PHP# developer can see the smallest value tried that breaks a law.
  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
  - A PHP# developer can have a project checked and compiled again after each save.
@@ -307,7 +308,7 @@ Other projects: none.
 
 On the `sharp` that CI built, on the Mac test host:
 
-1. A first build of the frozen project spends at most 3 processor seconds on its laws, translation and the second ask included, the median of 3. Today: 135.5. The prototype: 2.96.
+1. A first build of the frozen project takes at most 3 processor seconds in all, the median of 3, and its log names the processors it used. Its laws today: 135.5.
 2. By the build's log, a save spends at most 0.2 processor seconds on each true law, and under 1 on each of them turned false.
 3. That first build and all its processes peak at no more memory than 0.24.201's, today 2.5 GB. `ps` shows no process of a solver.
 4. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing.
@@ -316,6 +317,7 @@ On the `sharp` that CI built, on the Mac test host:
 ## Revisions
 
 - 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.
+- 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
 - 7: the prototype's newest numbers, with the Mac and the spec run. Refused in 6: results nobody had seen, a limit that fitted one law, and memory it didn't explain.
 - 6: Z3 takes cvc5's place, and a changed law is asked in three rounds.
 - 1 to 5: with cvc5.

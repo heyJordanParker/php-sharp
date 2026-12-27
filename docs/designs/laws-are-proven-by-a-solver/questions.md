@@ -77,4 +77,12 @@ A question `sharp` writes wrong can hold facts that contradict each other, and t
 
 A refusal both ways stops the build with an error of the checker that names the law: "the facts of its question contradict each other". It is a fault of `sharp`, never of the law. On the prototype at the fault it refused `alwaysEven`, `neverEven` and `nonsense`, and with the check cut to 1 step all three were proven. On today's prototype it refuses no true law, no law test and no spec example.
 
+## Each part of a claim turned false
+
+A question that drops or weakens part of a claim keeps facts that agree, so asking it the other way round passes, and the false law is proven. That fault lives in the translation of one form of claim, such as `&&`, `||`, a comparison, `foreach` over a list, or a call to another law's method. So `sharp`'s own tests catch it there:
+
+- **One twin for each part:** for every law of the spec, the library and `sharp/mago/tests/laws.rs`, each comparison and each call of its claim is turned false in a twin of its own, and every twin must be refused. A question that dropped that part still proves its twin, and the test fails.
+- **Every form has twins:** the tests list each form the translation knows. A law in a project whose claim uses a form outside that list is refused by the build with `error[law-form-untested]`, naming the form, so no law an agent writes later reaches a translation no twin has tested.
+- **In `sharp`'s CI, never in a project's build,** so a build pays nothing for it.
+
 One solver serves up to 16 cases of a file and is then freed. The longest group starts first, so no core waits for another.
