@@ -62,12 +62,6 @@ impl Context {
     pub(crate) fn new() -> Context {
         // SAFETY: each handle comes from the call that makes it.
         unsafe {
-            static STRINGS: std::sync::Once = std::sync::Once::new();
-            STRINGS.call_once(|| {
-                if let Ok(solver) = std::env::var("SHARP_Z3_STRINGS") {
-                    Z3_global_param_set(c"smt.string_solver".as_ptr(), c_string(&solver).as_ptr());
-                }
-            });
             let config = Z3_mk_config();
             Z3_set_param_value(config, c"model".as_ptr(), c"true".as_ptr());
             let c = Z3_mk_context(config);
