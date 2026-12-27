@@ -32,15 +32,19 @@ public class FakeConsole : Console
 
     private int typed = 0;
 
+    private List<string> lines;
+
     public FakeConsole(
-        private List<string> input = [],
+        List<string> input = [],
         private bool inputRedirected = true,
         private bool outputRedirected = true,
         private bool errorRedirected = true,
         private List<string> answers = [],
         private List<KeyEvent|TerminalSize> keys = [],
         private TerminalSize? windowSize = null,
-    ) {}
+    ) {
+        this.lines = input;
+    }
 
     public override bool isInputRedirected() => this.inputRedirected;
 
@@ -70,12 +74,12 @@ public class FakeConsole : Console
 
     public override async string? readLine()
     {
-        if (this.read >= this.input.count()) {
+        if (this.read >= this.lines.count()) {
             return null;
         }
         this.read += 1;
 
-        return this.input[this.read - 1];
+        return this.lines[this.read - 1];
     }
 
     public override async Bytes? readChunk()
