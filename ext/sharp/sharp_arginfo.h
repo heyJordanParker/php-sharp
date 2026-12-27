@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 549ef99cba30a5a2d4bebd20d6aafcb9fd62385f */
+ * Stub hash: 8d386f06faf1b239390c0cd0103a6cf3716c28e9 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -92,6 +92,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_processorCount, 0
 ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_timeInLine arginfo_Sharp_Internal_processorCount
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_serversUsed, 0, 1, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, switchOn, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_activity arginfo_Sharp_Internal_processorCount
 
@@ -771,6 +775,7 @@ ZEND_FUNCTION(Sharp_Internal_verifyHash);
 ZEND_FUNCTION(Sharp_Internal_resolve);
 ZEND_FUNCTION(Sharp_Internal_processorCount);
 ZEND_FUNCTION(Sharp_Internal_timeInLine);
+ZEND_FUNCTION(Sharp_Internal_serversUsed);
 ZEND_FUNCTION(Sharp_Internal_activity);
 ZEND_FUNCTION(Sharp_Internal_setActivity);
 ZEND_FUNCTION(Sharp_Internal_watchActivities);
@@ -948,6 +953,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "resolve"), zif_Sharp_Internal_resolve, arginfo_Sharp_Internal_resolve, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "processorCount"), zif_Sharp_Internal_processorCount, arginfo_Sharp_Internal_processorCount, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "timeInLine"), zif_Sharp_Internal_timeInLine, arginfo_Sharp_Internal_timeInLine, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "serversUsed"), zif_Sharp_Internal_serversUsed, arginfo_Sharp_Internal_serversUsed, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "activity"), zif_Sharp_Internal_activity, arginfo_Sharp_Internal_activity, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "setActivity"), zif_Sharp_Internal_setActivity, arginfo_Sharp_Internal_setActivity, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "watchActivities"), zif_Sharp_Internal_watchActivities, arginfo_Sharp_Internal_watchActivities, 0, NULL, NULL)
