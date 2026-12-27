@@ -513,7 +513,7 @@ struct Front<'program> {
 #[derive(Default)]
 struct Body {
     /// The parameters of a function that keeps them for a trace, and their names.
-    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>)>,
+    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>, bool)>,
     /// What a function that asks for its arguments holds of them.
     arguments: Option<arguments::Given>,
     locals: Vec<Type>,
@@ -3958,9 +3958,6 @@ impl<'program> Front<'program> {
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
-            if counts {
-                return self.refuse(node, "A call of a function that reads its arguments, with a variadic parameter");
-            }
             let (mut values, _) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
@@ -3969,8 +3966,15 @@ impl<'program> Front<'program> {
             let rest = self.variadic(body, last, rest, |position| told_argument(&of, last, fixed + position));
             self.enter(outer);
             values.push(rest?);
+            let told = if counts {
+                let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
+                // What the call gives a fixed parameter is what it writes there, until it reaches the variadic one.
+                Some(self.telling(body, &mut values, &kinds, first.len(), &[], true)?)
+            } else {
+                None
+            };
 
-            return Ok((values, None));
+            return Ok((values, told));
         }
         let past = if counts { arguments.get(parameters.len()..).unwrap_or_default() } else { &[] };
         let arguments = self.without_unread(body, &arguments[..arguments.len() - past.len()], parameters.len());
@@ -4011,7 +4015,7 @@ impl<'program> Front<'program> {
         }
         let told = if counts {
             let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
-            Some(self.telling(body, &mut values, &kinds, given + past.len(), past)?)
+            Some(self.telling(body, &mut values, &kinds, given + past.len(), past, false)?)
         } else {
             None
         };
