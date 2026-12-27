@@ -468,6 +468,12 @@ impl<'body, 'program> Body<'body, 'program> {
         let class_name = self.reached_name(read);
         let key = names::member(&names::full_name(class_name.as_bytes()), b"$valid");
         self.uses(read, &key, names::short_name(class_name.as_bytes()));
+        // The range of an int is its type's, so a law that reads nothing of a value needs no file of its class.
+        if !self.reach.is_checked(read)
+            && let Some(named) = self.uses.last_mut()
+        {
+            named.names_only = true;
+        }
 
         Some(format!("({key} {value})"))
     }
