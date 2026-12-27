@@ -14,6 +14,7 @@ use super::Unsupported;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
+use super::reflect::boxed_default;
 use super::setter;
 use super::type_of::type_text;
 use crate::mir;
@@ -24,6 +25,8 @@ const READ: &str = "read";
 const WRITE: &str = "write";
 const READ_ANY: &str = "readProperty";
 const FILL: &str = "fill";
+const HAS_DEFAULT: &str = "has default";
+const DEFAULT: &str = "default";
 
 /// The locals of the two functions: the parameters of `Internal.read`, and the value `Internal.write` adds.
 const RECEIVER: mir::Local = mir::Local(0);
@@ -81,6 +84,58 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Call(function, values))
     }
 
+    /// What `ClassMembers.hasDefaultValue(declaring, name)` gives of the values `read`, and `defaultValue` of them.
+    pub(super) fn initial_read(&self, tables: &Tables, read: Vec<mir::Expression>, value: bool) -> mir::Expression {
+        let function = match tables.reflection(if value { DEFAULT } else { HAS_DEFAULT }) {
+            Some(function) => function,
+            None => self.initial_function(tables, value),
+        };
+
+        mir::Expression::Call(function, read)
+    }
+
+    /// The function that reads the initial value of the property the class it is given declares, by its name. A value
+    /// that runs code is not compiled yet.
+    fn initial_function(&self, tables: &Tables, value: bool) -> mir::FunctionId {
+        let gives = if value { Type::Mixed } else { Type::Bool };
+        let [class, name] = [mir::Local(0), mir::Local(1)];
+        let [class_hash, name_hash] = [mir::Local(2), mir::Local(3)];
+        let locals = vec![Type::Text, Type::Text, Type::Int, Type::Int];
+        let failed = |exception: Exception, message: Vec<u8>| throws(exception, message, gives);
+        let none = |name: &[u8]| {
+            let message = [b"`defaultValue` reads a property that has a default, and `", name, b"` has none."].concat();
+
+            if value { failed(Exception::ArgumentOutOfRange, message) } else { mir::Expression::Bool(false) }
+        };
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some((members, _)) = listed(tables, &instance) else {
+                continue;
+            };
+            let declared = members.into_iter().filter(|(declaring, _)| *declaring == instance.class.as_slice());
+            let found = declared.map(|(_, member)| {
+                let does = match &member.initial {
+                    None => none(&member.name),
+                    Some(_) if !value => mir::Expression::Bool(true),
+                    Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
+                        let message = b"A default value that runs code is not compiled yet.".to_vec();
+
+                        failed(Exception::Error, message)
+                    }),
+                };
+
+                (member.name.clone(), does)
+            });
+            arms.push((text, by_hash(found.collect(), name_hash, name, &none(b""))));
+        }
+        let mut found = by_hash(arms, class_hash, class, &none(b""));
+        for (held, text) in [(name_hash, name), (class_hash, class)] {
+            found = hashed(held, text, found);
+        }
+
+        tables.reflecting(if value { DEFAULT } else { HAS_DEFAULT }, 2, locals, gives, found)
+    }
+
     fn access_function(&self, tables: &Tables, writes: bool, any_access: bool) -> mir::FunctionId {
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let unread = || {
@@ -124,9 +179,7 @@ impl<'program> Front<'program, '_> {
         }
         let mut found = by_hash(arms, class_hash, CLASS, &unread());
         for (held, text) in [(name_hash, NAME), (class_hash, CLASS)] {
-            let hashed = mir::Expression::Runtime("sharp_text_hash", Type::Int, vec![mir::Expression::Local(text)]);
-            let hashed = mir::Expression::Assign(held, Box::new(hashed));
-            found = mir::Expression::Then(Box::new(hashed), Box::new(found));
+            found = hashed(held, text, found);
         }
         let what = match (writes, any_access) {
             (false, false) => READ,
@@ -357,6 +410,14 @@ fn throws(exception: Exception, message: Vec<u8>, gives: Type) -> mir::Expressio
     let message = Box::new(mir::Expression::Text(message));
 
     mir::Expression::Throw(Box::new(mir::Expression::Exception(exception, message)), gives)
+}
+
+/// `then`, once the `held` local holds the hash of the text in `text`.
+fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Expression {
+    let hash = mir::Expression::Runtime("sharp_text_hash", Type::Int, vec![mir::Expression::Local(text)]);
+    let hash = mir::Expression::Assign(held, Box::new(hash));
+
+    mir::Expression::Then(Box::new(hash), Box::new(then))
 }
 
 /// What the arm of the name the `text` local holds does, found by its hash, which the `held` local holds, whose

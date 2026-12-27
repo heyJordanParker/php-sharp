@@ -394,7 +394,7 @@ fn halved(mut arms: Vec<(Vec<u8>, mir::Expression)>, held: mir::Local, none: &mi
     })
 }
 
-fn boxed_default(default: &Fallback) -> Option<mir::Expression> {
+pub(super) fn boxed_default(default: &Fallback) -> Option<mir::Expression> {
     let (kind, value) = match default {
         Fallback::Null => return Some(mir::Expression::Null(Type::Mixed)),
         // A case is an object of the program, which this default does not build.

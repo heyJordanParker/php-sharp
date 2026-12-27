@@ -2420,6 +2420,23 @@ static class Extra
     }
 }
 SHARP
+# A property's declared initial value, read by its reflection.
+cat > app/Draft.sharp <<'SHARP'
+namespace App;
+
+internal class Draft
+{
+    internal string title { get; set; } = "new";
+    internal int size { get; set; } = 3;
+    internal int? limit { get; set; } = null;
+    internal bool open { get; set; }
+
+    public Draft()
+    {
+        this.open = false;
+    }
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -2432,6 +2449,8 @@ public class Commands
     private string text() => "  Héllo, Wörld, héllo  ";
 
     private List<int> numbers() => [3, 1, 2, 3, 1];
+
+    private string shown(Any? value) => value is string word ? word : value is int number ? `${number}` : "null";
 
     private string join(List<int> items) => items.map(x => `${x}`).join(" ");
 
@@ -2484,6 +2503,16 @@ public class Commands
         this.console.writeLine(`${changed.set(0, 9)} ${changed.removeAll(x => x == 1)} ${changed.removeAll(x => x == 7)}`);
         this.console.writeLine(this.join(changed.toList()));
         this.console.writeLine(`${changed.count().twice()}`);
+        for (const property of typeof(Draft).properties()) {
+            const shown = property.hasDefaultValue ? this.shown(property.defaultValue()) : "none";
+            this.console.writeLine(`${property.name} ${property.hasDefaultValue} ${shown}`);
+        }
+        try {
+            const missing = typeof(Draft).property("open")?.defaultValue();
+            this.console.writeLine(this.shown(missing));
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
     }
 }
 SHARP
@@ -2522,6 +2551,11 @@ true true true false
 3 true false
 9 2 3
 6
+title true new
+size true 3
+limit true null
+open false none
+`defaultValue` reads a property that has a default, and `open` has none.
 OUTPUT
 echo "The native program's members ran as expected."
 }

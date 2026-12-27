@@ -5257,34 +5257,43 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 continue;
             };
-            optional.push(match default.value {
-                Expression::Literal(Literal::Null(_)) => Fallback::Null,
-                Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
-                Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
-                Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
-                    Some(Ok(value)) => Fallback::Int(value),
-                    _ => return self.refuse(parameter, "A default value past `int`'s range"),
-                },
-                Expression::Literal(Literal::Float(float)) => Fallback::Float(float.value.into_inner()),
-                Expression::Literal(Literal::String(text)) => match text.value {
-                    Some(value) => Fallback::Text(value.to_vec()),
-                    None => return self.refuse(parameter, "This default value"),
-                },
-                Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
-                Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
-                    (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
-                        if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
-                    {
-                        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-                        Fallback::Case(class, case.value.to_vec())
-                    }
-                    _ => return self.refuse(parameter, "A default value other than a written one"),
-                },
-                _ => return self.refuse(parameter, "A default value other than a written one"),
-            });
+            match self.written_value(default.value) {
+                Ok(value) => optional.push(value),
+                Err(refused) => return self.refuse(parameter, refused),
+            }
         }
 
         Ok(optional)
+    }
+
+    /// The value `value` writes, or what of it is not compiled.
+    fn written_value(&self, value: &Expression<'_>) -> Result<Fallback, &'static str> {
+        const OTHER: &str = "A default value other than a written one";
+
+        Ok(match value {
+            Expression::Literal(Literal::Null(_)) => Fallback::Null,
+            Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
+            Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
+            Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
+                Some(Ok(value)) => Fallback::Int(value),
+                _ => return Err("A default value past `int`'s range"),
+            },
+            Expression::Literal(Literal::Float(float)) => Fallback::Float(float.value.into_inner()),
+            Expression::Literal(Literal::String(text)) => {
+                Fallback::Text(text.value.ok_or("This default value")?.to_vec())
+            }
+            Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
+            Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
+                (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
+                    if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                {
+                    let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                    Fallback::Case(class, case.value.to_vec())
+                }
+                _ => return Err(OTHER),
+            },
+            _ => return Err(OTHER),
+        })
     }
 
     fn is_console(&self, parameter: &FunctionLikeParameter<'_>) -> bool {
@@ -5776,7 +5785,17 @@ impl<'program, 'check> Front<'program, 'check> {
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
         let (returns, asynchronous, yields) = (body.returns, signature.gives.is_some(), signature.yields);
+        // The initial values of a property, which the standard library reads by plain PHP's reflection.
+        let initial = self.checked.file().is_standard_library
+            && owner == b"ClassMembers"
+            && matches!(method.name, b"hasDefaultValue" | b"defaultValue");
         let statements = match method.body {
+            _ if initial => {
+                let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
+                let read = self.initial_read(body.tables, values, method.name == b"defaultValue");
+
+                vec![mir::Statement::Return(Some(read))]
+            }
             Code::Body(code) => match code {
                 MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
                 MethodBody::Expression(arrow) if returns.is_some() => {
