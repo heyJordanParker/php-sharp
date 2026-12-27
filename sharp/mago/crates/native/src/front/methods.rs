@@ -75,6 +75,10 @@ enum Typed {
 }
 
 impl Method {
+    pub(super) fn is_static(&self) -> bool {
+        self.facts[0]
+    }
+
     /// Whether every class of the app may call it, declared by `class`: a public one, and an `internal` one of a class
     /// in the root namespace, which every namespace of the app is below.
     pub(super) fn reached(&self, class: &[u8]) -> bool {

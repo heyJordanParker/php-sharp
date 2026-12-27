@@ -98,7 +98,7 @@ impl<'program> Front<'program, '_> {
     ) -> Option<mir::Expression> {
         let tables = body.tables;
         let methods = listed(tables, instance)?;
-        let (_, method) = methods.iter().find(|(_, method)| method.name == name && method.facts[0])?;
+        let (_, method) = methods.iter().find(|(_, method)| method.name == name && method.is_static())?;
         let found = self.concrete(self.checked.types().expression_type(expression), body.arguments)?;
         let Concrete::Function(returns, parameters, effects) = &found else {
             return None;
