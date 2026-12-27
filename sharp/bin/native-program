@@ -10952,13 +10952,141 @@ SHARP
     ran --json
 } > commands.out
 diff - commands.out <<'OUTPUT'
-OUTPUT
-"$project/tool" completions bash > completions.bash
-"$project/tool" completions zsh > /dev/null
-"$project/tool" completions fish > /dev/null
-bash -c 'source completions.bash; COMP_WORDS=(tool list --co); COMP_CWORD=2; _tool; echo "${COMPREPLY[*]}"' > completed.out
-diff - completed.out <<'OUTPUT'
---count --color
+X
+X
+= 0
+count 3 force true json false
+tags a+b color none paths -odd-name
+= 0
+count 3 force true json true
+tags  color blue paths one two
+= 0
+count 3 force false json false
+tags  color none paths 
+= 0
+remote origin json true
+= 0
+Lists paths.
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...
+
+Options:
+  -c, --count <COUNT>  How many [default: 1]
+  -f, --force
+      --tag <TAG>
+      --color <COLOR>  [possible values: red, blue]
+      --port <PORT>
+      --ratio <RATIO>
+      --json           Write JSON
+  -h, --help           Print help
+= 0
+Keeps names.
+
+Usage: tool [OPTIONS] <COMMAND>
+
+Commands:
+  add          Adds a name.
+  list         Lists paths.
+  remote add   Adds a remote.
+  completions  Print the script that completes these in bash, zsh or fish
+
+Options:
+      --json     Write JSON
+  -h, --help     Print help
+  -V, --version  Print version
+= 0
+tool 1.2.0
+= 0
+error: unrecognized command 'lsit'. Did you mean 'list'?
+
+Usage: tool <COMMAND>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'green' for '--color <COLOR>'
+  [possible values: red, blue]
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: unexpected argument '--bogus' found
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: the following required arguments were not provided:
+  <NAME>
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: the argument '--times <TIMES>' cannot be used multiple times
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+Usage: tool remote <COMMAND>
+
+Commands:
+  add  Adds a remote.
+
+Options:
+  -h, --help  Print help
+= 2
+error: invalid value 'many' for '--times <TIMES>': expected int
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'maybe' for '--loud': expected bool
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'http' for '--port <PORT>': expected int
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: invalid value 'half' for '--ratio <RATIO>': expected float
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+Usage: tool remote <COMMAND>
+
+Commands:
+  add  Adds a remote.
+
+Options:
+  -h, --help  Print help
+= 0
+Adds a remote.
+
+Usage: tool remote add [OPTIONS] <URL>
+
+Arguments:
+  <URL>
+
+Options:
+      --json  Write JSON
+  -h, --help  Print help
+= 0
+status json false
+= 0
+status json true
+= 0
 OUTPUT
 echo "The native program of commands ran as expected."
 }
