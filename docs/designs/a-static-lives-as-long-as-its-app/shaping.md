@@ -26,6 +26,8 @@ A careful adjustment inside the native server. No language change and no new set
 | R5 | Each request has its own superglobals and request state | Must-have | php# on the DbContext speed thread: "Give each request its own superglobals" |
 | R6 | The memory each worker adds is stated | Must-have | "the memory each thread adds is stated" (Done when of the thread on requests that hold their server thread) |
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | Follows from refcounts being plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`) and PHP#'s rule that every incorrect way is impossible |
+| R8 | The server keeps a fixed number of apps, and a request past them waits for a free one | Must-have | Jarvis on revision 1: "FrankenPHP's worker mode, the Precedent, fixes its number of workers, and a request past them waits for a free one" |
+| R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | Jarvis on revision 1: "A7 changes a rule a developer reads, and the design lists no change" |
 
 ## Boundaries
 
@@ -36,7 +38,7 @@ A careful adjustment inside the native server. No language change and no new set
 - X5: Every UX R passes the principle that only excellent UX ships.
 - X6: The fit check names the Problem the request solves.
 - X7: No change to php-http, the PHP engine's host.
-- X8: No new language syntax and no new setting.
+- X8: No new language syntax, and no setting beyond the one the Precedent has.
 
 ## Shapes
 
@@ -71,10 +73,11 @@ Sketched by a fresh agent.
 
 | Part | Mechanism | Flag |
 |------|-----------|:----:|
-| C1 | A worker is one app: one set of compiled statics, `COPIED` today. Each thread keeps a stack of idle workers. PHP texts' statics, the globals and the superglobals stay with the request, as today | |
-| C2 | A request takes the top idle worker of its thread as it starts, or a new one when none is idle, and holds it through every wait, as `Kept` already carries `COPIED` | |
+| C1 | A worker is one app: one set of compiled statics, `COPIED` today. The server keeps `workers` of them, FrankenPHP's `num`, split evenly over its threads, 2 per CPU unless `[server]` sets it. PHP texts' statics, the globals and the superglobals stay with the request, as today | |
+| C2 | A request takes an idle worker of its thread as it starts, building it on the worker's first use, and holds it through every wait, as `Kept` already carries `COPIED`. When all of its thread's workers are busy, the request waits in line for the first one given back | |
 | C3 | A request that ends gives its worker back to the stack instead of dropping it. One that ends by `request-timeout` or the memory budget drops it, as every request's statics are dropped today, so a half-run initial value never reaches the next request | 🟡 |
-| C4 | A new compile is a new generation with new threads, so its stacks start empty | |
+| C4 | A new compile is a new generation with new threads, so its workers start unbuilt | |
+| C5 | `docs/spec.md` line 925 names the native server's workers beside php-http's | |
 
 ## Fit check
 
@@ -88,21 +91,25 @@ Problem: a native web app pays for every static cache again on each request.
 | R3 | No two requests in flight share statics | Must-have | ✅ | ❌ | ❌ | ✅ |
 | R4 | A request that waits frees its thread for other requests | Must-have | ✅ | ✅ | ✅ | ✅ |
 | R5 | Each request has its own superglobals and request state | Must-have | ✅ | ✅ | ✅ | ✅ |
-| R6 | The memory each worker adds is stated | Must-have | ❌ | ❌ | ❌ | 🟡✅ |
+| R6 | The memory each worker adds is stated | Must-have | ❌ | ❌ | ❌ | ✅ |
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | ✅ | ✅ | ❌ | ✅ |
+| R8 | The server keeps a fixed number of apps, and a request past them waits for a free one | Must-have | ❌ | ✅ | ✅ | ✅ |
+| R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | ❌ | ❌ | ❌ | ✅ |
 
 Notes:
 
 - CURRENT fails R0 and R1: the hits page answers `hits 1` three times (the data lane builder's run on @th_fe3pjiuygqi6-9642pj).
 - A fails R3: request A writes the tenant static, waits on its query, and request B on the same thread overwrites it before A reads it back.
 - B fails R3 for the same reason across every thread, and R7: refcounts are `Cell<i64>` and `hits++` writes in place.
-- CURRENT, A and B state no memory per worker. C's design counts it in its Done when (S3), so C passes R6 by its proof.
+- CURRENT, A and B state no memory per worker. C holds `workers` apps and never more, so its statics take `workers` times one app's, and the build measures one app's (S3).
+- CURRENT fails R8: it makes one copy for each request in flight, with no bound. Revision 1 of C failed it too: a thread kept as many apps as it ever had requests waiting at once.
+- C's line in R9 is C5. A and B change what a request sees without saying so.
 
 ## Spikes
 
 - S1, cleared by reading: request end runs `destructors::end()`, which ends each object armed on the thread. Only the PHP-text interpreter arms one (`native/src/interpret.rs:1915`), and `docs/spec.md` gives a PHP# class no `__destruct`, so no object in a worker's compiled statics is ever armed. The part that would have kept such objects from their destructor goes from C.
 - S2, cleared by reading: a request cut by `request-timeout` or the memory budget ends through the same request end as today, and C3 drops its worker on that path with `statics::forget`, the call that drops every request's statics today.
-- S3, for the build's proof: resident memory of the 1-row DbContext page under 96 clients with C beside CURRENT, and how many workers each thread made.
+- S3, for the build's proof: the bytes one app's statics hold after the 1-row DbContext page, and resident memory of that page under 96 clients with C beside CURRENT.
 
 ## Picked shape
 
