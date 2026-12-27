@@ -6726,13 +6726,25 @@ impl<'program, 'check> Front<'program, 'check> {
         object: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let (tested, held) = self.tested(body, object)?;
-        let kind = self.type_of(body, expression)?;
         let mut receiver = mir::Expression::Local(held);
         // The method of an `int?`, a `float?` or a `bool?` takes the value it holds.
         if body.locals.get(held.0).is_some_and(|held| held.is_maybe()) {
             receiver = mir::Expression::Unwrap(Box::new(receiver));
         }
-        let mut value = self.call(body, expression, Some(receiver))?;
+        let value = self.call(body, expression, Some(receiver))?;
+
+        self.unless_null(body, expression, tested, value)
+    }
+
+    /// `value`, which the `?.` call `expression` runs only where `tested` finds no null.
+    fn unless_null(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        tested: mir::Expression,
+        mut value: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = self.type_of(body, expression)?;
         if kind.is_maybe() && !gives_maybe(body, &value) {
             value = mir::Expression::Some(Box::new(value));
         }
@@ -8865,6 +8877,14 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Expression::PatternMatch(found) => self.matched(body, expression, found)?,
             Expression::Call(Call::NullSafeMethod(call)) => self.safe_call(body, expression, call.object)?,
+            Expression::Call(Call::NullSafeFunction(call)) => {
+                let (tested, held) = self.tested(body, call.function)?;
+                let kind = self.type_of(body, call.function)?;
+                let callee = mir::Expression::Local(held);
+                let value = self.called_value(body, expression, callee, kind, &call.argument_list)?;
+
+                self.unless_null(body, expression, tested, value)?
+            }
             // A `.` after a `?.` goes on only where the chain so far is not null, as `?.` does.
             Expression::Call(Call::Method(call)) if self.chains(body, call.object) => {
                 self.safe_call(body, expression, call.object)?
