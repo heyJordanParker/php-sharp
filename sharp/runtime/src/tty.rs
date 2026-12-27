@@ -112,7 +112,8 @@ pub extern "C" fn sharp_console_read_chunk() -> Option<Text> {
 }
 
 /// How many bytes the first key of `held` takes, or none where it holds no whole key.
-fn key_length(held: &[u8]) -> Option<usize> {
+#[must_use]
+pub fn key_length(held: &[u8]) -> Option<usize> {
     let first = *held.first()?;
     if first != 0x1b {
         let length = match first {
@@ -151,7 +152,8 @@ pub extern "C" fn sharp_console_take_key() -> Option<Text> {
 }
 
 /// The name of the key the terminal sent as `bytes`, as `a`, `up` or `ctrl+c`, or none for one it has no name for.
-fn name(bytes: &[u8]) -> Option<Cow<'static, str>> {
+#[must_use]
+pub fn name(bytes: &[u8]) -> Option<Cow<'static, str>> {
     let named = match bytes {
         b"\r" | b"\n" => "enter",
         b"\t" => "tab",
@@ -452,37 +454,4 @@ pub extern "C" fn sharp_console_interrupt() -> bool {
     take_back();
 
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::key_length;
-    use super::name;
-
-    #[test]
-    fn names_each_key() {
-        let named = |bytes: &[u8]| name(bytes).map(|name| name.into_owned());
-
-        assert_eq!(Some("a".into()), named(b"a"));
-        assert_eq!(Some("é".into()), named("é".as_bytes()));
-        assert_eq!(Some("ctrl+c".into()), named(b"\x03"));
-        assert_eq!(Some("up".into()), named(b"\x1b[A"));
-        assert_eq!(Some("up".into()), named(b"\x1bOA"));
-        assert_eq!(Some("ctrl+right".into()), named(b"\x1b[1;5C"));
-        assert_eq!(Some("delete".into()), named(b"\x1b[3~"));
-        assert_eq!(Some("alt+x".into()), named(b"\x1bx"));
-        assert_eq!(Some("shift+enter".into()), named(b"\x1b[13;2u"));
-        assert_eq!(None, named(b"\x1b]11;rgb:0/0/0\x07"));
-    }
-
-    #[test]
-    fn takes_one_whole_key_at_a_time() {
-        assert_eq!(Some(1), key_length(b"ab"));
-        assert_eq!(Some(2), key_length("é!".as_bytes()));
-        assert_eq!(Some(3), key_length(b"\x1b[Ax"));
-        assert_eq!(None, key_length(b"\x1b[1;"));
-        assert_eq!(Some(1), key_length(b"\x1b"));
-        assert_eq!(Some(15), key_length(b"\x1b]11;rgb:0/0/0\x07z"));
-        assert_eq!(None, key_length(&"é".as_bytes()[..1]));
-    }
 }

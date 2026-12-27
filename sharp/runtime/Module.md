@@ -5,6 +5,7 @@ The library every native PHP# executable links. No released sharp links one yet.
 ## Public API
 - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`.
 - A program in a terminal of its own, in `terminal`: a `TerminalProcess` starts one, or attaches to one a keeper holds at a path, reads and types bytes, resizes, signals, kills and waits. The keeper is the program's own executable, which the library turns into one before `main`.
+- The terminal the person is at, in `tty`: it reads standard input, holds the terminal raw, names each key, gives the window's size and opens the full screen, and gives the terminal back however the program ends.
 - The programs a native program runs, in `child_process`: the body of its `Process`, which runs one to its end, starts one and talks to it, waits for a signal and exits.
 - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
 - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object, and `shared` the value that variables hold together, as PHP's reference.
