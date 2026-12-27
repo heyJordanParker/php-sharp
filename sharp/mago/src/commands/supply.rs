@@ -285,6 +285,11 @@ fn archive(root: &Path, name: &str, urls: &BTreeMap<&str, String>) -> Result<Pat
     Ok(if bin.is_dir() { bin } else { folder })
 }
 
+/// What each setting of the project at `root` that reaches a server reaches, as the last build listed them.
+pub fn reached(root: &Path) -> Result<BTreeMap<String, Server>, String> {
+    Ok(read(root)?.into_iter().map(|(name, reached)| (name, reached.server)).collect())
+}
+
 /// The settings that reach a server's address, as the last build listed them.
 fn read(root: &Path) -> Result<BTreeMap<String, Reached>, String> {
     let path = root.join(".sharp").join(SERVERS);
@@ -387,7 +392,7 @@ fn extensions_in(source: &str) -> Vec<String> {
 
 /// The folder the programs of the server `name` and of its `extensions` are installed in, at the versions `sharp.lock`
 /// pins, which it does now when it pins none that fit. Every project that takes the same packages shares the folder.
-fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, String> {
+pub fn installed(root: &Path, name: &str, extensions: &[String]) -> Result<PathBuf, String> {
     let names: Vec<&str> = std::iter::once(name).chain(extensions.iter().map(String::as_str)).collect();
 
     let pin = |lock: &mut Lock, constraints: &[(String, String)], cache: &Path| {

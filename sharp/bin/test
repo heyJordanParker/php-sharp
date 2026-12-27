@@ -1770,7 +1770,7 @@ check_untraced_address() {
 # migration, and runs the app as its own user, whom row security holds, and as no superuser where the code names no
 # user. The next run applies nothing, and an address in the shell wins, whose sharp_owner the driver refuses elsewhere.
 check_supplied_database() {
-  local scratch="$TMPDIR/supplied-database" shop install sharp first second given marked
+  local scratch="$TMPDIR/supplied-database" uri rows shop install sharp first second given marked
   rm -rf "$scratch"
   mkdir -p "$scratch"
   shop="$scratch/shop"
@@ -1830,6 +1830,12 @@ check_supplied_database() {
     printf '%s\n' "$first" "$second" "$given" "$marked" >&2
     cat "$shop/.data/session.log" >&2 || true
     failed+=("sharp run supplies a database nobody gave an address for")
+  fi
+  uri="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database conn-uri DATABASE_URL 2>/dev/null)" || true
+  rows="$(cd "$shop" && echo 'SELECT current_user;' | env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database shell DATABASE_URL 2>&1)" || true
+  if [[ $uri != postgresql://sharp:*@127.0.0.1:*/postgres || $rows != *sharp* ]]; then
+    printf '%s\n' "$uri" "$rows" >&2
+    failed+=("sharp database opens the database sharp supplies")
   fi
   # The session ends its servers once its folder is gone.
   rm -r "$shop"

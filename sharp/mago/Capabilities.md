@@ -101,6 +101,7 @@
 ## Data
 - A PHP# developer can add an empty migration.
 - A PHP# developer can apply a project's pending migrations.
+- A PHP# developer can open the database a project runs on, or get its address.
 - A PHP# developer can print a key for the key ring SHARP_KEYS.
 
 ## Inspect

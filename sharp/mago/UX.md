@@ -184,6 +184,10 @@ Goes to: the new migration file.
 Sees: `sharp database update` prints "Applied M20261222000557_AddUsers." for each pending migration, and exits 0. A project that binds no `Migrations` prints an error naming the line to bind, and exits 1.
 Goes to: the shell, with the database holding the migrations.
 
+## Look into the database
+Sees: `sharp database shell` opens psql, mysql or sqlite3 on the database, installing it the first time. `sharp database conn-uri` prints one line, as "postgresql://sharp:…@127.0.0.1:41233/postgres", which holds while the folder's session runs. With several databases and no name, or a name that reaches none, each prints the names and exits 1.
+Goes to: the database's shell until it ends, or the shell.
+
 ## List the files
 Sees: `sharp debug list-files` prints one path per line, and exits 0.
 Goes to: the shell.
