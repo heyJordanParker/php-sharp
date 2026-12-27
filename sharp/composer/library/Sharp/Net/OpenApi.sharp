@@ -97,7 +97,7 @@ internal static class OpenApi
             return ["200": ["description": "OK"]];
         }
 
-        return ["200": OpenApi.json("OK", answer, `${at}/200`)];
+        return ["200": OpenApi.json(answer.name(), answer, `${at}/200`)];
     }
 
     private static Map<string, Any?> json(string description, Class<Any?> type, string at) => [
