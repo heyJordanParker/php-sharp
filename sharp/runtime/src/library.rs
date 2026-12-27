@@ -407,7 +407,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
     ("file_get_contents(opened $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
-        Ok(or_false(file::file_get_contents(&bytes(at(a, 0))).map(written)))
+        let length = given(a, 4).map(int);
+        let read = file::file_get_contents(&bytes(at(a, 0)), a.get(3).map_or(0, int), length, &mut names::warn);
+
+        Ok(or_false(read.map_err(value_error)?.map(written)))
     }),
     ("file_put_contents(opened $filename, mixed $data, int $flags=, $context=)", |a| {
         let flags = a.get(2).map_or(0, int);
