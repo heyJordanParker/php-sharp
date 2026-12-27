@@ -813,6 +813,8 @@ struct DeclaredMethod {
     when_used: bool,
     /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
     receives: bool,
+    /// Whether that receiver is `ref`, so the method changes what the call is made on.
+    by_ref: bool,
     /// Whether `sharp test` runs it, as `[Test]` marks it.
     /// Each run of a `[Test]` method, with the argument it takes when the attribute gives arguments. None for a method
     /// that is no test.
@@ -911,6 +913,8 @@ struct Slot {
 struct Signature {
     id: mir::FunctionId,
     parameters: Vec<Type>,
+    /// The type of a `ref` receiver, which the first parameter holds in a cell.
+    by_ref: Option<Type>,
     returns: Option<Type>,
     /// What an `async` method's body returns, which its `Async` gives. None for a method that is not `async`.
     gives: Option<Option<Type>>,
@@ -979,11 +983,12 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
 
 /// What `method` takes and gives with `arguments` for the type parameters it reads.
 fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: mir::FunctionId) -> Option<Signature> {
-    let parameters = method
+    let mut parameters = method
         .parameters
         .iter()
         .map(|written| written.with(&arguments).map(|parameter| parameter.kind()))
         .collect::<Option<Vec<_>>>()?;
+    let by_ref = parameters.first_mut().filter(|_| method.by_ref).map(|held| std::mem::replace(held, Type::Object));
     let variadic = match method.parameters.last() {
         Some(last) if method.variadic => match last.with(&arguments)? {
             Concrete::List(element) => Some(element.slot()),
@@ -1008,6 +1013,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
     Some(Signature {
         id,
         parameters,
+        by_ref,
         returns,
         gives,
         yields,
@@ -1057,8 +1063,15 @@ pub fn bindings(
     codebase: &CodebaseMetadata,
     tests: bool,
 ) -> Result<Vec<Bound>, Unsupported> {
-    let front =
-        Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        tests,
+        changing: HashSet::default(),
+        received: HashSet::default(),
+        effects: None,
+    };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
@@ -3609,7 +3622,15 @@ pub fn declare(
     effects: &Effects,
 ) -> Result<Vec<Declared>, Unsupported> {
     let effects = Some(effects);
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        tests,
+        changing: HashSet::default(),
+        received: HashSet::default(),
+        effects,
+    };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -3645,7 +3666,9 @@ pub fn lower(
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
-    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, effects: None };
+    let received = received_by_ref(checked, tables);
+    let front =
+        Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, received, effects: None };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -3754,6 +3777,8 @@ struct Front<'program, 'check> {
     /// The declaration offsets of the locals a lambda captures and code changes, each held in an object of its own, so
     /// the lambda and the code around it share the variable.
     changing: HashSet<u32>,
+    /// The names a call of a `ref` extension's method may be made on, whose locals are cells.
+    received: HashSet<Vec<u8>>,
     /// The effects the analysis solved, which each declared method records. Lowering a body reads none.
     effects: Option<&'check Effects>,
 }
@@ -3771,6 +3796,31 @@ fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
         .flat_map(|lambda| names.captures(lambda))
         .filter(|(_, local)| names.is_written(local))
         .map(|(_, local)| local.declaration.start.offset)
+        .collect()
+}
+
+/// The names of what the file calls a method of a `ref` extension on.
+fn received_by_ref(checked: &CheckedProgram<'_>, tables: &Tables) -> HashSet<Vec<u8>> {
+    let declared = tables.templates.values().flat_map(|template| &template.methods);
+    let changes: HashSet<&[u8]> =
+        declared.filter(|method| method.by_ref).map(|method| method.name.as_slice()).collect();
+    if changes.is_empty() {
+        return HashSet::default();
+    }
+
+    Node::Program(checked.program())
+        .filter_map(|node| match node {
+            Node::MethodCall(call) => match (call.object.unparenthesized(), &call.method) {
+                (Expression::ConstantAccess(object), ClassLikeMemberSelector::Identifier(method))
+                    if changes.contains(method.value) =>
+                {
+                    Some(object.name.value().to_vec())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .into_iter()
         .collect()
 }
 
@@ -4161,6 +4211,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         optional: Vec::new(),
                         when_used: false,
                         receives: false,
+                        by_ref: false,
                         test: None,
                     });
                 }
@@ -4297,6 +4348,7 @@ impl<'program, 'check> Front<'program, 'check> {
             optional: Vec::new(),
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
         })
     }
@@ -4339,6 +4391,7 @@ impl<'program, 'check> Front<'program, 'check> {
             optional: self.optional(method)?,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: self.test_runs(method)?,
         })
     }
@@ -4400,10 +4453,12 @@ impl<'program, 'check> Front<'program, 'check> {
             let Some(receiver) = extension.receiver_parameter() else {
                 return self.refuse(method, "A method of an extension with no receiver");
             };
-            // A library's `ref` receiver is one whose members the compiler runs itself.
             if receiver.ampersand.is_some() {
                 return self.refuse(method, "A method of a `ref` extension");
             }
+            // A library's `ref` receiver is one whose members the compiler runs itself.
+            declared.by_ref = !self.checked.file().is_standard_library
+                && receiver.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Ref(_)));
             declared.parameters.insert(0, self.parameter(receiver, &scope)?);
             declared.is_static = true;
             declared.receives = true;
@@ -4435,6 +4490,7 @@ impl<'program, 'check> Front<'program, 'check> {
             computed: false,
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
             is_async: false,
             yields: false,
@@ -4520,6 +4576,7 @@ impl<'program, 'check> Front<'program, 'check> {
             optional: Vec::new(),
             when_used: false,
             receives: false,
+            by_ref: false,
             test: None,
         })
     }
@@ -5073,6 +5130,7 @@ impl<'program, 'check> Front<'program, 'check> {
             optional: Vec::new(),
             when_used: !union && self.key(class).starts_with(b"sharp\\"),
             receives: false,
+            by_ref: false,
             test: None,
         };
         let mut constructs = false;
@@ -5570,6 +5628,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         optional: Vec::new(),
                         when_used: false,
                         receives: false,
+                        by_ref: false,
                         test: None,
                     });
                     item.name.value
@@ -6418,10 +6477,16 @@ impl<'program, 'check> Front<'program, 'check> {
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
         let written = method.receiver.into_iter().chain(written);
         let mut declared = Vec::new();
-        for (parameter, kind) in written.zip(&signature.parameters) {
+        for (place, (parameter, kind)) in written.zip(&signature.parameters).enumerate() {
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, *kind);
-            declared.push((name, parameter.variable.span.start.offset, local));
+            match signature.by_ref.filter(|_| place == 0) {
+                Some(held) => {
+                    let cell = tables.add_class(b"cell", vec![held], None);
+                    body.cells.insert(local, (cell, held));
+                }
+                None => declared.push((name, parameter.variable.span.start.offset, local)),
+            }
         }
         if let (Some(offset), Some(kind)) = (method.assigned, signature.parameters.last()) {
             let local = body.declare(b"value", *kind);
@@ -7693,7 +7758,7 @@ impl<'program, 'check> Front<'program, 'check> {
         kind: Type,
         value: mir::Expression,
     ) -> mir::Statement {
-        if !self.changing.contains(&offset) {
+        if !self.changing.contains(&offset) && !self.received.contains(name) {
             return mir::Statement::Set(body.declare(name, kind), value);
         }
         let class = body.tables.add_class(b"cell", vec![kind], None);
@@ -11031,7 +11096,28 @@ impl<'program, 'check> Front<'program, 'check> {
             && target.and_then(|class| tables.templates.get(&class)).is_some_and(|template| {
                 template.methods.iter().any(|method| method.name == name.value && method.receives)
             });
+        let mut written_back = None;
         match object {
+            Some(object) if extends && signature.by_ref.is_some() => {
+                let held = match object.unparenthesized() {
+                    Expression::ConstantAccess(name) => {
+                        body.local(name.name.value()).filter(|local| body.cells.contains_key(local))
+                    }
+                    _ => None,
+                };
+                values.push(match (held, object.unparenthesized()) {
+                    (Some(local), _) => mir::Expression::Local(local),
+                    (None, Expression::Access(Access::Property(access)))
+                        if self.written_through(body, access)?.is_none() =>
+                    {
+                        let (holder, class, index, _) = self.field(body, access)?;
+                        written_back = Some((class, index));
+
+                        holder
+                    }
+                    _ => return self.refuse(object, "A `ref` extension of other than a local or a field"),
+                });
+            }
             Some(object) if extends => values.push(match receiver {
                 Some(receiver) => receiver,
                 None => self.expression_as(body, object, signature.parameters.first().copied())?,
@@ -11056,13 +11142,60 @@ impl<'program, 'check> Front<'program, 'check> {
             signature.variadic,
             &signature.optional,
         )?);
-        let called = mir::Expression::Call(signature.id, values);
+        let function = match (written_back, signature.by_ref) {
+            (Some((class, index)), Some(held)) => Self::through_cell(tables, &signature, held, class, index),
+            _ => signature.id,
+        };
+        let called = mir::Expression::Call(function, values);
 
         // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
         Ok(match signature.returns {
             Some(returns) if !safely => self.narrowed(body, expression, returns, called),
             _ => called,
         })
+    }
+
+    /// The function that calls a `ref` extension on the field `index` of an object: it gives the method the field's value
+    /// in a cell, and writes back what the cell holds however the method ends.
+    fn through_cell(
+        tables: &Tables,
+        signature: &Signature,
+        held: Type,
+        class: mir::ClassId,
+        index: usize,
+    ) -> mir::FunctionId {
+        let cell = tables.add_class(b"cell", vec![held], None);
+        let mut locals = signature.parameters.clone();
+        let parameters = locals.len();
+        let holder = mir::Local(0);
+        let kept = mir::Local(parameters);
+        let result = mir::Local(parameters + 1);
+        let returns = signature.returns.unwrap_or(Type::Bool);
+        locals.extend([Type::Object, returns]);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let mut arguments = vec![mir::Expression::Local(kept)];
+        arguments.extend((1..parameters).map(|place| mir::Expression::Local(mir::Local(place))));
+        let applied = mir::Expression::Call(signature.id, arguments);
+        let called = match signature.returns {
+            Some(_) => mir::Statement::Set(result, applied),
+            None => mir::Statement::Evaluate(applied),
+        };
+        let value = mir::Expression::Field(read(kept), cell, 0);
+        let back = mir::Expression::SetField(read(holder), class, index, Box::new(value));
+        let none = signature.returns.is_none().then_some(mir::Statement::Set(result, mir::Expression::Bool(true)));
+        let field = mir::Expression::Field(read(holder), class, index);
+        let mut body = vec![mir::Statement::Set(kept, cell_of(cell, field))];
+        body.push(mir::Statement::Try {
+            body: vec![called],
+            catches: Vec::new(),
+            finally: vec![mir::Statement::Evaluate(back)],
+        });
+        body.extend(none);
+        body.push(mir::Statement::Return(Some(mir::Expression::Local(result))));
+        // `holder` is the first parameter, whose type `signature` gives as the receiver's cell.
+        locals[0] = Type::Object;
+
+        tables.written("ref", parameters, locals, returns, body)
     }
 
     /// Whether the call of `name` on a `List` runs a method written in PHP#: an extension of the program's own, or one
@@ -12580,6 +12713,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
         optional: Vec::new(),
         when_used: false,
         receives: false,
+        by_ref: false,
         test: None,
     }
 }
