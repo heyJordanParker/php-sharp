@@ -15,6 +15,7 @@ use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::DirectVariable;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
@@ -912,7 +913,8 @@ impl<'program> Front<'program> {
     }
 
     /// Makes each variable a `global` statement of the function's body names the global of its name, from the body's
-    /// start. It gives the other statements. A `global` after its variable is named is refused.
+    /// start. It gives the other statements. A `global` after its variable is named is refused, and so is one in a
+    /// block whose variable the body names outside the statements the `global` leads.
     pub(super) fn leading_globals<'block, 'arena>(
         &self,
         body: &mut Body,
@@ -958,6 +960,31 @@ impl<'program> Front<'program> {
                 names.push((name.to_vec(), local));
             }
         }
+        let mut nested = Vec::new();
+        for statement in statements {
+            nested_globals(Node::Statement(statement), &mut nested);
+        }
+        for (variable, _) in &nested {
+            let name = variable.name;
+            if body.names.contains_key(name) && names.iter().any(|(held, _)| held.as_slice() == &name[1..]) {
+                continue;
+            }
+            // Every mention has to stand where a `global` of the name leads it, or it would read the global there.
+            let led = nested.iter().filter(|(other, _)| other.name == name);
+            let led: usize =
+                led.map(|(_, block)| block.iter().map(|one| mentions(Node::Statement(one), name)).sum::<usize>()).sum();
+            let all: usize = statements.iter().map(|one| mentions(Node::Statement(one), name)).sum();
+            if led != all || body.names.contains_key(name) || body.shared.contains_key(name) || body.scope.is_some() {
+                return self.refuse(&statements[0], "A `global` of a variable the function has named");
+            }
+            if pauses {
+                return self.refuse(&statements[0], "A `global` in a generator");
+            }
+            let local = body.temporary((mir::Type::Mixed, None));
+            body.names.insert(name.to_vec(), local);
+            names.push((name[1..].to_vec(), local));
+        }
+        body.globals.extend(names.iter().map(|(name, _)| [b"$".as_slice(), name].concat()));
         let mut read = Vec::new();
         for statement in statements {
             super::scope::variables(Node::Statement(statement), &mut read);
@@ -1308,4 +1335,40 @@ fn visibility<'modifier>(mut modifiers: impl Iterator<Item = &'modifier Modifier
     });
 
     found.unwrap_or(0)
+}
+
+/// Each variable a `global` in a block of a statement names, with the statements of the block from that `global` on.
+/// A closure's and a class's own are not the function's.
+fn nested_globals<'ast, 'arena>(
+    node: Node<'ast, 'arena>,
+    found: &mut Vec<(&'ast DirectVariable<'arena>, &'ast [Statement<'arena>])>,
+) {
+    let block = match node {
+        Node::Closure(_) | Node::ArrowFunction(_) | Node::AnonymousClass(_) | Node::Class(_) | Node::Function(_) => {
+            return;
+        }
+        Node::Block(block) => block.statements.as_slice(),
+        Node::SwitchExpressionCase(case) => case.statements.as_slice(),
+        Node::SwitchDefaultCase(case) => case.statements.as_slice(),
+        _ => &[],
+    };
+    for (at, statement) in block.iter().enumerate() {
+        let Statement::Global(global) = statement else {
+            continue;
+        };
+        for variable in global.variables.iter() {
+            if let Variable::Direct(variable) = variable {
+                found.push((variable, &block[at..]));
+            }
+        }
+    }
+    node.visit_children(&mut |child| nested_globals(child, found));
+}
+
+/// How often the variable is named.
+fn mentions(node: Node<'_, '_>, name: &[u8]) -> usize {
+    let mut found = usize::from(matches!(node, Node::DirectVariable(variable) if variable.name == name));
+    node.visit_children(&mut |child| found += mentions(child, name));
+
+    found
 }
