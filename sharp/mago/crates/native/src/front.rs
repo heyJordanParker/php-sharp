@@ -4484,10 +4484,16 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         // A literal's type gives each key and value apart.
         if let [TAtomic::Array(TArray::Keyed(map))] = found.types.as_ref() {
+            // A literal of values of one type and `null`s holds a `T?`.
             let one = |types: Vec<&TUnion>| {
-                let mut types = types.into_iter().map(|found| self.concrete(found, arguments));
+                let held = types.len();
+                let given: Vec<_> = types.into_iter().filter(|found| !found.is_null()).collect();
+                let nulls = given.len() < held;
+                let mut types = given.into_iter().map(|found| self.concrete(found, arguments));
                 let first = types.next()??;
-                types.all(|other| other.as_ref() == Some(&first)).then_some(first)
+                let same = types.all(|other| other.as_ref() == Some(&first));
+
+                same.then(|| if nulls { nullable(first.clone()) } else { first.clone() })
             };
             let (key, value) = match (&map.parameters, &map.known_items) {
                 (Some((key, value)), None) => (self.concrete(key, arguments)?, self.concrete(value, arguments)?),
