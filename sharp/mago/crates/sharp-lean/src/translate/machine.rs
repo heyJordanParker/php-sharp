@@ -123,6 +123,7 @@ impl Translator<'_, '_> {
             let mut uses = vec![self.own_use(&claim, short.to_owned())];
             let mut closes = Vec::new();
             let mut after = Vec::new();
+            let mut steps = Vec::new();
             for (held, _) in &machine.invariants {
                 uses.push(self.own_use(&claim_of(&names::member(lean, held.name.value)), short.to_owned()));
             }
