@@ -404,7 +404,46 @@ lint_workflows() {
     echo "sharp/docker/tools/Dockerfile pins actionlint $version. Install that version: https://github.com/rhysd/actionlint/releases/tag/v$version" >&2
     return 1
   fi
-  (cd "$root" && actionlint)
+  # actionlint 1.7.12, the newest, knows no `queue` of a concurrency group, which GitHub takes since May 2026.
+  (cd "$root" && actionlint -ignore 'unexpected key "queue" for "concurrency" section')
+}
+# sharp/bin/can-merge passes a land run whose commit can still merge, and refuses one with a failed job or a conflict with
+# master, each in one line. The fixture's gh answers from two files, and its origin is the fixture's own repository.
+land_run_that_cannot_merge_gives_up_the_mac() {
+  local folder="$TMPDIR/can-merge" base clean conflict case status printed name sha failed expected says
+  rm -rf "$folder"
+  mkdir -p "$folder/repo/sharp/bin" "$folder/tools"
+  cp "$root/sharp/bin/can-merge" "$root/sharp/bin/network" "$folder/repo/sharp/bin/"
+  printf '#!/bin/sh\ncase "$*" in *jobs*) cat "$FAKE/failed" ;; *compare*) cat "$FAKE/compare" ;; esac\n' > "$folder/tools/gh"
+  chmod +x "$folder/tools/gh"
+  commit() {
+    echo "$1" > "$folder/repo/$2"
+    git -C "$folder/repo" add "$2"
+    git -C "$folder/repo" commit -q -m "$1"
+    git -C "$folder/repo" rev-parse HEAD
+  }
+  git init -q -b master "$folder/repo"
+  git -C "$folder/repo" remote add origin "$folder/repo"
+  base="$(commit base file)"
+  git -C "$folder/repo" switch -q -c land
+  clean="$(commit other other-file)"
+  git -C "$folder/repo" switch -q -c clash "$base"
+  conflict="$(commit theirs file)"
+  git -C "$folder/repo" switch -q master
+  printf '%s\t%s\n' "$base" "$(commit ours file)" > "$folder/compare"
+  for case in "clean|$clean||0|" \
+    "failed|$clean|LINUX (1/2)|1|LINUX (1/2) failed" \
+    "conflict|$conflict||1|conflicts with master"; do
+    IFS='|' read -r name sha failed expected says <<< "$case"
+    printf '%s' "$failed" > "$folder/failed"
+    status=0
+    printed="$(PATH="$folder/tools:$PATH" FAKE="$folder" GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 \
+      GITHUB_SHA="$sha" "$folder/repo/sharp/bin/can-merge" 2>&1)" || status=$?
+    if [[ $status -ne $expected || $printed != *"$says"* || $(grep -c . <<< "$printed") -gt 1 ]]; then
+      echo "land_run_that_cannot_merge_gives_up_the_mac: the $name run exited $status, not $expected with '$says', and printed: $printed" >&2
+      return 1
+    fi
+  done
 }
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
@@ -2126,6 +2165,7 @@ gate_workflows() {
   step workflow_steps_run_scripts_from_the_root
   step checkouts_retry_once
   step release_ships_one_sharp
+  step land_run_that_cannot_merge_gives_up_the_mac
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
