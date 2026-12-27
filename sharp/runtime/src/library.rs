@@ -31,6 +31,8 @@ use crate::Scalar;
 use crate::array;
 use crate::base64;
 use crate::child;
+use crate::classes::reflection_class::passed;
+use crate::classes::reflection_class::taken;
 use crate::classes::std_class;
 use crate::clock;
 use crate::compiled;
@@ -927,6 +929,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
             return Err((b"Error", why.to_owned()));
         }
 
+        if let Mixed::String(name) = at(a, 0) {
+            for word in ["self", "parent", "static"] {
+                let scoped = name.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word.as_bytes()));
+                if scoped && name[word.len()..].starts_with(b"::") {
+                    let why = format!("Use of \"{word}\" in callables is deprecated");
+                    names::raise_error(handlers::E_DEPRECATED, &why);
+                }
+            }
+        }
+
         Ok(Mixed::Bool(names::is_callable(at(a, 0))))
     }),
     ("ob_clean()", |_| {
@@ -1580,6 +1592,9 @@ pub fn row(name: &[u8]) -> Option<u32> {
     u32::try_from(place).ok().map(|place| place * 2 + u32::from(writing))
 }
 
+/// The bit of a row's number that says the two names before its arguments are the classes of the code that calls.
+const SCOPED_ROW: u32 = 1 << 30;
+
 /// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
 ///
 /// # Safety
@@ -1587,10 +1602,18 @@ pub fn row(name: &[u8]) -> Option<u32> {
 /// `arguments` points at `count` values, one holder of each, which this takes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
-    let row = &ROWS[(number / 2) as usize];
-
-    // SAFETY: the caller's contract.
-    unsafe { ran(row, arguments, count, number % 2 == 1) }
+    let writes = number % 2 == 1;
+    let row = &ROWS[((number & !SCOPED_ROW) / 2) as usize];
+    if number & SCOPED_ROW == 0 {
+        // SAFETY: the caller's contract.
+        return unsafe { ran(row, arguments, count, writes) };
+    }
+    // The class whose code makes the call, and the one `static` names there, come before the arguments.
+    // SAFETY: the caller's contract, of which these are the first two.
+    let scope = taken(unsafe { passed(arguments, 2) });
+    let (class, called) = (bytes(&scope[0]), bytes(&scope[1]));
+    // SAFETY: the caller's contract, of which the rest follows.
+    names::calling_in(&class, &called, || unsafe { ran(row, arguments.add(2), count - 2, writes) })
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
