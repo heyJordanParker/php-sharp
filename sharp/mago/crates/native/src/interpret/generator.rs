@@ -2,7 +2,6 @@
 //! the next. The object keeps the function's registers between two.
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -25,7 +24,6 @@ use crate::eval::Console;
 use crate::eval::ended;
 use crate::eval::guarded;
 use crate::eval::taken;
-use crate::interpret::FRAME;
 use crate::interpret::Fault;
 use crate::interpret::Register;
 use crate::interpret::Written;
@@ -91,11 +89,6 @@ struct Waiting {
     /// The register the value `send` gives goes in.
     into: Register,
     dropped: u32,
-}
-
-thread_local! {
-    /// The words registers a run takes, which are a window of the whole size.
-    static WINDOWS: RefCell<Vec<Vec<i64>>> = RefCell::default();
 }
 
 /// What the table of names knows `Generator` by.
@@ -214,11 +207,8 @@ impl Generator {
             *values.get_mut(usize::from(waiting.into)).ok_or(Fault::Form)? = sent;
             Vec::new()
         };
-        let mut words = WINDOWS.try_with(|windows| windows.borrow_mut().pop()).ok().flatten().unwrap_or_default();
-        words.resize(words.len().max(FRAME), 0);
-        for (to, word) in words.iter_mut().zip(&waiting.words) {
-            *to = *word;
-        }
+        let mut words = std::mem::take(&mut waiting.words);
+        words.resize(code.words, 0);
         let tries = std::mem::take(&mut waiting.tries);
         let mut suspension = Suspension { at: waiting.at, tries, thrown, paused: None };
         let nothing = Mixed::Null;
@@ -232,14 +222,14 @@ impl Generator {
             (&[], &nothing),
             &mut Console,
         );
-        let outcome = match (returned, suspension.paused) {
+        match (returned, suspension.paused) {
             (Ok(_), Some(paused)) => {
                 waiting.at = suspension.at;
                 waiting.tries = suspension.tries;
                 waiting.into = paused.into;
                 waiting.dropped = paused.dropped;
-                waiting.words.clear();
-                waiting.words.extend(words.iter().take(code.words));
+                words.truncate(code.words);
+                waiting.words = words;
                 values.truncate(code.values);
                 waiting.values = values;
                 self.give(paused.key, paused.value, paused.delegated);
@@ -258,11 +248,7 @@ impl Generator {
                     }
                 }
             }
-        };
-        // A window goes back for the next run, unless the thread is ending.
-        let _ = WINDOWS.try_with(|windows| windows.borrow_mut().push(words));
-
-        outcome
+        }
     }
 
     /// Keeps what a `yield` gives, whose key counts on where it names none.
