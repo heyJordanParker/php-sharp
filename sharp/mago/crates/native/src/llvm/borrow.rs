@@ -155,8 +155,8 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
         let (writes, called) = (&mut found[id], &mut calls[id]);
         each_in(&function.body, &mut |node| {
             let place = match node {
-                Node::Expression(Expression::Call(callee, _) | Expression::Parallel(callee, ..)) => {
-                    called.insert(callee.0);
+                Node::Expression(Expression::Call(function, _) | Expression::Parallel(function, ..)) => {
+                    called.insert(function.0);
                     None
                 }
                 Node::Expression(Expression::New(_, constructor, _)) => {
@@ -238,11 +238,11 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
     let mut grew = true;
     while grew {
         grew = false;
-        for (caller, called) in calls.iter().enumerate() {
-            for &callee in called {
-                let more: Vec<(usize, usize)> = found[callee].difference(&found[caller]).copied().collect();
+        for (node, edges) in calls.iter().enumerate() {
+            for &edge in edges {
+                let more: Vec<(usize, usize)> = found[edge].difference(&found[node]).copied().collect();
                 grew |= !more.is_empty();
-                found[caller].extend(more);
+                found[node].extend(more);
             }
         }
     }
