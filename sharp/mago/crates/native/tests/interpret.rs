@@ -9901,3 +9901,155 @@ class Refused
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn what_a_compiled_call_throws_has_php_s_line() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Placed
+{
+    private int $hidden = 1;
+
+    private function rows(): array
+    {
+        return [strtoupper('a'),
+            NAN];
+    }
+
+    public static function run(): string
+    {
+        $made = new self();
+        $seen = [];
+        try {
+            json_encode(
+                $made->rows(), JSON_THROW_ON_ERROR);
+        } catch (Exception $thrown) {
+            $seen[] = $thrown->getLine();
+        }
+        try {
+            $list = [3, 1, 2];
+            usort($list, static function ($a, $b) {
+                strlen(strtoupper('b'));
+
+                return $a <=> $b;
+            });
+            preg_replace_callback_array([
+                '/a/' => static fn ($found) => strtoupper($found[0]),
+                5 => static fn ($found) => ''],
+                'a');
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . basename($thrown->getFile());
+        }
+        $any = [new self()];
+        try {
+            $any[0]->missing();
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+        }
+        try {
+            $any[0]->hidden = 2;
+            $none = [null];
+            $none[0]->missing();
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine();
+        }
+
+        return implode(';', $seen);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Placed.php", source)], b"Placed", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "18;30 Placed.php;39 Call to undefined method Placed::missing();46\n"
+    );
+
+    Ok(())
+}
+
+/// The bytes PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn what_a_name_reaches_throws_has_php_s_line() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Kept
+{
+    private int $hidden = 1;
+
+    public function __construct(public readonly int $at = 1)
+    {
+    }
+}
+
+class Asked
+{
+    public static function run(): string
+    {
+        $any = [new Kept()];
+        $seen = [];
+        try {
+            $any[0]->hidden = 2;
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . basename($thrown->getFile()) . ' ' . $thrown->getMessage();
+        }
+        try {
+            $any[0]->at = 2;
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+        }
+        try {
+            $name = 'gone';
+            $any[0]->$name();
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+        }
+        try {
+            $called = ['absent'];
+            $called[0]();
+        } catch (Error $thrown) {
+            $seen[] = $thrown->getLine() . ' ' . $thrown->getMessage();
+        }
+
+        return implode(';', $seen);
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Asked.php", source)], b"Asked", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program).unwrap_or_else(|refused| refused.to_string()),
+        "19 Asked.php Cannot access private property Kept::$hidden;24 Cannot modify readonly property Kept::$at;30 Call to undefined method Kept::gone();36 Call to undefined function absent()\n"
+    );
+
+    Ok(())
+}

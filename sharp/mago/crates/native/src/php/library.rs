@@ -1,5 +1,6 @@
 //! PHP's functions that sharp/runtime answers from its table, which compiled code calls by the number of the row.
 
+use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
 
@@ -105,7 +106,7 @@ impl Front<'_> {
                 },
             });
         }
-        let called = self.at_line(expression, mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed));
+        let called = self.located(expression, mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed));
 
         Ok(Some((called, mir::Type::Mixed)))
     }
@@ -151,16 +152,18 @@ impl Front<'_> {
 
         let called = mir::Expression::Runtime("sharp_library_row", mir::Type::Mixed, passed);
 
-        Ok((self.at_line(expression, called), mir::Type::Mixed))
+        Ok((self.located(expression, called), mir::Type::Mixed))
     }
 
-    /// The call of a function of PHP's, after the program says which line it is made at.
-    fn at_line(&self, expression: &Expression<'_>, call: mir::Expression) -> mir::Expression {
-        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
-        let line = mir::Expression::Int(i64::from(self.line_of(expression)));
-        let at = mir::Expression::Runtime("sharp_at", mir::Type::Mixed, vec![file, line]);
+    /// The call, with the file and line compiled code gives what it throws with no place of its own, as an `Error`
+    /// the runtime raises has none.
+    pub(super) fn located(&self, node: &impl HasSpan, call: mir::Expression) -> mir::Expression {
+        if self.script {
+            return call;
+        }
+        let site = mir::Site { file: self.file.to_owned(), line: self.line_of(node) };
 
-        mir::Expression::Around(vec![mir::Statement::Evaluate(at)], Box::new(call), Vec::new())
+        mir::Expression::At(site, Box::new(call))
     }
 }
 

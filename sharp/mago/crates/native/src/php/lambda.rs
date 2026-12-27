@@ -307,6 +307,8 @@ impl Front<'_> {
             (self.runs_text, self.raises) = (true, true);
         }
 
-        Ok((mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed), Type::Mixed))
+        let ran = mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed);
+
+        Ok((self.located(callee, ran), Type::Mixed))
     }
 }
