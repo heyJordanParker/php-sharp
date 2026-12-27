@@ -329,7 +329,7 @@ public class Commands
 
         let larger = sum > factorial ? sum : factorial;
         let held = turns++;
-        if (half > 3 && !(larger == 0) || this.divide(1, 0) == 0) {
+        if (half > 3 && !(this.plain(larger) == 0) || this.divide(1, 0) == 0) {
             this.console.writeLine(`larger ${larger}, held ${held}, turns ${turns}, gcd ${Divisor.of(84, 36)}`);
         }
         let tally = new Tally();
@@ -343,7 +343,7 @@ public class Commands
         let same = moved == new Point { x: 3, y: 2 } ? 1 : 0;
         let differs = moved != start ? 1 : 0;
         this.console.writeLine(`point ${start.x} ${moved.x} ${moved.y}, same ${same}, differs ${differs}`);
-        let suit = Suit.Spades;
+        let suit = this.drawn(Suit.Spades);
         let spades = suit == Suit.Spades ? 1 : 0;
         let hearts = suit != Suit.Hearts ? 1 : 0;
         this.console.writeLine(`suit ${suit.doubled()}, spades ${spades}, not hearts ${hearts}`);
@@ -605,16 +605,16 @@ public class Commands
         Label? label = null;
         label?.put("lost");
         int words = label?.words.count() ?? -1;
-        label = new Label("here");
+        label = this.labelled(new Label("here"));
         label?.put("kept");
         string text = label?.text ?? "nobody";
-        this.console.writeLine(`label ${words} ${text} ${label.words[0]}`);
+        this.console.writeLine(`label ${words} ${text} ${label?.words[0] ?? "nobody"}`);
         string? name = null;
         this.console.writeLine(name ?? "unnamed");
-        name = "Ada";
+        name = this.named("Ada");
         this.console.writeLine(name ?? "unnamed");
         float? price = null;
-        price = 2.0;
+        price = this.priced(2.0);
         bool? sold = null;
         this.console.writeLine(`${(price ?? 0.5) == 2.0} ${sold ?? true} ${sold == null}`);
     }
@@ -647,6 +647,17 @@ public class Commands
     {
         return value;
     }
+
+    // Each hides what the checker would know of its argument, so what follows runs as it reads.
+    private int plain(int value) => value;
+
+    private Suit drawn(Suit suit) => suit;
+
+    private Label? labelled(Label label) => label;
+
+    private string? named(string name) => name;
+
+    private float? priced(float price) => price;
 
     private int divide(int a, int b)
     {
@@ -1259,10 +1270,12 @@ internal class Linked
 {
     private Any? held = null;
 
-    public void link()
+    public Any? link()
     {
         Map<string, Linked> links = ["self": this];
         this.held = links;
+
+        return this.held;
     }
 }
 SHARP
@@ -1325,7 +1338,13 @@ mkdir -p "$project/timeout/app"
 cd "$project/timeout"
 printf '[workspace]\nname = "app/timeout"\nversion = "0.1.0"\nnamespace = "App"\n\n[server]\nrequest-timeout = 1\nshutdown-timeout = 1\n' > sharp.toml
 problem='{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.5","title":"Gateway Timeout","status":504}'
+# Only the first program calls `slow`, and a method nothing calls is an error.
+slow='private static int slow(int n) => n < 2 ? n : Web.slow(n - 1) + Web.slow(n - 2);'
 for work in 'context.response.write(`${Web.slow(60)}`);' 'while (true) {}'; do
+  helper=""
+  if [[ $work == *slow* ]]; then
+    helper=$slow
+  fi
   cat > app/Web.sharp <<SHARP
 namespace App;
 
@@ -1349,7 +1368,7 @@ public class Web
         }
     }
 
-    private static int slow(int n) => n < 2 ? n : Web.slow(n - 1) + Web.slow(n - 2);
+    $helper
 }
 SHARP
   "$sharp" debug native "$project/timed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -7109,7 +7128,7 @@ public class Commands
         private Home home,
         private Environment environment,
         private Dns dns,
-        private Cursor cursor,
+        Cursor cursor,
         private Mailer mailer,
         private Receipt receipt,
         private List<Rule> rules,
@@ -7206,8 +7225,8 @@ namespace App;
 
 internal class Labels
 {
-    internal string describe(Level level = Level.low, Map<string, int> counts = [:]) =>
-        `${level == Level.low} ${counts.count()}`;
+    internal string describe(Level level = Level.Low, Map<string, int> counts = [:]) =>
+        `${level == Level.Low} ${counts.count()}`;
 }
 SHARP
 cat > app/Level.sharp <<'SHARP'
@@ -7215,8 +7234,8 @@ namespace App;
 
 internal enum Level
 {
-    case low;
-    case high;
+    case Low;
+    case High;
 }
 SHARP
 "$sharp" debug native "$project/defaults" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
