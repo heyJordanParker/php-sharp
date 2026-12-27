@@ -49,8 +49,9 @@ internal final class EntityColumn
         }
         const variant = this.cases.firstOrNull(candidate => candidate.key == cells[0]);
 
-        return this.columnNames().filter(name =>
-            name == this.name || (variant != null && variant.fields.any(field => field.name == name)));
+        return this.columnNames().filter(
+            name => name == this.name || (variant != null && variant.fields.any(field => field.name == name)),
+        );
     }
 
     /// The cells of the columns `heldNames` gives, in their order.
