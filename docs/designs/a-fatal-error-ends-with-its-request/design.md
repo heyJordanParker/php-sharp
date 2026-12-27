@@ -1,4 +1,4 @@
-# A fatal error ends its own request, and every later request is answered
+# A request that is cut short ends alone, and every later request is answered
 
 ## Request
 
@@ -10,7 +10,7 @@ None found.
 
 ## Problem
 
-A visitor opens a page and it never comes. The worker that serves it stays busy until the server restarts, so the server has one worker less. The web app took its release back for it.
+A visitor leaves a page while it loads. Another visitor then opens a page, and it never comes. The worker that serves it stays busy until the server restarts, so the server has one worker less. The web app took its release back for it.
 
 ## Why
 
@@ -22,22 +22,22 @@ None.
 
 ## Current state
 
-The request with the fatal error answers 500. A later one on the same thread never answers.
+A request ends early when its client is gone and it writes, and when a fatal error ends it. A later one on the same thread never answers.
 
 ## Root cause
 
-1. Plain PHP called an `async` member while the request was already running one. Inside that call, a fatal error ended the request.
-2. While such a call runs, the driver keeps a list of the calls it blocks, and the list points into the stack. `sharp_async_plain_call` takes its entry off only when the call returns. A fatal error is a `longjmp` past that line, and nothing clears the list when the request ends.
+1. Plain PHP called an `async` member while the request was already running one. Inside that call the request wrote its response, and its client was gone, so PHP ended the request. A fatal error does the same.
+2. While such a call runs, the driver keeps a list of the calls it blocks, and the list points into the stack. `sharp_async_plain_call` takes its entry off only when the call returns. That end is a `longjmp` past that line, and nothing clears the list when the request ends.
 3. The next such call on that thread puts its entry at the same place in the stack. Its `outer` is then itself, and `sharp_scope_value` follows it forever.
 
-**Root cause:** the driver keeps what a running call needs in four variables of the thread, and puts them back only when a call returns. That a fatal error also leaves a call was never decided.
+**Root cause:** the driver keeps what a running call needs in four variables of the thread, and puts them back only when a call returns. That a client who leaves, or a fatal error, also ends a call was never decided.
 **Also causes:** nothing else found. The other three variables stay wrong too: how many drivers run, the deadlines, and the blocked deadline.
-**Proof:** on 0.24.223, one request with a fatal error inside the call, then four ordinary ones: the first answers, and three never do. With the same error just before the call, all answer 200.
+**Proof:** on 0.24.223, one request with a fatal error inside the call, then four ordinary ones: the first answers, and three never do. With the same error just before the call, all answer 200. After a client that left, none of four answers, in both of two runs. When that request ignores that its client left, all four answer.
 **Decided by:** the PHP# orchestrator.
 
 ## Solution
 
-The driver puts back everything it changed when a fatal error leaves it, as it does when a call returns.
+The driver puts back everything it changed when a request is cut short, as it does when a call returns.
 
 ## Ways
 
@@ -112,8 +112,8 @@ None.
 
 ## Verification
 
-1. In `sapi/http/tests/http.rs`: one request that ends in a fatal error inside a plain PHP call of an `async` member, then eight ordinary ones. All eight answer 200, and no thread stays busy.
-2. The same after a request that passes its time limit inside the call, and one that runs out of memory there.
+1. In `sapi/http/tests/http.rs`: a client leaves while its request writes inside a plain PHP call of an `async` member, then come eight ordinary requests. All eight answer 200, and no thread stays busy.
+2. The same after a request with a fatal error inside the call, one that passes its time limit inside the call, and one that runs out of memory there.
 3. A shutdown function that calls an `async` member after the fatal error runs to its end.
 4. The scenarios of `benchmark/speed.php` that run `async` calls take no more instructions than before, within the noise of the run.
 
@@ -124,4 +124,5 @@ None.
 
 ## Revisions
 
+2. Adds the client that leaves, which is what happened in production.
 1. First version.
