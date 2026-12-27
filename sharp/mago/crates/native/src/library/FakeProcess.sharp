@@ -68,7 +68,8 @@ public class FakeProcess : Process
         Stdio stderr = Stdio.Piped,
         string? directory = null,
         Map<string, string?> environment = [:],
-    ) => throw new InvalidOperationException(
+    ) =>
+        throw new InvalidOperationException(
             `FakeProcess.start: ${program} needs a real process, so a test runs it through SystemProcess`,
         );
 
