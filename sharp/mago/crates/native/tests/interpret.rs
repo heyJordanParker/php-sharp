@@ -11189,3 +11189,67 @@ class Held
 
     Ok(())
 }
+
+/// PHP's `goto` leaves loops, a `switch` and a `try`, which runs its `finally`, goes forward and back, and reaches a
+/// label only a `goto` reaches.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_goes_to_a_label_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Held
+{
+    private static function read(int $digit): string
+    {
+        $said = '';
+        $at = 0;
+        again:
+        ++$at;
+        if ($at < 3) {
+            goto again;
+        }
+        switch ($digit) {
+            case 1:
+                goto evaluation;
+            case 2:
+                $said = 'two ';
+                break;
+            default:
+                return 'none';
+        }
+        $said .= 'switched ';
+        evaluation:
+        foreach (['a', 'b'] as $letter) {
+            try {
+                $said .= $letter;
+                if ($letter === 'a') {
+                    goto done;
+                }
+            } finally {
+                $said .= ' finally ';
+            }
+        }
+        return 'never';
+        done:
+        return $said . $at;
+    }
+
+    public static function start(int $none): int
+    {
+        foreach ([1, 2, 3] as $digit) {
+            echo self::read($digit), PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a finally 3\ntwo switched a finally 3\nnone\n0\n");
+
+    Ok(())
+}
