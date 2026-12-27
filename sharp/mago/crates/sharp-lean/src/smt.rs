@@ -157,6 +157,13 @@ pub(crate) fn map_distinct(map: &str) -> String {
 }
 
 pub(crate) fn is(term: &str, pattern: &str) -> String {
+    // A match of several values has one pattern of each, separated by commas.
+    let patterns = listed(pattern);
+    if patterns.len() > 1 {
+        let tests: Vec<String> = listed(term).iter().zip(patterns).map(|(term, pattern)| is(term, pattern)).collect();
+
+        return all(&tests);
+    }
     let pattern = pattern.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(pattern);
     if pattern == "_" {
         return "true".to_owned();
@@ -170,6 +177,25 @@ pub(crate) fn is(term: &str, pattern: &str) -> String {
         inner if case == "some" => all(&[test, is(&format!("(val {term})"), inner)]),
         inner => all(&[test, is(&format!("({case}.value {term})"), inner)]),
     }
+}
+
+/// The parts of `text` its commas separate outside any parentheses.
+fn listed(text: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0_u32, 0);
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                parts.push(text[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[from..].trim());
+
+    parts
 }
 
 pub(crate) fn r#let(name: &str, value: &str) -> String {
