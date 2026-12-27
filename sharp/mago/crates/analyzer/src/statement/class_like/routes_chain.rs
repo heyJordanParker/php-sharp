@@ -71,12 +71,14 @@ struct ClassName {
     short: String,
 }
 
-/// The routes written side by side, in a method's body or in one group's `map`, and what `.openapi` refuses of them
-/// when one of those lines is there.
+/// The routes written side by side, in a method's body or in one group's `map`, the lines that open them to a protocol,
+/// and what `.openapi` refuses of them when one of its lines is there.
 #[derive(Default)]
 struct Side {
     /// Where the name of each `.openapi` line stands.
     openapi: Vec<Span>,
+    /// Where the name of each `.mcp` line stands.
+    mcp: Vec<Span>,
     /// Where the first route or group beside them stands.
     mapped: Option<u32>,
     refused: Vec<(Span, String)>,
@@ -240,13 +242,20 @@ impl Chains<'_, '_, '_> {
             }
             b"mcp" => {
                 if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
-                    side.map_at(name.span);
+                    side.mcp.push(name.span);
                 }
 
                 return;
             }
             b"get" | b"post" | b"put" | b"patch" | b"delete" => (0, 1),
             b"map" => (1, 2),
+            b"tool" => {
+                if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
+                    side.map_at(name.span);
+                }
+
+                return;
+            }
             _ => return,
         };
         let (Some(path), Some(handler)) = (arguments.get(path_at), arguments.get(handler_at)) else {
@@ -307,13 +316,11 @@ impl Chains<'_, '_, '_> {
     }
 
     fn report_side(&mut self, qualified: &str, side: Side) {
-        if side.openapi.is_empty() {
-            return;
-        }
-        let mut refused = side.refused;
-        for span in side.openapi {
+        let mut refused = if side.openapi.is_empty() { Vec::new() } else { side.refused };
+        let lines = side.openapi.into_iter().map(|span| (span, "openapi"));
+        for (span, line) in lines.chain(side.mcp.into_iter().map(|span| (span, "mcp"))) {
             if side.mapped.is_some_and(|first| first < span.start.offset) {
-                refused.push((span, format!("`{qualified}` writes `.openapi` below a route or a group. Write it first.")));
+                refused.push((span, format!("`{qualified}` writes `.{line}` below a route or a group. Write it first.")));
             }
         }
         refused.sort_by_key(|(span, _)| span.start.offset);

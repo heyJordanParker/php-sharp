@@ -19,6 +19,9 @@ use mago_codex::ttype::is_key_type;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
+use mago_codex::identifier::method::MethodIdentifier;
+use mago_codex::ttype::atomic::callable::TCallable;
+use mago_word::Word;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_word::WordMap;
@@ -52,7 +55,7 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
 ) -> Result<TUnion, AnalysisError> {
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
     if context.dialect.is_sharp() {
-        check_mcp_tools(context, artifacts, invocation);
+        hold_mcp_tools(context, block_context, artifacts, invocation);
         if is_method(&invocation.target, b"Sharp\\Net\\Tenants", b"run")
             && let Some(tenant) = artifacts
                 .inferred_type_arguments
@@ -230,43 +233,60 @@ fn fetch_parallel_return_type(
     Some(async_of(TUnion::from_atomic(TAtomic::Array(TArray::List(TList::from_known_elements(results))))))
 }
 
-/// Spec section 29: `routes.mcp(path, tools)` serves each method of `tools`' class marked `[McpTool]`, so a class with
-/// none serves nothing, and the call is refused.
-fn check_mcp_tools(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, invocation: &Invocation<'_, '_, '_>) {
-    if !is_method(&invocation.target, b"Sharp\\Net\\Routes", b"mcp") {
-        return;
-    }
-    let Some(tools) = invocation.arguments_source.get_argument(1).and_then(|argument| argument.value()) else {
+/// Spec section 29: an MCP server serves each route's handler marked `[McpTool]` and each `.tool(method)`, so a method
+/// a `Routes` call takes is held by it, which the project's use findings read of each tool. A `.tool` of anything but a
+/// method marked `[McpTool]` serves nothing, and is refused.
+fn hold_mcp_tools(
+    context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
+    invocation: &Invocation<'_, '_, '_>,
+) {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = invocation.target.get_function_like_identifier() else {
         return;
     };
-    let Some(tools_type) = artifacts.get_expression_type(tools) else {
+    if !class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes") {
+        return;
+    }
+    let method = method.as_bytes().to_ascii_lowercase();
+    let handler_at = match method.as_slice() {
+        b"get" | b"post" | b"put" | b"patch" | b"delete" => 1,
+        b"map" => 2,
+        b"tool" => 0,
+        _ => return,
+    };
+    let Some(handler) = invocation.arguments_source.get_argument(handler_at).and_then(|argument| argument.value())
+    else {
         return;
     };
     let codebase = context.codebase;
-    for atomic in tools_type.types.iter() {
-        let TAtomic::Object(TObject::Named(named)) = atomic else {
-            continue;
-        };
-        let Some(class) = codebase.get_class_like(named.name) else {
-            continue;
-        };
-        let serves = class.declaring_method_ids.values().any(|id| {
-            codebase.get_method(id.get_class_name(), id.get_method_name()).is_some_and(|method| {
-                method.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool")
+    let tools: Vec<(Word, Word)> = artifacts
+        .get_expression_type(handler)
+        .into_iter()
+        .flat_map(|given| given.types.iter())
+        .filter_map(|atomic| {
+            let TAtomic::Callable(TCallable::Signature(signature)) = atomic else {
+                return None;
+            };
+            let Some(FunctionLikeIdentifier::Method(class, method)) = signature.get_source() else {
+                return None;
+            };
+            let id = codebase.get_declaring_method_identifier(&MethodIdentifier::new(class, method));
+            let declared = codebase.get_method(id.get_class_name(), id.get_method_name())?;
+            declared.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool").then(|| {
+                (codebase.class_key(id.get_class_name()), codebase.held_tool_key(id.get_method_name()))
             })
-        });
-        if serves {
-            continue;
-        }
+        })
+        .collect();
+    if tools.is_empty() && method == b"tool" {
         context.collector.report_with_code(
             IssueCode::InvalidArgument,
-            Issue::error(format!(
-                "`{}` has no method marked `[McpTool]`, so `routes.mcp` would serve no tool.",
-                class.original_name
-            ))
-            .with_annotation(Annotation::primary(tools.span()).with_message("Passed here."))
-            .with_help("Mark each method the server runs as a tool with `[McpTool(\"what it does\")]`."),
+            Issue::error("`.tool` takes a method marked `[McpTool]`, which names the tool an agent calls.")
+                .with_annotation(Annotation::primary(handler.span()).with_message("Passed here.")),
         );
+    }
+    for tool in tools {
+        artifacts.symbol_references.add_reference_to_class_member(&block_context.scope, tool, false);
     }
 }
 

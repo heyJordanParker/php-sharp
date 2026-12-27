@@ -2098,6 +2098,13 @@ impl CodebaseMetadata {
         self.machine_value(variant).or_else(|| self.attribute_text(variant.attribute(b"Sharp\\Key")?, 0, b"name"))
     }
 
+    /// The member the references name when a `Routes` call takes the method `method`, marked `[McpTool]`, spec section
+    /// 29, which a call of the method doesn't make.
+    #[must_use]
+    pub fn held_tool_key(&self, method: Word) -> Word {
+        concat_word!("[McpTool] ", ascii_lowercase_word(method.as_bytes()))
+    }
+
     /// The name of the MCP tool `method` is, spec section 29, or `None` when it is not marked `[McpTool]`: what the
     /// attribute's `name` says, and else the method's own.
     #[must_use]
