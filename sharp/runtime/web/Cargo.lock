@@ -3650,7 +3650,6 @@ dependencies = [
  "either",
  "errno",
  "event-listener",
- "event-listener-strategy",
  "flate2",
  "foldhash",
  "futures",
@@ -3670,7 +3669,6 @@ dependencies = [
  "inout",
  "lazy_static",
  "libc",
- "linux-raw-sys",
  "log",
  "memchr",
  "mio",
@@ -3705,7 +3703,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml_datetime 0.7.5+spec-1.1.0",
- "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
  "toml_writer",
  "tracing-core",
@@ -3713,6 +3710,7 @@ dependencies = [
  "uuid",
  "winnow 0.7.15",
  "winnow 1.0.4",
+ "zbus_utils",
  "zerocopy",
  "zeroize",
 ]
@@ -3728,6 +3726,19 @@ name = "yansi"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
+
+[[package]]
+name = "zbus_utils"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde",
+ "syn 3.0.10",
+ "winnow 1.0.4",
+]
 
 [[package]]
 name = "zerocopy"
