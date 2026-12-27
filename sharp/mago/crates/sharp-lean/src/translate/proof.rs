@@ -801,8 +801,14 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                     })
                     .collect(),
             };
-            // A value of one case needs no split, and a case's own class lists only itself.
-            if cases.len() < 2 {
+            // A value of one case needs no split, and a value of a case's own class is that case already.
+            let bytes = class.as_bytes();
+            let one_case = bytes.iter().rposition(|&byte| byte == b'\\').is_some_and(|at| {
+                let (r#enum, case) = (word(&bytes[..at]), word(&bytes[at + 1..]));
+
+                self.checked.types().enum_case_class(r#enum, case).is_some()
+            });
+            if one_case || cases.len() < 2 {
                 continue;
             }
             scopes = scopes
