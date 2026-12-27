@@ -58,6 +58,7 @@ workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 # The Rust twin benches/theirs.rs times beside each of PHP's functions.
 [dev-dependencies]
 base64 = { workspace = true }
+bigdecimal = "0.4"
 chacha20poly1305 = { workspace = true }
 chrono = { workspace = true }
 csv = "1"

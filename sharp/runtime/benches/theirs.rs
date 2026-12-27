@@ -34,6 +34,8 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use bigdecimal::BigDecimal;
+use bigdecimal::RoundingMode as Rounding;
 use email_address::EmailAddress;
 use indexmap::IndexMap;
 use percent_encoding::AsciiSet;
@@ -839,6 +841,17 @@ fn main() {
     }
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v as i8), bccomp(black_box(one), black_box(two)));
+    }
+    for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
+        let read = |number: &str| BigDecimal::from_str(black_box(number)).expect("the input is a number");
+        case("numberNew", size, None, || read(one).to_plain_string());
+        case("numberAdd", size, None, || (read(one) + read(two)).to_plain_string());
+        case("numberSub", size, None, || (read(one) - read(two)).to_plain_string());
+        case("numberMul", size, None, || (read(one) * read(two)).to_plain_string());
+        case("numberDiv", size, None, || (read(one) / read(two)).with_scale(10).to_plain_string());
+        case("numberMod", size, None, || (read(one) % read(two)).to_plain_string());
+        case("numberPow", size, None, || (0..4).fold(read(one), |power, _| power * read(one)).to_plain_string());
+        case("numberRound", size, None, || read(one).with_scale_round(0, Rounding::HalfEven).to_plain_string());
     }
     let start = Instant::now();
     for size in ["short", "long"] {

@@ -30,6 +30,7 @@ use sharp_runtime::ini_file;
 use sharp_runtime::json;
 use sharp_runtime::library;
 use sharp_runtime::math;
+use sharp_runtime::math::RoundingMode;
 use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -398,6 +399,19 @@ fn main() {
     }
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v.unwrap()), bcmath::bccomp(black_box(one.as_bytes()), two.as_bytes(), 2));
+    }
+    // What a native program runs for each member of a `BcMath\Number`, with the scales the numbers give it.
+    for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
+        let (first, second) = (one.as_bytes(), two.as_bytes());
+        answered!("numberNew", size, |v| v.unwrap(), bcmath::number(black_box(first)));
+        answered!("numberAdd", size, |v| v.unwrap(), bcmath::bcadd(black_box(first), second, 2));
+        answered!("numberSub", size, |v| v.unwrap(), bcmath::bcsub(black_box(first), second, 2));
+        answered!("numberMul", size, |v| v.unwrap(), bcmath::bcmul(black_box(first), second, 4));
+        answered!("numberDiv", size, |v| v.unwrap(), bcmath::bcdiv(black_box(first), second, 10));
+        answered!("numberMod", size, |v| v.unwrap(), bcmath::bcmod(black_box(first), second, 0));
+        answered!("numberPow", size, |v| v.unwrap(), bcmath::bcpow(black_box(first), b"5", 10));
+        let mode = RoundingMode::HalfEven;
+        answered!("numberRound", size, |v| v.unwrap(), bcmath::bcround_by(black_box(first), 0, mode));
     }
     for size in ["short", "long"] {
         case("time", size, None, clock::time);

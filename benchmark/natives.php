@@ -127,6 +127,18 @@ foreach (['short' => 65, 'long' => 1089] as $size => $value) {
 foreach (['short' => ['1.50', '2.25'], 'long' => ["$digits.50", "$digits.25"]] as $size => [$one, $two]) {
     run('bccomp', $size, 'bccomp($one, $two, 2)', ['one' => $one, 'two' => $two], $same);
 }
+// What a native program does for each member of a `BcMath\Number`, which `Decimal` and `BigInteger` make from text.
+foreach (['short' => ['1.50', '2.25'], 'long' => ["$digits.50", "$digits.25"]] as $size => [$one, $two]) {
+    $given = ['one' => $one, 'two' => $two];
+    run('numberNew', $size, '(new BcMath\Number($one))->value', $given, $same);
+    run('numberAdd', $size, '(new BcMath\Number($one))->add($two)->value', $given, $same);
+    run('numberSub', $size, '(new BcMath\Number($one))->sub($two)->value', $given, $same);
+    run('numberMul', $size, '(new BcMath\Number($one))->mul($two)->value', $given, $same);
+    run('numberDiv', $size, '(new BcMath\Number($one))->div($two, 10)->value', $given, $same);
+    run('numberMod', $size, '(new BcMath\Number($one))->mod($two, 0)->value', $given, $same);
+    run('numberPow', $size, '(new BcMath\Number($one))->pow(5)->value', $given, $same);
+    run('numberRound', $size, '(new BcMath\Number($one))->round(0, RoundingMode::HalfEven)->value', $given, $same);
+}
 foreach (['short', 'long'] as $size) {
     run('time', $size, 'time()');
     run('hrtime', $size, 'hrtime(true)');
