@@ -336,3 +336,13 @@ unsafe extern "C" fn valid(_: *const c_void, arguments: *const Words, length: us
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, length) }, |held, _| Mixed::Bool(entry(held).is_some()))
 }
+
+/// The array, as the class that declares it shows it.
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let class: &[u8] = match object.held_by::<Held>(&OBJECT) {
+        Some(_) => b"ArrayObject",
+        None => b"ArrayIterator",
+    };
+
+    Some(vec![super::kept(b"storage", class, Mixed::Array(array_of(object)?))])
+}

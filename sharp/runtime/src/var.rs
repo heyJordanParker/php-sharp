@@ -6,6 +6,7 @@ use std::num::IntErrorKind;
 use std::rc::Rc;
 
 use crate::Warn;
+use crate::classes;
 use crate::classes::date_time;
 use crate::console;
 use crate::mixed::Array;
@@ -381,15 +382,18 @@ pub(crate) fn shape(object: &Reference) -> Option<Shape> {
 /// As `shape`, with each property that holds nothing yet, which `var_dump` names.
 fn slots(object: &Reference) -> Option<Shape> {
     let mut shape = names::slots(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
-    // An object of a class that extends a date class keeps the date, whose properties are written as the object's own.
+    // A class that extends a built-in one keeps the built-in's object, whose properties are written as its own.
     let kept = shape.properties.iter().position(|property| property.name == b"sharpHeld");
-    if let Some(at) = kept
-        && let Mixed::Object(held) = &shape.properties[at].value
-        && let Some(held) = names::shape(held)
-        && date_time::properties_of(&held.class)
-    {
-        shape.properties.remove(at);
-        for property in held.properties {
+    let held = match kept.map(|at| shape.properties.remove(at).value) {
+        Some(Mixed::Object(held)) => classes::shown(&held).or_else(|| {
+            let held = names::shape(&held).filter(|held| date_time::properties_of(&held.class));
+
+            held.map(|held| held.properties)
+        }),
+        _ => classes::shown(object),
+    };
+    if let Some(held) = held {
+        for property in held {
             if !shape.properties.iter().any(|own| own.name == property.name) {
                 shape.properties.push(property);
             }

@@ -394,3 +394,12 @@ unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count
 unsafe extern "C" fn get_iterator_mode(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held, _| Mixed::Int(held.mode.get()))
 }
+
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let held = held_of(object)?;
+    let values = held.values.borrow().iter().cloned().collect::<Vec<_>>();
+    let flags = super::kept(b"flags", b"SplDoublyLinkedList", Mixed::Int(held.mode.get()));
+    let list = super::kept(b"dllist", b"SplDoublyLinkedList", Mixed::Array(Array::from(values)));
+
+    Some(vec![flags, list])
+}

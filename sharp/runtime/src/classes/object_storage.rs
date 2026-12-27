@@ -320,3 +320,18 @@ unsafe extern "C" fn remove_all_except(_: *const c_void, arguments: *const Words
         held.count()
     })
 }
+
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let held = object.held_by::<Box<Held>>(&TABLE)?;
+    let entries = held.entries().into_iter().map(|(key, object)| {
+        let mut entry = Array::new();
+        entry.insert(Key::Text(Text::new(b"obj".to_vec())), object);
+        let value = held.values.borrow().get(&key).unwrap_or(Mixed::Null);
+        entry.insert(Key::Text(Text::new(b"inf".to_vec())), value);
+
+        Mixed::Array(entry)
+    });
+    let storage = Mixed::Array(Array::from(entries.collect::<Vec<_>>()));
+
+    Some(vec![super::kept(b"storage", b"SplObjectStorage", storage)])
+}

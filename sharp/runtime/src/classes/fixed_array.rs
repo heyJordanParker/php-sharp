@@ -236,3 +236,18 @@ unsafe extern "C" fn offset_unset(_: *const c_void, arguments: *const Words, cou
         Mixed::Null
     })
 }
+
+/// Each element, as a public property under its index.
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let held = object.held_by::<Held>(&TABLE)?;
+    let values = held.values.borrow().clone();
+    let entries = values.into_iter().enumerate().map(|(index, value)| names::Property {
+        name: index.to_string().into_bytes(),
+        visibility: names::Visibility::Public,
+        declared_by: Vec::new(),
+        value,
+        unwritten: None,
+    });
+
+    Some(entries.collect())
+}

@@ -25,6 +25,25 @@ pub mod std_class;
 pub(crate) mod weak_map;
 pub(crate) mod weak_reference;
 
+/// A property `var_dump` and `print_r` show of an object of a built-in class, which keeps what it holds to itself.
+fn kept(name: &[u8], class: &[u8], value: crate::mixed::Mixed) -> crate::names::Property {
+    let (name, declared_by) = (name.to_vec(), class.to_vec());
+    let visibility = crate::names::Visibility::Private;
+
+    crate::names::Property { name, visibility, declared_by, value, unwritten: None }
+}
+
+/// What `var_dump` and `print_r` show an object of a built-in class that holds entries to have. None for any other
+/// object.
+pub(crate) fn shown(object: &crate::value::Reference) -> Option<Vec<crate::names::Property>> {
+    let held = array_object::shown(object);
+
+    held.or_else(|| linked_list::shown(object))
+        .or_else(|| object_storage::shown(object))
+        .or_else(|| fixed_array::shown(object))
+        .or_else(|| heap::shown(object))
+}
+
 /// What a `foreach` of an object of a built-in class that holds entries reaches from the position: the next position,
 /// the key and the value. None for any other object.
 pub(crate) fn walked(

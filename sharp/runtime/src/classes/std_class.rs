@@ -166,6 +166,14 @@ pub fn to_array(value: &Mixed) -> Array {
             if let Some(array) = date_time::array(held) {
                 return array;
             }
+            // An array object casts to its array, also through the class written in its place.
+            let kept = match names::property_value(held, b"sharpHeld") {
+                Some(Mixed::Object(kept)) => kept,
+                _ => held.clone(),
+            };
+            if let Some(array) = array_object::array_of(&kept) {
+                return array;
+            }
             let Some(held) = held.properties() else {
                 // A closure has no property to read, so it stands alone, as any other value does.
                 return var::shape(held).map_or_else(|| Array::list([value.clone()]), mangled);

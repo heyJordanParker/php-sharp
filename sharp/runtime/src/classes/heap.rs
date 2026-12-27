@@ -380,3 +380,19 @@ unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count
         Mixed::Array(Array::from(vec![Mixed::Array(Array::new()), Mixed::Array(state)]))
     })
 }
+
+pub(super) fn shown(object: &Reference) -> Option<Vec<names::Property>> {
+    let held = held_of(object)?;
+    let class: &[u8] = if held.kind == Kind::Queue { b"SplPriorityQueue" } else { b"SplHeap" };
+    let entries = held.entries.borrow().clone().into_iter().map(|entry| match held.kind {
+        Kind::Queue => Mixed::Array(pair(entry)),
+        Kind::Min | Kind::Max => entry.data,
+    });
+    let heap = Mixed::Array(Array::from(entries.collect::<Vec<_>>()));
+
+    Some(vec![
+        super::kept(b"flags", class, Mixed::Int(held.flags.get())),
+        super::kept(b"isCorrupted", class, Mixed::Bool(held.corrupted.get())),
+        super::kept(b"heap", class, heap),
+    ])
+}
