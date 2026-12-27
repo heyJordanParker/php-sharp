@@ -70,6 +70,17 @@ impl Front<'_> {
         value: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
         let value = self.value_of(body, value, Type::Mixed)?;
+
+        self.named_set(body, variable, value)
+    }
+
+    /// A write of a value, of any type, into the variable a variable variable names.
+    pub(super) fn named_set(
+        &mut self,
+        body: &mut Body,
+        variable: &Variable<'_>,
+        value: mir::Expression,
+    ) -> Result<mir::Statement, Unsupported> {
         let name = self.variable_name(body, variable)?;
         let written = body.temporary((Type::Array, None));
         let given = body.temporary((Type::Mixed, None));
