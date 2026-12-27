@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Assertion;
-
-public enum ArrayKeyAssertionKind
-{
-    case HasKey;
-    case DoesNotHaveKey;
-    case HasNonnullEntryForKey;
-    case DoesNotHaveNonnullEntryForKey;
-}
