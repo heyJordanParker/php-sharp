@@ -1857,6 +1857,9 @@ impl<'analysis> Types<'analysis> {
             })
             .collect();
         let calls_property = targets.iter().any(|target| matches!(target, CallTarget::Property { .. }));
+        if targets.iter().any(|target| matches!(target, CallTarget::Element { .. })) {
+            eprintln!("DBG element {:?} {targets:?}", mago_span::HasSpan::span(call));
+        }
         let declarations: Vec<Declaration> = targets
             .into_iter()
             .filter(|target| !calls_property || matches!(target, CallTarget::Property { .. }))
