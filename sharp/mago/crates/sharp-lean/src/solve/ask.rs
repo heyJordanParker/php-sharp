@@ -141,6 +141,8 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
 pub(crate) const BUILD_STEPS: u32 = 600_000;
 /// The steps of the last check: what 3 processor seconds at the slowest rate leave after the earlier rounds.
 pub(crate) const LAST_STEPS: u32 = 1_800_000;
+/// The steps of the second check of a proven case, which asks whether its facts contradict each other.
+const SECOND_STEPS: u32 = 25_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 
@@ -239,6 +241,26 @@ pub(crate) fn ask(
                     answer = builder.check();
                     checked("full", builder.steps() - counted, spent() - again);
                     took.full = spent() - clock;
+                }
+            }
+            if matches!(answer, build::Answer::Proven) {
+                let (asking, end) =
+                    if took.full > 0.0 { (&last, asked[answers.len()]) } else { (&commands, at) };
+                let open = open_at(&asking[..end]);
+                // Only a fact, or a method that calls itself and so states one for each call, can contradict another.
+                let stated = open.len().checked_sub(1).is_some_and(|goal| {
+                    open[..goal]
+                        .iter()
+                        .any(|command| matches!(command.head(), Some("assert" | "define-fun-rec" | "declare-fun-rec")))
+                });
+                if stated {
+                    let start = asking[..end].iter().rposition(|command| command.head() == Some("push"));
+                    let case = &asking[start.map_or(0, |start| start + 1)..end];
+                    let clock = spent();
+                    if builder.contradicts(case, SECOND_STEPS)? {
+                        answer = build::Answer::Unknown("the facts of its question contradict each other".to_owned());
+                    }
+                    checked("second", 0, spent() - clock);
                 }
             }
             parts.solve += spent() - before;

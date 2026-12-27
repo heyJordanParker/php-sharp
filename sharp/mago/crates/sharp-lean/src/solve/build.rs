@@ -1010,6 +1010,26 @@ impl Builder {
         }
     }
 
+    /// Whether the facts of `case`, the commands of the scope just proven, contradict each other: asked again in a new
+    /// scope with the case's claim held the other way round, the solver refuses that too. Such a proof is worth nothing.
+    pub(crate) fn contradicts(&mut self, case: &[Term], steps: u32) -> Result<bool, String> {
+        let Some((goal, facts)) = case.split_last() else {
+            return Ok(false);
+        };
+        let Some([_, claim]) = goal.items() else {
+            return Ok(false);
+        };
+        let negated = Term::list(vec![Term::atom("not"), claim.clone()]);
+        self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+        self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+        self.limits.clear();
+        facts.iter().try_for_each(|command| self.command(command))?;
+        self.command(&Term::list(vec![Term::atom("assert"), negated]))?;
+        self.limit(steps);
+
+        Ok(matches!(self.check(), Answer::Proven))
+    }
+
     pub(crate) fn check(&mut self) -> Answer {
         // SAFETY: the solver of this context, its model while this call reads it.
         unsafe {
