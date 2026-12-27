@@ -583,7 +583,9 @@ impl Front<'_> {
     /// computes its name.
     fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
-            ClassLikeMemberSelector::Identifier(_) => self.loose(body, access.object) || self.hooked(access),
+            ClassLikeMemberSelector::Identifier(_) => {
+                self.loose(body, access.object) || self.hooked(access) || self.overloaded(body, access)
+            }
             ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => self.script,
             ClassLikeMemberSelector::Missing(_) => false,
         }

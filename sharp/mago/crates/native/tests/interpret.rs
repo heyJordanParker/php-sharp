@@ -8997,3 +8997,89 @@ fn a_call_by_name_reaches_no_function_of_a_script_nothing_names() -> Result<(), 
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_class_answers_for_a_property_it_does_not_declare() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Answering
+{
+    private $held = [];
+    public $declared = 'own';
+
+    public function __get($name)
+    {
+        echo \"get $name;\";
+
+        return $this->held[$name] ?? \"none of $name\";
+    }
+
+    public function __set($name, $value)
+    {
+        echo \"set $name;\";
+        $this->held[$name] = $value;
+    }
+
+    public function __isset($name)
+    {
+        echo \"isset $name;\";
+
+        return isset($this->held[$name]);
+    }
+
+    public function __unset($name)
+    {
+        echo \"unset $name;\";
+        unset($this->held[$name]);
+    }
+
+    public function inside(): string
+    {
+        $this->years = 3;
+        $this->years += 2;
+
+        return $this->years . ';' . $this->declared;
+    }
+}
+
+class Asked
+{
+    public static function run(): string
+    {
+        $bag = new Answering();
+        $seen = $bag->inside() . ';';
+        $seen .= $bag->months . ';';
+        $bag->months = 4;
+        $seen .= $bag->months . ';';
+        $seen .= (isset($bag->months) ? 'y' : 'n') . (isset($bag->weeks) ? 'y' : 'n') . ';';
+        unset($bag->months);
+        $seen .= (isset($bag->months) ? 'y' : 'n') . ';';
+        $seen .= $bag->declared;
+
+        return $seen;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Asked.php", source)], b"Asked", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "set years;get years;set years;get years;get months;set months;get months;isset months;isset weeks;unset months;isset months;5;own;none of months;4;yn;n;own\n"
+    );
+
+    Ok(())
+}

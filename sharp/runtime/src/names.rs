@@ -30,6 +30,7 @@ use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::locale;
 use crate::classes::object_storage;
+use crate::classes::overloaded;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
 use crate::classes::reflection_class;
@@ -1115,6 +1116,17 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     Some(read(field.read, object))
 }
 
+/// Whether the object's class declares a property of the name, which no hook is run to answer.
+pub(crate) fn has_slot(object: &Reference, name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        return class.slots.iter().any(|slot| slot.name == name);
+    }
+    let class = names.tables.get(&table(object.object())).and_then(|held| names.classes.get(held));
+
+    class.is_some_and(|class| class.fields.iter().any(|field| field.name == name))
+}
+
 /// The class that declares the property of the name, where the object's class is a compiled one and nothing has written
 /// the property.
 pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> {
@@ -1212,6 +1224,10 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     };
     let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let Some(place) = places.iter().rev().find(|place| place.name == name) else {
+        let written = Text::new(name.to_vec());
+        if overloaded::call(object, b"__set", &written, Some(value)).is_some() {
+            return None;
+        }
         let message = format!(
             "A write of the property {}::${}, which no class declares, is not answered yet",
             shown(&class),

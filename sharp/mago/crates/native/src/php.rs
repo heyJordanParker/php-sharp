@@ -86,6 +86,7 @@ mod matching;
 mod missing;
 mod nested;
 pub(crate) mod operators;
+mod overloaded;
 mod parameters;
 mod reference;
 mod scope;
@@ -1176,6 +1177,8 @@ impl<'program> Front<'program> {
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
         self.reach_case_words();
+        // The runtime calls a class's `__get` and its like by name, wherever a property is reached by name.
+        self.name_overloading();
         // A read by name throws PHP's `Error` for a property nothing has written.
         let mut held = self.used.iter().flat_map(|used| &used.properties);
         self.raises |= !self.script && held.any(|property| self.may_be_unset(property));
