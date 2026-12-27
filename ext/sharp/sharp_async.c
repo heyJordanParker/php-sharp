@@ -99,15 +99,6 @@ typedef struct sharp_deadline {
 	bool pending;
 } sharp_deadline;
 
-ZEND_TLS sharp_deadline *sharp_deadlines;
-
-/* How many drivers run on this thread, so plain PHP's call of an `async` member knows whether a chain runs. */
-ZEND_TLS int sharp_async_running;
-
-/* The innermost frame of the chain a blocked call blocks, and every frame out from it, which no deadline of cuts the
- * blocked call: spec section 34, a plain PHP call of an `async` member inside a running chain runs to its end. */
-ZEND_TLS sharp_deadline *sharp_blocked_top;
-
 /* The generator of the chain each blocked call blocks, which ran the plain PHP that made the call, the innermost
  * first: a `scoped` value that chain holds, as `Database.transaction`'s open transaction, holds in the blocked call. */
 typedef struct sharp_blocking {
@@ -115,12 +106,24 @@ typedef struct sharp_blocking {
 	zend_generator *generator;
 } sharp_blocking;
 
-ZEND_TLS sharp_blocking *sharp_blockings;
+/* The calls that run now on this thread. Each driver puts it back as it stood, however its chain ends: a fatal error, or
+ * a client that left, ends the request past every line that follows a call. */
+typedef struct {
+	/* How many drivers run, so plain PHP's call of an `async` member knows whether a chain runs. */
+	int drivers;
+	sharp_deadline *deadlines;
+	/* The innermost frame of the chain a blocked call blocks, and every frame out from it, which no deadline of cuts
+	 * the blocked call: spec section 34, a plain PHP call of an `async` member inside a running chain runs to its end. */
+	sharp_deadline *blocked_top;
+	sharp_blocking *blockings;
+} sharp_calls;
+
+ZEND_TLS sharp_calls sharp_running;
 
 /* Whether `frame` is one of the frames a blocked call blocks. */
 static bool sharp_deadline_blocked(const sharp_deadline *frame)
 {
-	for (const sharp_deadline *blocked = sharp_blocked_top; blocked != NULL; blocked = blocked->outer) {
+	for (const sharp_deadline *blocked = sharp_running.blocked_top; blocked != NULL; blocked = blocked->outer) {
 		if (blocked == frame) {
 			return true;
 		}
@@ -133,7 +136,7 @@ static bool sharp_deadline_blocked(const sharp_deadline *frame)
  * the stop unwinds as the end of its `timeout` does, and the frame gives `Err`. */
 static bool sharp_async_stop_pending(void)
 {
-	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
+	for (sharp_deadline *frame = sharp_running.deadlines; frame != NULL; frame = frame->outer) {
 		if (frame->pending && !sharp_deadline_blocked(frame)) {
 			frame->pending = false;
 			zend_throw_graceful_exit();
@@ -789,10 +792,10 @@ static void sharp_task_dispatch(sharp_scheduler *scheduler, sharp_task *task, zv
 /* Runs `task`'s generator one step, from the resume it has, until it yields a request or ends. */
 static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 {
-	sharp_deadline *saved_frames = sharp_deadlines;
+	sharp_deadline *saved_frames = sharp_running.deadlines;
 	sharp_task *saved_task = sharp_task_running();
 	sharp_scope *saved_scope = sharp_scope_current();
-	sharp_deadlines = task->frames;
+	sharp_running.deadlines = task->frames;
 	sharp_task_set_running(task);
 	sharp_scope_set_current(task->scope);
 	zval *async = &task->async;
@@ -830,7 +833,7 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	if (running) {
 		sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
 	}
-	sharp_deadlines = saved_frames;
+	sharp_running.deadlines = saved_frames;
 	sharp_task_set_running(saved_task);
 	sharp_scope_set_current(saved_scope);
 	if (EG(exception)) {
@@ -993,29 +996,22 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
 	efree(waiting);
 }
 
-/* Runs the generator `async` as the program's first call until it and every call it started ended, serving each
- * request a call yields. A call that stops, for the request's time limit or a frame that ended, unwinds as the stop of
- * its `await` does it, and an `await` in that cleanup runs to its end. */
-ZEND_API void sharp_async_drive(zval *async, zval *return_value)
+/* Runs `scheduler`'s calls until `root` ended or one exits, waiting for the I/O they started. */
+static void sharp_scheduler_run(sharp_scheduler *scheduler, sharp_task *root)
 {
-	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL, NULL };
-	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_deadlines);
-
-	sharp_async_running++;
-
 	for (;;) {
 		/* The first ready task in start order runs next, so the calls a stop wakes run their cleanup in their order. */
 		bool ran = false;
-		for (size_t index = 0; index < scheduler.count; index++) {
-			sharp_task *task = scheduler.tasks[index];
+		for (size_t index = 0; index < scheduler->count; index++) {
+			sharp_task *task = scheduler->tasks[index];
 			if (task->state == SHARP_TASK_READY) {
-				sharp_task_step(&scheduler, task);
+				sharp_task_step(scheduler, task);
 				ran = true;
 				break;
 			}
 		}
-		sharp_scheduler_expire(&scheduler);
-		if (root->state == SHARP_TASK_DONE || scheduler.exiting != NULL) {
+		sharp_scheduler_expire(scheduler);
+		if (root->state == SHARP_TASK_DONE || scheduler->exiting != NULL) {
 			break;
 		}
 		if (ran) {
@@ -1024,9 +1020,9 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		/* A frame that ended stops its calls, which makes them ready. */
 		bool ready = false;
 		bool waits = false;
-		for (size_t index = 0; index < scheduler.count; index++) {
-			ready = ready || scheduler.tasks[index]->state == SHARP_TASK_READY;
-			waits = waits || scheduler.tasks[index]->state == SHARP_TASK_IO;
+		for (size_t index = 0; index < scheduler->count; index++) {
+			ready = ready || scheduler->tasks[index]->state == SHARP_TASK_READY;
+			waits = waits || scheduler->tasks[index]->state == SHARP_TASK_IO;
 		}
 		if (ready) {
 			continue;
@@ -1035,9 +1031,33 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 			sharp_throw_invalid_operation("%s", "Every call waits for another call, so none can run.");
 			break;
 		}
-		sharp_scheduler_wait(&scheduler);
+		sharp_scheduler_wait(scheduler);
 	}
-	sharp_async_running--;
+}
+
+/* Runs the generator `async` as the program's first call until it and every call it started ended, serving each
+ * request a call yields. A call that stops, for the request's time limit or a frame that ended, unwinds as the stop of
+ * its `await` does it, and an `await` in that cleanup runs to its end. */
+ZEND_API void sharp_async_drive(zval *async, zval *return_value)
+{
+	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL, NULL };
+	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_running.deadlines);
+	const sharp_calls entered = sharp_running;
+	sharp_task *entered_task = sharp_task_running();
+	sharp_scope *entered_scope = sharp_scope_current();
+
+	sharp_running.drivers++;
+
+	zend_try {
+		sharp_scheduler_run(&scheduler, root);
+	} zend_catch {
+		sharp_running = entered;
+		sharp_task_set_running(entered_task);
+		sharp_scope_set_current(entered_scope);
+		zend_atomic_bool_store(&sharp_async_unwinding, false);
+		zend_bailout();
+	} zend_end_try();
+	sharp_running = entered;
 	if (scheduler.time_limit) {
 		if (EG(exception)) {
 			zend_clear_exception();
@@ -1088,7 +1108,7 @@ ZEND_API void sharp_async_plain_call(zval *async)
 	zval call;
 	ZVAL_COPY_VALUE(&call, async);
 	ZVAL_UNDEF(async);
-	if (sharp_async_running == 0) {
+	if (sharp_running.drivers == 0) {
 		sharp_async_drive(&call, async);
 		zval_ptr_dtor(&call);
 		if (Z_ISUNDEF_P(async)) {
@@ -1097,20 +1117,20 @@ ZEND_API void sharp_async_plain_call(zval *async)
 		sharp_plain_result(async);
 		return;
 	}
-	sharp_deadline *outer_blocked = sharp_blocked_top;
-	sharp_blocked_top = sharp_deadlines;
-	sharp_blocking blocking = { .outer = sharp_blockings, .generator = NULL };
+	sharp_deadline *outer_blocked = sharp_running.blocked_top;
+	sharp_running.blocked_top = sharp_running.deadlines;
+	sharp_blocking blocking = { .outer = sharp_running.blockings, .generator = NULL };
 	for (zend_execute_data *frame = EG(current_execute_data); frame != NULL; frame = frame->prev_execute_data) {
 		if (frame->func && ZEND_USER_CODE(frame->func->type) && (frame->func->common.fn_flags & ZEND_ACC_GENERATOR)) {
 			blocking.generator = (zend_generator *) frame->return_value;
 			break;
 		}
 	}
-	sharp_blockings = &blocking;
+	sharp_running.blockings = &blocking;
 	sharp_async_drive(&call, async);
-	sharp_blockings = blocking.outer;
-	sharp_deadlines_pend(sharp_blocked_top);
-	sharp_blocked_top = outer_blocked;
+	sharp_running.blockings = blocking.outer;
+	sharp_deadlines_pend(sharp_running.blocked_top);
+	sharp_running.blocked_top = outer_blocked;
 	zval_ptr_dtor(&call);
 	if (Z_ISUNDEF_P(async)) {
 		ZVAL_NULL(async);
@@ -1149,7 +1169,7 @@ ZEND_FUNCTION(Sharp_Internal_request)
 			RETURN_THROWS();
 		}
 	}
-	sharp_deadlines_pend(sharp_deadlines);
+	sharp_deadlines_pend(sharp_running.deadlines);
 	bool ok = false;
 	sharp_io_str answer = sharp_io_finish(exchange, &ok);
 	zend_string *text = zend_string_init(answer.ptr, answer.len, false);
@@ -1228,7 +1248,7 @@ ZEND_FUNCTION(Sharp_Internal_drive)
 /* The frame `levels` out from the innermost one of the running call's chain, which an `expire` names. */
 static sharp_deadline *sharp_async_frame(long levels)
 {
-	sharp_deadline *frame = sharp_deadlines;
+	sharp_deadline *frame = sharp_running.deadlines;
 	for (; levels > 0 && frame != NULL; levels--) {
 		frame = frame->outer;
 	}
@@ -1371,7 +1391,7 @@ zval *sharp_scope_value(zend_execute_data *execute_data, zend_string *key)
 	for (sharp_task *task = sharp_task_running(); found == NULL && task != NULL && task->parent != NULL; task = task->parent) {
 		found = sharp_scope_find(zend_generator_get_current((zend_generator *) Z_OBJ(task->parent->async)), key, 0);
 	}
-	for (sharp_blocking *blocking = sharp_blockings; found == NULL && blocking != NULL; blocking = blocking->outer) {
+	for (sharp_blocking *blocking = sharp_running.blockings; found == NULL && blocking != NULL; blocking = blocking->outer) {
 		if (blocking->generator != NULL) {
 			found = sharp_scope_find(blocking->generator, key, 0);
 		}

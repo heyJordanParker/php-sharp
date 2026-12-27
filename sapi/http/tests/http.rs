@@ -1647,6 +1647,162 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
 }
 
+/// Plain PHP that calls an `async` member inside a running call chain, and ends the request there as the target asks.
+/// `shutdown` registers a shutdown function that calls the member again after the fatal error. `hold` and `leave` keep
+/// their worker until the test ends the hold, before the call and inside it.
+const ENDS_IN_A_CALL: &str = r"<?php
+
+namespace App;
+
+final class Legacy
+{
+    private static \Sharp\Net\HttpContext $context;
+
+    public static function call(Work $work, \Sharp\Net\HttpContext $context): string
+    {
+        self::$context = $context;
+        if (isset($_GET['hold'])) {
+            file_get_contents((string) $_GET['hold']);
+        }
+        if (isset($_GET['shutdown'])) {
+            register_shutdown_function(static function () use ($work): void {
+                unset($_GET['fatal'], $_GET['shutdown']);
+                error_log('after the fatal error: ' . trim($work->run()));
+            });
+        }
+
+        return $work->run();
+    }
+
+    public static function end(): string
+    {
+        if (isset($_GET['leave'])) {
+            file_get_contents((string) $_GET['leave']);
+            // The write that finds the client gone ends the request.
+            for ($written = 0; $written < 200; $written++) {
+                self::$context->response->write(str_repeat('x', 65536));
+                self::$context->response->flush();
+            }
+            error_log('the request ran on');
+        }
+        if (isset($_GET['fatal'])) {
+            trigger_error('a fatal error inside the call', E_USER_ERROR);
+        }
+        if (isset($_GET['spin'])) {
+            while (true) {
+            }
+        }
+        if (isset($_GET['memory'])) {
+            $held = [];
+            while (true) {
+                $held[] = str_repeat('x', 1 << 20);
+            }
+        }
+        // Reads the values the running chains hold, which walks the calls they block.
+        \Sharp\Internal\scopeValue('nothing');
+        echo 'done';
+
+        return 'done';
+    }
+}
+";
+
+/// The app whose front controller runs ENDS_IN_A_CALL, compiled with `server`, its `extra.sharp.server`.
+fn project_ending_in_a_call(name: &str, server: &str) -> Project {
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+               await this.work.outer(context);\n    }\n}\n";
+    let work = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                extern Legacy uses none;\n\ninternal class Work\n{\n    internal Work(private Clock clock) {}\n\n    \
+                internal async string run()\n    {\n        await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        \
+                return Legacy.end();\n    }\n\n    internal async string outer(HttpContext context)\n    {\n        \
+                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n}\n";
+    let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
+                  transient Work(Clock clock) = new Work(clock);\n}\n";
+    let project = Project::new(
+        name,
+        &[
+            ("app/Legacy.php", ENDS_IN_A_CALL),
+            ("app/Web.sharp", web),
+            ("app/Work.sharp", work),
+            ("app/Module.sharp", module),
+        ],
+    );
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Legacy.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.server(server);
+    project.compile();
+    project
+}
+
+/// A client can leave while its request writes inside a plain PHP call of an `async` member, which ends the request
+/// there. It ends alone: the next requests, which make the same call, are all answered.
+#[test]
+fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_requests_answered() {
+    let project = project_ending_in_a_call("leaves-in-a-call", "");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    // A request for each worker that runs PHP, all running at once, each on its thread until its writer is dropped.
+    let start = |parameter: &str| -> Vec<_> {
+        (0..workers)
+            .map(|worker| {
+                let fifo = Fifo::new(&format!("{parameter}-in-a-call-{worker}"));
+                let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+                let client = send(&server, head.as_bytes());
+                // The open returns once the request reads the FIFO.
+                let (opened, writer) = mpsc::channel();
+                let path = fifo.path.clone();
+                std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
+                let writer = writer.recv_timeout(Duration::from_secs(30)).expect("the request reads within 30 s");
+                (client, writer.expect("the FIFO opens"), fifo)
+            })
+            .collect()
+    };
+    for (client, writer, _fifo) in start("leave") {
+        drop(client);
+        drop(writer);
+    }
+
+    let answered: Vec<u16> = start("hold")
+        .into_iter()
+        .map(|(mut client, writer, _fifo)| {
+            drop(writer);
+            read_reply(&mut client).status
+        })
+        .collect();
+
+    let written = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(answered, vec![200; workers], "{written}");
+    assert!(!written.contains("the request ran on"), "a client's request ends at its write: {written}");
+}
+
+/// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
+/// function can call the member after the fatal error.
+#[test]
+fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_answered() {
+    let project = project_ending_in_a_call("ends-in-a-call", "request-timeout = 1\nheap-hard-limit = 67108864\n");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    for (target, status) in [("/?fatal", 500), ("/?spin", 504), ("/?memory", 500), ("/?fatal&shutdown", 500)] {
+        let mut targets = vec![target];
+        targets.extend(["/"; 8]);
+        let answered: Vec<u16> = server.get_each(&targets).iter().map(|reply| reply.status).collect();
+
+        let mut expected = vec![status];
+        expected.extend([200; 8]);
+        assert_eq!(answered, expected, "{target}: {}", server.stderr.lock().expect("the stderr buffer"));
+    }
+    let ran = within_two_seconds(
+        || server.stderr.lock().expect("the stderr buffer").clone(),
+        |written| written.contains("after the fatal error: done"),
+    );
+    assert!(ran.contains("after the fatal error: done"), "{ran}");
+}
+
 #[test]
 fn a_request_past_its_timeout_answers_504() {
     let project = project_serving_with("request-timeout", "request-timeout = 1\n");
