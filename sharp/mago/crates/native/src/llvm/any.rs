@@ -177,7 +177,9 @@ pub(super) fn described<'context>(
     layout: &Layout<'context>,
     json: Option<&mir::Json<mir::JsonRead>>,
     writes: Option<mir::FunctionId>,
-    functions: &[FunctionValue<'context>],
+    functions: &dyn Fn(mir::FunctionId) -> FunctionValue<'context>,
+    releases: FunctionValue<'context>,
+    copy: PointerValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -190,7 +192,7 @@ pub(super) fn described<'context>(
 
         [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
     };
-    let call = |function: mir::FunctionId| read_into(context, module, functions[function.0]);
+    let call = |function: mir::FunctionId| read_into(context, module, functions(function), releases);
     let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool, sealed: &[u8]| -> Result<_, Failure> {
         let (offset, shape, read) = match held {
             mir::JsonRead::Slot(slot, shape) => {
@@ -271,6 +273,7 @@ pub(super) fn described<'context>(
             count.into(),
             list.as_pointer_value().into(),
             writes.into(),
+            copy.into(),
         ],
         false,
     );
@@ -288,6 +291,7 @@ fn read_into<'context>(
     context: &'context Context,
     module: &Module<'context>,
     function: FunctionValue<'context>,
+    releases: FunctionValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
@@ -299,6 +303,8 @@ fn read_into<'context>(
     let out = written.get_nth_param(1).ok_or_else(missing)?.into_pointer_value();
     let given = builder.build_call(function, &[object.into()], "")?.try_as_basic_value().basic();
     let given = given.ok_or_else(missing)?.into_struct_value();
+    // The runtime gives the object a holder, which the function only borrows.
+    builder.build_call(releases, &[object.into()], "")?;
     let value = builder.build_extract_value(given, 0, "")?;
     builder.build_store(out, value)?;
     let thrown = builder.build_extract_value(given, 1, "")?;

@@ -1122,6 +1122,12 @@ impl Array {
         self.colour(true);
     }
 
+    /// Appends an entry that holds the shared value, as `$array[] = &$value` does.
+    pub fn bind_next(&mut self, shared: Shared) {
+        let next = self.table().next_key();
+        self.bind(Key::Word(next), shared);
+    }
+
     /// The first entry at or after `position`, and the position after it.
     #[must_use]
     pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {

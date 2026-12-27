@@ -1015,7 +1015,7 @@ fn union_of<'tables>(tables: &'tables Tables, template: &'tables Declared, field
 }
 
 /// The variants of the family `class`, in the order of their names.
-fn variants<'tables>(tables: &'tables Tables, class: &[u8]) -> Vec<(&'tables Vec<u8>, &'tables Declared)> {
+pub(super) fn variants<'tables>(tables: &'tables Tables, class: &[u8]) -> Vec<(&'tables Vec<u8>, &'tables Declared)> {
     let below =
         |(_, template): &(&Vec<u8>, &Declared)| template.variant.as_ref().is_some_and(|(family, _)| family == class);
     let mut found: Vec<_> = tables.templates.iter().filter(below).collect();

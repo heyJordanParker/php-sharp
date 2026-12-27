@@ -672,7 +672,7 @@ enum Instruction {
     },
     BindEntry {
         array: Register,
-        key: Register,
+        key: Option<Register>,
         shared: Register,
     },
     SharedNew {
@@ -1785,9 +1785,13 @@ fn turns(
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
-                    let key = compiled::key(&value!(key));
-                    let held = Shared::of_value(&value!(shared));
-                    array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
+                    let key = key.map(|key| compiled::key(&value!(key)));
+                    let held = Shared::of_value(&value!(shared)).ok_or(Fault::Form)?;
+                    let array = array_mut(&mut value!(array))?;
+                    match key {
+                        Some(key) => array.bind(key, held),
+                        None => array.bind_next(held),
+                    }
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();
