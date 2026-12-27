@@ -4,6 +4,7 @@ import Sharp.Data.Database;
 import Sharp.Data.MigrateOptions;
 import Sharp.Data.Migration;
 import Sharp.Data.Migrations;
+import Sharp.Data.Seeding;
 import Sharp.Data.SystemMySqlDatabase;
 import Sharp.Data.SystemPostgresDatabase;
 import Sharp.Data.SystemSqliteDatabase;
@@ -57,6 +58,34 @@ public synchronized final class ServerMigrationsTests
             Expect.that(applied == ["Applied 2026_12_11_create_orders.\n", "Applied 2026_12_11_add_total.\n"]);
             Expect.that(this.console.written == []);
             Expect.that(this.console.writtenErrors == []);
+        }
+    }
+
+    [Test]
+    public async void theSeedingRunsAfterTheMigrationsAtEachUpdate()
+    {
+        for (const database of await this.databases("seeded")) {
+            this.console = new FakeConsole();
+            const seeding = new WritesSeeded(this.console);
+            const migrations = new Migrations(database, this.console, [new CreateOrders()], seeding);
+
+            await migrations.migrate(new MigrateOptions());
+            await migrations.migrate(new MigrateOptions());
+
+            Expect.that(this.console.written == ["Applied 2026_12_11_create_orders.\n", "seeded\n", "seeded\n"]);
+        }
+    }
+
+    [Test]
+    public async void aSeedingThatThrowsFailsTheUpdateAndSaysWhy()
+    {
+        for (const database of await this.databases("unseeded")) {
+            const migrations = new Migrations(database, this.console, [new CreateOrders()], new ThrowsSeeding());
+
+            const code = await migrations.migrate(new MigrateOptions());
+
+            Expect.that(code.code == 1);
+            Expect.that(this.console.writtenErrors == ["no rows\n"]);
         }
     }
 
