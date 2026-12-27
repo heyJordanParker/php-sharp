@@ -77,12 +77,15 @@ public final class Migrations
             }
             this.console.writeLine(`Applied ${migration.id}.`);
         }
-        try {
-            await this.seeding.run();
-        } catch (Throwable failure) {
-            this.console.writeError(`${failure.getMessage()}\n`);
+        // An update that ends at an older migration may have dropped what the seeding fills.
+        if (last == this.all.count() - 1) {
+            try {
+                await this.seeding.run();
+            } catch (Throwable failure) {
+                this.console.writeError(`${failure.getMessage()}\n`);
 
-            return ExitCode.failure;
+                return ExitCode.failure;
+            }
         }
 
         return ExitCode.success;
