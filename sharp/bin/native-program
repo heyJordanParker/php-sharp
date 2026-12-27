@@ -9646,8 +9646,8 @@ public class Commands
     {
         let read = "";
         while (await shell.readOutputChunk() is Bytes chunk) {
-            read += global.base64_decode(chunk.value, true) as string;
-            if (global.str_contains(read, text)) {
+            read += chunk.toText();
+            if (read.contains(text)) {
                 return;
             }
         }
