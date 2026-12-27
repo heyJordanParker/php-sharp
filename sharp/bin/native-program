@@ -9629,7 +9629,7 @@ namespace App;
 
 import Sharp.System.Argument;
 
-public struct Add
+internal struct Add
 {
     public Add(
         [Argument]
