@@ -21,11 +21,11 @@ use crate::stream::Stream;
 
 unsafe extern "C" {
     /// The `libc` crate names it for Linux, and not for macOS, which has it too.
-    fn posix_spawn_file_actions_addchdir_np(
+    pub(crate) fn posix_spawn_file_actions_addchdir_np(
         actions: *mut libc::posix_spawn_file_actions_t,
         path: *const libc::c_char,
     ) -> libc::c_int;
-    static environ: *const *mut libc::c_char;
+    pub(crate) static environ: *const *mut libc::c_char;
 }
 
 /// What `proc_open` runs: a line `/bin/sh` reads, or a program and its arguments.
@@ -89,12 +89,12 @@ pub struct Setting {
 }
 
 /// C reads a text up to its first NUL.
-fn c_text(text: &[u8]) -> CString {
+pub(crate) fn c_text(text: &[u8]) -> CString {
     CString::new(text.split(|&byte| byte == 0).next().unwrap_or_default()).unwrap_or_default()
 }
 
 /// The pointers C takes a list of texts as, which a null one ends.
-fn pointers(texts: &[CString]) -> Vec<*mut libc::c_char> {
+pub(crate) fn pointers(texts: &[CString]) -> Vec<*mut libc::c_char> {
     let listed = texts.iter().map(|text| text.as_ptr().cast_mut());
 
     listed.chain(std::iter::once(std::ptr::null_mut())).collect()
