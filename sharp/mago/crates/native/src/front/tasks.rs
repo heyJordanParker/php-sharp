@@ -135,8 +135,8 @@ impl Front<'_, '_> {
         limit: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
-        let given = self.given_by(expression, found)?;
-        let gives = given.unwrap_or(Type::Mixed);
+        let output = self.given_by(expression, found)?;
+        let gives = output.unwrap_or(Type::Mixed);
         let values = vec![self.expression(body, call)?, self.expression(body, limit)?];
         let kinds = [Type::Bool, gives];
         let outcome = tuple_type(kinds.to_vec());
@@ -162,7 +162,7 @@ impl Front<'_, '_> {
             mir::Statement::Evaluate(mir::Expression::Begin(Box::new(read(0)))),
             set(2, until),
             turn,
-            set(3, given_value(read(0), given)),
+            set(3, given_value(read(0), output)),
             mir::Statement::Return(Some(ended(true, read(3)))),
         ];
         let locals = vec![Type::Async, Type::Int, Type::Int, gives];
@@ -221,7 +221,7 @@ impl Front<'_, '_> {
         };
         let mut calls = Vec::with_capacity(taken.len());
         let mut kinds = Vec::with_capacity(taken.len());
-        let mut given = Vec::with_capacity(taken.len());
+        let mut outputs = Vec::with_capacity(taken.len());
         for (spread, call) in &taken {
             let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
             let found = match found {
@@ -230,7 +230,7 @@ impl Front<'_, '_> {
                 _ => return self.refuse(expression, "A call of `Async.parallel` with calls beside a spread `List`"),
             };
             let gives = self.given_by(expression, found)?;
-            given.push(gives);
+            outputs.push(gives);
             kinds.push(gives.unwrap_or(Type::Mixed));
             calls.push(self.expression(body, call)?);
         }
@@ -251,7 +251,7 @@ impl Front<'_, '_> {
             // The locals: `atOnce`, the calls, the results, their number, and one call's place.
             let [list, gathered, count, index] = [1, 2, 3, 4];
             let one = Box::new(mir::Expression::Index(Box::new(read(list)), Box::new(read(index)), Type::Async));
-            let taken = given_value(*one, given.first().copied().flatten());
+            let taken = given_value(*one, outputs.first().copied().flatten());
             let append = mir::Statement::Append(mir::Place::Local(mir::Local(gathered)), taken);
             let ran = mir::Expression::Call(drive, vec![read(0), read(list)]);
             let mut statements = vec![
@@ -270,7 +270,7 @@ impl Front<'_, '_> {
         let list = (1..=calls.len()).map(read).collect();
         let list = mir::Expression::List(Type::Async.element(), list);
         let ran = mir::Expression::Call(drive, vec![read(0), list]);
-        let values = given.iter().enumerate().map(|(place, gives)| given_value(read(place + 1), *gives)).collect();
+        let values = outputs.iter().enumerate().map(|(place, gives)| given_value(read(place + 1), *gives)).collect();
         let outcome = tuple_type(kinds.clone());
         let statements = vec![
             mir::Statement::Evaluate(mir::Expression::Await(Box::new(ran), Some(Type::Bool))),
