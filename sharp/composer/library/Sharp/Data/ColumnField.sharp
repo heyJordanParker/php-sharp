@@ -1,9 +1,0 @@
-namespace Sharp.Data;
-
-internal final class ColumnField
-{
-    internal ColumnField(
-        internal string name { get; },
-        internal Property property { get; },
-    ) {}
-}
