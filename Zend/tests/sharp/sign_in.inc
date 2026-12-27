@@ -35,7 +35,7 @@ public class Probe
     public Probe(
         private Console console,
         private FakeClock fakeClock,
-        private Cache cache,
+        __CACHE__Cache cache,
     ) {}
 
     public async void main()
@@ -44,6 +44,13 @@ public class Probe
 __BODY__
     }
 
+__HELPERS__}
+
+SHARP;
+
+    // A program holds only the members it uses, since one that nothing uses is an error.
+    $methods = [
+        'context' => <<<'SHARP'
     private static HttpContext context(FakeHttpResponseFeature feature, string? cookie = null)
     {
         Map<string, string> headers = cookie == null ? [:] : ["cookie": cookie];
@@ -53,7 +60,8 @@ __BODY__
             new HttpResponseWriter(feature),
         );
     }
-
+SHARP,
+        'line' => <<<'SHARP'
     private static string line(FakeHttpResponseFeature feature)
     {
         string name = "set-cookie";
@@ -65,23 +73,27 @@ __BODY__
 
         return last;
     }
-
+SHARP,
+        'attributes' => <<<'SHARP'
     private static string attributes(FakeHttpResponseFeature feature)
     {
         string line = Probe.line(feature);
 
         return line.length() == 0 ? "no cookie" : line.substring(line.indexOf(";") ?? 0);
     }
-
+SHARP,
+        'pair' => <<<'SHARP'
     private static string pair(FakeHttpResponseFeature feature)
     {
         string line = Probe.line(feature);
 
         return line.substring(0, line.indexOf(";") ?? line.length());
     }
-}
-
-SHARP;
+SHARP,
+    ];
+    $reads_line = str_contains($body, 'Probe.attributes(') || str_contains($body, 'Probe.pair(');
+    $held = array_filter($methods, static fn (string $method): bool => str_contains($body, "Probe.$method(")
+        || $method === 'line' && $reads_line, ARRAY_FILTER_USE_KEY);
 
     return program_project($name, 'vendor', $files + [
         'app/Module.sharp' => <<<'SHARP'
@@ -101,6 +113,10 @@ module
 }
 
 SHARP,
-        'app/Console/Probe.sharp' => str_replace('__BODY__', $body, $probe),
+        'app/Console/Probe.sharp' => str_replace(
+            ['__BODY__', '__CACHE__', "__HELPERS__"],
+            [$body, str_contains($body, 'this.cache') ? 'private ' : '', implode("\n\n", $held) . "\n"],
+            $probe,
+        ),
     ]);
 }

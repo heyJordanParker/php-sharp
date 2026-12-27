@@ -104,6 +104,8 @@ public class Page
     private async int one() => 1;
 
     private async string two() => "two";
+
+    public int sum() => this.total;
 }
 SHARP;
 
