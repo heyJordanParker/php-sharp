@@ -92,9 +92,8 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
-    /// The place of each field a read may find unset, with what that read throws: a `late` one, unset while it is null,
-    /// or a static whose first value threw or has not run, unset while the `Bool` field at the second place is false.
-    pub late: Vec<(usize, Option<usize>, String)>,
+    /// Each field a read may find unset.
+    pub late: Vec<Unset>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
