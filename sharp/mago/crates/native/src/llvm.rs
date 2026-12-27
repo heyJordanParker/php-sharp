@@ -224,6 +224,7 @@ struct Runtime<'context> {
     text_equals: FunctionValue<'context>,
     text_compare: FunctionValue<'context>,
     exception_class: FunctionValue<'context>,
+    exception_class_value: FunctionValue<'context>,
     /// By [`Element`]: what builds a list, and what adds to one.
     lists: [FunctionValue<'context>; 4],
     adds: [FunctionValue<'context>; 4],
@@ -303,6 +304,11 @@ fn emit<'context>(
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
+        exception_class_value: module.add_function(
+            "sharp_exception_class_value",
+            pointer.fn_type(&[pointer.into()], false),
+            None,
+        ),
         text_equals: module.add_function(
             "sharp_text_equals",
             context.bool_type().fn_type(&[pointer.into(), pointer.into()], false),
@@ -3088,9 +3094,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let entries = layouts::table(self.context);
                 let entry = self.builder.build_struct_gep(entries, table, layouts::CLASS_VALUE, "")?;
                 let value = self.builder.build_load(pointer, entry, "")?;
+                // The built-in exceptions share one table with no class value, and each object holds its class's name.
+                let (unnamed, goes_on) = (self.block("unnamed"), self.block("classed"));
+                let missing = self.builder.build_is_null(value.into_pointer_value(), "")?;
+                let classed = self.block("table_class");
+                self.builder.build_conditional_branch(missing, unnamed, classed)?;
+                self.builder.position_at_end(classed);
                 self.retain(value)?;
+                let classed = self.current()?;
+                self.builder.build_unconditional_branch(goes_on)?;
+                self.builder.position_at_end(unnamed);
+                let name = self
+                    .builder
+                    .build_call(self.runtime.exception_class_value, &[object.into()], "")?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or(Failure::new("an exception's class has no name"))?;
+                let unnamed = self.current()?;
+                self.builder.build_unconditional_branch(goes_on)?;
+                self.builder.position_at_end(goes_on);
+                let held = self.builder.build_phi(pointer, "")?;
+                held.add_incoming(&[(&value, classed), (&name, unnamed)]);
                 self.release(object)?;
-                value
+                held.as_basic_value()
             }
             Expression::SetField(object, class, index, value) => {
                 let (object, lent, slot, _) = self.field(object, *class, *index)?;
