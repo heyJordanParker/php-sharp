@@ -1264,7 +1264,7 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
     }
     if !reaches(place.visibility, &place.declared_by, from) {
         let kind = if place.visibility == Visibility::Private { "private" } else { "protected" };
-        let message = format!("Cannot modify {kind} property {}::${}", shown(&class), shown(name));
+        let message = format!("Cannot access {kind} property {}::${}", shown(&class), shown(name));
         assert!(raise(b"error", &message), "{message}");
 
         return None;
@@ -2386,28 +2386,42 @@ fn at_call(exception: Mixed) -> Mixed {
     let site = SITE.get();
     if site.line != 0 {
         // SAFETY: as in `caller`.
-        let file = Mixed::String(Text::new(unsafe { &*site.file }.to_vec()));
-        for (property, value) in [("file", file), ("line", Mixed::Int(site.line))] {
-            let property = Text::new(property.as_bytes().to_vec());
-            std_class::write_as(&exception, &property, value, &class_of(&exception, b""));
-        }
+        place(&exception, unsafe { &*site.file }, site.line);
     }
 
     exception
 }
 
-/// Says which line of its file compiled code calls a function of PHP's at, where what the call raises is reported.
+/// Writes where the exception was made.
+fn place(exception: &Mixed, file: &[u8], line: i64) {
+    let file = Mixed::String(Text::new(file.to_vec()));
+    for (property, value) in [("file", file), ("line", Mixed::Int(line))] {
+        let property = Text::new(property.as_bytes().to_vec());
+        std_class::write_as(exception, &property, value, &class_of(exception, b""));
+    }
+}
+
+/// Places at this line what a call compiled code makes there threw, where it has no place yet, as an `Error` the
+/// runtime raised has none.
 ///
 /// # Safety
 ///
-/// `file` is a text of the program's own, which it never lets go.
+/// `exception` points at the thrown object, and `file` is a text of the program's own.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_at(file: std::mem::ManuallyDrop<Text>, line: i64) -> Words {
-    // SAFETY: the caller's contract above.
-    let file = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(&file) };
-    SITE.set(Site { file, line, class: &[], called: &[] });
-
-    Words::default()
+pub unsafe extern "C" fn sharp_place_thrown(exception: *const c_void, file: std::mem::ManuallyDrop<Text>, line: i64) {
+    let words = Words { word: exception.addr() as u64, tag: crate::mixed::OBJECT };
+    // SAFETY: what compiled code raised is an object, whose holder stays with the code.
+    let held = std::mem::ManuallyDrop::new(unsafe { words.take() });
+    let Mixed::Object(object) = &*held else {
+        return;
+    };
+    if !NAMES.read().unwrap_or_else(PoisonError::into_inner).throws(object) {
+        return;
+    }
+    let line_held = std_class::to_array(&held).get(&Key::Text(Text::new(b"\0*\0line".to_vec())));
+    if line_held.is_some_and(|held| matches!(held, Mixed::Int(0))) {
+        place(&held, &file, line);
+    }
 }
 
 /// Whether the value is an object of the class of the name, or of one below it.

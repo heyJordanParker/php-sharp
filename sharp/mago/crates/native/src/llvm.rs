@@ -1970,8 +1970,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let fine = self.builder.build_is_null(thrown, "")?;
         self.builder.build_conditional_branch(fine, goes_on, raises)?;
         self.builder.position_at_end(raises);
+        if let Some(site) = self.site {
+            self.placed(thrown, site)?;
+        }
         self.raise(thrown)?;
         self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// Gives what a call at the site threw its file and line, where it has none.
+    fn placed(&self, thrown: PointerValue<'context>, site: &'body Site) -> Result<(), Failure> {
+        let file = self.literal(site.file.as_bytes());
+        let line = self.context.i64_type().const_int(u64::from(site.line), false);
+        let function = self.module.get_function("sharp_place_thrown").unwrap_or_else(|| {
+            let taken = [thrown.get_type().into(), file.get_type().into(), line.get_type().into()];
+            let signature = self.context.void_type().fn_type(&taken, false);
+            self.module.add_function("sharp_place_thrown", signature, None)
+        });
+        self.builder.build_call(function, &[thrown.into(), file.into(), line.into()], "")?;
 
         Ok(())
     }

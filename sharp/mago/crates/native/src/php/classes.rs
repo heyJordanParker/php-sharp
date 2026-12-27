@@ -272,7 +272,7 @@ impl Front<'_> {
                 self.named.insert(name.value.to_ascii_lowercase());
                 let name = Box::new(mir::Expression::Text(name.value.to_vec()));
 
-                return Ok(mir::Expression::Named(name, passed));
+                return Ok(self.located(selector, mir::Expression::Named(name, passed)));
             }
             ClassLikeMemberSelector::Expression(braced) => braced.expression,
             ClassLikeMemberSelector::Variable(held) => {
@@ -287,7 +287,7 @@ impl Front<'_> {
         let pair = [passed.remove(0), boxed(Type::Text, name)].map(mir::Item::Next);
         passed.insert(0, boxed(Type::Array, mir::Expression::ArrayOf(pair.into())));
 
-        Ok(mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed))
+        Ok(self.located(selector, mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed)))
     }
 
     /// The classes whose objects are of the class `wanted`.
@@ -619,7 +619,7 @@ impl Front<'_> {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
 
-        mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line])
+        self.located(access, mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line]))
     }
 
     /// What `$object->name` reads where the object is a value of any type that only its own working out shows to be
@@ -792,6 +792,8 @@ impl Front<'_> {
             "sharp_property_write"
         };
 
-        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime(symbol, Type::Mixed, passed))))
+        let written = self.located(held, mir::Expression::Runtime(symbol, Type::Mixed, passed));
+
+        Ok(Some(mir::Statement::Evaluate(written)))
     }
 }
