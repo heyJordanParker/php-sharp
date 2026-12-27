@@ -9693,6 +9693,82 @@ Process.startInTerminal: no-such-program: No such file or directory (os error 2)
 killed -1
 told to stop
 OUTPUT
+# A test gives a fake of processes what each program says.
+cat > tests/ProcessTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Bytes;
+import Sharp.System.ProcessResult;
+import Sharp.System.TerminalSize;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeChildProcess;
+import Sharp.Testing.FakeProcess;
+import Sharp.Testing.FakeTerminalProcess;
+import Sharp.Testing.Test;
+
+public class ProcessTests
+{
+    [Test]
+    public async void runs()
+    {
+        const process = new FakeProcess(results: [new ProcessResult(2, "out", "")]);
+        const ran = await process.run("one", ["a"]);
+        Expect.that(ran.exitCode == 2 && ran.output == "out");
+        Expect.that(process.ran.count() == 1);
+    }
+
+    [Test]
+    public async void starts()
+    {
+        const child = new FakeChildProcess("first\nrest", 3);
+        const process = new FakeProcess(children: [child]);
+        const started = process.start("two");
+        await started.writeInput("typed");
+        const line = await started.readOutputLine();
+        const rest = await started.readOutput();
+        const code = await started.wait();
+        Expect.that(line == "first" && rest == "rest" && code == 3);
+        Expect.that(child.written == ["typed"]);
+    }
+
+    [Test]
+    public void turns()
+    {
+        const process = new FakeProcess();
+        let said = "";
+        try {
+            process.exec("three", ["b"]);
+        } catch (InvalidOperationException error) {
+            said = error.getMessage();
+        }
+        Expect.that(said == "FakeProcess.exec: the run turned into three");
+        Expect.that(process.ran.count() == 1);
+    }
+
+    [Test]
+    public async void keeps()
+    {
+        const opened = new FakeTerminalProcess("ready", 4);
+        const process = new FakeProcess(terminals: [opened], kept: ["a.sock": new FakeTerminalProcess("kept")]);
+        const terminal = await process.startInTerminal("four", keepAt: "b.sock");
+        await terminal.resize(new TerminalSize(10, 5));
+        const chunk = await terminal.readOutputChunk();
+        Expect.that(chunk is Bytes read && read.toText() == "ready");
+        Expect.that(await terminal.readOutputChunk() is null);
+        Expect.that(opened.sizes.count() == 1);
+        const found = await process.attach("a.sock");
+        Expect.that(found is not null);
+        Expect.that(await process.attach("c.sock") is null);
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\\\ProcessTests::runs","Tests\\\\ProcessTests::starts","Tests\\\\ProcessTests::turns","Tests\\\\ProcessTests::keeps"]' > list.json
+SHARP_TEST_LIST=list.json "$project/processes-tested" run 0 1 > processes-tested.out
+if (($(grep -c '"failure":null}' processes-tested.out) != 4)); then
+  cat processes-tested.out >&2
+  exit 1
+fi
 echo "The native program of processes ran as expected."
 }
 
