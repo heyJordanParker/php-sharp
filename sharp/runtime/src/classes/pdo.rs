@@ -173,14 +173,20 @@ pub(crate) static STATEMENT_CLASS: BuiltIn = BuiltIn {
         (b"fetchObject", fetch_object),
         (b"getColumnMeta", column_meta),
         (b"getIterator", iterator),
-        (b"rewind", rewind),
-        (b"valid", valid),
-        (b"current", current),
-        (b"key", key),
-        (b"next", next),
         (b"rowCount", row_count),
         (b"setFetchMode", set_fetch_mode),
     ],
+    statics: &[],
+};
+
+static ITERATOR: Table = Table::built_in::<Box<Reference>>();
+
+/// What `foreach` over a statement walks, which holds the statement.
+pub(crate) static ITERATOR_CLASS: BuiltIn = BuiltIn {
+    name: b"InternalIterator",
+    table: &ITERATOR,
+    make: unmade,
+    methods: &[(b"rewind", rewind), (b"valid", valid), (b"current", current), (b"key", key), (b"next", next)],
     statics: &[],
 };
 
@@ -1006,19 +1012,47 @@ fn advance(query: &Query) {
     query.current.borrow_mut().0 = next;
 }
 
-on_statement!(iterator, |_: &Query, object: &Mixed, _| object.clone());
-on_statement!(rewind, |query: &Query, _, _| {
+on_statement!(iterator, |_: &Query, object: &Mixed, _| {
+    let Mixed::Object(statement) = object else {
+        return Mixed::Null;
+    };
+
+    Mixed::Object(Reference::built_in(&ITERATOR, Box::new(statement.clone())))
+});
+
+/// What a method of the iterator does with its statement.
+///
+/// # Safety
+///
+/// As `passed`, the first value an iterator.
+unsafe fn walking(arguments: *const Words, count: usize, answer: fn(&Query) -> Mixed) -> Words {
+    let held = |statement: &Box<Reference>, _: &Mixed, _: &[Mixed]| {
+        statement.held_by::<Box<Query>>(&STATEMENT).map_or(Mixed::Null, |query| answer(query))
+    };
+
+    // SAFETY: the caller's contract above.
+    unsafe { method::<Box<Reference>>(&ITERATOR, arguments, count, held) }
+}
+
+macro_rules! on_iterator {
+    ($name:ident, $answer:expr) => {
+        unsafe extern "C" fn $name(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+            // SAFETY: a method's call passes its arguments so.
+            unsafe { walking(arguments, count, $answer) }
+        }
+    };
+}
+
+on_iterator!(rewind, |query| {
     query.current.borrow_mut().1 = 0;
     advance(query);
 
     Mixed::Null
 });
-on_statement!(valid, |query: &Query, _, _| {
-    Mixed::Bool(!matches!(query.current.borrow().0, Mixed::Bool(false)))
-});
-on_statement!(current, |query: &Query, _, _| query.current.borrow().0.clone());
-on_statement!(key, |query: &Query, _, _| Mixed::Int(query.current.borrow().1));
-on_statement!(next, |query: &Query, _, _| {
+on_iterator!(valid, |query| Mixed::Bool(!matches!(query.current.borrow().0, Mixed::Bool(false))));
+on_iterator!(current, |query| query.current.borrow().0.clone());
+on_iterator!(key, |query| Mixed::Int(query.current.borrow().1));
+on_iterator!(next, |query| {
     query.current.borrow_mut().1 += 1;
     advance(query);
 

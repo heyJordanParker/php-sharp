@@ -575,6 +575,9 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&pdo::STATEMENT_CLASS);
     let above = names.listed(&[b"IteratorAggregate".to_vec(), b"Traversable".to_vec()]);
     names.classes.entry(folded(pdo::STATEMENT_CLASS.name)).or_default().above = above;
+    names.declare_built_in(&pdo::ITERATOR_CLASS);
+    let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
+    names.classes.entry(folded(pdo::ITERATOR_CLASS.name)).or_default().above = above;
     names.declare_built_in(&weak_reference::CLASS);
 
     names.declare_built_in_constants();
