@@ -793,9 +793,6 @@ enum Instruction {
     },
 }
 
-/// How many words a register can name.
-const FRAME: usize = 1 << 16;
-
 /// One function's instructions, and the registers its frame takes for values.
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
@@ -1115,7 +1112,7 @@ fn execute(
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let mut words = vec![0i64; FRAME];
+    let mut words = vec![0i64; code.words];
     let returned = run_frames(written, main, arguments, &mut values, &mut words, None, runs, output);
     for (register, value) in scope {
         *value =
@@ -1125,14 +1122,20 @@ fn execute(
     returned
 }
 
-/// How many runs may be inside one another, past which the recursion is taken to be endless.
-const DEEPEST: u32 = 8192;
+/// How much stack the runs inside one another may take from the heap, past which the recursion is taken to be endless,
+/// as PHP's `zend.max_allowed_stack_size` does.
+const MOST_STACK: usize = 384 << 20;
+
+/// The stack taken from the heap at once, and what is left of it when the next is taken.
+const SEGMENT: usize = 8 << 20;
+const LEFT: usize = 512 << 10;
 
 /// The runs that stay on the thread's own stack, which the smallest thread here holds.
 const ON_THE_THREAD: u32 = 32;
 
 thread_local! {
     static NESTED: Cell<u32> = const { Cell::new(0) };
+    static TAKEN: Cell<usize> = const { Cell::new(0) };
 }
 
 /// One run inside the ones that go on. A call keeps its frame on the heap, but a run inside a run, as a callback, a
@@ -1140,23 +1143,27 @@ thread_local! {
 struct Nesting;
 
 impl Nesting {
-    fn enter() -> Result<Self, Fault> {
-        let depth = NESTED.get();
-        if depth == DEEPEST {
-            return Err(Fault::Deep);
-        }
-        NESTED.set(depth + 1);
+    fn enter() -> Self {
+        NESTED.set(NESTED.get() + 1);
 
-        Ok(Self)
+        Self
     }
 
-    /// Runs on more stack from the heap once the thread's own runs short.
-    fn on_enough_stack<T>(&self, run: impl FnOnce() -> T) -> T {
-        if NESTED.get() <= ON_THE_THREAD {
-            return run();
+    /// Runs on more stack from the heap once the thread's own runs short, or gives nothing where the runs have taken
+    /// all they may.
+    fn on_enough_stack<T>(&self, run: impl FnOnce() -> T) -> Option<T> {
+        if NESTED.get() <= ON_THE_THREAD || stacker::remaining_stack().is_some_and(|left| left >= LEFT) {
+            return Some(run());
         }
+        let taken = TAKEN.get();
+        if taken >= MOST_STACK {
+            return None;
+        }
+        TAKEN.set(taken + SEGMENT);
+        let returned = stacker::grow(SEGMENT, run);
+        TAKEN.set(taken);
 
-        stacker::maybe_grow(512 << 10, 8 << 20, run)
+        Some(returned)
     }
 }
 
@@ -1283,7 +1290,7 @@ fn run_frames(
     runs: (&[u8], &Mixed),
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
-    let nesting = Nesting::enter()?;
+    let nesting = Nesting::enter();
     let stand = Stand {
         written: Rc::clone(written),
         entered: ENTERED.replace(b""),
@@ -1297,9 +1304,11 @@ fn run_frames(
         extra: OnceCell::new(),
     };
 
-    nesting.on_enough_stack(|| {
+    let turned = nesting.on_enough_stack(|| {
         interpreting(&stand, || turns(&stand, main, arguments, values, words, suspension, runs, output))
-    })
+    });
+
+    turned.unwrap_or(Err(Fault::Deep))
 }
 
 fn turns(
@@ -1362,9 +1371,7 @@ fn turns(
     let mut line = Vec::new();
     stand.frames.set(&raw const frames);
     'functions: loop {
-        // A window of one size, so a register, which is a `u16`, needs no check.
-        let w: &mut [i64; FRAME] =
-            words.get_mut(base..base + FRAME).and_then(|frame| frame.try_into().ok()).ok_or(Fault::Form)?;
+        let w = words.get_mut(base..base + code.words).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
         stand.function.set(function);
         stand.bases.set((base, value_base));
@@ -1430,8 +1437,8 @@ fn turns(
                     at = 0;
                     base += $first as usize;
                     value_base += $first_value as usize;
-                    if words.len() < base + FRAME {
-                        words.resize(base + FRAME, 0);
+                    if words.len() < base + code.words {
+                        words.resize(base + code.words, 0);
                     }
                     if values.len() < value_base + code.values {
                         values.resize(value_base + code.values, Mixed::Null);

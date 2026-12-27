@@ -385,7 +385,6 @@ impl Writer<'_> {
             | Expression::Mixed(..)
             | Expression::Checked(..)
             | Expression::Instance(..)
-            | Expression::InstanceOf(..)
             | Expression::Binary(_, Type::Mixed, ..)
             | Expression::Case(..)
             | Expression::Statics(_)

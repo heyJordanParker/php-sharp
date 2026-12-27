@@ -1297,6 +1297,24 @@ fn runs_inside_runs_end_before_the_native_stack_does() -> Result<(), Box<dyn std
     Ok(())
 }
 
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn four_thousand_runs_inside_one_another_end() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        "<?php function down($n) { return $n > 0 ? array_map(fn($m) => down($m), [$n - 1])[0] + 1 : 0; } echo down(4000);",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "4000");
+
+    Ok(())
+}
+
 /// The lines PHP 8.5 prints for the same code.
 #[test]
 fn an_included_file_sets_a_variable_the_next_one_reads_without_the_includer_naming_it()
