@@ -78,11 +78,15 @@ public final class Commands
 
             return ExitCode.success;
         }
-        const asked = this.commands.filter((Command held) => held.words == rest.slice(1));
-        if (first == "help".trim() && asked.isNotEmpty()) {
-            this.console.writeLine(asked[0].help(program));
+        if (first == "help".trim()) {
+            const named = rest.slice(1);
+            for (const held of this.commands) {
+                if (held.words == named) {
+                    this.console.writeLine(held.help(program));
 
-            return ExitCode.success;
+                    return ExitCode.success;
+                }
+            }
         }
         if (first == "-h".trim() || first == "--help".trim() || first == "help".trim()) {
             this.console.writeLine(this.help(program));
