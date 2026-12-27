@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::DEPRECATION;
 use crate::class_constants::CLASS_CONSTANTS;
 use crate::class_constants::CLASS_TEXT_CONSTANTS;
 use crate::classes::append_iterator;
@@ -22,6 +23,7 @@ use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
+use crate::classes::hash_context;
 use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::locale;
@@ -38,6 +40,7 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
+use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -300,8 +303,6 @@ struct Listed {
 #[derive(Default)]
 struct Class {
     declares: Declares,
-    /// What [`declare_members`] gave, which only a text's classes have so far.
-    listed: Option<Listed>,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -340,6 +341,8 @@ const INTERFACES: [&str; 12] = [
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
     classes: HashMap<Vec<u8>, Class>,
+    /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
+    members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
@@ -394,6 +397,8 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
         folded(reflection_class::CLASS.name);
     names.declare_built_in(&sensitive_parameter_value::CLASS);
+    names.declare_built_in(&hash_context::CLASS);
+    names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
@@ -641,21 +646,18 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
 /// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
 pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.entry(folded(class)).or_default();
-    if held.name.is_empty() {
-        held.name = class.to_vec();
-    }
-    held.listed = Some(Listed { methods, statics });
+    names.members.insert(folded(class), Listed { methods, statics });
 }
 
 /// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
 /// declared without its members, and an inner nothing where no class has the name.
 pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let Some(held) = names.classes.get(&names.named(class)) else {
+    let key = names.named(class);
+    if !names.classes.contains_key(&key) {
         return Some(None);
-    };
-    let methods = &held.listed.as_ref()?.methods;
+    }
+    let methods = &names.members.get(&key)?.methods;
     let reached = methods.iter().filter(|method| reached_by(&names, method, from));
 
     Some(Some(reached.map(|method| method.name.clone()).collect()))
@@ -687,7 +689,7 @@ pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
     if held.above.iter().any(|above| above == b"closure" || above == b"Closure") {
         return Some(false);
     }
-    let statics = &held.listed.as_ref()?.statics;
+    let statics = &names.members.get(&key)?.statics;
 
     Some(statics.iter().any(|property| {
         property.name == name && (property.visibility != Visibility::Private || folded(&property.declared_by) == key)
@@ -1561,7 +1563,9 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) = date_time::cloned(object) {
+    if let Some(copy) =
+        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+    {
         return Some(copy);
     }
     if let Some(properties) = object.properties() {
@@ -1712,7 +1716,10 @@ pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool 
 /// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
 /// `error_reporting` asks for warnings.
 pub fn warn(message: &str) {
-    raise_error(handlers::E_WARNING, message);
+    match message.strip_prefix(DEPRECATION) {
+        Some(message) => raise_error(handlers::E_DEPRECATED, message),
+        None => raise_error(handlers::E_WARNING, message),
+    }
 }
 
 /// Raises an error of `level` at the text's call.

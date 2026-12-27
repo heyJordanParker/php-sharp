@@ -1619,6 +1619,10 @@ name = "gimli"
 version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
+dependencies = [
+ "fallible-iterator 0.3.0",
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "glob"
@@ -2716,6 +2720,7 @@ dependencies = [
 name = "mago-native"
 version = "0.0.0"
 dependencies = [
+ "addr2line",
  "cc",
  "inkwell",
  "mago-allocator",
@@ -2729,6 +2734,7 @@ dependencies = [
  "mago-span",
  "mago-syntax",
  "mago-word",
+ "object 0.37.3",
  "sharp-runtime",
  "stacker",
  "tempfile",

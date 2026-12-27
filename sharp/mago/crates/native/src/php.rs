@@ -62,6 +62,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod anonymous;
+mod arguments;
 mod assign;
 mod attributes;
 mod callable;
@@ -126,6 +127,7 @@ pub fn lower(
     let mut free = Vec::new();
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
+    let mut traced = false;
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -138,6 +140,7 @@ pub fn lower(
         find(program.statements.as_slice(), &unit, &mut classes);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
+        traced = traced || arguments::reads_traces(Node::Program(program));
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
@@ -160,6 +163,8 @@ pub fn lower(
         bound: 0,
         script: false,
         widened: HashSet::default(),
+        counting: HashMap::default(),
+        traced,
         later: Vec::new(),
         later_functions: Vec::new(),
         hook: None,
@@ -467,6 +472,10 @@ struct Front<'program> {
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
     script: bool,
+    /// Whether a function of each name asks for its arguments, once a call of the name is written.
+    counting: HashMap<Vec<u8>, bool>,
+    /// Whether the program reads the arguments of the calls it is in.
+    traced: bool,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
     later_functions: Vec<&'program mago_syntax::cst::Function<'program>>,
@@ -516,6 +525,10 @@ struct Front<'program> {
 /// The locals of the function being written.
 #[derive(Default)]
 struct Body {
+    /// The parameters of a function that keeps them for a trace, and their names.
+    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>)>,
+    /// What a function that asks for its arguments holds of them.
+    arguments: Option<arguments::Given>,
     locals: Vec<Type>,
     /// The class of each local that holds an object.
     classes: Vec<Option<usize>>,
@@ -675,6 +688,14 @@ fn told_argument(of: &[u8], parameter: &FunctionLikeParameter<'_>, position: usi
 const UNTOLD: &[u8] = b"A value of type \0 where another type is taken";
 
 /// A value of the type as one of any type.
+/// `call`, once `told` has said what it is given.
+fn after(told: Option<mir::Expression>, call: mir::Expression) -> mir::Expression {
+    match told {
+        Some(told) => mir::Expression::Then(Box::new(told), Box::new(call)),
+        None => call,
+    }
+}
+
 fn boxed(kind: Type, value: mir::Expression) -> mir::Expression {
     if kind == Type::Mixed { value } else { mir::Expression::Boxed(kind, Box::new(value)) }
 }
@@ -2206,6 +2227,7 @@ impl<'program> Front<'program> {
         let mut body = Body { returns, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
+        let mut taken = Vec::new();
         if instance {
             parameters += 1;
             let this = body.temporary((Type::Object, Some(class)));
@@ -2213,9 +2235,13 @@ impl<'program> Front<'program> {
             body.set.insert(b"$this".to_vec());
         }
         let mut statements = Vec::new();
+        if instance {
+            statements.push(mir::Statement::Instance);
+        }
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             Self::referenced_parameter(&mut body, parameter, local);
+            taken.push(local);
             if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -2240,6 +2266,8 @@ impl<'program> Front<'program> {
             // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
             (body.returns, body.checked) = (returns, None);
         }
+        let this = instance.then(|| body.this());
+        self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {
             self.promote(&mut body, method, &mut statements)?;
         }
@@ -2366,6 +2394,8 @@ impl<'program> Front<'program> {
             let set = [
                 (b"file".as_slice(), mir::Expression::Text(file.to_vec())),
                 (b"line".as_slice(), mir::Expression::Int(line)),
+                // PHP's own classes declare it, and keep the calls `new` is made in.
+                (b"trace".as_slice(), mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new())),
             ];
             for (property, value) in set {
                 let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == property) else {
@@ -2549,9 +2579,7 @@ impl<'program> Front<'program> {
         statement: &Statement<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        if self.script {
-            written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
-        }
+        written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
         match statement {
             Statement::Static(declared) => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
@@ -2695,6 +2723,10 @@ impl<'program> Front<'program> {
             Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
             Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
             _ => return self.refuse(statement, "This statement"),
+        }
+
+        if matches!(statement, Statement::Expression(_)) {
+            self.rekeep(body, Node::Statement(statement), written);
         }
 
         Ok(())
@@ -2991,6 +3023,8 @@ impl<'program> Front<'program> {
     fn class_of(&mut self, body: &Body, expression: &mir::Expression) -> Option<usize> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
+            // What says a call's arguments comes before it.
+            mir::Expression::Then(_, value) => self.class_of(body, value),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
             mir::Expression::Around(_, value, _) => self.class_of(body, value),
             mir::Expression::Instance(_, _, name, _) => self.class_named(name),
@@ -3995,8 +4029,8 @@ impl<'program> Front<'program> {
         }
         let (parameters, returns) = self.signature(held, method)?;
         let from = body.back.len();
-        let arguments = match magic {
-            Some(_) => self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?,
+        let (arguments, told) = match magic {
+            Some(_) => (self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?, None),
             None => self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?,
         };
         // `self::`, `parent::`, `static::` and `$this` pass on the class `static` names, and a call by a class's name or
@@ -4032,7 +4066,7 @@ impl<'program> Front<'program> {
         if by_object {
             let slot = self.slot_of(held, called);
             let call = mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments);
-            return Ok((Self::written_back(body, from, call), returns));
+            return Ok((after(told, Self::written_back(body, from, call)), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
             return self.refuse(expression, "A call of a method with no body");
@@ -4050,7 +4084,7 @@ impl<'program> Front<'program> {
         let narrowed = returns_static(method) && returns.is_some_and(|(kind, _)| kind == Type::Object);
         let returns = if narrowed { Some((Type::Object, Some(bound))) } else { returns };
 
-        Ok((Self::written_back(body, from, mir::Expression::Call(function, arguments)), returns))
+        Ok((after(told, Self::written_back(body, from, mir::Expression::Call(function, arguments))), returns))
     }
 
     /// Whether the class being written may call the method that `held` declares.
@@ -4117,7 +4151,8 @@ impl<'program> Front<'program> {
         arguments: &[Argument<'_>],
         parameters: &[Kind],
         method: Option<(usize, &Method<'_>)>,
-    ) -> Result<Vec<mir::Expression>, Unsupported> {
+    ) -> Result<(Vec<mir::Expression>, Option<mir::Expression>), Unsupported> {
+        let counts = method.is_some_and(|(_, method)| self.counts(method.name.value));
         let last = method
             .and_then(|(_, method)| method.parameter_list.parameters.iter().nth(parameters.len().checked_sub(1)?));
         if let Some((class, method)) = method
@@ -4132,14 +4167,21 @@ impl<'program> Front<'program> {
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let taken = &method.parameter_list;
 
-            return self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments);
+            if counts {
+                return self.refuse(node, "A call of a function that reads its arguments, with a spread argument");
+            }
+
+            return Ok((self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments)?, None));
         }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
-            let mut values = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
+            if counts {
+                return self.refuse(node, "A call of a function that reads its arguments, with a variadic parameter");
+            }
+            let (mut values, _) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             // The parameter's type reads the names of the method's own class.
@@ -4148,11 +4190,13 @@ impl<'program> Front<'program> {
             self.enter(outer);
             values.push(rest?);
 
-            return Ok(values);
+            return Ok((values, None));
         }
-        let arguments = self.without_unread(body, arguments, parameters.len());
+        let past = if counts { arguments.get(parameters.len()..).unwrap_or_default() } else { &[] };
+        let arguments = self.without_unread(body, &arguments[..arguments.len() - past.len()], parameters.len());
         let declared = method.map(|(_, method)| &method.parameter_list);
         let arguments = self.placed(node, declared, parameters.len(), arguments)?;
+        let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut values = Vec::with_capacity(parameters.len());
         for (position, (argument, kind)) in arguments.into_iter().zip(parameters).enumerate() {
             let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
@@ -4185,8 +4229,14 @@ impl<'program> Front<'program> {
             self.enter(outer);
             values.push(value?);
         }
+        let told = if counts {
+            let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
+            Some(self.telling(body, &mut values, &kinds, given + past.len(), past)?)
+        } else {
+            None
+        };
 
-        Ok(values)
+        Ok((values, told))
     }
 
     fn instantiation(
@@ -4244,7 +4294,7 @@ impl<'program> Front<'program> {
             None => Vec::new(),
         };
         let from = body.back.len();
-        let arguments = self.passed(body, expression, written, &parameters, method)?;
+        let (arguments, told) = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
         let mut name = NEW.to_vec();
         if self.thrown_class(class) {
@@ -4252,7 +4302,8 @@ impl<'program> Front<'program> {
         }
         let constructor = self.function_of(class, &name);
 
-        Ok((Self::written_back(body, from, mir::Expression::New(id, constructor, arguments)), Type::Object))
+        let call = mir::Expression::New(id, constructor, arguments);
+        Ok((after(told, Self::written_back(body, from, call)), Type::Object))
     }
 
     /// A call of one of PHP's functions.
@@ -4307,6 +4358,9 @@ impl<'program> Front<'program> {
         if let Some(over) = closures::Over::named(&name) {
             return self.over(body, expression, &name, &arguments, over);
         }
+        if let Some(asked) = self.arguments_call(body, expression, &name, &arguments)? {
+            return Ok(asked);
+        }
         match (name.as_slice(), arguments.as_slice()) {
             (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
             (b"sqrt", [argument]) => {
@@ -4344,6 +4398,17 @@ impl<'program> Front<'program> {
         if name == b"assert" && matches!(arguments.len(), 1 | 2) {
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
+        }
+        match (name.as_slice(), arguments.as_slice()) {
+            // The text of the calls an exception keeps, which no code but PHP's own classes names.
+            (b"__sharptracetext", [trace]) => {
+                let trace = self.value_of(body, trace, Type::Array)?;
+                return Ok((mir::Expression::Runtime("sharp_trace_text", Type::Text, vec![trace]), Type::Text));
+            }
+            _ => {}
+        }
+        if let Some(traced) = self.trace_call(body, &name, &arguments)? {
+            return Ok(traced);
         }
         // The functions that take any count of values get them as one array.
         let spread = match name.as_slice() {

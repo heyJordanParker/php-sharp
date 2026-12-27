@@ -770,6 +770,7 @@ impl Writer<'_> {
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
             }
+            Statement::Instance | Statement::Frame(..) | Statement::Reframe(_) => {}
             Statement::Label(name) => {
                 if self.labels.iter().any(|label| label.0 == *name) {
                     return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
@@ -1637,6 +1638,11 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::Count { to, array });
             }
             Expression::At(_, value) => self.write_to(value, into)?,
+            // The interpreter's calls are on no stack a trace is read from, so its exceptions keep none.
+            Expression::Runtime("sharp_trace", ..) => self.write_to(&Expression::ArrayOf(Vec::new()), into)?,
+            Expression::Runtime("sharp_trace_text", ..) => {
+                self.write_to(&Expression::Text(b"#0 {main}".to_vec()), into)?;
+            }
             _ => return Err(format!("This expression is not interpreted yet: {expression:?}")),
         }
         self.next = mark;

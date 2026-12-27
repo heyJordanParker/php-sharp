@@ -32,7 +32,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, &runtime, None, &system, &executable)?;
+    mago_native::link::link(&object, &runtime, &[], &system, &executable)?;
 
     // The locale of C, so no program answers by the locale of the machine that tests it.
     Ok(process::output(Command::new(&executable).env("LC_ALL", "C"))?)
@@ -359,6 +359,149 @@ class Pair
     assert_eq!(
         String::from_utf8(output.stdout)?,
         "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair none 4 fox 3\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_backtrace_lists_the_calls_it_is_in() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        return $calls->outer(1.5, new Calls(), [1], true);
+    }
+
+    public function outer(float $f, Calls $o, array $a, bool $b): string
+    {
+        return self::traced('abcdefghijklmnopqrs');
+    }
+
+    public static function traced(string $x, int $y = 5): string
+    {
+        $x = strtoupper($x);
+        $out = '';
+        foreach (debug_backtrace() as $call) {
+            $out .= $call['function'] . ' ' . count($call['args']) . ';';
+        }
+        debug_print_backtrace();
+        return $out . (new RuntimeException())->getTraceAsString();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    let lines = "#0 Calls.php(13): Calls::traced('ABCDEFGHIJKLMNO...')\n\
+                 #1 Calls.php(8): Calls->outer(1.5, Object(Calls), Array, true)\n";
+    assert_eq!(String::from_utf8(output.stdout)?, format!("{lines}traced 1;outer 4;{lines}#2 {{main}}\n"));
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_exception_keeps_the_calls_it_was_made_in() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        return $calls->outer();
+    }
+
+    public function outer(): string
+    {
+        try {
+            self::fail();
+        } catch (RuntimeException $thrown) {
+            return $thrown->getTraceAsString() . ';' . count($thrown->getTrace());
+        }
+        return '';
+    }
+
+    public static function fail(): void
+    {
+        throw new RuntimeException('no');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "#0 Calls.php(14): Calls::fail()\n#1 Calls.php(8): Calls->outer()\n#2 {main};2\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_function_reads_the_arguments_it_is_given() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+function told(string $first = 'a', int $second = 2): string
+{
+    $first = strtoupper($first);
+    return func_num_args() . ':' . implode(',', func_get_args()) . ';';
+}
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        $out = told() . told('b') . told('c', 3, 'd', 4) . $calls->one(told('e', 5), 6) . $calls->one('f');
+        try {
+            $calls->at(1);
+        } catch (ValueError $thrown) {
+            $out .= $thrown->getMessage();
+        }
+        return $out;
+    }
+
+    public function one(string $value): string
+    {
+        return func_num_args() . '=' . func_get_arg(0) . ';';
+    }
+
+    public function at(int $position): string
+    {
+        return '' . func_get_arg($position);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0:;1:B;4:C,3,d,4;2=2:E,5;;1=f;func_get_arg(): Argument #1 ($position) must be less than the number of the \
+         arguments passed to the currently executed function\n"
     );
 
     Ok(())

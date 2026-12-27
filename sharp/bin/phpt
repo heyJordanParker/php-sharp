@@ -61,7 +61,9 @@ if ($done === [] || count($done) >= count($tests)) {
     putenv("SHARP_EVAL_ARCHIVE=$archive");
     $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
     if (PHP_OS === 'Linux') {
-        $commands[] = escapeshellarg("$root/sharp/bin/intl-libraries") . ' ' . escapeshellarg(dirname($archive));
+        foreach (['intl', 'curl'] as $library) {
+            $commands[] = escapeshellarg("$root/sharp/bin/$library-libraries") . ' ' . escapeshellarg(dirname($archive));
+        }
     }
     $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
     $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '

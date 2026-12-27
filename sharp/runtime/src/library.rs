@@ -1,5 +1,8 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod arguments;
+mod contexts;
+pub(crate) mod curl;
 mod dates;
 mod filtering;
 mod hashing;
@@ -9,6 +12,7 @@ mod program;
 mod signals;
 mod standard;
 mod system;
+mod traces;
 mod writers;
 
 use std::borrow::Cow;
@@ -22,6 +26,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use self::writers::Writer;
+use crate::DEPRECATION;
 use crate::Scalar;
 use crate::array;
 use crate::base64;
@@ -268,7 +273,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(array::array_search(at(a, 0), &array_of(at(a, 1))?, strict).unwrap_or(Mixed::Bool(false)))
     }),
-    ("range(string|int|float $start, string|int|float $end, int|float $step=)", range),
+    ("range($start, $end, int|float $step=)", range),
     ("max(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Greater)),
     ("min(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Less)),
     ("abs(int|float $num)", |a| {
@@ -571,12 +576,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Null)
     }),
     ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
-        if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
-            let why = "fopen() with the include path or a context is not answered yet";
+        if a.get(2).is_some_and(Mixed::to_bool) {
+            let why = "fopen() with the include path is not answered yet";
 
             return Err((b"Error", why.to_owned()));
         }
-        let opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        let mut opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        // A file takes no option of a context, which the stream keeps.
+        if let (Some(opened), Some(Mixed::Resource(context))) = (&mut opened, given(a, 3)) {
+            opened.context = Some(context.clone());
+        }
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
@@ -944,7 +953,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    ("strtr(string $string, array|string $from, string $to=)", strtr),
+    ("strtr(string $string, array|string $from, ?string $to=)", strtr),
     ("round(int|float $num, int $precision=, int|RoundingMode $mode=)", |a| {
         let mode = match a.get(2).map_or(1, int) {
             1 => RoundingMode::HalfAwayFromZero,
@@ -1263,7 +1272,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(kept))
     }),
-    ("setlocale(int $category, string|array|null $locales, string ...$rest)", |a| {
+    ("setlocale(int $category, string|array|null $locales, ?string ...$rest)", |a| {
         let mut locales = Vec::new();
         for given in a.iter().skip(1) {
             match given {
@@ -1375,6 +1384,13 @@ impl Row {
                 break;
             };
             let value = std::mem::replace(argument, Mixed::Null);
+            if matches!(value, Mixed::Null) && compiled::reads_null(parameter.mask) {
+                let (position, held, written) = (place + 1, parameter.name, parameter.written);
+                names::warn(&format!(
+                    "{DEPRECATION}{name}(): Passing null to parameter #{position} ({held}) of type {written} is \
+                     deprecated"
+                ));
+            }
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
@@ -1431,6 +1447,7 @@ const READ_CALLER: &[&str] = &[
     "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
+    "curl_exec",
     "constant",
     "defined",
     "get_called_class",
@@ -1488,9 +1505,12 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(program::PROGRAM)
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
+        .chain(curl::CURL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
+        .chain(contexts::CONTEXTS)
+        .chain(traces::TRACES)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
@@ -2172,7 +2192,7 @@ fn borrowed(value: &Mixed) -> Scalar<'_> {
 
 fn strtr(arguments: &[Mixed]) -> Given {
     let text = bytes(at(arguments, 0));
-    if let Some(to) = arguments.get(2) {
+    if let Some(to) = given(arguments, 2) {
         return Ok(written(string::strtr(&text, &bytes(at(arguments, 1)), &bytes(to))));
     }
     let Mixed::Array(pairs) = at(arguments, 1) else {

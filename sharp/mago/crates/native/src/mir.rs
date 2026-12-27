@@ -342,6 +342,12 @@ pub enum Statement {
     Goto(Vec<u8>),
     /// Where the statement after it is written, which what that statement throws says.
     Line(Site),
+    /// The function is a method of an object, as a trace writes it with `->`.
+    Instance,
+    /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
+    Frame(Expression, Expression),
+    /// Keeps the arguments again, after a parameter was written to.
+    Reframe(Expression),
     Set(Local, Expression),
     /// The locals of a PHP function or script that are the globals of these names, until it returns.
     Global(Vec<(Vec<u8>, Local)>),

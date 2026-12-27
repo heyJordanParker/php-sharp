@@ -21,8 +21,10 @@ pub mod clock;
 pub mod compiled;
 pub mod console;
 pub mod constants;
+pub mod context;
 pub mod csv;
 pub mod ctype;
+mod curl;
 pub mod cycles;
 pub mod database;
 pub mod date;
@@ -81,6 +83,7 @@ pub mod string;
 pub mod syslog;
 pub mod tests;
 pub mod throw;
+pub mod trace;
 pub mod url;
 pub mod value;
 pub mod var;
@@ -127,6 +130,9 @@ pub enum Scalar<'value> {
     Float(f64),
     String(&'value [u8]),
 }
+
+/// What a message given to a `Warn` starts with where PHP raises it as a deprecation.
+pub(crate) const DEPRECATION: char = '\u{1}';
 
 /// Takes a warning PHP's function raises.
 pub type Warn<'sink> = dyn FnMut(&str) + 'sink;

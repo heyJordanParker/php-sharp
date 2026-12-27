@@ -129,6 +129,18 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
         let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
+        // A function that asks for its arguments, or the constructor `new` runs that does, is told the count given.
+        let takes = |held: &Function| {
+            let take = |statement: &Statement| {
+                matches!(statement, Statement::Set(_, Expression::Runtime("sharp_arguments_take", ..)))
+            };
+            held.body.iter().any(take)
+        };
+        let constructs = |statement: &Statement| match statement {
+            Statement::Evaluate(Expression::Call(called, _)) => program.functions.get(called.0).is_some_and(takes),
+            _ => false,
+        };
+        let counts = takes(function) || (id.is_some() && function.body.iter().any(constructs));
         // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
         let written = |count: usize| {
             let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
@@ -156,6 +168,13 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                     None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
                 }
             };
+            let mut body = body;
+            if counts {
+                let told = Expression::Int(count.saturating_sub(first) as i64);
+                let told = vec![told, Expression::ArrayOf(Vec::new())];
+                let told = Expression::Runtime("sharp_arguments_give", Type::Bool, told);
+                body.insert(0, Statement::Evaluate(told));
+            }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
             let locals =
