@@ -22,6 +22,7 @@ const ASKING: [&[u8]; 3] = [b"func_num_args", b"func_get_args", b"func_get_arg"]
 pub(super) struct Given {
     told: mir::Local,
     parameters: Vec<mir::Local>,
+    variadic: bool,
 }
 
 /// The name a call of one of PHP's functions writes, in lower case.
@@ -79,6 +80,39 @@ fn writes(node: Node<'_, '_>, names: &[Vec<u8>]) -> bool {
     node.visit_children(&mut |child| found = found || writes(child, names));
 
     found
+}
+
+fn takes_variadic(node: Node<'_, '_>) -> bool {
+    let parameters = match node {
+        Node::Method(method) => &method.parameter_list.parameters,
+        Node::Function(function) => &function.parameter_list.parameters,
+        _ => return false,
+    };
+
+    parameters.iter().last().is_some_and(|last| last.ellipsis.is_some())
+}
+
+/// The values the parameters hold now, those of a variadic one each on its own.
+fn values(body: &Body, parameters: &[mir::Local], variadic: bool) -> mir::Expression {
+    let spread = if variadic { parameters.len().checked_sub(1) } else { None };
+    let held = parameters.iter().enumerate().map(|(position, local)| {
+        let value = mir::Expression::Local(*local);
+        if spread == Some(position) {
+            mir::Item::Spread(value)
+        } else {
+            mir::Item::Next(boxed(body.locals[local.0], value))
+        }
+    });
+
+    mir::Expression::ArrayOf(held.collect())
+}
+
+/// `count` arguments, and each the variadic local holds.
+fn with_rest(count: usize, rest: mir::Local) -> mir::Expression {
+    let rest = mir::Expression::ArrayCount(Box::new(mir::Expression::Local(rest)));
+    let count = mir::Expression::Int(count as i64);
+
+    mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(count), Box::new(rest))
 }
 
 /// Whether the node's own code, no closure's or class's in it, asks for its arguments.
@@ -143,26 +177,30 @@ impl Front<'_> {
         };
         if asks(node) || self.traced && defaults(node) {
             let told = body.temporary((Type::Array, None));
-            let count = vec![mir::Expression::Int(parameters.len() as i64)];
+            let variadic = takes_variadic(node);
+            let count = match parameters.split_last() {
+                Some((rest, fixed)) if variadic => with_rest(fixed.len(), *rest),
+                _ => mir::Expression::Int(parameters.len() as i64),
+            };
+            let count = vec![count];
             let taken = mir::Expression::Runtime("sharp_arguments_take", Type::Array, count);
             statements.push(mir::Statement::Set(told, taken));
-            body.arguments = Some(Given { told, parameters: parameters.clone() });
+            body.arguments = Some(Given { told, parameters: parameters.clone(), variadic });
         }
         if self.traced {
             let object = this
                 .map_or(mir::Expression::Null(Type::Mixed), |this| boxed(Type::Object, mir::Expression::Local(this)));
             let names = body.names.iter().filter(|(_, local)| parameters.contains(local));
             let names = names.map(|(name, _)| name.clone()).collect();
-            statements.push(mir::Statement::Frame(object, Self::kept(body, &parameters)));
-            body.framed = Some((parameters, names));
+            let variadic = takes_variadic(node);
+            statements.push(mir::Statement::Frame(object, Self::kept(body, &parameters, variadic)));
+            body.framed = Some((parameters, names, variadic));
         }
     }
 
     /// The arguments of the running function as a trace lists them: those its call gave.
-    fn kept(body: &Body, parameters: &[mir::Local]) -> mir::Expression {
-        let held =
-            parameters.iter().map(|local| mir::Item::Next(boxed(body.locals[local.0], mir::Expression::Local(*local))));
-        let held = mir::Expression::ArrayOf(held.collect());
+    fn kept(body: &Body, parameters: &[mir::Local], variadic: bool) -> mir::Expression {
+        let held = values(body, parameters, variadic);
         match &body.arguments {
             Some(given) => {
                 let told = mir::Expression::Local(given.told);
@@ -174,10 +212,10 @@ impl Front<'_> {
 
     /// Keeps the arguments again where the statement wrote to a parameter.
     pub(super) fn rekeep(&self, body: &Body, node: Node<'_, '_>, statements: &mut Vec<mir::Statement>) {
-        if let Some((parameters, names)) = &body.framed
+        if let Some((parameters, names, variadic)) = &body.framed
             && writes(node, names)
         {
-            statements.push(mir::Statement::Reframe(Self::kept(body, parameters)));
+            statements.push(mir::Statement::Reframe(Self::kept(body, parameters, *variadic)));
         }
     }
 
@@ -220,11 +258,7 @@ impl Front<'_> {
             return self.refuse(expression, "A function's arguments read outside the function");
         };
         let told = mir::Expression::Local(given.told);
-        let held = given
-            .parameters
-            .iter()
-            .map(|local| mir::Item::Next(boxed(body.locals[local.0], mir::Expression::Local(*local))));
-        let held = mir::Expression::ArrayOf(held.collect());
+        let held = values(body, &given.parameters, given.variadic);
 
         Ok(Some(match (name, arguments) {
             (b"func_num_args", []) => {
@@ -243,7 +277,8 @@ impl Front<'_> {
     }
 
     /// What says to the function called what it is given: `values` of its parameters, `given` of which the source
-    /// writes, and the arguments `extra` past them. Each value moves to a local first, since working it out may call
+    /// writes, and the arguments `extra` past them. Where the last parameter is variadic, `given` counts those of the
+    /// others, and each value it holds adds one. Each value moves to a local first, since working it out may call
     /// another function that asks.
     pub(super) fn telling(
         &mut self,
@@ -252,10 +287,13 @@ impl Front<'_> {
         kinds: &[Type],
         given: usize,
         extra: &[Argument<'_>],
+        variadic: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let mut moved = Vec::new();
+        let mut last = None;
         for (value, kind) in values.iter_mut().zip(kinds) {
             let local = body.temporary((*kind, None));
+            last = Some(local);
             let worked = std::mem::replace(value, mir::Expression::Local(local));
             moved.push(mir::Expression::Assign(local, Box::new(worked)));
         }
@@ -272,7 +310,11 @@ impl Front<'_> {
             moved.push(mir::Expression::Assign(local, Box::new(worked)));
             past.push(mir::Item::Next(mir::Expression::Local(local)));
         }
-        let told = vec![mir::Expression::Int(given as i64), mir::Expression::ArrayOf(past)];
+        let count = match last {
+            Some(rest) if variadic => with_rest(given, rest),
+            _ => mir::Expression::Int(given as i64),
+        };
+        let told = vec![count, mir::Expression::ArrayOf(past)];
         let told = mir::Expression::Runtime("sharp_arguments_give", Type::Bool, told);
 
         Ok(moved.into_iter().rev().fold(told, |then, first| mir::Expression::Then(Box::new(first), Box::new(then))))
