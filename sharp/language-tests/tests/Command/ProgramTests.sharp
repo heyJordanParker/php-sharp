@@ -232,6 +232,7 @@ public class Commands
     public ProgramTests(
         private Projects projects,
         private Files files,
+        private Environment environment,
     ) {}
 
     [Test]
@@ -303,6 +304,81 @@ public class Commands
         Expect.that(table[2].startsWith("  restore ") && table[2].contains(" 2."));
         Expect.that(table[3].startsWith("    fetch, 2 times ") && table[3].endsWith("2.0s    0.0s    2.0s"));
         await project.remove();
+    }
+
+    // A database server, where the environment names one as `connection|user|password`, as CI does.
+    [Test]
+    public async void aStepCountsTheWorkItsDatabaseServersDid()
+    {
+        const postgres =
+            await this.countsADatabasesWork(
+                this.environment.variable("SHARP_TEST_POSTGRES"),
+                "SystemPostgresDatabase",
+                "SELECT count(*) FROM generate_series(1, 10000000)",
+            );
+        const mysql =
+            await this.countsADatabasesWork(
+                this.environment.variable("SHARP_TEST_MYSQL"),
+                "SystemMySqlDatabase",
+                "SELECT BENCHMARK(3000000, SHA2('x', 256))",
+            );
+
+        Expect.that(postgres);
+        Expect.that(mysql);
+    }
+
+    // Runs a step whose one query is work of the server alone, which the program's own processors never see.
+    private async bool countsADatabasesWork(string? server, string type, string sql)
+    {
+        if (server == null) {
+            return true;
+        }
+        const arguments = server.split("|").map(part => `"${part}"`).join(", ");
+        const project = await this.projects.create(`run-database-${type}`, [
+                "app/Module.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.${type};
+
+module
+{
+    singleton Database = new ${type}(${arguments});
+}
+`,
+                "app/Commands.sharp": `namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Diagnostics.ActivitySource;
+
+public class Commands
+{
+    public Commands(private Database database, private ActivitySource activities) {}
+
+    public async void main()
+    {
+        await this.database.scalar("SELECT 1");
+        using step = this.activities.startActivity("counts");
+        await this.database.scalar("${sql}");
+    }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["run"]);
+
+        const words =
+            result
+                .errorOutput
+                .split("\n")
+                .filter(line => line.startsWith("  counts "))
+                .flatMap(line => line.split(" ").filter(word => word != ""));
+        const all = words.count() > 1 ? words[1] : "";
+        await project.remove();
+
+        // As "700ms" or "1.3s": 100ms or more.
+        return result.exitCode == 0
+        && !result.errorOutput.contains("by the clock")
+        && (all.endsWith("s") && !all.endsWith("ms") || all.length() >= 5);
     }
 
     [Test]
