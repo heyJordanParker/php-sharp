@@ -1712,7 +1712,7 @@ jobs:
       - name: Restore, build and serve a project on a clean Debian with the install alone
         run: |
           mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
-          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          git archive HEAD sharp/composer | tar --ignore-zeros -x -C "$RUNNER_TEMP/library" --strip-components 2
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
           sharp/bin/network docker pull --quiet ghcr.io/heyjordanparker/debian:trixie
           docker run --rm \
@@ -2081,7 +2081,7 @@ jobs:
       - name: Restore, build and serve a project with the install alone
         run: |
           mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
-          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          git archive HEAD sharp/composer | tar --ignore-zeros -x -C "$RUNNER_TEMP/library" --strip-components 2
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"

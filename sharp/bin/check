@@ -3020,11 +3020,11 @@ gate_mago_checks() {
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the build runs on a copy in the run's folder, beside a copy of
     # the harness its includes name, and leaves the source tree as it found it.
-    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
+    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar --ignore-zeros -C "$TMPDIR" -xf -
     step "$sharp" --colors never --workspace "$TMPDIR/composer" build
     # The extension SDK's PHP, which its composer.json autoloads, builds with no error, on a copy for the same reason.
     mkdir "$TMPDIR/sdk"
-    tar -C "$root/sharp/mago" -cf - composer.json composer vendor | tar -C "$TMPDIR/sdk" -xf -
+    tar -C "$root/sharp/mago" -cf - composer.json composer vendor | tar --ignore-zeros -C "$TMPDIR/sdk" -xf -
     step "$sharp" --colors never --workspace "$TMPDIR/sdk" build
     # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
     step bash -c 'cd "$1" && git ls-files -z "*.sharp" | xargs -0 "$2" --colors never format --verify-no-changes' _ "$root" "$sharp"
@@ -3114,6 +3114,15 @@ local_sources() {
     return 1
   fi
 }
+# A tar that reads a pipe stops at the archive's end marker, and its writer's write of the padding behind it then fails,
+# which pipefail makes the step's failure where SIGPIPE is ignored, as the CI runner ignores it.
+tar_reads_its_whole_input() {
+  if git grep -nE '\|[[:space:]]*tar[^|;&]*[[:space:]]-[[:alpha:]]*x|tar[^|;&]*[[:space:]]-[[:alpha:]]*xf -([^[:alnum:]]|$)' \
+    -- sharp/bin sharp/docker .github | grep -v -e --ignore-zeros; then
+    echo "A tar that reads a pipe stops at the archive's end marker. Pass --ignore-zeros, so it reads to the end of its input." >&2
+    return 1
+  fi
+}
 # The fuzz crate's Cargo.lock holds the version sharp/mago/Cargo.lock holds of every package, by name and source, that
 # both hold, so the fuzz targets build the code the workspace builds. Its own resolve of #303's workspace-hack took clap
 # 4.1.13 where the workspace holds 4.6.6, and clap 4.1.13's rustix 0.37.28 failed every nightly fuzz build (#1546).
@@ -3158,6 +3167,7 @@ cargo_lock_files() {
 # The generated files that read no build output, which gate_pre_land runs as sharp/bin/land does before it pushes.
 generated_without_build_output() {
   step local_sources
+  step tar_reads_its_whole_input
   step fuzz_lock_versions
   step unchanged_by cargo_lock_files
   step unchanged_by php_src_generated
