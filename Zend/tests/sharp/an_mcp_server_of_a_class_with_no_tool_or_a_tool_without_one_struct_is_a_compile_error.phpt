@@ -52,7 +52,7 @@ namespace App;
 
 public class Tools
 {
-    public int add(int a, int b) => a + b;
+    public int add(Ask ask) => ask.id;
 }
 
 SHARP,

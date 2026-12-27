@@ -1234,7 +1234,7 @@ impl Finding {
                 Issue::error(format!(
                     "`{class_label}.{written}` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it."
                 ))
-                .with_code(IssueCode::UnusedMethod)
+                .with_code(IssueCode::InvalidAttributeTarget)
                 .with_annotation(Annotation::primary(declared.name_span.unwrap_or(declared.span)).with_message("Declared here."))
                 .with_help(format!("Map a route to it beside `.mcp`, or write `.tool(…{written})` there."))
             }
