@@ -204,13 +204,12 @@ fn state_of(code: i64) -> (&'static str, &'static str) {
 }
 
 fn exception(message: &str, code: Mixed, info: Mixed) {
-    let made = names::invoke_new(b"PDOException", vec![Mixed::text(message.as_bytes())]);
+    let passed = vec![Mixed::text(message.as_bytes()), code, Mixed::Null, info];
+    let made = names::invoke_new(b"PDOException", passed);
     if throw::throwing() || !matches!(made, Mixed::Object(_)) {
         assert!(names::raise(b"error", message) || throw::throwing(), "{message}");
         return;
     }
-    std_class::set_property(&made, &Text::new(b"errorInfo".to_vec()), info);
-    std_class::set_property(&made, &Text::new(b"code".to_vec()), code);
     names::rethrow(made);
 }
 
@@ -553,6 +552,7 @@ fn place(query: &Query, name: &Key) -> Option<i64> {
         Key::Text(name) => query.statement.parameter(&[b":".as_slice(), name].concat()),
     };
 
+    eprintln!("PLACE {name:?} {found} of {}", query.statement.parameters());
     (found > 0 && usize::try_from(found).is_ok_and(|found| found <= query.statement.parameters())).then_some(found)
 }
 
