@@ -978,6 +978,103 @@ impl Builder {
         Ok(Some(self.check()))
     }
 
+    /// Values that break the last broken case with each int near 0, and as many of them 0 as can be, or `None` where
+    /// none is found: a developer reads a small value faster than the first one the solver met. `case` is the case's
+    /// commands.
+    pub(crate) fn smaller(&mut self, case: &[Term]) -> Result<Option<Answer>, String> {
+        self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+        self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+        self.limits.clear();
+        case.iter().try_for_each(|command| self.command(command))?;
+        let constants: Vec<Ptr> = self.scopes.last().into_iter().flatten().map(|(_, constant)| *constant).collect();
+        let (mut ints, mut lists) = (Vec::new(), Vec::new());
+        for constant in constants {
+            self.leaves(constant, 3, &mut ints, &mut lists)?;
+        }
+        for bound in [1, 16, 1024] {
+            // SAFETY: the solver of this context, and claims of its terms.
+            unsafe {
+                Z3_solver_push(self.c, self.solver);
+                let (low, high) = (self.numeral(-bound), self.numeral(bound));
+                for &int in &ints {
+                    Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, low, int));
+                    Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, int, high));
+                }
+                let most = self.numeral(3);
+                for &list in &lists {
+                    let length = Z3_mk_seq_length(self.c, list);
+                    Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, length, most));
+                }
+            }
+            let mut found = self.check();
+            let broken = matches!(found, Answer::Broken(_));
+            let mut zeroed = 0;
+            for &int in ints.iter().take(if broken { 16 } else { 0 }) {
+                // SAFETY: as above.
+                unsafe {
+                    Z3_solver_push(self.c, self.solver);
+                    let zero = self.numeral(0);
+                    Z3_solver_assert(self.c, self.solver, Z3_mk_eq(self.c, int, zero));
+                }
+                match self.check() {
+                    answer @ Answer::Broken(_) => {
+                        found = answer;
+                        zeroed += 1;
+                    }
+                    // SAFETY: the scope pushed above.
+                    _ => unsafe { Z3_solver_pop(self.c, self.solver, 1) },
+                }
+            }
+            // SAFETY: each scope pushed above.
+            unsafe { Z3_solver_pop(self.c, self.solver, zeroed + 1) };
+            if broken {
+                return Ok(Some(found));
+            }
+        }
+
+        Ok(None)
+    }
+
+    fn numeral(&self, value: i64) -> Ptr {
+        let digits = c_string(&value.to_string());
+        // SAFETY: a numeral of this context's ints.
+        unsafe { Z3_mk_numeral(self.c, digits.as_ptr(), self.sorts["Int"]) }
+    }
+
+    /// Each int and each list that `term` is or holds, through at most `depth` fields and the first items of a list.
+    fn leaves(&mut self, term: Ptr, depth: usize, ints: &mut Vec<Ptr>, lists: &mut Vec<Ptr>) -> Result<(), String> {
+        let sort = self.sort_of(term);
+        if sort == self.sorts["Int"] {
+            ints.push(term);
+            return Ok(());
+        }
+        if depth == 0 {
+            return Ok(());
+        }
+        if self.lists.contains(&sort) {
+            lists.push(term);
+            for place in 0..3 {
+                let place = self.numeral(place);
+                // SAFETY: a list of this context and a place in it.
+                let item = unsafe { Z3_mk_seq_nth(self.c, term, place) };
+                let item = self.made(item, "an item")?;
+                self.leaves(item, depth - 1, ints, lists)?;
+            }
+            return Ok(());
+        }
+        let Some(data) = self.data.get(&sort) else {
+            return Ok(());
+        };
+        let mut fields: Vec<(&String, &Vec<Ptr>)> = data.fields.iter().collect();
+        fields.sort_by_key(|(name, _)| *name);
+        for accessor in fields.into_iter().flat_map(|(_, accessors)| accessors.clone()).collect::<Vec<_>>() {
+            let field = self.app(accessor, &[term])?;
+            self.leaves(field, depth - 1, ints, lists)?;
+        }
+
+        Ok(())
+    }
+
     /// Whether the last broken case's values still break it where each method is written out in full for them: its
     /// constants are fixed to those values, and `definitions` are built again as written, so a method that calls itself
     /// is its own definition and not a few calls of it. `case` is the case's commands as written.

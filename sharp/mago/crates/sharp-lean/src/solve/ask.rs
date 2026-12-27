@@ -258,6 +258,14 @@ pub(crate) fn ask(
             }
             parts.solve += spent() - before;
             let mut shown = None;
+            if matches!(&answer, build::Answer::Broken(values) if !values.is_empty()) && !shallow {
+                let before = spent();
+                builder.limit(short);
+                if let Some(smaller) = builder.smaller(&commands[opened + 1..at])? {
+                    answer = smaller;
+                }
+                parts.confirm += spent() - before;
+            }
             if let build::Answer::Broken(values) = &answer {
                 let before = spent();
                 let confirmed = match written_cases.get(answers.len()) {
