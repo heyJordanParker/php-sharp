@@ -227,7 +227,7 @@ public class DbContext
         }
         const model = this.modelOf(type);
         const writer = this.writer(query);
-        const sql = query.select(model.columnNames().join(", "), model, writer);
+        const sql = query.select(model.selected, model, writer);
         List<T> loaded = [];
         for (const row of await this.database.rows(sql, writer.values())) {
             loaded.add(this.entityOf(model, type, row, writer.dialect));
@@ -865,7 +865,7 @@ public class DbContext
         }
         const model = entry.model;
         const dialect = this.dialect();
-        const sql = `SELECT ${model.columnNames().join(", ")} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
+        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
         const found = await this.database.queryFirst(sql, this.readKey(entry, dialect));
         if (found == null) {
             const keys = model.keys.map(column => DbContext.shownKey(column.property.read(entry.entity))).join(", ");
@@ -909,7 +909,7 @@ public class DbContext
             return known;
         }
         const dialect = this.dialect();
-        const sql = `SELECT ${model.columnNames().join(", ")} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
+        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
         const found =
             await this.database.queryFirst(sql, this.cellsOfColumn(
                 model.key,
