@@ -8428,10 +8428,8 @@ class Outside
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    let expected = concat!(
-        r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#,
-        "\n0\n",
-    );
+    let expected =
+        concat!(r#"[[true,true,true,true,{"hidden":1,"shared":2,"open":3},"Base"],false,false,{"open":3}]"#, "\n0\n",);
     assert_eq!(compiled(&program)?, expected);
 
     Ok(())

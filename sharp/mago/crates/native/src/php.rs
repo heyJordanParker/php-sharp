@@ -4057,7 +4057,10 @@ impl<'program> Front<'program> {
         // on another object starts from that class.
         let forwards = match expression {
             Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
-            _ => matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+            // A static method holds no `$this`, so its first local is a variable like any other.
+            _ => {
+                matches!(receiver, Some(mir::Expression::Local(local)) if body.names.get(b"$this".as_slice()) == Some(&local))
+            }
         };
         let by_object = receiver.is_some()
             && !above
