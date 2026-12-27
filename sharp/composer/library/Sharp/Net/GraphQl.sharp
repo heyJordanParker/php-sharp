@@ -23,7 +23,8 @@ internal static class GraphQl
                     fields[name] = route;
                 } else if (same.row.method != route.row.method) {
                     throw new InvalidOperationException(
-                        `\`${same.row.method}\` and \`${route.row.method}\` are both the GraphQL field \`${name}\``,
+                        `Two methods are both the GraphQL field \`${name}\`: \`${same.row.method ?? ""}\` and `
+                            + `\`${route.row.method ?? ""}\``,
                     );
                 }
             }
