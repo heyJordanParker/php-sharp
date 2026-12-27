@@ -1,7 +1,7 @@
 //! PROTOTYPE, never for master: the translation's statements as cvc5 terms, and each law's questions, written to the
 //! folder `SHARP_SMT` names.
 
-use crate::names;
+use crate::translate::names;
 use std::collections::HashSet;
 
 use crate::translate::Declaration;
