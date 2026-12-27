@@ -49,7 +49,7 @@ impl Front<'_> {
     /// other comes to hold nothing.
     pub(super) fn variable_unset(
         &mut self,
-        body: &mut Body,
+        body: &Body,
         value: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
         let Expression::Variable(Variable::Direct(variable)) = value else {
