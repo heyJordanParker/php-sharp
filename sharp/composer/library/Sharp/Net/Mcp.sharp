@@ -42,23 +42,35 @@ internal static class Mcp
             return await Mcp.call(context, id, tools, parameters, modern);
         }
         if (method == "tools/list") {
-            return Mcp.result(id, Mcp.cached(["tools": tools.map((ServedTool tool) => Mcp.listed(tool))], modern), modern);
+            return Mcp.result(
+                id,
+                Mcp.cached(["tools": tools.map((ServedTool tool) => Mcp.listed(tool))], modern),
+                modern,
+            );
         }
         if (modern) {
             return method == "server/discover"
-                ? Mcp.result(id, Mcp.cached([
-                    "supportedVersions": [Mcp.version, "2025-06-18"],
-                    "capabilities": ["tools" : new JsonValue([:])],
-                ], true), true)
+                ? Mcp.result(
+                    id,
+                    Mcp.cached([
+                        "supportedVersions": [Mcp.version, "2025-06-18"],
+                        "capabilities": ["tools" : new JsonValue([:])],
+                    ], true),
+                    true,
+                )
                 : Mcp.error(404, id, -32601, "Method not found", null);
         }
 
         return match (method) {
-            "initialize" => Mcp.result(id, [
-                "protocolVersion": parameters.get("protocolVersion") as string ?? "2025-06-18",
-                "capabilities": ["tools" : new JsonValue([:])],
-                "serverInfo": Mcp.server(),
-            ], false),
+            "initialize" => Mcp.result(
+                id,
+                [
+                    "protocolVersion": parameters.get("protocolVersion") as string ?? "2025-06-18",
+                    "capabilities": ["tools" : new JsonValue([:])],
+                    "serverInfo": Mcp.server(),
+                ],
+                false,
+            ),
             "ping" => Mcp.result(id, [:], false),
             default => Mcp.error(200, id, -32601, "Method not found", null),
         };
@@ -197,14 +209,20 @@ internal static class Mcp
             returned = created.body;
         }
         if (returned is FileContent file) {
-            return Mcp.content(id, [
-                "type": "resource",
-                "resource": [
-                    "uri": `file:///${Url.encode(file.downloadName ?? name)}`,
-                    "mimeType": file.contentType,
-                    "blob": Base64.encode(file.bytes),
+            return Mcp.content(
+                id,
+                [
+                    "type": "resource",
+                    "resource": [
+                        "uri": `file:///${Url.encode(file.downloadName ?? name)}`,
+                        "mimeType": file.contentType,
+                        "blob": Base64.encode(file.bytes),
+                    ],
                 ],
-            ], false, null, modern);
+                false,
+                null,
+                modern,
+            );
         }
         const text = returned is string written ? written : Json.encode(returned, escapeHtml: false);
 

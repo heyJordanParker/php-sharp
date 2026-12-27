@@ -41,8 +41,8 @@ public final class Routes
         // A request for the file enters the groups above this line, and no other unless the path is under its prefix.
         if (!path.pattern.startsWith(this.prefix) && !this.opened.contains(path.pattern)) {
             throw new InvalidOperationException(
-                `\`.openapi\` in the group \`${this.prefix}\` writes \`${path.pattern}\`, which no request reaches there: ` +
-                    "write the same line above the group too",
+                `\`.openapi\` in the group \`${this.prefix}\` writes \`${path.pattern}\`, which no request reaches there: `
+                + "write the same line above the group too",
             );
         }
         this.opened.add(path.pattern);
@@ -319,11 +319,13 @@ public final class Routes
         return HttpResponse.json(given);
     }
 
-    private async HttpResponse answerMcp(Object route) =>
-        await Mcp.answer(this.context, this.serving?.tools ?? []);
+    private async HttpResponse answerMcp(Object route) => await Mcp.answer(this.context, this.serving?.tools ?? []);
 
     private async HttpResponse document(Object path) =>
-        HttpResponse.json(OpenApi.document(this.context.scopes, path as Endpoint ?? throw new InvalidOperationException("OpenApi: no path")));
+        HttpResponse.json(OpenApi.document(
+            this.context.scopes,
+            path as Endpoint ?? throw new InvalidOperationException("OpenApi: no path"),
+        ));
 
     private void write(HttpResponse response)
     {

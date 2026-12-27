@@ -16,7 +16,11 @@ internal static class OpenApi
                 Map<string, Any?> operations = paths.get(template) ?? [:];
                 for (const method of described.methods) {
                     const name = method.name.lowercase();
-                    operations[name] = OpenApi.operation(described, name, `#/paths/${OpenApi.escaped(template)}/${name}`);
+                    operations[name] = OpenApi.operation(
+                        described,
+                        name,
+                        `#/paths/${OpenApi.escaped(template)}/${name}`,
+                    );
                 }
                 paths[template] = operations;
             }
@@ -43,14 +47,16 @@ internal static class OpenApi
             const needed = mandatory.contains(name);
             if (captured.contains(name)) {
                 parameters.add(["name": name, "in": "path", "required": true, "schema": property]);
-            } else if (inBody) {
-                fields[name] = property;
-                if (needed) {
-                    bodyNeeds.add(name);
+            }else
+                if (inBody) {
+                    fields[name] = property;
+                    if (needed) {
+                        bodyNeeds.add(name);
+                    }
+                } else {
+                    parameters.add(["name": name, "in": "query", "required": needed, "schema": property]);
                 }
-            } else {
-                parameters.add(["name": name, "in": "query", "required": needed, "schema": property]);
-            }
+
         }
         Map<string, Any?> operation = [:];
         if (parameters.isNotEmpty()) {
@@ -61,7 +67,7 @@ internal static class OpenApi
             if (bodyNeeds.isNotEmpty()) {
                 body["required"] = bodyNeeds;
             }
-            operation["requestBody"] = ["required": true, "content": ["application/json": ["schema": body]]];
+            operation["requestBody"] = ["required": true, "content": ["application/json" : ["schema": body]]];
         }
         operation["responses"] = OpenApi.responses(described.answer, `${at}/responses`);
 
@@ -74,7 +80,7 @@ internal static class OpenApi
             return OpenApi.responses(answer.typeArguments()[0], at);
         }
         if (answer.name() == "void" || answer.name() == "null") {
-            return ["204": ["description": "No Content"]];
+            return ["204" : ["description": "No Content"]];
         }
         if (answer.isNullable()) {
             Map<string, Any?> either = OpenApi.responses(answer.nonNullable(), at);
@@ -92,24 +98,29 @@ internal static class OpenApi
             return outcomes;
         }
         if (answer.genericDefinition() == typeof(Created)) {
-            return ["201": OpenApi.json("Created", answer.typeArguments()[0], `${at}/201`)];
+            return ["201" : OpenApi.json("Created", answer.typeArguments()[0], `${at}/201`)];
         }
         if (answer == typeof(FileContent)) {
             return ["200": ["description": "OK", "content": ["application/octet-stream" : new JsonValue([:])]]];
         }
         if (answer == typeof(HttpResponse)) {
-            return ["200": ["description": "OK"]];
+            return ["200" : ["description": "OK"]];
         }
 
-        return ["200": OpenApi.json("OK", answer, `${at}/200`)];
+        return ["200" : OpenApi.json("OK", answer, `${at}/200`)];
     }
 
-    private static Map<string, Any?> json(string description, Class<Any?> type, string at) => [
-        "description": description,
-        "content": [
-            "application/json": ["schema": JsonSchema.describe(type, `${at}/content/application~1json/schema`, [:])],
-        ],
-    ];
+    private static Map<string, Any?> json(string description, Class<Any?> type, string at) =>
+        [
+            "description": description,
+            "content": [
+                "application/json": ["schema" : JsonSchema.describe(
+                    type,
+                    `${at}/content/application~1json/schema`,
+                    [:],
+                )],
+            ],
+        ];
 
     private static string escaped(string template) => template.replace("~", "~0").replace("/", "~1");
 }
