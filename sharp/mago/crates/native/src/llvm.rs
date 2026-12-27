@@ -4128,6 +4128,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let cast = self.called(function, &[word.into(), tag.into()])?;
         self.release(value)?;
+        // An object's `__toString` runs, and throws.
+        if kind == Type::Text {
+            self.crossed()?;
+        }
 
         Ok(cast)
     }
