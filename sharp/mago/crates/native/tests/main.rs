@@ -4247,3 +4247,20 @@ final class Casting
 
     Ok(())
 }
+
+#[test]
+fn zz_probe() -> Result<(), Box<dyn std::error::Error>> {
+    for body in [
+        "return json_encode(new Held());",
+        "try { return json_encode(new Held()); } catch (\\Throwable $e) { return get_class($e) . ': ' . $e->getMessage(); }",
+    ] {
+        let source = format!("<?php\nnamespace App;\nclass Held {{}}\nfinal class Posting\n{{\n    public static function run(int $turns): string\n    {{\n        {body}\n    }}\n}}\n");
+        let text = Expression::Call(FunctionId(1), vec![int(1)]);
+        let main = main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+        let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source.as_bytes())], b"App\\Posting", b"run", 1)?;
+        functions.insert(0, main);
+        let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+        println!("PROBE {} [{}]", output.status, String::from_utf8_lossy(&output.stdout));
+    }
+    Ok(())
+}
