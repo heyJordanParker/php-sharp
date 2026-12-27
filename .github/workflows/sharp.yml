@@ -254,6 +254,9 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /benchmark/laws/
+            # The program NATIVE times its natives in, and what judges them.
+            /benchmark/compiled/
+            /benchmark/natives*.php
             # The documents whose examples NATIVE counts.
             /README.md
             /docs/spec.md
@@ -1556,6 +1559,12 @@ jobs:
           sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
           SHARP_NATIVE_LIBRARIES=/src/sharp/build/linux-${{ matrix.architecture }}/native-libraries
           sharp/bin/native-program
+      # The natives the native compiler writes itself, which no function of sharp/runtime holds.
+      - name: Time the natives the native compiler writes
+        if: matrix.architecture == 'x86_64'
+        env:
+          PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
+        run: sharp/bin/native-speed
       - *write-usage
 
   # php-http of each Linux platform, built against the engine mago links, as soon as that engine is built. The runtime

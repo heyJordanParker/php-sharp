@@ -1308,12 +1308,14 @@ pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8
     if padded.try_reserve_exact(text.len() + added).is_err() {
         crate::throw::sharp_out_of_memory();
     }
+    // Each copy after the first doubles what is written, which stays whole pads until the last.
     let fill = |padded: &mut Vec<u8>, count: usize| {
-        let end = padded.len() + count;
-        while padded.len() + pad.len() <= end {
-            padded.extend_from_slice(pad);
+        let (start, end) = (padded.len(), padded.len() + count);
+        padded.extend_from_slice(&pad[..count.min(pad.len())]);
+        while padded.len() < end {
+            let written = padded.len() - start;
+            padded.extend_from_within(start..start + written.min(end - padded.len()));
         }
-        padded.extend_from_slice(&pad[..end - padded.len()]);
     };
     fill(&mut padded, left);
     padded.extend_from_slice(text);

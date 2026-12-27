@@ -21,15 +21,31 @@ pub struct Facts {
     tag: Option<ManuallyDrop<Text>>,
     interfaces: *const ManuallyDrop<Text>,
     count: usize,
+    /// Each variant of a family, in the order of their names.
+    variants: *const Variant,
+    variant_count: usize,
+    /// The class value of each variant, or none for a class that is no family.
+    list: Option<ManuallyDrop<List<Text>>>,
 }
 
-/// The program's records in the order of their class values, behind the two words of an object no release ends.
+/// One variant of a family: the name it goes by in it, and its class value.
+#[repr(C)]
+struct Variant {
+    tag: ManuallyDrop<Text>,
+    value: ManuallyDrop<Text>,
+}
+
+/// The program's records in the order of their class values, and the hash table that finds each, behind the two words
+/// of an object no release ends.
 #[repr(C)]
 pub struct Records {
     holders: i64,
     table: usize,
     count: usize,
     all: *const Facts,
+    /// `mask` and one more slots, each empty as 0 or the place of a record and one more, as the compiler writes them.
+    slots: *const u32,
+    mask: usize,
 }
 
 /// The record of the class value, or for a generic type it has none of, the record of its definition.
@@ -42,13 +58,46 @@ unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'reco
     let table = unsafe { &*records };
     // SAFETY: as above.
     let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    // SAFETY: the table holds `mask` and one more slots, which live as long as the program.
+    let slots = unsafe { std::slice::from_raw_parts(table.slots, table.mask + 1) };
     let of = |value: &[u8]| {
-        let found = all.binary_search_by(|facts| facts.value[..].cmp(value)).ok()?;
-
-        all.get(found)
+        let mut slot = hash(value) as usize & table.mask;
+        loop {
+            let facts = all.get((*slots.get(slot)? as usize).checked_sub(1)?)?;
+            if facts.value[..] == *value {
+                return Some(facts);
+            }
+            slot = (slot + 1) & table.mask;
+        }
     };
 
     of(value).or_else(|| of(&value[..arguments_of_a_class(value)?]))
+}
+
+/// The hash of a class value, FNV-1a, which the compiler takes to fill the table.
+fn hash(value: &[u8]) -> u64 {
+    value.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The hash of the text, by which compiled code branches to what it does for a name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_hash(value: ManuallyDrop<Text>) -> i64 {
+    hash(&value).cast_signed()
+}
+
+/// The variants of the family the class value names, or none for a class that is no family.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+unsafe fn variants<'records>(records: *const Records, value: &[u8]) -> &'records [Variant] {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, value) }.filter(|facts| facts.value[..] == *value);
+
+    found.map_or(&[], |facts| {
+        // SAFETY: a record holds `variant_count` variants.
+        unsafe { std::slice::from_raw_parts(facts.variants, facts.variant_count) }
+    })
 }
 
 /// Whether the class has the flag.
@@ -119,18 +168,10 @@ pub unsafe extern "C" fn sharp_class_with_tag(
     tag: ManuallyDrop<Text>,
 ) -> Option<Text> {
     // SAFETY: the caller's.
-    let table = unsafe { &*records };
-    // SAFETY: the table holds `count` records, which live as long as the program.
-    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
-    let variant = all.iter().find(|facts| {
-        let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
-        // A generic class goes by its name alone, not by the name of one of its instances.
-        let named = !facts.value.contains(&b'<');
+    let variants = unsafe { variants(records, &value) };
+    let found = variants.binary_search_by(|variant| variant.tag[..].cmp(&tag[..])).ok()?;
 
-        family && named && facts.tag.as_deref().is_some_and(|held| held[..] == tag[..])
-    });
-
-    variant.map(|facts| Text::clone(&facts.value))
+    variants.get(found).map(|variant| Text::clone(&variant.value))
 }
 
 /// The class value of each variant of the family, in the order of the names they go by.
@@ -141,20 +182,10 @@ pub unsafe extern "C" fn sharp_class_with_tag(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_class_variants(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
     // SAFETY: the caller's.
-    let table = unsafe { &*records };
-    // SAFETY: the table holds `count` records, which live as long as the program.
-    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
-    let mut found: Vec<&Facts> = all
-        .iter()
-        .filter(|facts| {
-            let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
+    let found = unsafe { find(records, &value) }.filter(|facts| facts.value[..] == value[..]);
+    let list = found.and_then(|facts| facts.list.as_deref());
 
-            family && !facts.value.contains(&b'<')
-        })
-        .collect();
-    found.sort_by_key(|facts| facts.tag.as_deref().map(|tag| &**tag));
-
-    List::new(found.into_iter().map(|facts| Text::clone(&facts.value)).collect())
+    list.map_or_else(|| List::new(Vec::new()), List::clone)
 }
 
 /// The class values of the interfaces the class implements.

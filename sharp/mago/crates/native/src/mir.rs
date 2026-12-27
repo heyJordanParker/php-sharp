@@ -14,6 +14,12 @@ pub struct Program {
     pub worker: Option<Worker>,
 }
 
+/// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.
+#[must_use]
+pub fn text_hash(value: &[u8]) -> u64 {
+    value.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// What one class's declaration states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -27,6 +33,8 @@ pub struct Facts {
     pub family: Option<Vec<u8>>,
     pub tag: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
+    /// The name and the text of each variant of a family, in the order of their names.
+    pub variants: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
@@ -112,6 +120,8 @@ pub struct Unset {
     /// What a read throws, and its message.
     pub exception: Exception,
     pub message: String,
+    /// What a write into the value of a static throws, as an element of its `List`, while it is unset.
+    pub by_reference: Option<String>,
 }
 
 /// A field of a PHP class as the program finds it by name.
