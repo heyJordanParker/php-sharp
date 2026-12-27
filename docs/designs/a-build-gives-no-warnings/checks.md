@@ -1,10 +1,10 @@
 # The call for each check
 
-Every check that today gives a PHP# file a warning, a help or a note, found by reading every `Issue::warning`, `Issue::help` and `Issue::note` in `crates/analyzer/src` and `crates/semantics/src`: 101 analyzer codes and 9 checks of PHP#'s own. Each code the analyzer raises as an error today stays an error.
+Every check that today gives a PHP# file a warning, a help or a note, found by reading every `Issue::warning`, `Issue::help` and `Issue::note` in `crates/analyzer/src` and `crates/semantics/src`: 101 analyzer codes and 8 checks of PHP#'s own, which raise from 9 places, since `is` and `as` share one check. Each code the analyzer raises as an error today stays an error.
 
 A check is an error when what it flags is wrong by what `docs/spec.md` defines: the declared types, a literal written in the expression, and the narrowing of section 21. It is gone when it rests on anything else, or when correct code triggers it.
 
-## Errors, 79
+## Errors, 73
 
 **Names**
 
@@ -100,7 +100,9 @@ A check is an error when what it flags is wrong by what `docs/spec.md` defines: 
 - `missing-property-type`
 - `missing-return-type`
 
-**Deprecated**, with the package's own text
+## Gone, 36
+
+**A deprecated call is still offered**, so it compiles, as Go compiles one. Its text stays in the package's docs, where Go keeps its `Deprecated:` paragraph. As an error, a release of the standard library or a package that deprecates a method would break every caller's build with the spec unchanged. A use the spec removes is an error by the spec.
 
 - `deprecated-class`
 - `deprecated-closure`
@@ -108,8 +110,6 @@ A check is an error when what it flags is wrong by what `docs/spec.md` defines: 
 - `deprecated-feature`
 - `deprecated-function`
 - `deprecated-method`
-
-## Gone, 30
 
 **Correct code triggers it**
 
