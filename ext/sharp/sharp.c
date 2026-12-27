@@ -17505,6 +17505,10 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	zval_ptr_dtor(&program);
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);
+		/* sharp_stop_program's stop is no error, and nothing of the program is left to stop. */
+		if (zend_is_graceful_exit(EG(exception))) {
+			return;
+		}
 		/* The engine running out of memory unwinds the program as an exit does, after it reports the error. */
 		if (zend_is_unwind_exit(EG(exception))) {
 			if (ZEND_HAS_OOM()) {
