@@ -18,15 +18,18 @@ use crate::context::Context;
 use crate::utils::names::display_sharp_type;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 
 /// The attributes of `Sharp.Data` that describe the column or relation a property is.
-const PROPERTY_ATTRIBUTES: [&str; 7] = [
+const PROPERTY_ATTRIBUTES: [&str; 9] = [
     ENTITY_KEY,
     ENTITY_FOREIGN_KEY,
     TO_JSON,
     "Sharp\\Data\\Column",
+    "Sharp\\Data\\ComputedColumnSql",
     "Sharp\\Data\\InverseProperty",
     "Sharp\\Data\\MaxLength",
+    NOT_MAPPED,
     "Sharp\\Data\\OnDelete",
 ];
 
@@ -134,6 +137,7 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         if let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union)
             && !computed
             && !property.has_attribute(codebase, word(TO_JSON))
+            && !property.has_attribute(codebase, word(NOT_MAPPED))
             && is_unstored_collection(context, union)
         {
             let held = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
@@ -249,7 +253,8 @@ fn family_problems(context: &Context<'_, '_>, table: &ClassLikeMetadata) -> Vec<
             let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
                 continue;
             };
-            if property.flags.is_static() || property.flags.is_field() || computed {
+            let unmapped = property.has_attribute(codebase, word(NOT_MAPPED));
+            if property.flags.is_static() || property.flags.is_field() || computed || unmapped {
                 continue;
             }
             let column = property

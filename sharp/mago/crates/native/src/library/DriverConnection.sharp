@@ -12,6 +12,7 @@ extern Internal.databaseFailure uses any;
 extern Internal.databaseOpened uses any;
 extern Internal.databaseAffected uses any;
 extern Internal.databaseRows uses any;
+extern Internal.databaseValues uses any;
 extern Internal.databaseFirst uses any;
 extern Internal.databaseScalar uses any;
 
@@ -36,6 +37,9 @@ internal class DriverConnection
 
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
         Internal.databaseRows(await this.answered(sql, parameters));
+
+    public async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
+        Internal.databaseValues(await this.answered(sql, parameters));
 
     public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters) =>
         Internal.databaseFirst(await this.answered(sql, parameters));

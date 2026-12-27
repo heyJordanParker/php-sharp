@@ -1193,6 +1193,11 @@ function databaseAffected(int $call): int {}
 function databaseRows(int $call): array {}
 
 /**
+ * @return list<list<mixed>>
+ */
+function databaseValues(int $call): array {}
+
+/**
  * @return ?array<string, mixed>
  */
 function databaseFirst(int $call): ?array {}

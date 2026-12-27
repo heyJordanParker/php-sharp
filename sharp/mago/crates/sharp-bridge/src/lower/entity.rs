@@ -21,6 +21,7 @@ use super::types::Types;
 use super::types::type_text;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
 const TAG: &str = "Sharp\\Tag";
 /// The structs a column holds as one value.
@@ -94,6 +95,9 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
         let Some(declared) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
             continue;
         };
+        if entities.attribute_of(&property.attributes, NOT_MAPPED).is_some() {
+            continue;
+        }
         let nullable = declared.is_nullable();
         let bare = if nullable { declared.to_non_nullable() } else { declared.clone() };
         let json = entities.attribute_of(&property.attributes, TO_JSON).is_some();
