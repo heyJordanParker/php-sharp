@@ -28,7 +28,7 @@ A careful adjustment inside the native server, and one new compile error: a stat
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | Follows from refcounts being plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`) and PHP#'s rule that every incorrect way is impossible |
 | R8 | The server keeps a fixed number of apps | Must-have | Jarvis on revision 1: the number of apps must be fixed |
 | R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | Jarvis on revision 1: "A7 changes a rule a developer reads, and the design lists no change" |
-| R10 | A request can't leave its own value in a static that another request on its thread reads | Must-have | The language owner: "make the CORRECT way the ONLY way"; Jarvis on revision 5: "a request that keeps the signed-in user ... in a static, waits on a query, and reads it back gets another visitor's value" |
+| R10 | A request leaves its own value in a static that another request on its thread reads only through a type built for sharing | Must-have | The language owner: "make the CORRECT way the ONLY way"; Jarvis on revision 5: "a request that keeps the signed-in user ... in a static, waits on a query, and reads it back gets another visitor's value"; on revision 6: "Rust changes a `static` only through a type built for sharing" |
 | R11 | The whole native server copies one system | Must-have | The language owner: "We want a SYSTEM precedent & a congruent system"; Jarvis on revision 5: "a server copied from two is a mix" |
 
 ## Boundaries
@@ -59,7 +59,7 @@ A careful adjustment inside the native server, and one new compile error: a stat
 | A1 | Each server thread holds one app's statics, built on first use, as uWebSockets runs one `App` per thread; a request takes its thread's app as it starts and keeps it to its end | |
 | A2 | `COPIED`, `Copied`, `per_request` and `statics::forget` go; `pause` leaves statics alone | |
 | A3 | A request cut inside an initial value drops its thread's app, so the next request builds it again; `docs/spec.md` line 925 names one app per server thread | |
-| A4 | The analyzer refuses an assignment to a static after its initial value, and a static `set` accessor; `Sharp.Analysis`'s four assignments become `static lazy`, `add` and a per-generation `Map` | |
+| A4 | The analyzer refuses every write to a static or what it holds after its initial value, a static `set` accessor and `via` on a static; the library's shared statics hold `SharedMap` or `SharedWeakMap` | |
 
 ### B: a worker is the process
 
@@ -96,7 +96,7 @@ Problem: a native web app pays for every static cache again on each request.
 | R7 | No PHP# code reaches a static from two threads at once | Must-have | ✅ | ✅ | ❌ | ✅ |
 | R8 | The server keeps a fixed number of apps | Must-have | ❌ | ✅ | ✅ | ✅ |
 | R9 | `docs/spec.md` says what a request sees in a static under the native server | Must-have | ❌ | ✅ | ❌ | ✅ |
-| R10 | A request can't leave its own value in a static another request on its thread reads | Must-have | ✅ | ✅ | ❌ | ✅ |
+| R10 | A request leaves its value in a static only through a type built for sharing | Must-have | ✅ | ✅ | ❌ | ✅ |
 | R11 | The whole native server copies one system | Must-have | ❌ | ✅ | ❌ | ❌ |
 
 Notes:
@@ -105,7 +105,7 @@ Notes:
 - CURRENT and C fail R3: both keep a request alone with its statics, PHP's share-nothing request, and C adds a `workers` setting, a request queue and a response written from another thread to do it.
 - B fails R7: refcounts are `Cell<i64>` and `hits++` writes in place, so one app on every thread needs atomic counts on every value.
 - B fails R10, since any thread's request writes the shared static, and R11, since no server copied runs one app on all threads with plain refcounts. C fails R11: FrankenPHP's worker beside uWebSockets' sockets.
-- A passes R10 by A4: a static changes only through a collection's methods, as Rust's through a type built for sharing.
+- A passes R10 by A4: nothing a static holds changes except through `SharedMap` and `SharedWeakMap`, as Rust's `static` changes only through a type built for sharing.
 - A holds one app per server thread, so its statics take the thread count times one app's (S3). A3 adds the spec's line, so A passes R9.
 
 ## Spikes
