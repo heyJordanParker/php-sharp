@@ -1731,6 +1731,21 @@ impl Translator<'_, '_> {
         Some((class.span.file_id, class.span.end.offset.checked_sub(1)?))
     }
 
+    /// Whether the check compares text that the code works out, which keeps its test a test, spec section 5.
+    fn compares_text_it_works_out(&self, condition: &Expression) -> bool {
+        let types = self.checked.types();
+        let compared: Vec<bool> = Node::Expression(condition).filter_map(|node| match node {
+            Node::Binary(binary) if binary.operator.is_comparison() => Some(
+                [binary.lhs, binary.rhs]
+                    .into_iter()
+                    .any(|operand| types.expression_type(operand).has_string() && !written_out(operand)),
+            ),
+            _ => None,
+        });
+
+        compared.contains(&true)
+    }
+
     fn test(&mut self, full: Word, method: &Method) {
         let MethodBody::Concrete(block) = &method.body else {
             return;
@@ -1775,7 +1790,10 @@ impl Translator<'_, '_> {
                     .collect(),
                 _ => return,
             };
-        if conditions.is_empty() || cases.is_empty() {
+        if conditions.is_empty()
+            || cases.is_empty()
+            || conditions.iter().any(|condition| self.compares_text_it_works_out(condition))
+        {
             return;
         }
 
@@ -2088,6 +2106,18 @@ enum FieldValue<'field, 'arena> {
     Parameter,
     Initial(&'field mago_syntax::cst::Expression<'arena>),
     Absent,
+}
+
+/// Whether the test writes the expression's text out: a literal, literals joined, or a parameter, whose values its
+/// `[Test(arguments: ...)]` writes.
+fn written_out(expression: &Expression) -> bool {
+    match expression.unparenthesized() {
+        Expression::Literal(_) | Expression::ConstantAccess(_) => true,
+        Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::Addition(_)) => {
+            written_out(binary.lhs) && written_out(binary.rhs)
+        }
+        _ => false,
+    }
 }
 
 /// The arm of a definition over `class`'s Lean type that gives `default` for each value `covers` leaves out, one for

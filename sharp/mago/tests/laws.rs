@@ -5020,6 +5020,30 @@ fn compile_names_the_real_effect_to_bind_and_refuses_a_replaced_class_that_is_no
 }
 
 #[test]
+fn compile_accepts_a_test_that_compares_text_the_code_works_out() {
+    let codes = "namespace App.Access;\n\npublic class Codes\n{\n    public static string prefix() => \"ab\";\n}\n";
+    let tests = "namespace Tests;\n\nimport App.Access.Codes;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void prefixes()\n    {\n        Expect.that(Codes.prefix() == \"ab\");\n    }\n}\n";
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("app/Access/Codes.sharp", codes),
+        ("tests/CodesTests.sharp", tests),
+    ]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_refuses_a_test_that_compares_text_it_writes_out() {
+    let directory = codes_with_test("Expect.that(\"a\" + \"b\" == \"ab\");");
+
+    let output = compile_tests(directory.path());
+
+    assert!(printed(&output).contains("test-a-law-proves"), "{}", printed(&output));
+}
+
+#[test]
 fn compile_accepts_a_test_of_plain_php() {
     let tests = "namespace Tests;\n\nimport App.Access.Format;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void formats()\n    {\n        Expect.that(Format.double(7) == 14);\n    }\n}\n";
     let directory = lawful_project(&[
