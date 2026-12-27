@@ -86,7 +86,7 @@ impl<F> Json<F> {
 
 /// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
 /// run, unset while its flag is false.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unset {
     pub field: usize,
     /// The `Bool` field that a write of a static sets.
