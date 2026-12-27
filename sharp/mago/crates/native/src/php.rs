@@ -83,6 +83,7 @@ mod lambda;
 mod library;
 mod listed;
 mod loaded;
+mod loose_part;
 mod magic;
 mod matching;
 mod missing;
@@ -2833,6 +2834,9 @@ impl<'program> Front<'program> {
                 }
                 expression if let Some(name) = reference::written_in_part(body, expression) => {
                     self.write_shared_part(body, name, expression, written)?;
+                }
+                expression if let Some(property) = self.written_in_loose_part(body, expression) => {
+                    self.write_loose_part(body, property, expression, written)?;
                 }
                 expression => written.push(self.written_effect(body, expression)?),
             },
