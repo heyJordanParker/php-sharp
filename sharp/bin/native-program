@@ -10128,8 +10128,7 @@ OUTPUT
 }
 
 # Console reads standard input line by line and writes standard output and error, with what ends each line taken off.
-# Each read after the input ended gives null, as readLine's `string?` says. The engine's SystemConsole throws "Cannot
-# read from file php://stdin" at the second one, which is no fault of the native program.
+# Each read after the input ended gives null, as readLine's `string?` says.
 console_streams() {
 cd "$project"
 "$sharp" new console streams-app
@@ -10145,18 +10144,18 @@ public class Commands
         private Console console,
     ) {}
 
-    public void main()
+    public async void main()
     {
         this.console.write("name? ");
-        const name = this.console.readLine() ?? "nobody";
+        const name = await this.console.readLine() ?? "nobody";
         this.console.writeLine(`hello ${name}`);
         const input = this.console.isInputRedirected();
         const output = this.console.isOutputRedirected();
         this.console.writeError(`redirected ${input} ${output} ${this.console.isErrorRedirected()}\n`);
-        while (this.console.readLine() is string line) {
+        while (await this.console.readLine() is string line) {
             this.console.writeLine(`[${line}]`);
         }
-        this.console.writeLine(this.console.readLine() ?? "ended");
+        this.console.writeLine(await this.console.readLine() ?? "ended");
     }
 }
 SHARP
@@ -10173,6 +10172,140 @@ diff - streams.err <<'OUTPUT'
 redirected true true true
 OUTPUT
 echo "The native program of the console ran as expected."
+}
+
+# Console asks, shows progress and opens a Screen in the person's terminal. Where the input is piped, a style is left
+# out and a question throws.
+console_questions() {
+cd "$project"
+"$sharp" new console asking-app
+cd asking-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.KeyEvent;
+import Sharp.IO.Style;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        this.console.writeLine(Style.green("styled") + " and " + Style.bold("bold"));
+        if (this.console.isInputRedirected()) {
+            while (await this.console.readLine() is string line) {
+                this.console.writeLine(`read ${line}`);
+            }
+            try {
+                await this.console.confirm("Move it?");
+            } catch (InvalidOperationException refused) {
+                this.console.writeLine(refused.getMessage());
+            }
+
+            return;
+        }
+        const size = this.console.size();
+        this.console.writeLine(`size ${size?.columns ?? 0}x${size?.rows ?? 0}`);
+        this.console.writeLine(`moved ${await this.console.confirm("Move it?")}`);
+        this.console.writeLine(`kept ${await this.console.confirm("Keep it?", true)}`);
+        this.console.writeLine(`name ${await this.console.input("Name", "nobody")}`);
+        this.console.writeLine(`secret ${await this.console.password("Secret")}`);
+        const picked = await this.console.select("Which?", [1, 2, 3], n => `number ${n}`);
+        this.console.writeLine(`picked ${picked}`);
+        {
+            using bar = this.console.progress("copy", 4);
+            bar.advance();
+            bar.advance(3);
+        }
+        {
+            using screen = this.console.openScreen();
+            screen.draw("one\ntwo");
+            while (await screen.read() is KeyEvent|TerminalSize input) {
+                if (input is TerminalSize now) {
+                    screen.draw(`now ${now.columns}x${now.rows}`);
+                } else if (input is KeyEvent key) {
+                    screen.draw(`key ${key.name ?? ""} ${key.bytes.length()}`);
+                    if (key.bytes == "q".toBytes()) {
+                        break;
+                    }
+                }
+            }
+        }
+        this.console.writeLine("closed");
+    }
+}
+SHARP
+cat > ../person.py <<'PYTHON'
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+
+child, terminal = pty.fork()
+if child == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 90, 0, 0))
+    os.execv(sys.argv[1], [sys.argv[1]])
+seen = b''
+
+
+def until(text):
+    global seen
+    end = time.time() + 20
+    while text not in seen:
+        if not select.select([terminal], [], [], max(0, end - time.time()))[0]:
+            print('MISSING', text, repr(seen[-600:]))
+            os.kill(child, signal.SIGKILL)
+            sys.exit(1)
+        piece = os.read(terminal, 4096)
+        if not piece:
+            print('ENDED', text, repr(seen[-600:]))
+            sys.exit(1)
+        seen += piece
+
+
+def then(text, typed):
+    global seen
+    until(text)
+    seen = seen[seen.index(text) + len(text):]
+    os.write(terminal, typed)
+
+
+then(b'size 90x30', b'')
+then(b'Move it? [y/N] ', b'y')
+then(b'moved true', b'')
+then(b'Keep it? [Y/n] ', b'\r')
+then(b'kept true', b'')
+then(b'Name [nobody]: ', b'Adx\x7fa\r')
+then(b'name Ada', b'')
+then(b'Secret: ', b'hush\r')
+then(b'secret hush', b'')
+then(b'> number 1', b'\x1b[B')
+then(b'> number 2', b'\x1b[B')
+then(b'> number 3', b'\r')
+then(b'picked 3', b'')
+then(b'4/4', b'')
+then(b'one', b'\x1b[1;5C')
+then(b'key ctrl+right 6', b'')
+fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+then(b'now 100x40', b'q')
+then(b'closed', b'')
+_, status = os.waitpid(child, 0)
+print('exit', os.waitstatus_to_exitcode(status), 'all seen')
+PYTHON
+"$sharp" debug native ../asking --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+python3 ../person.py ../asking
+printf 'piped line\nsecond\n' | ../asking > ../asking.out
+diff ../asking.out - <<'OUT'
+styled and bold
+read piped line
+read second
+Console: a question needs a terminal, and "Move it?" was asked without one
+OUT
+echo "The native program of the console's questions ran as expected."
+cd "$project"
 }
 
 # Process runs a program to its end or in the background, with its input, output, exit code and timeout.
@@ -10866,7 +10999,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams console_questions child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
