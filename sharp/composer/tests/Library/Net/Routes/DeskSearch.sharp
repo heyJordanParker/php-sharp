@@ -1,8 +1,0 @@
-namespace Sharp.Tests.Net.Routes;
-
-public struct DeskSearch
-{
-    public DeskSearch(
-        public string? text { get; } = null,
-    ) {}
-}

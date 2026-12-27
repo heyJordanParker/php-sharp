@@ -1,9 +1,0 @@
-namespace Sharp.Tests.Net.Routes;
-
-public struct DeskOrder
-{
-    public DeskOrder(
-        public int id { get; },
-        public string customer { get; },
-    ) {}
-}

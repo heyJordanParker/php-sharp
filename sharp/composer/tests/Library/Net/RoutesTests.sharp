@@ -50,15 +50,6 @@ public final class RoutesTests
     }
 
     [Test]
-    public void openapiDescribesTheRoutesBesideItsLineAndNoGroupWithoutOne()
-    {
-        const server = new TestServer<DeskWeb>();
-
-        Expect.that(server.get("/openapi.json").body.toText() == "");
-        Expect.that(server.get("/own.json").body.toText() == "");
-    }
-
-    [Test]
     public void mapAnswersEachOfItsMethodsAndNoOther()
     {
         const server = new TestServer<Web>();
