@@ -5,6 +5,7 @@ use mago_syntax::cst::Expression;
 use super::Body;
 use super::Front;
 use super::Value;
+use super::boxed;
 use super::writes_argument;
 use crate::front::Unsupported;
 use crate::mir;
@@ -34,7 +35,11 @@ const FINDS: &[&[u8]] = &[
     b"usort",
 ];
 
-/// The functions whose answer depends on the class that calls them, which compiled code hands them none of.
+/// The bit of a row's number that says the two names before its arguments are the classes of the code that calls, as
+/// sharp/runtime/src/library.rs's `SCOPED_ROW`.
+const SCOPED_ROW: i64 = 1 << 30;
+
+/// The functions whose answer depends on the class that calls them, which compiled code hands their row.
 const SCOPED: &[&[u8]] = &[b"get_called_class", b"get_class_methods", b"get_object_vars", b"is_callable"];
 
 /// The place of the function's row, and what it writes and reads first.
@@ -65,7 +70,7 @@ impl Front<'_> {
             return Ok((mir::Expression::Text(called), mir::Type::Text));
         }
         let scoped = SCOPED.contains(&name) || (name == b"get_class" && arguments.is_empty());
-        let Some((place, (written, read))) = row(name).filter(|_| !scoped && !writes_argument(name)) else {
+        let Some((place, (written, read))) = row(name).filter(|_| !writes_argument(name)) else {
             return self.refuse(expression, "A call of this function");
         };
         if FINDS.contains(&name) {
@@ -76,6 +81,13 @@ impl Front<'_> {
             return self.writing_call(body, expression, name, arguments, (written, read), Some(place * 2 + 1));
         }
         let mut passed = vec![mir::Expression::Int(place * 2)];
+        if scoped {
+            passed[0] = mir::Expression::Int(place * 2 | SCOPED_ROW);
+            for class in [self.class, self.class_named_by_static()] {
+                let name = mir::Expression::Text(self.classes[class].full.to_vec());
+                passed.push(boxed(mir::Type::Text, name));
+            }
+        }
         for argument in arguments {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
         }
