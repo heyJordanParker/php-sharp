@@ -257,7 +257,8 @@ impl Shown {
             return None;
         };
         let at = self.fields.get(constructor.name()?)?.iter().position(|held| held == field)?;
-        let at = parameters.iter().position(|parameter| Some(parameter.as_str()) == parts.get(at)?.name())?;
+        let passed = parts.get(at)?.name()?;
+        let at = parameters.iter().position(|parameter| parameter == passed)?;
 
         (ok.name() == Some("ok")).then(|| arguments.get(at).cloned())?
     }
