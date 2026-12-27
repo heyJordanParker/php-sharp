@@ -4124,7 +4124,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .map(|parameter| self.parameter(parameter, &scope))
             .collect::<Result<Vec<_>, _>>()?;
         let returns = match &method.return_type_hint {
-            Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
+            Some(hint) if matches!(hint.hint, Hint::Void(_) | Hint::Never(_)) => None,
             Some(hint) => Some(self.written(&hint.hint, &scope)?),
             None => return self.refuse(method, "A method with no return type"),
         };
