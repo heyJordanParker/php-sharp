@@ -29,7 +29,7 @@ SHARP,
     'app/State.sharp' => <<<'SHARP'
 namespace App;
 
-public enum State : string
+internal enum State : string
 {
     case Open = "is-open";
     case Paid = "is-paid";
@@ -39,9 +39,9 @@ SHARP,
     'app/Range.sharp' => <<<'SHARP'
 namespace App;
 
-public struct Range
+internal struct Range
 {
-    public Range(public State state { get; }, public int? limit { get; }) {}
+    public Range(internal State state { get; }, internal int? limit { get; }) {}
 }
 
 SHARP,
@@ -60,7 +60,7 @@ namespace App;
 import Sharp.Tag;
 
 [Tag("type")]
-public sealed interface Tender { }
+internal sealed interface Tender { }
 
 SHARP,
     'app/Card.sharp' => <<<'SHARP'
@@ -69,9 +69,9 @@ namespace App;
 import Sharp.Key;
 
 [Key("card")]
-public struct Card : Tender
+internal struct Card : Tender
 {
-    public Card(public string last4 { get; }) {}
+    public Card(internal string last4 { get; }) {}
 }
 
 SHARP,
@@ -81,18 +81,18 @@ namespace App;
 import Sharp.Key;
 
 [Key("cash")]
-public struct Cash : Tender
+internal struct Cash : Tender
 {
-    public Cash(public int cents { get; }) {}
+    public Cash(internal int cents { get; }) {}
 }
 
 SHARP,
     'app/Order.sharp' => <<<'SHARP'
 namespace App;
 
-public struct Order
+internal struct Order
 {
-    public Order(public State state { get; }, public List<Tender> paid { get; }) {}
+    public Order(internal State state { get; }, internal List<Tender> paid { get; }) {}
 }
 
 SHARP,
