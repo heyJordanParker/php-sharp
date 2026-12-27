@@ -568,7 +568,7 @@ impl Front<'_> {
     }
 
     /// The object and the name of a property that is found while the program runs.
-    fn named_property(
+    pub(super) fn named_property(
         &mut self,
         body: &mut Body,
         access: &PropertyAccess<'_>,
@@ -624,7 +624,7 @@ impl Front<'_> {
     }
 
     /// The read, with the file and line PHP's warning names where nothing holds the name.
-    fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
+    pub(super) fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
 
@@ -788,7 +788,20 @@ impl Front<'_> {
                 self.combined(target, operator, current, operand)?
             }
         };
-        let mut passed = vec![object, name, super::boxed(written.1, written.0)];
+        let written = self.property_write(held, object, name, super::boxed(written.1, written.0));
+
+        Ok(Some(mir::Statement::Evaluate(written)))
+    }
+
+    /// The write of the value to the property of the name, which the program finds while it runs.
+    pub(super) fn property_write(
+        &mut self,
+        held: &Access<'_>,
+        object: mir::Expression,
+        name: mir::Expression,
+        value: mir::Expression,
+    ) -> mir::Expression {
+        let mut passed = vec![object, name, value];
         self.raises = true;
         // Compiled code says which class it stands in, which decides the properties that are written.
         let symbol = if self.script {
@@ -801,8 +814,6 @@ impl Front<'_> {
             "sharp_property_write"
         };
 
-        let written = self.located(held, mir::Expression::Runtime(symbol, Type::Mixed, passed));
-
-        Ok(Some(mir::Statement::Evaluate(written)))
+        self.located(held, mir::Expression::Runtime(symbol, Type::Mixed, passed))
     }
 }
