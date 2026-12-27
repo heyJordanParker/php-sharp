@@ -677,7 +677,7 @@ pub(crate) fn check<'translation>(
                         // then the claim as written is what a developer reads.
                         let written_out = goal
                             .as_deref()
-                            .filter(|goal| ![" ? ", "lambda.", "App."].iter().any(|buried| goal.contains(buried)));
+                            .filter(|goal| ![" ? ", "lambda.", "App.", "$"].iter().any(|buried| goal.contains(buried)));
                         crate::issues::unproven_case(law, case, &[], written_out)
                     }
                     (None, None, Some(after)) => crate::issues::unproven_invariant(law, after, &[], goal.as_deref()),

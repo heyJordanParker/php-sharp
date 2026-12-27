@@ -121,6 +121,27 @@ impl Proof {
     }
 }
 
+/// Each of `scopes` once for each of `cases`, a case of the value `held` of the parameter `name`, by its constructor,
+/// with how PHP# writes what holds of it.
+fn split<'prover, 'program, 'ast, 'arena>(
+    scopes: &[Scope<'prover, 'program, 'ast, 'arena>],
+    held: &str,
+    name: &str,
+    cases: &[(String, String)],
+) -> Vec<Scope<'prover, 'program, 'ast, 'arena>> {
+    scopes
+        .iter()
+        .flat_map(|scope| {
+            cases.iter().map(|(constructor, written)| {
+                let mut case = scope.clone();
+                case.known.push(Known::Holds(format!("((_ is {constructor}) {held})")));
+                case.hypotheses.push((String::new(), format!("{name} {written}")));
+                case
+            })
+        })
+        .collect()
+}
+
 /// The text `span` covers: in the file, or in the text of a law a type owes, which the parser read past the file's end.
 /// A span of neither is a bug, which fails in a debug build.
 fn written(checked: &CheckedProgram<'_>, span: Span) -> String {
@@ -776,6 +797,12 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let mut scopes = vec![scope.clone()];
         let resolved = self.checked.names();
         for (parameter, held) in self.law.parameter_list.parameters.iter().zip(parameters) {
+            let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
+            let name = String::from_utf8_lossy(name);
+            if let Some(cases) = parameter.hint.as_ref().and_then(|hint| self.class_cases(scope, hint)) {
+                scopes = split(&scopes, held, &name, &cases);
+                continue;
+            }
             let Some(Hint::Identifier(identifier)) = &parameter.hint else {
                 continue;
             };
@@ -785,15 +812,13 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             let class = word(resolved.get(identifier));
             let lean = names::full_name(class.as_bytes());
             let short = names::short_name(class.as_bytes());
-            let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
-            let name = String::from_utf8_lossy(name);
             // Each case by its constructor, with how PHP# names it.
             let cases: Vec<(String, String)> = match self.reach.implementers(class) {
                 Some(implementers) => implementers
                     .iter()
                     .map(|implementer| {
                         let case = names::short_name(implementer.as_bytes());
-                        (names::member(&lean, case.as_bytes()), case)
+                        (names::member(&lean, case.as_bytes()), format!("is {case}"))
                     })
                     .collect(),
                 None => self
@@ -801,7 +826,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                     .cases(class)
                     .iter()
                     .map(|case| {
-                        let written = format!("{short}.{}", String::from_utf8_lossy(case.as_bytes()));
+                        let written = format!("is {short}.{}", String::from_utf8_lossy(case.as_bytes()));
                         (names::member(&lean, case.as_bytes()), written)
                     })
                     .collect(),
@@ -816,20 +841,47 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             if one_case || cases.len() < 2 {
                 continue;
             }
-            scopes = scopes
-                .iter()
-                .flat_map(|scope| {
-                    cases.iter().map(|(constructor, written)| {
-                        let mut case = scope.clone();
-                        case.known.push(Known::Holds(format!("((_ is {constructor}) {held})")));
-                        case.hypotheses.push((String::new(), format!("{name} is {written}")));
-                        case
-                    })
-                })
-                .collect();
+            scopes = split(&scopes, held, &name, &cases);
         }
 
         scopes
+    }
+
+    /// Each class a parameter of the hint `Class<F>` takes, spec section 25, by its constructor, with how PHP# names
+    /// it: `typeof(Counter.Done)`. `None` for any other hint, and for a family of one class.
+    fn class_cases(
+        &self,
+        scope: &Scope<'prover, 'program, 'ast, 'arena>,
+        hint: &Hint,
+    ) -> Option<Vec<(String, String)>> {
+        let resolved = self.checked.names();
+        let Hint::Generic(generic) = hint else {
+            return None;
+        };
+        let name = resolved.resolve(&generic.name).unwrap_or(generic.name.value);
+        let [Hint::Identifier(held)] = generic.type_arguments.arguments.as_slice() else {
+            return None;
+        };
+        if names::short_name(name) != "Class" || resolved.is_type_parameter(held) {
+            return None;
+        }
+        let family = word(resolved.get(held));
+        let classes = self.body(scope).classes(family).filter(|classes| classes.len() > 1)?;
+        let lean = names::member(&names::full_name(family.as_bytes()), b"$Class");
+        let short = names::short_name(family.as_bytes());
+        let sealed = self.reach.implementers(family).is_some();
+
+        Some(
+            classes
+                .iter()
+                .map(|(class, _)| {
+                    let plain = class.trim_matches(['«', '»']);
+                    let written = if sealed { plain.to_owned() } else { format!("{short}.{plain}") };
+
+                    (format!("{lean}.{class}"), format!("== typeof({written})"))
+                })
+                .collect(),
+        )
     }
 
     /// The split [`Proof::split`] holds: `cases «a» <;> ` for each parameter of the law whose declared type is an enum.
