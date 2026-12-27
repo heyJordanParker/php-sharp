@@ -1,5 +1,5 @@
 --TEST--
-Beside .openapi, a route in a loop or an if, a bare HttpResponse and a line below a group are compile errors, and a group with no such line takes both
+Beside .openapi, a route in a loop or an if, a bare HttpResponse and a line below a route or a group are compile errors, and a group with no such line takes both
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -37,7 +37,10 @@ public class Web
                     closed.get(new RoutePath<NoRoute>("/closed/moved"), this.moved);
                 }
             })
-            .openapi(new RoutePath<NoRoute>("/late"));
+            .openapi(new RoutePath<NoRoute>("/late"))
+            .group("/after", this.pass, (Routes after) => after
+                .get(new RoutePath<NoRoute>("/after/ping"), this.ping)
+                .openapi(new RoutePath<NoRoute>("/after/openapi")));
     }
 
     private async HttpResponse pass(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
@@ -67,4 +70,5 @@ error - invalid-argument: `Web.main` maps `/open/each` in a loop beside `.openap
 error - invalid-argument: The handler of `/open/moved` gives a bare `HttpResponse`, which `.openapi` can't describe. Give `Created<T>` or `FileContent`, or move a redirect to a group of its own.
 error - invalid-argument: The handler of `/open/later` gives a bare `HttpResponse`, which `.openapi` can't describe. Give `Created<T>` or `FileContent`, or move a redirect to a group of its own.
 error - invalid-argument: The handler of `/open/inline` gives a bare `HttpResponse`, which `.openapi` can't describe. Give `Created<T>` or `FileContent`, or move a redirect to a group of its own.
-error - invalid-argument: `Web.main` writes `.openapi` for `/late` below a group beside it, which the file doesn't list. Write the line above the groups.
+error - invalid-argument: `Web.main` writes `.openapi` below a route or a group. Write it first.
+error - invalid-argument: `Web.main` writes `.openapi` below a route or a group. Write it first.
