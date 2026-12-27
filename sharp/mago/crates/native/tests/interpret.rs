@@ -11253,3 +11253,49 @@ class Held
 
     Ok(())
 }
+
+/// PHP writes into the array a property holds, of an object whose class only the running program knows.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_write_into_a_property_s_array_of_an_unknown_object_reaches_the_property()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    public array $items = [];
+    public $later;
+}
+
+class Held
+{
+    private static function fill($bag): void
+    {
+        $copy = $bag->items;
+        $bag->items[] = 'a';
+        $bag->items['n'] = 1;
+        $bag->items['n']++;
+        $bag->items[0] .= $bag->items[0];
+        $bag->later['deep'][] = 'b';
+        $bag->added[] = 'c';
+        echo count($copy), ' ', $bag->items[0], ' ', $bag->items['n'], ' ', $bag->later['deep'][0];
+        echo ' ', $bag->added[0], PHP_EOL;
+    }
+
+    public static function start(int $none): int
+    {
+        self::fill(new Bag());
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "0 aa 2 b c\n0\n");
+
+    Ok(())
+}
