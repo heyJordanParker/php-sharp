@@ -164,14 +164,6 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
     node.visit_children(&mut |child| referenced(child, names));
 }
 
-/// The local that holds the shared value of the variable the expression names.
-pub(super) fn shared(body: &Body, expression: &Expression<'_>) -> Option<mir::Local> {
-    match expression {
-        Expression::Variable(Variable::Direct(one)) => body.shared.get(one.name).copied(),
-        _ => None,
-    }
-}
-
 /// The variable a loop's `&$value` names.
 pub(super) fn referenced_value<'arena>(target: &Expression<'arena>) -> Option<&'arena [u8]> {
     match target {
