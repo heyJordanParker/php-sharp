@@ -987,6 +987,9 @@ impl Builder {
 
     /// The steps Z3 has counted in this solver's context, the measure its limit is in.
     pub(crate) fn steps(&self) -> u64 {
+        if std::env::var_os("SHARP_Z3_NO_STATISTICS").is_some() {
+            return 0;
+        }
         // SAFETY: statistics of this solver, held while this call reads them.
         unsafe {
             let stats = Z3_solver_get_statistics(self.c, self.solver);
