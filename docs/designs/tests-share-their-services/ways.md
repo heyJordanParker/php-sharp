@@ -34,7 +34,9 @@ builder.ConfigureTestServices(services =>
 
 `HybridCache` runs as in the app. A test that replaces nothing uses the real Redis, and .NET says nothing. PHP# refuses it.
 
-The Precedent of `Cache` is `HybridCache` already, and that of the container is .NET's. `effect` on a class was the one part that .NET doesn't have.
+The Precedent of `Cache` is `HybridCache` already, and that of the container is .NET's. A concrete class carries no mark in .NET, and now none in PHP#.
+
+An abstract class keeps `effect`. It has no code, so nothing can be read from it, and an app may add a class behind it later. Working the word out from the classes there are would change what every caller may do when somebody adds one. PHP# needs the promise for `uses` and for laws, which hold only over code that reaches nothing. .NET has neither.
 
 ## What it costs
 
@@ -53,7 +55,7 @@ On a small web app, whose test binds nothing:
 
 ## The five questions
 
-1. Yes: .NET's dependency injection, from the app's module to the test that replaces a service. One deviation, the compile error, is the language owner's own rule.
+1. Yes: .NET's dependency injection, from the app's module to the test that replaces a service. The compile error is the language owner's own rule, and the word on an abstract class belongs to the language's effects, which .NET doesn't have.
 2. Yes. `sharp/mago` and `Sharp.Data` both named .NET before, and now name it for the tests too.
 3. One fact: whether a class itself reaches the outside. Its code holds it, and nothing repeats it.
 4. Yes. Each method's summary already holds its own effects apart from its calls.

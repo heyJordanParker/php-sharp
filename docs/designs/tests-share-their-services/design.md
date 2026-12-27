@@ -28,7 +28,7 @@ A web app asked on 12-26: its 142 test files each bind the same ten services, an
 
 - **12-26:** "why are we typing stuff taht can easily be taken from the code". The word on a class behind an effect goes.
 - **12-23:** "Stop the build, and name the line to write", on a test that reaches a real effect it doesn't name. That stays: each test file names each real thing it reaches.
-- **11-19:** "then it's fine, approved", on effects as abstract classes, with a real class and a fake. The abstract class and the fakes stay. The word `effect` on the real class goes, so this ruling changes.
+- **11-19:** "then it's fine, approved", on effects as abstract classes, with a real class and a fake. The word on the real class goes, so this ruling changes.
 
 ## Problem
 
@@ -65,7 +65,7 @@ An effect is what a method does beyond computing its result, such as a file, the
 
 ## Solution
 
-A class behind an effect is real when its own code calls out of PHP#. The build reads that from the code, and nobody writes it. `effect` stays on the abstract class alone, where it says that this is a thing a test can swap.
+A class behind an effect is real when its own code calls out of PHP#. The build reads that from the code, and nobody writes it. `effect` stays on the abstract class alone. That class has no code to read, so the word is its promise to every caller: what is behind it may reach the outside.
 
 - `SystemClock` calls PHP for the time, so it is real, and a test names it.
 - `RedisCache` only calls the connection it is given. A test names the connection.
@@ -75,7 +75,7 @@ A class behind an effect is real when its own code calls out of PHP#. The build 
 
 ## Ways
 
-[ways.md](ways.md) compares five, and answers the five questions. Two agents came to the chosen one alone. It keeps most of 11-19: the abstract class, the module that picks the real one, and the fakes. How the build knows what is real is new.
+[ways.md](ways.md) compares five, and answers the five questions. Two agents came to the chosen one alone. It keeps the abstract class, the module that picks the real one, and the fakes of 11-19. How the build knows what is real is new.
 
 ## User's perspective
 
@@ -93,7 +93,7 @@ error[real-effect-in-test]: `CheckoutTests.pays` reaches the real `SystemRedisCo
    = Help: Bind `FakeCache` in the test module, or `SystemRedisConnection` to test against the real one.
 ```
 
-So the test names three things less, and the one real thing that had no line:
+So the test becomes shorter:
 
 ```diff title="tests/CheckoutTests.sharp"
   module : App.Shop
@@ -127,7 +127,7 @@ From nothing, four facts:
 The design of 11-19 has the first three. The fourth is what it missed.
 
 ```diff
-  effect abstract class Clock      what a test can swap
+  effect abstract class Clock      may reach the outside, whatever is behind it
 - effect class SystemClock         real, because the word says so
 + class SystemClock                real, because its code calls PHP
 - effect class RedisCache          real too, and it isn't
@@ -255,6 +255,8 @@ No line changes:
 ```diff
 - - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
 + - Services and their tests: .NET's dependency injection, whole. `singleton`, `scoped` and `transient` services, given through constructors. A class behind an abstract one is an ordinary class. A test starts from the app's own services and replaces the ones it wants, as `WebApplicationFactory` and `ConfigureTestServices` do.
++   - Deviation: `effect` on an abstract class <- the build tells pure code from code that reaches the outside, and proves laws over pure code. .NET tells nobody.
++   - Deviation: a test replaces only what is behind an effect, as today <- it runs the app's own code, and no copy of it.
 +   - Deviation: a test that reaches the outside through a service it doesn't name is a compile error <- no test charges a card by accident. .NET runs it.
 - - A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
 ```
@@ -357,8 +359,8 @@ Other projects: the web app takes the word off its classes, renames its Redis co
 
 ## Revisions
 
-8. The Precedent is .NET's dependency injection for the app and its tests, in place of a TypeScript library for this part alone.
-7. The word `effect` goes from every class that isn't abstract. Kept and checked, it held one fact twice.
+8 and 9. The Precedent is .NET's dependency injection, for the app and its tests.
+7. The word goes from every class that isn't abstract.
 4 to 6. The build checks the word.
 
 1 to 3: a test module that many files share.
