@@ -1275,7 +1275,9 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let lives = context.append_basic_block(function, "lives");
                 let roots = context.append_basic_block(function, "roots");
                 let entries = layouts::table(context);
-                let last = builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
+                // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
+                let holders = builder.build_and(count, integer.const_int(!(1 << 60), false), "")?;
+                let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
