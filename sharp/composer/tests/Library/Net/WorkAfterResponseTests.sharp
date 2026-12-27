@@ -4,12 +4,6 @@ import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Sharp.Testing.TestServer;
 
-module : Sharp.Tests.Net
-{
-    singleton Journal = new Journal();
-    scoped Visit(Journal journal) = new Visit(journal);
-}
-
 public final class WorkAfterResponseTests
 {
     public WorkAfterResponseTests(
