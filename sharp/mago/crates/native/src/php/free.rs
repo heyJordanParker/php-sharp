@@ -286,6 +286,7 @@ impl Front<'_> {
             inherited: Vec::new(),
             parent: Vec::new(),
             above: Vec::new(),
+            destructs: false,
             interface: true,
             restricted: Vec::new(),
             signatures,
