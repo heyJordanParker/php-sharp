@@ -5090,9 +5090,18 @@ fn compile_asks_for_the_effect_a_class_is_given_and_not_for_the_class() {
             .as_str(),
     );
     for (path, code) in [
-        ("app/Access/Seal.sharp", "namespace App.Access;\n\ninternal effect abstract class Seal\n{\n    internal abstract int press() readonly;\n}\n"),
-        ("app/Access/WaxSeal.sharp", "namespace App.Access;\n\nimport Sharp.Interop.Import;\n\ninternal class WaxSeal : Seal\n{\n    [Import(\"time\")]\n    private static int now() uses Clock;\n\n    internal override int press() readonly => WaxSeal.now() > 0 ? 1 : 0;\n}\n"),
-        ("app/Access/Module.sharp", "namespace App.Access;\n\nmodule\n{\n    scoped Marks = Stamps;\n    scoped Report = Report;\n    scoped Seal = WaxSeal;\n}\n"),
+        (
+            "app/Access/Seal.sharp",
+            "namespace App.Access;\n\ninternal effect abstract class Seal\n{\n    internal abstract int press() readonly;\n}\n",
+        ),
+        (
+            "app/Access/WaxSeal.sharp",
+            "namespace App.Access;\n\nimport Sharp.Interop.Import;\n\ninternal class WaxSeal : Seal\n{\n    [Import(\"time\")]\n    private static int now() uses Clock;\n\n    internal override int press() readonly => WaxSeal.now() > 0 ? 1 : 0;\n}\n",
+        ),
+        (
+            "app/Access/Module.sharp",
+            "namespace App.Access;\n\nmodule\n{\n    scoped Marks = Stamps;\n    scoped Report = Report;\n    scoped Seal = WaxSeal;\n}\n",
+        ),
     ] {
         std::fs::write(directory.path().join(path), code).unwrap();
     }
