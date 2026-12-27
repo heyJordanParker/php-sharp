@@ -613,7 +613,21 @@ release_starts_on_a_branch_at_its_commit() {
   git clone -q "$origin" "$folder/checkout"
   mkdir -p "$folder/checkout/sharp/bin"
   cp "$root/sharp/bin/network" "$root/sharp/bin/release" "$folder/checkout/sharp/bin/"
+  # board-check lacks a finished thread for the commit bin/unfinished names.
+  # shellcheck disable=SC2016 # The program is the stand-in's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' '[[ $1 == release ]] && ! grep -qx "$2" "$(dirname "$0")/unfinished" 2> /dev/null' \
+    > "$folder/bin/board-check"
+  chmod +x "$folder/bin/board-check"
   : > "$folder/starts"
+  echo "$released" > "$folder/bin/unfinished"
+  if PATH="$folder/bin:$PATH" RUNS="$folder/runs" STARTS="$folder/starts" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+    "$folder/checkout/sharp/bin/release" 1 > "$folder/release-unfinished.log" 2>&1 ||
+    [[ -s $folder/starts || -n $(git -C "$origin" for-each-ref refs/heads/release) ]]; then
+    echo "sharp/bin/release went on with a release board-check refused, and printed:" >&2
+    tail -n 12 "$folder/release-unfinished.log" >&2
+    return 1
+  fi
+  : > "$folder/bin/unfinished"
   for run in 1 1 2 3 4; do
     if PATH="$folder/bin:$PATH" RUNS="$folder/runs" STARTS="$folder/starts" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
       "$folder/checkout/sharp/bin/release" "$run" > "$folder/release-$run.log" 2>&1; then
@@ -2469,7 +2483,7 @@ land_ended_at_a_push_lands_on_the_next_run() {
     if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$new" || $held != "$new"$'\t'* || $held == *$'\n'* ]]; then
       echo "The land after one that ended $end didn't leave one land branch of $new: $held" >&2
       failed=1
-    elif [[ $printed != *'sharp/bin/merge mine "chore: two"'* ]]; then
+    elif [[ $printed != *"-f head=land/mine-${new:0:11} -f commit_message='chore: two"* ]]; then
       echo "sharp/bin/land didn't print the line that merges its branch: $printed" >&2
       failed=1
     fi
@@ -2709,78 +2723,34 @@ land_starts_from_the_newest_passed_commit() {
     return 1
   fi
 }
-# Writes a gh that merges as GitHub's call does, refusing a commit bin/unpassed lists, as master's ruleset does.
-merging_gh() {
-  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' 'bin=$(cd "$(dirname "$0")" && pwd)' \
-    'case "$*" in *check-runs*) echo "MAC_TESTS failure"; echo "SPEC is still running"; exit 0 ;; esac' \
-    'for argument; do case $argument in head=*) head=${argument#head=} ;; commit_message=*) message=${argument#commit_message=} ;; esac; done' \
-    'if grep -qx "$head" "$bin/unpassed" 2> /dev/null; then echo "{\"message\":\"Required status check is failing.\"}"; exit 1; fi' \
-    '[ -d "$bin/hub" ] || git clone -q "$bin/../origin.git" "$bin/hub"' \
-    'cd "$bin/hub" && git fetch -q origin && git switch -q -C master origin/master' \
-    'if ! git -c user.name=check -c user.email=check@example.com merge -q --no-ff "$head" -m "$message" > /dev/null 2>&1; then' \
-    '  git merge --abort; echo "{\"message\":\"Merge conflict\"}"; exit 1' 'fi' \
-    'git push -q origin master; echo "{\"sha\":\"$(git rev-parse HEAD)\"}"' > "$1/bin/gh"
-}
-# Pushes a land branch of <thread> from <base> that writes <text> to <file>.
-land_branch_of() {
-  local folder=$1 thread=$2 base=$3 file=$4 text=$5
-  git -C "$folder/tree" switch -q -C "$thread" "$base"
-  echo "$text" > "$folder/tree/$file"
-  git -C "$folder/tree" add "$file"
-  git -C "$folder/tree" commit -q -m "chore: $thread"
-  git -C "$folder/tree" push -q origin "HEAD:refs/heads/land/$thread-x"
-}
-# Two branches from one master both merge, each with its own version and commit. sharp/bin/merge refuses one whose
-# checks failed or still run, naming them, and one that conflicts with master, naming the file. A merge is taken back
-# with git revert -m 1, and its work lands again with a revert of that.
-branches_merge_without_a_turn() {
-  local folder="$TMPDIR/merge" printed base merged thread
+# The call sharp/bin/land prints merges the branch it pushed, with the title and the thread as the merge commit's message,
+# as GitHub's merge call does with master.
+thread_merges_with_the_call_land_prints() {
+  local folder="$TMPDIR/merge" printed head title="chore: the builder's change"
   land_fixture "$folder"
-  merging_gh "$folder"
-  base=$(git -C "$folder/tree" rev-parse HEAD)
-  land_branch_of "$folder" first "$base" one first
-  land_branch_of "$folder" second "$base" two second
-  land_branch_of "$folder" clash "$base" one clash
-  land_branch_of "$folder" failed "$base" three failed
-  git -C "$folder/tree" rev-parse HEAD > "$folder/bin/unpassed"
-  merge_in() {
-    (cd "$folder/tree" && PATH="$folder/bin:$PATH" sharp/bin/merge "$1" "fix: $1" 2>&1)
-  }
-  for thread in "first 0.1.1" "second 0.1.2"; do
-    if ! printed=$(merge_in "${thread% *}") || [[ $printed != *"version ${thread#* }."* ]]; then
-      echo "sharp/bin/merge didn't merge ${thread% *} as ${thread#* }: $printed" >&2
-      return 1
-    fi
-  done
-  if printed=$(merge_in clash) || [[ $printed != *"land/clash-x conflicts with master's "*" in one."* ]]; then
-    echo "sharp/bin/merge didn't refuse a conflicting branch with the file's name: $printed" >&2
+  echo one > "$folder/tree/one"
+  git -C "$folder/tree" add one
+  git -C "$folder/tree" commit -q -m "chore: one"
+  note_passed "$folder" mine
+  head=$(git -C "$folder/tree" rev-parse HEAD)
+  if ! printed=$(land_in "$folder" mine "$title"); then
+    echo "sharp/bin/land refused the thread: $printed" >&2
     return 1
   fi
-  if printed=$(merge_in failed) || [[ $printed != *"MAC_TESTS failure"*"SPEC is still running"* ]]; then
-    echo "sharp/bin/merge didn't refuse an unpassed branch with its checks' names: $printed" >&2
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'bin=$(cd "$(dirname "$0")" && pwd)' \
+    'for argument; do case $argument in head=*) head=${argument#head=} ;; commit_message=*) message=${argument#commit_message=} ;; esac; done' \
+    'git clone -q "$bin/../origin.git" "$bin/hub"' 'cd "$bin/hub"' \
+    'git -c user.name=check -c user.email=check@example.com merge -q --no-ff "origin/$head" -m "$message"' \
+    'git push -q origin master' > "$folder/bin/gh"
+  if ! (cd "$folder/tree" && PATH="$folder/bin:$PATH" bash -c "$(sed -n '/^gh api /,$p' <<< "$printed")"); then
+    echo "The call sharp/bin/land printed failed: $printed" >&2
     return 1
   fi
   git -C "$folder/tree" fetch -q origin master
-  merged=$(git -C "$folder/tree" rev-parse origin/master)
-  git -C "$folder/tree" switch -q -C takeback "$merged"
-  fixture_git "$folder/tree" revert -m 1 --no-edit "$merged" > /dev/null
-  git -C "$folder/tree" push -q origin "HEAD:refs/heads/land/takeback-x"
-  if ! printed=$(merge_in takeback); then
-    echo "sharp/bin/merge refused a take-back: $printed" >&2
-    return 1
-  fi
-  git -C "$folder/tree" fetch -q origin master
-  git -C "$folder/tree" switch -q -C again origin/master
-  fixture_git "$folder/tree" revert --no-edit HEAD^2 > /dev/null
-  git -C "$folder/tree" push -q origin "HEAD:refs/heads/land/again-x"
-  if ! printed=$(merge_in again); then
-    echo "sharp/bin/merge refused the work landed again: $printed" >&2
-    return 1
-  fi
-  git -C "$folder/tree" fetch -q origin master
-  if [[ $(git -C "$folder/tree" show origin/master:two) != second ]]; then
-    echo "The work taken back and landed again is missing from master." >&2
+  if [[ $(git -C "$folder/tree" rev-parse 'origin/master^2') != "$head" ||
+    $(git -C "$folder/tree" log -1 --format=%B origin/master) != "$title"$'\n\n'"Thread: mine" ]]; then
+    echo "The call sharp/bin/land printed didn't merge the branch with its title and thread: $printed" >&2
     return 1
   fi
 }
@@ -2991,7 +2961,7 @@ gate_mago_checks() {
   step land_refuses_a_commit_with_no_note
   step land_refuses_an_unpublished_image
   step land_refuses_what_spec_guard_refuses
-  step branches_merge_without_a_turn
+  step thread_merges_with_the_call_land_prints
   step land_ended_at_a_push_lands_on_the_next_run
   step land_reads_its_own_threads_note
   step land_starts_from_the_newest_passed_commit

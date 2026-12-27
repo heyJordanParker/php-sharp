@@ -38,6 +38,7 @@ export default defineConfig({
     'sharp/block-maintainer-lane-tree-git': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-edit-last-comments': 'error',
     'sharp/block-release-titles-on-ci': 'error',
+    'sharp/block-typed-releases': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-cat-without-input': 'error',
     'sharp/block-builder-main-checkout-git': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-lane-tree-removal': { severity: 'error', failurePolicy: 'fail' },

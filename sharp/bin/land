@@ -5,11 +5,13 @@ set -euo pipefail
 # submits it to the trunk. The commit it pushes is the commit that was checked: the builder first rebases the branch and
 # runs sharp/bin/check pre-land on that commit, on the test host, so the land rebases nothing, runs in under a minute, in
 # the foreground, and nothing changes the tree while it does. The branch holds the newest commit of master whose run
-# passed, so a broken sum fails nobody else's land, and one that conflicts with master's tip is refused before it costs a
-# run. It pushes the branch as land/<thread id>-<commit>, where sharp.yml and completes.yml run every check on that exact
-# commit, and once they pass, the line this prints merges it into whatever master is by then. Each land has a branch of
-# its own, so it pushes the new one with no force and deletes the thread's older ones only after, and a land that ends
-# between two pushes leaves the last checked commit or the new one on the remote.
+# passed, so a broken sum fails nobody else's land, and one that conflicts with master's tip is refused, with the files'
+# names, before it costs a run. It pushes the branch as land/<thread id>-<commit>, where sharp.yml and completes.yml run
+# every check on that exact commit, and once they pass, the call this prints merges it into whatever master is by then.
+# master's ruleset takes the call only when every check of that commit passed, so it asks for nobody's turn. The merge
+# commit's subject is the title, which sharp/bin/version reads, and landed.yml deletes the merged branch. Each land has a
+# branch of its own, so it pushes the new one with no force and deletes the thread's older ones only after, and a land
+# that ends between two pushes leaves the last checked commit or the new one on the remote.
 if (($# != 2)); then
   echo "usage: sharp/bin/land <thread id> <title>" >&2
   exit 2
@@ -31,6 +33,11 @@ sharp/bin/network git fetch --quiet --no-tags origin master
 rebase='git rebase --force-rebase --no-keep-empty origin/master'
 checked=$(git rev-parse HEAD)
 name="land/$thread-${checked:0:11}"
+if ! conflicts=$(git merge-tree --write-tree --name-only --no-messages origin/master HEAD); then
+  echo "$(git rev-parse --short HEAD) conflicts with master's $(git rev-parse --short origin/master) in $(sed 1d <<< "$conflicts" | paste -sd ' ' -). Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
+  echo "$rebase" >&2
+  exit 1
+fi
 passed=$(sharp/bin/network gh api \
   "repos/{owner}/{repo}/actions/workflows/sharp.yml/runs?event=push&status=success&per_page=100" \
   --jq '.workflow_runs[].head_sha')
@@ -41,11 +48,6 @@ if [[ -z $base ]]; then
 fi
 if ! git merge-base --is-ancestor "$base" HEAD; then
   echo "$(git rev-parse --short HEAD) lacks $(git rev-parse --short "$base"), the newest commit of master whose run passed. Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
-  echo "$rebase" >&2
-  exit 1
-fi
-if ! conflicts=$(git merge-tree --write-tree --name-only --no-messages origin/master HEAD); then
-  echo "$(git rev-parse --short HEAD) conflicts with master's $(git rev-parse --short origin/master) in $(sed 1d <<< "$conflicts" | paste -sd ' ' -). Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
   echo "$rebase" >&2
   exit 1
 fi
@@ -103,7 +105,7 @@ fi
 # A run that already checks this commit, running or passed, makes another run of the same tree an extra one.
 while read -r run status conclusion _; do
   [[ $status != completed || $conclusion == success ]] || continue
-  echo "Run $run already checks $(git rev-parse --short HEAD): merge it with sharp/bin/merge once it passes." >&2
+  echo "Run $run already checks $(git rev-parse --short HEAD): merge it once it passes." >&2
   exit 1
 done < <(sharp/bin/network gh api \
   "repos/{owner}/{repo}/actions/workflows/sharp.yml/runs?event=push&head_sha=$checked&per_page=100" \
@@ -134,4 +136,7 @@ fi
 git update-ref -d "refs/notes/$thread"
 echo "$name holds $(git rev-parse --short "$checked"), on origin/master $(git rev-parse --short origin/master)."
 echo "Watch its run: gh run watch \"\$(sharp/bin/network gh run list --workflow sharp.yml --branch $name --json databaseId --jq '.[0].databaseId')\" --interval 60 --exit-status"
-echo "Once it passed: sharp/bin/merge $thread \"$title\""
+echo "Once it passed and the thread is accepted, merge it with the call below. If GitHub answers that it conflicts, run"
+echo "sharp/bin/land again, which names the files."
+quoted=$(sed "s/'/'\\\\''/g" <<< "$title"$'\n\n'"Thread: $thread")
+echo "gh api --method POST 'repos/{owner}/{repo}/merges' -f base=master -f head=$name -f commit_message='$quoted'"
