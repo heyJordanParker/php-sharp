@@ -9532,11 +9532,14 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.Bytes;
 import Sharp.IOException;
 import Sharp.System.ExitCode;
 import Sharp.System.PosixSignal;
 import Sharp.System.Process;
 import Sharp.System.Stdio;
+import Sharp.System.TerminalProcess;
+import Sharp.System.TerminalSize;
 import Sharp.Time.Duration;
 
 public class Commands
@@ -9599,6 +9602,38 @@ public class Commands
         await this.process.run("sh", ["-c", "echo dropped"], stdio: Stdio.Discard);
         const shown = this.process.start("sh", ["-c", "echo shown"], stdout: Stdio.Inherit);
         this.console.writeLine(`${await shown.wait()}`);
+        const shell = await this.process.startInTerminal("sh", keepAt: "kept.sock");
+        await shell.writeInput("stty -echo; echo ready-$((1 + 1))\n");
+        await this.until(shell, "ready-2");
+        await shell.resize(new TerminalSize(100, 30));
+        const again = await this.process.attach("kept.sock");
+        if (again is not null) {
+            await again.writeInput("stty size; echo done-$((2 + 2))\n");
+            await this.until(again, "done-4");
+            await again.writeInput("exit 7\n");
+            while (await again.readOutputChunk() is Bytes rest) {}
+            this.console.writeLine(`${await again.wait()}`);
+        }
+        this.console.writeLine(await shell.readOutputChunk() is null ? "taken over" : "still read");
+        try {
+            await shell.writeInput("late");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(await this.process.attach("kept.sock") is null ? "nothing kept" : "kept");
+        const own = await this.process.startInTerminal("cat");
+        await own.writeInput("typed\n");
+        await own.closeInput();
+        await own.readOutput();
+        this.console.writeLine(`${await own.wait()}`);
+        const told = await this.process.startInTerminal("sleep", ["30"]);
+        await told.signal(PosixSignal.SIGTERM);
+        this.console.writeLine(`${await told.wait()}`);
+        try {
+            await this.process.startInTerminal("no-such-program");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
         this.console.writeLine(`killed ${await endless.wait()}`);
@@ -9606,6 +9641,17 @@ public class Commands
         await this.process.waitForSignal(PosixSignal.SIGTERM);
         this.console.writeLine("told to stop");
         this.process.exit(ExitCode.failure);
+    }
+    private async void until(TerminalProcess shell, string text)
+    {
+        let read = "";
+        while (await shell.readOutputChunk() is Bytes chunk) {
+            read += global.base64_decode(chunk.value, true) as string;
+            if (global.str_contains(read, text)) {
+                return;
+            }
+        }
+        this.console.writeLine(`ended before ${text}`);
     }
 }
 SHARP
@@ -9637,6 +9683,13 @@ Process.run: the folder /no-such-folder is not there
 inherited
 shown
 0
+7
+taken over
+ChildProcess.writeInput: a newer attach took the program over
+nothing kept
+0
+-1
+Process.startInTerminal: no-such-program: No such file or directory (os error 2)
 killed -1
 told to stop
 OUTPUT
