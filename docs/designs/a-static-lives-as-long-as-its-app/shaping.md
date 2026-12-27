@@ -1,0 +1,109 @@
+# A static lives as long as its app: Shaping
+
+## Questions
+
+1. Add, remove, refactor, or rewrite? Refactor. The native server gets one meaning for a worker, and the per-request copy of statics goes.
+2. Which one system Precedent? FrankenPHP's worker mode, which `docs/architecture/slices/32-hosts.md` already names for PHP#'s hosts: "FrankenPHP runs one PHP request per worker thread, and Octane on Swoole runs one per worker process, so each worker has its own statics and singletons." A worker holds one app and serves one request at a time, start to end.
+3. Which project builds the Capability? PHP#. The native web server in `sharp/runtime` (`server`, `web`, `src/statics.rs`) and the native compiler in `sharp/mago/crates/native` own it, both in the server lane.
+
+## Root cause
+
+Commit `ef79b9a07b8` gives each request a fresh copy of every class's statics and drops it as the request ends, "as on PHP's engine", which is php-fpm's lifetime and not the spec's. It did so because the tasks lane's coroutine change lets a second request run on a thread while the first one waits, so a thread is no longer a worker that serves one request at a time. Nobody decided what a worker is after that change: the spec's "one app in each worker" lost its worker. Every shape below names what a worker is.
+
+## Energy level
+
+A careful adjustment inside the native server. No language change and no new setting.
+
+## Requirements
+
+| R | Requirement | Status | Source |
+|---|-------------|--------|--------|
+| R0 | A native web app keeps what it caches in a static across the requests of one worker, so `Sharp.Data` stops rebuilding each table's model on every request | Core goal | "`EntityModel.mappingOf` rebuilds it on every request: about 137,000 of the 1-row page's 240,000 instructions" (first post); the language owner's 100x goal, @th_gwlvcnl6rmd6 |
+| R1 | Each request sees what the last request of its worker left in a static: the hits page answers `hits 1`, `hits 2`, `hits 3` on one worker | Must-have | "Under php-http each worker's app serves request after request, so each request sees what the last one left" (`docs/spec.md` line 925); first post's Done when |
+| R2 | A new compile starts fresh statics | Must-have | "until php-http takes a new compile, which starts a new app in each worker" (`docs/spec.md` line 925) |
+| R3 | No two requests in flight share statics: a request that keeps a value in a static and then waits reads its own value back under 96 clients | Must-have | Done when of the thread on requests that hold their server thread; Jarvis there: "two requests share those statics ... in the middle of their work" |
+| R4 | A request that waits on a time or a database frees its thread for other requests | Must-have | "A native web request now waits without holding its worker ... 96 clients get a median of 101 ms, against 803 ms before" (tasks lane builder) |
+| R5 | Each request has its own superglobals and request state | Must-have | php# on the DbContext speed thread: "Give each request its own superglobals" |
+| R6 | The memory each worker adds is stated | Must-have | "the memory each thread adds is stated" (Done when of the thread on requests that hold their server thread) |
+| R7 | No PHP# code reaches a static from two threads at once | Must-have | Follows from refcounts being plain `Cell<i64>` (`sharp/runtime/src/value.rs:49`) and PHP#'s rule that every incorrect way is impossible |
+
+## Boundaries
+
+- X1: No R without a quoted source, so no Capability nobody asked for.
+- X2: No R for a case nobody ever hit.
+- X3: The R list of the picked shape is frozen, and a change to it starts here.
+- X4: The simplest shape that passes every R wins.
+- X5: Every UX R passes the principle that only excellent UX ships.
+- X6: The fit check names the Problem the request solves.
+- X7: No change to php-http, the PHP engine's host.
+- X8: No new language syntax and no new setting.
+
+## Shapes
+
+### CURRENT: each request copies the statics
+
+| Part | Mechanism | Flag |
+|------|-----------|:----:|
+| C1 | `sharp_statics` copies the program's statics object on a request's first use, into `COPIED` | |
+| C2 | `pause` takes `COPIED` off the thread with the request and puts it back | |
+| C3 | `statics::forget` drops `COPIED` as each request ends | |
+
+### A: a worker is a thread
+
+Sketched by a fresh agent.
+
+| Part | Mechanism | Flag |
+|------|-----------|:----:|
+| A1 | Each statics object is a thread-local global in a web build, as singletons are (`llvm.rs:397`) | |
+| A2 | `sharp_statics`, `COPIED`, `Copied` and `per_request` go; `pause` and request end leave compiled statics alone | |
+| A3 | Request end no longer runs `__destruct` on an object a static holds | ⚠️ |
+
+### B: a worker is the process
+
+Sketched by a fresh agent.
+
+| Part | Mechanism | Flag |
+|------|-----------|:----:|
+| B1 | Statics are the program's one global, shared by every thread | |
+| B2 | Sound only with all app code on one thread, since refcounts and in-place writes are not atomic | |
+
+### C: a worker is an app a request holds from start to end
+
+| Part | Mechanism | Flag |
+|------|-----------|:----:|
+| C1 | A worker is one app: one set of compiled statics, `COPIED` today. Each thread keeps a stack of idle workers. PHP texts' statics, the globals and the superglobals stay with the request, as today | |
+| C2 | A request takes the top idle worker of its thread as it starts, or a new one when none is idle, and holds it through every wait, as `Kept` already carries `COPIED` | |
+| C3 | A request that ends gives its worker back to the stack instead of dropping it. One that ends by `request-timeout` or the memory budget drops it, as every request's statics are dropped today, so a half-run initial value never reaches the next request | 🟡 |
+| C4 | A new compile is a new generation with new threads, so its stacks start empty | |
+
+## Fit check
+
+Problem: a native web app pays for every static cache again on each request.
+
+| R | Requirement, in full | Status | CURRENT | A | B | C |
+|---|----------------------|--------|:-------:|:-:|:-:|:-:|
+| R0 | A native web app keeps what it caches in a static across the requests of one worker | Core goal | ❌ | ✅ | ✅ | ✅ |
+| R1 | Each request sees what the last request of its worker left in a static | Must-have | ❌ | ✅ | ✅ | ✅ |
+| R2 | A new compile starts fresh statics | Must-have | ✅ | ✅ | ✅ | ✅ |
+| R3 | No two requests in flight share statics | Must-have | ✅ | ❌ | ❌ | ✅ |
+| R4 | A request that waits frees its thread for other requests | Must-have | ✅ | ✅ | ✅ | ✅ |
+| R5 | Each request has its own superglobals and request state | Must-have | ✅ | ✅ | ✅ | ✅ |
+| R6 | The memory each worker adds is stated | Must-have | ❌ | ❌ | ❌ | 🟡✅ |
+| R7 | No PHP# code reaches a static from two threads at once | Must-have | ✅ | ✅ | ❌ | ✅ |
+
+Notes:
+
+- CURRENT fails R0 and R1: the hits page answers `hits 1` three times (the data lane builder's run on @th_fe3pjiuygqi6-9642pj).
+- A fails R3: request A writes the tenant static, waits on its query, and request B on the same thread overwrites it before A reads it back.
+- B fails R3 for the same reason across every thread, and R7: refcounts are `Cell<i64>` and `hits++` writes in place.
+- CURRENT, A and B state no memory per worker. C's design counts it in its Done when (S3), so C passes R6 by its proof.
+
+## Spikes
+
+- S1, cleared by reading: request end runs `destructors::end()`, which ends each object armed on the thread. Only the PHP-text interpreter arms one (`native/src/interpret.rs:1915`), and `docs/spec.md` gives a PHP# class no `__destruct`, so no object in a worker's compiled statics is ever armed. The part that would have kept such objects from their destructor goes from C.
+- S2, cleared by reading: a request cut by `request-timeout` or the memory budget ends through the same request end as today, and C3 drops its worker on that path with `statics::forget`, the call that drops every request's statics today.
+- S3, for the build's proof: resident memory of the 1-row DbContext page under 96 clients with C beside CURRENT, and how many workers each thread made.
+
+## Picked shape
+
+C. It is the only shape that keeps R3 and R4 both: each worker still serves one request at a time, as FrankenPHP's does, and a waiting request still frees its thread.
