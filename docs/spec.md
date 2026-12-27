@@ -275,7 +275,7 @@ Never assign to a parameter. Declare a local for the new value with `let`, and r
 
 <!-- example guide-parameters: members -->
 ```csharp
-private static int next(int n)
+public static int next(int n)
 {
     let changed = n;
     changed = changed + 1;
@@ -6018,7 +6018,7 @@ Circle circle = this.next();
 if (circle is Square) { … }            // compile error: This pattern never matches the value it tests.
 ```
 
-**A check knows a value from three facts alone:** its declared type, a literal written in the expression, and the narrowing of this section. A named constant, a local and a computed value read as their declared or widened type, so `var n = 5;` then `if (n > 3)` compiles, as `Billing.TRIAL_DAYS > 7 ? 3 : 1` does, and `if (true)` is a compile error. A law may state what always holds, since its proof judges it, so only a test that can never match is an error there.
+**A check knows a value from three facts alone:** its declared type, a literal written in the expression, and the narrowing of this section. A named constant, a local and a computed value read as their declared or widened type, so `let n = 5;` then `if (n > 3)` compiles, as `Billing.TRIAL_DAYS > 7 ? 3 : 1` does, and `if (true)` is a compile error. A law may state what always holds, since its proof judges it, so only a test that can never match is an error there.
 
 <!-- example decided-tests: members
 public const int TRIAL_DAYS = 14;
@@ -6026,8 +6026,8 @@ public const int TRIAL_DAYS = 14;
 ```csharp
 public int grace()
 {
-    var days = 5;
-    if (days > 3) { return TRIAL_DAYS > 7 ? 3 : 1; }   // compiles: a local and a constant are read by their type
+    let days = 5;
+    if (days > 3) { return Example.TRIAL_DAYS > 7 ? 3 : 1; }   // compiles: a local and a constant are read by their type
     if (true) { return 0; }                            // compile error: a written literal decides the test
     return days;
 }
