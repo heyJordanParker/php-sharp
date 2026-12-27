@@ -2,6 +2,9 @@
 //! the Lean list function it is.
 
 use mago_analyzer::smaller::literal;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::array::TArray;
+use mago_codex::ttype::union::TUnion;
 use mago_names::binding::Binding;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -39,14 +42,14 @@ impl Body<'_, '_> {
         let refuse = |body: &mut Self| {
             body.unmodeled(for_of.span(), "a loop that does more than count or sum".to_owned(), issues::LOOP);
         };
-        let element = match &for_of.target {
-            ForOfTarget::Value(element) if self.is_list(for_of.expression) => names::identifier(element.name.value),
+        let (key, element) = match &for_of.target {
+            ForOfTarget::Value(element) if self.is_list(for_of.expression) => {
+                (None, names::identifier(element.name.value))
+            }
             // Spec sections 12 and 17: a loop over a `Map` takes each entry as its key and its value.
-            ForOfTarget::Unpack(entry) if self.is_map(for_of.expression) => format!(
-                "({}, {})",
-                names::identifier(entry.first.name.value),
-                names::identifier(entry.second.name.value)
-            ),
+            ForOfTarget::Unpack(entry) if self.is_map(for_of.expression) => {
+                (Some(names::identifier(entry.first.name.value)), names::identifier(entry.second.name.value))
+            }
             _ => return refuse(self),
         };
         let mut additions = Vec::new();
@@ -73,16 +76,25 @@ impl Body<'_, '_> {
             locals.push(names::identifier(name.name.value()));
         }
 
-        if let ForOfTarget::Unpack(_) = for_of.target {
-            return refuse(self);
-        }
         let list = self.value(for_of.expression);
         let r#type = self.checked.types().expression_type(for_of.expression);
         let sort = self.sort_of(&element_type(r#type));
+        // A loop over a `Map` walks its values, with the key at each place of the keys beside it.
+        let (list, keys) = match key {
+            Some(key) => {
+                let Some(held) = key_type(r#type) else {
+                    return refuse(self);
+                };
+                let keys = (key, self.sort_of(&held), format!("(Map.keys {list})"));
+
+                (format!("(Map.values {list})"), Some(keys))
+            }
+            None => (list, None),
+        };
         let outer = std::mem::replace(&mut self.accumulators, accumulators);
         let mut sums: Vec<(String, Vec<String>)> = Vec::new();
         for (addition, local) in additions.iter().zip(locals) {
-            let Some(added) = self.added((&element, &sort), for_of.span(), &list, addition) else {
+            let Some(added) = self.added((&element, &sort), keys.as_ref(), for_of.span(), &list, addition) else {
                 self.accumulators = outer;
                 return refuse(self);
             };
@@ -101,7 +113,14 @@ impl Body<'_, '_> {
 
     /// The `Int` that `addition` adds over the elements of `list`, each named `element`, or `None` when a condition or
     /// the value it adds is no pure term.
-    fn added(&mut self, (element, sort): (&str, &str), span: Span, list: &str, addition: &Addition) -> Option<String> {
+    fn added(
+        &mut self,
+        (element, sort): (&str, &str),
+        keys: Option<&(String, String, String)>,
+        span: Span,
+        list: &str,
+        addition: &Addition,
+    ) -> Option<String> {
         let start = self.reads_so_far();
         let mut conditions = Vec::new();
         for (condition, holds) in &addition.conditions {
@@ -131,16 +150,25 @@ impl Body<'_, '_> {
         let term = if conditions.is_empty() { amount } else { format!("(ite {} {amount} 0)", smt::all(&conditions)) };
         let binders: Vec<String> = captured.iter().map(|(local, sort)| format!("({local} {sort})")).collect();
         let passed: String = captured.iter().map(|(local, _)| format!(" {local}")).collect();
+        let (keyed, key, walked, given) = match keys {
+            Some((key, sort, keys)) => (
+                format!("(«$keys» (Seq {sort})) "),
+                format!("({key} (seq.nth «$keys» «$at»)) "),
+                " «$keys»",
+                format!(" {keys}"),
+            ),
+            None => (String::new(), String::new(), "", String::new()),
+        };
         let define = |function: &str| {
             format!(
-                "(define-fun-rec {function} ((«$list» (Seq {sort})) («$at» Int) {}) Int \
-                 (ite (>= «$at» (seq.len «$list»)) 0 (let (({element} (seq.nth «$list» «$at»))) \
-                 (+ {term} ({function} «$list» (+ «$at» 1){passed})))))",
+                "(define-fun-rec {function} ((«$list» (Seq {sort})) («$at» Int) {keyed}{}) Int \
+                 (ite (>= «$at» (seq.len «$list»)) 0 (let ({key}({element} (seq.nth «$list» «$at»))) \
+                 (+ {term} ({function} «$list» (+ «$at» 1){walked}{passed})))))",
                 binders.join(" ")
             )
         };
 
-        Some(smt::recursive(define, |function| format!("({function} {list} 0{passed})")))
+        Some(smt::recursive(define, |function| format!("({function} {list} 0{given}{passed})")))
     }
 
     /// The additions to locals of a counting or summing loop's body `statement`, under `conditions`, or `false` when
@@ -196,4 +224,12 @@ impl Body<'_, '_> {
             _ => false,
         }
     }
+}
+
+/// The type of the keys a `Map` of `collection` holds.
+fn key_type(collection: &TUnion) -> Option<TUnion> {
+    collection.types.iter().find_map(|atomic| match atomic {
+        TAtomic::Array(TArray::Keyed(map)) => map.parameters.as_ref().map(|(key, _)| key.as_ref().clone()),
+        _ => None,
+    })
 }
