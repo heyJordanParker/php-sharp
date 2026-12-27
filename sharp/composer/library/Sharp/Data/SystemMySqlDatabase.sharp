@@ -6,18 +6,36 @@ public effect class SystemMySqlDatabase : Database, Disposable
 {
     private DriverConnection database;
 
-    public SystemMySqlDatabase(string connection, string? user = null, string? password = null)
-    {
+    public SystemMySqlDatabase(
+        string connection,
+        string? user = null,
+        string? password = null,
+        private List<DbConnectionInterceptor> interceptors = [],
+    ) {
         this.database = new DriverConnection("mysql", connection, user, password);
     }
 
     public void dispose()
     {
         this.database.close();
+        this.connectionGiven();
+    }
+
+    protected override async void connectionTaken()
+    {
+        for (const interceptor of this.interceptors) {
+            await interceptor.connectionOpened(this);
+        }
     }
 
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
+
+    // A subclass may override `query` to see each statement, so only this class itself reads past it.
+    internal override async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
+        Class.of(this) == typeof(SystemMySqlDatabase)
+            ? await this.inTurn(this.database.rows(sql, parameters))
+            : (await this.query(sql, parameters)).map(row => row.values());
 
     public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.queryFirst(sql, parameters));
@@ -25,16 +43,36 @@ public effect class SystemMySqlDatabase : Database, Disposable
     public override async Any? scalar(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.scalar(sql, parameters));
 
-    public override async int execute(string sql, List<Any?> parameters = []) =>
-        await this.inTurn(this.database.execute(sql, parameters));
+    public override async int execute(string sql, List<Any?> parameters = [])
+    {
+        this.checkWrites("execute");
 
-    internal override async int upsert(string sql, List<Any?> parameters) =>
-        await this.inTurn(this.database.upsert(sql, parameters));
+        return await this.inTurn(this.database.execute(sql, parameters));
+    }
+
+    internal override async int upsert(string sql, List<Any?> parameters)
+    {
+        this.checkWrites("execute");
+
+        return await this.inTurn(this.database.upsert(sql, parameters));
+    }
 
     protected override async void begin()
     {
         await this.database.batch("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
         await this.database.batch("START TRANSACTION");
+    }
+
+    protected override async void beginReadCommitted()
+    {
+        await this.database.batch("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        await this.database.batch("START TRANSACTION");
+    }
+
+    protected override async void beginRead()
+    {
+        await this.database.batch("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+        await this.database.batch("START TRANSACTION READ ONLY");
     }
 
     protected override async void commit()

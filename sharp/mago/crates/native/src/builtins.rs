@@ -34,6 +34,17 @@ pub(crate) const PACK_INTS: Builtin = Builtin {
     missing: false,
 };
 
+/// `max` and `min` of two `float`s, where the built-in of the name takes two `int`s.
+pub(crate) fn of_floats(name: &[u8]) -> Option<Builtin> {
+    let symbol = match name {
+        b"max" => "sharp_greater_float",
+        b"min" => "sharp_lesser_float",
+        _ => return None,
+    };
+
+    Some(Builtin { symbol, parameters: &[Type::Float, Type::Float], returns: Type::Float, missing: false })
+}
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
@@ -69,6 +80,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"intval" if arguments == 1 => ("sharp_intval", TEXT, Type::Int),
         // Only the standard library names them, with lists that hold a value.
         b"max" if arguments == 1 => ("sharp_max", INTS, Type::Int),
+        b"max" if arguments == 2 => ("sharp_greater_int", &[Type::Int, Type::Int], Type::Int),
+        b"min" if arguments == 2 => ("sharp_lesser_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
@@ -117,6 +130,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"substr" => ("sharp_substr", &[TEXT, INT, INT], TEXT, false),
         b"str_repeat" => ("sharp_str_repeat", &[TEXT, INT], TEXT, false),
         b"implode" => ("sharp_implode", &[TEXT, TEXTS], TEXT, false),
+        b"explode" if arguments == 2 => ("sharp_explode_all", &[TEXT, TEXT], TEXTS, false),
         b"explode" => ("sharp_explode", &[TEXT, TEXT, INT], TEXTS, false),
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
         b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
@@ -137,6 +151,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"json_encode" if arguments == 1 => ("sharp_json_encode_value", &[Type::Mixed], TEXT, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
+        b"trim" if arguments == 2 => ("sharp_trim_characters", &[TEXT, TEXT], TEXT, false),
+        b"strpos" if arguments == 2 => ("sharp_strpos_first", &[TEXT, TEXT], INT, true),
         b"ltrim" if arguments == 2 => ("sharp_ltrim_characters", &[TEXT, TEXT], TEXT, false),
         b"str_split" if arguments == 1 => ("sharp_str_split", &[TEXT], TEXTS, false),
         b"intval" if arguments == 2 => ("sharp_intval_base", &[TEXT, INT], INT, false),

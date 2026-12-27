@@ -491,6 +491,14 @@ mod text {
         List::new(parts.collect())
     }
 
+    /// Where `needle` first stands in `text`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_first(text: Taken, needle: Taken) -> i64 {
+        let first = string::strpos(&text, &needle, 0).ok().flatten();
+
+        first.unwrap_or(-1)
+    }
+
     /// The code point, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
@@ -533,6 +541,11 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
         Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_trim_characters(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::trim(&text, Some(&characters), warn).to_vec()))
     }
 
     #[unsafe(no_mangle)]
@@ -664,6 +677,11 @@ mod text {
         let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
 
         Text::new(string::implode(&separator, &pieces))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_explode_all(separator: Taken, text: Taken) -> List<Text> {
+        texts(string::explode(&separator, &text, i64::MAX).unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]
@@ -930,6 +948,30 @@ pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_abs_int(value: i64) -> i64 {
     value.wrapping_abs()
+}
+
+/// PHP's `max` of two `int`s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_greater_int(first: i64, second: i64) -> i64 {
+    first.max(second)
+}
+
+/// PHP's `min` of two `int`s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_lesser_int(first: i64, second: i64) -> i64 {
+    first.min(second)
+}
+
+/// PHP's `max` of two `float`s, which keeps the first where neither is greater.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_greater_float(first: f64, second: f64) -> f64 {
+    if second > first { second } else { first }
+}
+
+/// PHP's `min` of two `float`s, which keeps the first where neither is less.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_lesser_float(first: f64, second: f64) -> f64 {
+    if second < first { second } else { first }
 }
 
 /// PHP's `min`, as `sharp_max` is its `max`.

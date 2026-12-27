@@ -34,7 +34,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             CONNECTIONS.close(id);
             Ok(Vec::new())
         }
-        b"batch" | b"query" | b"first" | b"scalar" | b"execute" => {
+        b"batch" | b"query" | b"rows" | b"first" | b"scalar" | b"execute" => {
             let connection = CONNECTIONS.get(id)?;
             blocking(move || {
                 let connection = connection
@@ -173,6 +173,22 @@ fn statement(
     let mut rows = prepared.query(bound)?;
     let mut out = Vec::new();
     match operation {
+        b"rows" => {
+            let mut body = Vec::new();
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                let _ = write!(body, "i:{count};a:{}:{{", names.len());
+                for index in 0..names.len() {
+                    let _ = write!(body, "i:{index};");
+                    serialized_cell(&mut body, row.get_ref(index)?);
+                }
+                body.push(b'}');
+                count += 1;
+            }
+            let _ = write!(out, "a:{count}:{{");
+            out.extend_from_slice(&body);
+            out.push(b'}');
+        }
         b"query" => {
             let mut body = Vec::new();
             let mut count = 0;

@@ -132,14 +132,16 @@ impl<'program> Front<'program> {
     }
 
     /// What a read of each property that is a null pointer while unset throws, by its place.
-    pub(super) fn unset_places(&self, fields: &[Rc<Field<'program>>]) -> Vec<(usize, String)> {
+    pub(super) fn unset_places(&self, fields: &[Rc<Field<'program>>]) -> Vec<mir::Unset> {
         let held = |field: &Field<'_>| self.may_be_unset(field) && !self.boxed_unset(field);
         let unset = fields.iter().enumerate().filter(|(_, field)| held(field));
         unset
             .map(|(index, field)| {
                 let name = String::from_utf8_lossy(&named(field)).into_owned();
 
-                (index, format!("Typed property {name} must not be accessed before initialization"))
+                let message = format!("Typed property {name} must not be accessed before initialization");
+
+                mir::Unset { field: index, flag: None, exception: mir::Exception::InvalidOperation, message }
             })
             .collect()
     }

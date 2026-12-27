@@ -7,18 +7,36 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
 {
     private DriverConnection database;
 
-    public SystemPostgresDatabase(string connection, string? user = null, string? password = null)
-    {
+    public SystemPostgresDatabase(
+        string connection,
+        string? user = null,
+        string? password = null,
+        private List<DbConnectionInterceptor> interceptors = [],
+    ) {
         this.database = new DriverConnection("postgres", connection, user, password);
     }
 
     public void dispose()
     {
         this.database.close();
+        this.connectionGiven();
+    }
+
+    protected override async void connectionTaken()
+    {
+        for (const interceptor of this.interceptors) {
+            await interceptor.connectionOpened(this);
+        }
     }
 
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
+
+    // A subclass may override `query` to see each statement, so only this class itself reads past it.
+    internal override async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
+        Class.of(this) == typeof(SystemPostgresDatabase)
+            ? await this.inTurn(this.database.rows(sql, parameters))
+            : (await this.query(sql, parameters)).map(row => row.values());
 
     public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.queryFirst(sql, parameters));
@@ -26,8 +44,12 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     public override async Any? scalar(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.scalar(sql, parameters));
 
-    public override async int execute(string sql, List<Any?> parameters = []) =>
-        await this.inTurn(this.database.execute(sql, parameters));
+    public override async int execute(string sql, List<Any?> parameters = [])
+    {
+        this.checkWrites("execute");
+
+        return await this.inTurn(this.database.execute(sql, parameters));
+    }
 
     public override async void listen(string channel)
     {
@@ -52,6 +74,16 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     protected override async void begin()
     {
         await this.database.batch("BEGIN ISOLATION LEVEL SERIALIZABLE");
+    }
+
+    protected override async void beginReadCommitted()
+    {
+        await this.database.batch("BEGIN ISOLATION LEVEL READ COMMITTED");
+    }
+
+    protected override async void beginRead()
+    {
+        await this.database.batch("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     }
 
     protected override async void commit()

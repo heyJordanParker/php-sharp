@@ -91,6 +91,18 @@ impl<'program> Front<'program, '_> {
         }
         let kind = self.type_of(body, expression)?;
         let written = self.expression(body, expression)?;
+
+        self.boxed_as(body, expression, kind, written)
+    }
+
+    /// `written`, what `expression` gives as a `kind`, as a value of any type.
+    pub(super) fn boxed_as(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        kind: Type,
+        written: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
         match kind {
             Type::Mixed => Ok(written),
             Type::Int

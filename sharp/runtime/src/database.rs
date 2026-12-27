@@ -412,9 +412,12 @@ pub extern "C" fn sharp_database_failure(call: i64) -> List<Held> {
     let Some(Err(failure)) = calls.answers.remove(&call) else {
         return List::new(Vec::new());
     };
-    let parts =
-        [Mixed::text(failure.state.as_bytes()), Mixed::Int(failure.code), Mixed::text(failure.message.as_bytes())];
-    let slots = parts.map(Mixed::into_slot);
+    list([Mixed::text(failure.state.as_bytes()), Mixed::Int(failure.code), Mixed::text(failure.message.as_bytes())])
+}
+
+/// A `List<Any?>` of `values`.
+fn list(values: impl IntoIterator<Item = Mixed>) -> List<Held> {
+    let slots: Vec<_> = values.into_iter().map(Mixed::into_slot).collect();
 
     // SAFETY: each slot is a value of any type the list alone holds.
     unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), slots.len()) }
@@ -464,6 +467,12 @@ fn map(row: &Row) -> Keyed {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_rows(call: i64) -> List<crate::value::Reference> {
     List::new(rows_of(call).iter().map(|row| map(row).into_reference()).collect())
+}
+
+/// The rows of an ended call, each a `List` of its values, by their columns' places.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_values(call: i64) -> List<List<Held>> {
+    List::new(rows_of(call).iter().map(|row| list((0..row.len()).map(|at| cell(row, at)))).collect())
 }
 
 /// The first row of an ended call, or null.
