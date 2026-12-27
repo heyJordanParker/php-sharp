@@ -1675,7 +1675,12 @@ final class Legacy
     }
 
     /** How the front controller calls the member: `timeout`, `parallel`, or `plain` with neither. */
-    public static function way(): string
+    public static function is(string $way): bool
+    {
+        return self::way() === $way;
+    }
+
+    private static function way(): string
     {
         return (string) ($_GET['way'] ?? '');
     }
@@ -1730,30 +1735,18 @@ import Sharp.Net.HttpContext;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-extern Legacy uses none;
-
-internal class Held : Disposable
-{
-    public void dispose()
-    {
-        Legacy.log("disposed");
-    }
-}
-
 public class Web
 {
     public Web(private Work work, private Clock clock) {}
 
     public async void main(HttpContext context)
     {
-        const way = Legacy.way();
-
         try {
             using held = new Held();
 
-            if (way == "timeout") {
-                await this.clock.timeout(Duration.ofSeconds(60), this.work.outer(context));
-            } else if (way == "parallel") {
+            if (Legacy.is("timeout")) {
+                (await this.clock.timeout(Duration.ofSeconds(60), this.work.outer(context))).unwrap();
+            } else if (Legacy.is("parallel")) {
                 await Async.parallel(this.work.outer(context), this.work.beside());
             } else {
                 await this.work.outer(context);
@@ -1774,6 +1767,8 @@ public class Web
                 await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n\n    \
                 internal async string beside()\n    {\n        try {\n            await this.clock.sleep(Duration.ofSeconds(60));\n\n            \
                 return \"beside\";\n        } finally {\n            Legacy.log(\"beside finally\");\n        }\n    }\n}\n";
+    let held = "namespace App;\n\ninternal class Held : Disposable\n{\n    public void dispose()\n    {\n        \
+                Legacy.log(\"disposed\");\n    }\n}\n";
     let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
                   transient Work(Clock clock) = new Work(clock);\n}\n";
     let project = Project::new(
@@ -1781,6 +1776,7 @@ public class Web
         &[
             ("app/Legacy.php", ENDS_IN_A_CALL),
             ("app/Web.sharp", web),
+            ("app/Held.sharp", held),
             ("app/Work.sharp", work),
             ("app/Module.sharp", module),
         ],
