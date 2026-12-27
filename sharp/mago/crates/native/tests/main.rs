@@ -5041,7 +5041,7 @@ final class Adds
         $seen .= ' ' . var_export(isset($open->added), true);
         $plain = new Plain();
         $plain->self = $plain;
-        unset($plain);
+        $plain = null;
         $seen .= ' ' . gc_collect_cycles();
         try {
             $fixed = new Fixed();
