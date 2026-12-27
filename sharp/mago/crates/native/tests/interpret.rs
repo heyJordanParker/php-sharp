@@ -8385,6 +8385,9 @@ class Base
             is_callable([$other, "family"]),
             is_callable("self::made"),
             is_callable("static::extra"),
+            is_callable("Child::extra"),
+            is_callable([static::class, "extra"]),
+            get_called_class(),
             get_object_vars($other),
             get_parent_class($other),
         ];
@@ -8425,6 +8428,7 @@ class Outside
 "#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Base.php", source)], b"Outside", b"start", 1)?;
+    eprintln!("NAMES {:?}", functions.iter().map(|f| String::from_utf8_lossy(&f.name).into_owned()).collect::<Vec<_>>());
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
