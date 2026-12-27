@@ -463,7 +463,11 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                             tested = false;
                             break 'arms;
                         };
-                        test.conditions.push(condition);
+                        // The guard reads what the pattern binds, so it is asked where those names are bound.
+                        let bound = test.lets.iter().rev().fold(condition, |body, (name, value)| {
+                            format!("(let (({name} {value})) {body})")
+                        });
+                        test.conditions.push(bound);
                         let guarded = format!("{written} is {pattern} && {}", self.source(guard.condition.span()));
                         (guarded.clone(), format!("!({guarded})"))
                     }
