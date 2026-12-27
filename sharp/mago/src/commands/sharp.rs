@@ -48,6 +48,7 @@ use crate::commands::rename::RenameCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
+use crate::commands::session::SessionCommand;
 use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
 use crate::commands::update::UpdateCommand;
@@ -282,6 +283,10 @@ pub enum SharpCommand {
     /// **Usage**: `sharp rename <name> <new name>`
     #[command(name = "rename")]
     Rename(RenameCommand),
+
+    /// Run a project's servers, which the commands that need one start.
+    #[command(name = "session", hide = true)]
+    Session(SessionCommand),
 }
 
 /// The checks that show what the checker sees.
@@ -460,6 +465,7 @@ impl SharpCommand {
     pub fn execute_without_a_project(&self, workspace: Option<&Path>) -> Option<Result<ExitCode, Error>> {
         match self {
             Self::Completions(command) => Some(command.execute()),
+            Self::Session(command) => Some(Ok(command.execute())),
             Self::Guide(command) => Some(Ok(command.execute())),
             Self::New(NewCommand { command: NewSubcommand::Key(_) }) => Some(GenerateKeyCommand.execute()),
             Self::New(NewCommand { command: NewSubcommand::Web(command) }) => {

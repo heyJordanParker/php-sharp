@@ -30,7 +30,7 @@ fn postgresql_from_conda_forge_answers_through_a_session() {
     mago_conda::install(&picked, platform, &programs, &cache).unwrap();
     let session = Stopping(Session::new(Instant::now));
     let data = folder.path().join(".data/postgresql");
-    let port = session.0.listen(Postgres { programs: programs.clone(), data, password: "secret".to_owned() }).unwrap();
+    let port = session.0.listen(Postgres::new(programs.clone(), data, "secret".to_owned())).unwrap();
 
     let read = process::output(
         Command::new(programs.join("bin/psql"))
