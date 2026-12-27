@@ -24333,7 +24333,7 @@ fn a_real_effect_is_created_only_in_a_module_binding() {
     assert_eq!(
         effect_issues(&[effect, store, fake, factory, STRIPE]),
         [
-            "app/Cache/Factory.sharp:7:51 effect-object-outside-module: `RedisStore` is a real effect, so only a module binding creates it."
+            "app/Cache/Factory.sharp:7:51 effect-object-outside-module: `RedisStore` is a real effect, so only a module binding creates it. Help: Take it as a constructor or method parameter, and create it in a module binding."
         ]
     );
 }
