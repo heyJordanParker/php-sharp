@@ -50,10 +50,75 @@ public class Commands
 }
 `;
 
+    // Starts a step twice, the first with a step of its own, then one that takes long enough to be printed.
+    private const string STEPS = `namespace App;
+
+import Sharp.Async;
+import Sharp.Diagnostics.ActivitySource;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    private ActivitySource activities;
+    private Clock clock;
+
+    public Commands(ActivitySource activities, Clock clock)
+    {
+        this.activities = activities;
+        this.clock = clock;
+    }
+
+    public async void main()
+    {
+        for (let time = 0; time < 2; time++) {
+            using step = this.activities.startActivity("restore", cores: 4);
+            await this.clock.sleep(Duration.ofSeconds(1));
+        }
+        await this.send();
+        using release = this.activities.startActivity("release");
+        using copy = this.activities.startActivity("copy");
+        copy.addWork(Duration.ofSeconds(3), Duration.ofSeconds(2));
+    }
+
+    // Three steps side by side, which share the second each waits.
+    private async void send()
+    {
+        using step = this.activities.startActivity("send");
+        await Async.parallel(this.mail(), this.mail(), this.mail());
+    }
+
+    private async void mail()
+    {
+        using step = this.activities.startActivity("mail");
+        await this.clock.sleep(Duration.ofSeconds(1));
+    }
+}
+`;
+
     public ProgramTests(
         private Projects projects,
         private Files files,
     ) {}
+
+    [Test]
+    public async void aProgramThatNamesItsStepsPrintsTheirTableWhenItEnds()
+    {
+        const project = await this.projects.create("run-steps", ["app/Commands.sharp": ProgramTests.STEPS]);
+
+        const result = await project.sharp(["run"]);
+
+        const table = result.errorOutput.split("\n").filter(line => line.contains("  "));
+        Expect.that(result.exitCode == 0);
+        Expect.that(table[0].contains("all cores   slowest core   waits    time"));
+        Expect.that(table[1].startsWith("sharp run, on 4 cores ") && table[1].endsWith("3.0s    5.0s"));
+        Expect.that(table[2].startsWith("  restore, 2 times ") && table[2].endsWith("2.0s    2.0s"));
+        Expect.that(table[3].startsWith("  send ") && table[3].endsWith("1.0s    1.0s"));
+        Expect.that(table[4].startsWith("    mail, 3 times ") && table[4].endsWith("1.0s    1.0s"));
+        Expect.that(table[5].startsWith("  release "));
+        Expect.that(table[6].startsWith("    copy ") && table[6].contains("3.0s           2.0s    0.0s    2.0s"));
+        await project.remove();
+    }
 
     [Test]
     public async void aProgramReadsItsArgumentsAndTheEnvFileUnlessNothingIsBuilt()

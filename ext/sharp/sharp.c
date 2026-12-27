@@ -238,6 +238,7 @@ typedef struct {
 	HashTable building;
 	zend_stack effect_calls;
 	struct sharp_task *running_task;
+	zend_long activity;
 } sharp_fiber_scopes;
 
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
@@ -13021,6 +13022,25 @@ ZEND_FUNCTION(Sharp_Internal_processorCount)
 	RETURN_LONG(online > 0 ? online : 1);
 }
 
+/* Sharp.Diagnostics reads and sets the step its call chain is in. */
+ZEND_FUNCTION(Sharp_Internal_activity)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	RETURN_LONG(sharp_activity_current());
+}
+
+ZEND_FUNCTION(Sharp_Internal_setActivity)
+{
+	zend_long activity;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(activity)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_activity_set_current(activity);
+}
+
 /* The nanoseconds this thread has stood in line for a processor, as `sharp test` counts a test's time without them:
  * Linux's run delay of the thread, and macOS's runnable time of the process less the time it ran, which the runnable
  * time counts too. The process's tests run on one thread. 0 where the system cannot say. */
@@ -15666,6 +15686,16 @@ void sharp_scope_set_current(sharp_scope *scope)
 	sharp_running_fiber_scopes()->current = scope;
 }
 
+zend_long sharp_activity_current(void)
+{
+	return sharp_running_fiber_scopes()->activity;
+}
+
+void sharp_activity_set_current(zend_long activity)
+{
+	sharp_running_fiber_scopes()->activity = activity;
+}
+
 struct sharp_task *sharp_task_running(void)
 {
 	return sharp_running_fiber_scopes()->running_task;
@@ -15697,6 +15727,7 @@ static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *st
 {
 	scopes->started_in = scopes->current = started_in;
 	scopes->running_task = NULL;
+	scopes->activity = 0;
 	zend_hash_init(&scopes->building, 8, NULL, NULL, false);
 	zend_stack_init(&scopes->effect_calls, sizeof(struct sharp_effect_run *));
 }
@@ -15717,6 +15748,7 @@ static void sharp_fiber_started(zend_fiber_context *context)
 
 	started_in->references++;
 	sharp_fiber_scopes_start(scopes, started_in);
+	scopes->activity = sharp_activity_current();
 	context->reserved[sharp_fiber_slot] = scopes;
 }
 
