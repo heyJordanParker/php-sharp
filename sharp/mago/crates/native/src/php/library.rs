@@ -49,6 +49,15 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32))> {
     })
 }
 
+/// The number compiled code calls the function's row by, for a call that writes no argument and needs nothing of the
+/// class it stands in.
+pub(crate) fn plain_row(name: &[u8]) -> Option<i64> {
+    let (place, (written, _)) = row(name)?;
+    let plain = written == 0 && !writes_argument(name) && !SCOPED.contains(&name) && !FINDS.contains(&name);
+
+    plain.then_some(place * 2)
+}
+
 impl Front<'_> {
     /// A call of a function of PHP's that compiled code has no function of its own for.
     pub(super) fn library_call(

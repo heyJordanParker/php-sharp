@@ -95,6 +95,7 @@ mod unset;
 
 pub use attributes::Attribute;
 pub use included::REST;
+pub(crate) use library::plain_row;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;

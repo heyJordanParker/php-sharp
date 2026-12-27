@@ -1748,8 +1748,9 @@ fn key(value: &Mixed) -> Key {
 }
 
 fn array_of(value: &Mixed) -> Result<Array, (&'static [u8], String)> {
-    match value {
-        Mixed::Array(array) => Ok(array.clone()),
+    // Compiled code passes a `Map` and a `Set` as themselves.
+    match value.clone().received() {
+        Mixed::Array(array) => Ok(array),
         other => {
             let why = format!("An argument must be of type array, {} given", String::from_utf8_lossy(other.gettype()));
 

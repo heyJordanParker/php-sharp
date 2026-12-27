@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use crate::classes::weak_reference;
 use crate::mixed::Array;
@@ -13,6 +14,7 @@ use crate::names::BuiltIn;
 use crate::names::Words;
 use crate::value::Key;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Table;
 
 /// The values of a map, each under its key's object number, in the order the keys were added.
@@ -152,14 +154,7 @@ unsafe extern "C" fn offset_set(_: *const c_void, arguments: *const Words, count
 
             return Mixed::Null;
         };
-        let key = object.watch();
-        let new = entries.values.borrow().get(&Key::Word(i64::from(key))).is_none();
-        if new {
-            HELD.with(|held| held.borrow_mut().entry(key).or_default().push(std::ptr::from_ref(entries)));
-        }
-        let old = entries.values.borrow().get(&Key::Word(i64::from(key)));
-        entries.values.borrow_mut().insert(Key::Word(i64::from(key)), value);
-        drop(old);
+        set(entries, object, value);
 
         Mixed::Null
     };
@@ -182,14 +177,7 @@ unsafe extern "C" fn offset_exists(_: *const c_void, arguments: *const Words, co
 unsafe extern "C" fn offset_unset(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     let answer = |entries: &Entries, values: Vec<Mixed>| {
         if let Some(key) = key_of(values.first()) {
-            let old = entries.values.borrow().get(&Key::Word(i64::from(key)));
-            entries.values.borrow_mut().remove(&Key::Word(i64::from(key)));
-            HELD.with(|held| {
-                if let Some(maps) = held.borrow_mut().get_mut(&key) {
-                    maps.retain(|&map| map != std::ptr::from_ref(entries));
-                }
-            });
-            drop(old);
+            remove(entries, key);
         }
 
         Mixed::Null
@@ -205,4 +193,84 @@ unsafe extern "C" fn count(_: *const c_void, arguments: *const Words, count: usi
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }
+}
+
+/// A new `WeakMap`, which compiled code holds as any object.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_map() -> Reference {
+    Reference::built_in(&TABLE, Box::<Entries>::default())
+}
+
+/// The entries of the `WeakMap` compiled code holds.
+fn entries(map: &Reference) -> &Entries {
+    let Some(entries) = map.held_by::<Box<Entries>>(&TABLE) else {
+        panic!("compiled code calls a WeakMap's method on a WeakMap");
+    };
+
+    entries
+}
+
+/// The value under `key`, or null.
+fn found(map: &Reference, key: &Reference) -> Option<Mixed> {
+    entries(map).values.borrow().get(&Key::Word(i64::from(key.number())))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_map_get(map: ManuallyDrop<Reference>, key: ManuallyDrop<Reference>) -> Words {
+    Words::new(found(&map, &key).unwrap_or(Mixed::Null))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_map_has(map: ManuallyDrop<Reference>, key: ManuallyDrop<Reference>) -> bool {
+    found(&map, &key).is_some_and(|value| !matches!(value, Mixed::Null))
+}
+
+/// # Safety
+///
+/// `value` points at a value of any type compiled code holds during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_weak_map_set(
+    map: ManuallyDrop<Reference>,
+    key: ManuallyDrop<Reference>,
+    value: *const Slot,
+) -> bool {
+    // SAFETY: the caller's contract above.
+    set(entries(&map), &key, Mixed::of_slot(unsafe { &*value }));
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_map_remove(map: ManuallyDrop<Reference>, key: ManuallyDrop<Reference>) -> bool {
+    remove(entries(&map), key.number());
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_map_count(map: ManuallyDrop<Reference>) -> i64 {
+    entries(&map).values.borrow().len() as i64
+}
+
+/// Puts `value` under `key`, whose free then takes it out.
+fn set(entries: &Entries, key: &Reference, value: Mixed) {
+    let number = key.watch();
+    let old = entries.values.borrow().get(&Key::Word(i64::from(number)));
+    if old.is_none() {
+        HELD.with(|held| held.borrow_mut().entry(number).or_default().push(std::ptr::from_ref(entries)));
+    }
+    entries.values.borrow_mut().insert(Key::Word(i64::from(number)), value);
+    // The value before it goes once no map is read, since what it frees may be a key or a map itself.
+    drop(old);
+}
+
+fn remove(entries: &Entries, key: u32) {
+    let old = entries.values.borrow().get(&Key::Word(i64::from(key)));
+    entries.values.borrow_mut().remove(&Key::Word(i64::from(key)));
+    HELD.with(|held| {
+        if let Some(maps) = held.borrow_mut().get_mut(&key) {
+            maps.retain(|&map| map != std::ptr::from_ref(entries));
+        }
+    });
+    drop(old);
 }
