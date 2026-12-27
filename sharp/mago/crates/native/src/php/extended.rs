@@ -26,6 +26,7 @@ const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
 const STD_CLASS: &[u8] = include_bytes!("extended/std_class.php");
 const INTERVAL_BOUNDARY: &[u8] = include_bytes!("extended/interval_boundary.php");
 const USER_FILTER: &[u8] = include_bytes!("extended/user_filter.php");
+const PDO_EXCEPTION: &[u8] = include_bytes!("extended/pdo_exception.php");
 const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 const PROPERTY_HOOK_TYPE: &[u8] = include_bytes!("extended/property_hook_type.php");
 
@@ -82,6 +83,7 @@ pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Ve
         (b"PropertyHookType", PROPERTY_HOOK_TYPE),
         (b"IntervalBoundary", INTERVAL_BOUNDARY),
         (b"php_user_filter", USER_FILTER),
+        (b"PDO", PDO_EXCEPTION),
     ];
     let named = whole.into_iter().filter(|(name, _)| {
         written.iter().any(|(_, source)| source.windows(name.len()).any(|word| word.eq_ignore_ascii_case(name)))
@@ -116,7 +118,7 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
 pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
     built_in_of(class).is_some()
         || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator" | b"PropertyHookType")
-        || matches!(class, b"php_user_filter" | b"StreamBucket")
+        || matches!(class, b"php_user_filter" | b"StreamBucket" | b"PDOException")
         || class == b"Random\\IntervalBoundary"
 }
 

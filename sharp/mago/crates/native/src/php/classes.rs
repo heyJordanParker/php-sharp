@@ -83,6 +83,8 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"LimitIterator",
         b"Locale",
         b"NoRewindIterator",
+        b"PDO",
+        b"PDOStatement",
         b"RecursiveArrayIterator",
         b"RecursiveCallbackFilterIterator",
         b"RecursiveDirectoryIterator",
