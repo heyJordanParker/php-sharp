@@ -331,15 +331,6 @@ void http_fetch_init(void) {
   }
 }
 
-/* A request that ends its worker's PHP request sends its head as PHP's shutdown reaches its modules, after its shutdown
- * functions and output buffers. */
-static PHP_RSHUTDOWN_FUNCTION(http) {
-  (void)type;
-  (void)module_number;
-  send_head();
-  return SUCCESS;
-}
-
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
     STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, NULL, NULL, PHP_VERSION,
