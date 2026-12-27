@@ -75,7 +75,10 @@ struct ClassName {
 /// when one of those lines is there.
 #[derive(Default)]
 struct Side {
-    openapi: bool,
+    /// Each `.openapi` line: where its name stands, and the path it writes.
+    openapi: Vec<(Span, String)>,
+    /// Where the first `group` beside them stands.
+    grouped: Option<u32>,
     refused: Vec<(Span, String)>,
 }
 
@@ -211,8 +214,12 @@ impl Chains<'_, '_, '_> {
             call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
         let (path_at, handler_at) = match name.value {
             b"openapi" => {
+                let Some(path) = arguments.first() else {
+                    return;
+                };
+                let pattern = self.pattern(path);
                 if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
-                    side.openapi = true;
+                    side.openapi.push((name.span, pattern));
                 }
 
                 return;
@@ -220,6 +227,10 @@ impl Chains<'_, '_, '_> {
             b"group" => {
                 if let (Some(map), Some(method)) = (arguments.get(2), self.method.as_mut()) {
                     method.maps.push(map.span().start.offset);
+                    if let Some(side) = method.sides.last_mut() {
+                        let at = name.span.start.offset;
+                        side.grouped = Some(side.grouped.map_or(at, |first| first.min(at)));
+                    }
                 }
 
                 return;
@@ -284,11 +295,21 @@ impl Chains<'_, '_, '_> {
         quoted_source(self.context, path.span()).trim_matches('`').to_owned()
     }
 
-    fn report_side(&mut self, side: Side) {
-        if !side.openapi {
+    fn report_side(&mut self, qualified: &str, side: Side) {
+        if side.openapi.is_empty() {
             return;
         }
         let mut refused = side.refused;
+        for (span, path) in side.openapi {
+            if side.grouped.is_some_and(|first| first < span.start.offset) {
+                refused.push((
+                    span,
+                    format!(
+                        "`{qualified}` writes `.openapi` for `{path}` below a group beside it, which the file doesn't list. Write the line above the groups."
+                    ),
+                ));
+            }
+        }
         refused.sort_by_key(|(span, _)| span.start.offset);
         for (span, message) in refused {
             self.context.collector.report_with_code(
@@ -425,7 +446,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
         chains.member = None;
         if let Some(mut method) = chains.method.take() {
             if let Some(side) = method.sides.pop() {
-                chains.report_side(side);
+                chains.report_side(&method.qualified, side);
             }
             chains.finish(method);
         }
@@ -629,6 +650,7 @@ fn leave_lambda(chains: &mut Chains<'_, '_, '_>, span: Span) {
     if method.maps.contains(&span.start.offset)
         && let Some(side) = method.sides.pop()
     {
-        chains.report_side(side);
+        let qualified = method.qualified.clone();
+        chains.report_side(&qualified, side);
     }
 }

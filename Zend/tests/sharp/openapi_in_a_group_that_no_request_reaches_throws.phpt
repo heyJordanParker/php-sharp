@@ -56,28 +56,42 @@ public class Web
 }
 
 SHARP,
-    'app/Console/Probe.sharp' => <<<'SHARP'
+    'app/Console/Desk.sharp' => <<<'SHARP'
 namespace App.Console;
 
 import App.Web;
 import Sharp.IO.Console;
-import Sharp.InvalidOperationException;
 import Sharp.System.ExitCode;
 import Sharp.Testing.TestServer;
 
-public class Probe
+public class Desk
 {
-    public Probe(private Console console) {}
+    public Desk(private Console console) {}
 
     public ExitCode main()
     {
-        for (const url of ["/desk/ping", "/staff/ping"]) {
-            try {
-                this.console.writeLine(`${url}: ${new TestServer<Web>().get(url).status}`);
-            } catch (InvalidOperationException refused) {
-                this.console.writeLine(`${url}: ${refused.message}`);
-            }
-        }
+        this.console.writeLine(`${new TestServer<Web>().get("/desk/ping").status}`);
+
+        return ExitCode.success;
+    }
+}
+
+SHARP,
+    'app/Console/Staff.sharp' => <<<'SHARP'
+namespace App.Console;
+
+import App.Web;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Testing.TestServer;
+
+public class Staff
+{
+    public Staff(private Console console) {}
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${new TestServer<Web>().get("/staff/ping").status}`);
 
         return ExitCode.success;
     }
@@ -86,12 +100,17 @@ public class Probe
 SHARP,
 ]);
 
-run_program($root, 'app/Console/Probe.sharp');
+run_program($root, 'app/Console/Desk.sharp');
+run_program($root, 'app/Console/Staff.sharp');
 
 remove_project($root);
 ?>
 --EXPECT--
-php app/Console/Probe.sharp
-  /desk/ping: `.openapi` in the group `/desk` writes `/openapi`, which no request reaches there: write the same line above the group too
-  /staff/ping: `.openapi` in the group `/staff` writes `/desk/openapi`, which no request reaches there: write the same line above the group too
-exit 0
+php app/Console/Desk.sharp
+  error: InvalidOperationException: `.openapi` in the group `/desk` writes `/openapi`, which no request reaches there: write the same line above the group too
+    at app/Web.sharp:13
+exit 101
+php app/Console/Staff.sharp
+  error: InvalidOperationException: `.openapi` in the group `/staff` writes `/desk/openapi`, which no request reaches there: write the same line above the group too
+    at app/Web.sharp:17
+exit 101
