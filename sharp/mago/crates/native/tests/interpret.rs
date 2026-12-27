@@ -486,7 +486,7 @@ class Forms
 #[cfg(all(feature = "llvm", target_os = "linux"))]
 #[test]
 fn a_program_that_links_sqlite_reads_a_database_through_pdo() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 class User
 {
