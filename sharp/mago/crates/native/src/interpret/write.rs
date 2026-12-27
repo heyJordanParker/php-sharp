@@ -737,6 +737,9 @@ impl Writer<'_> {
             } else {
                 self.statement(statement)?;
             }
+            if self.destructs {
+                self.instructions.push(Instruction::Pending);
+            }
             self.next = mark;
         }
 
