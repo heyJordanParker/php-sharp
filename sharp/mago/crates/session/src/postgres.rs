@@ -247,6 +247,13 @@ impl Server for Postgres {
         Ok((Ipv4Addr::LOCALHOST, port).into())
     }
 
+    fn take_over(&self) {
+        if self.running().is_ok_and(|port| port.is_some()) {
+            *self.process.lock().unwrap_or_else(PoisonError::into_inner) =
+                self.recorded(0).ok().flatten().and_then(|process| process.parse().ok());
+        }
+    }
+
     fn stop(&self) {
         let process = self.process.lock().unwrap_or_else(PoisonError::into_inner).take();
         if self.data.exists() {

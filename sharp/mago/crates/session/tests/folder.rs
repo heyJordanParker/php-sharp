@@ -214,3 +214,43 @@ fn a_command_starts_a_session_in_place_of_a_killed_one() {
     assert_eq!(*serving.started.lock().unwrap(), 1);
     assert_eq!(connected.password, "old");
 }
+
+/// A server that records which folder's it was taken over and ended for.
+struct Orphan {
+    folder: std::path::PathBuf,
+    ended: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+}
+
+impl mago_session::Server for Orphan {
+    fn start(&self) -> std::io::Result<std::net::SocketAddr> {
+        Err(std::io::Error::other("nothing is started for a folder whose session is gone"))
+    }
+
+    fn stop(&self) {
+        self.ended.lock().unwrap().push(self.folder.clone());
+    }
+}
+
+#[test]
+fn the_servers_of_a_session_that_is_gone_are_ended_and_those_of_a_live_one_stay() {
+    let registry = tempfile::tempdir().unwrap();
+    let (gone, live) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let wanted = [Wanted { server: "redis".to_owned(), programs: registry.path().to_path_buf(), service: None }];
+    for root in [gone.path(), live.path()] {
+        folder::prepare(root).unwrap();
+        folder::remember(registry.path(), root, &wanted).unwrap();
+    }
+    let held = std::fs::File::create(live.path().join(".data/session.lock")).unwrap();
+    held.lock().unwrap();
+    let ended = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let backend = |_: &Wanted, data: &std::path::Path, _: &str| {
+        Ok(Box::new(Orphan { folder: data.to_path_buf(), ended: std::sync::Arc::clone(&ended) })
+            as Box<dyn mago_session::Server>)
+    };
+
+    folder::end_orphans(registry.path(), backend);
+    folder::end_orphans(registry.path(), backend);
+
+    assert_eq!(*ended.lock().unwrap(), [gone.path().join(".data")]);
+    assert_eq!(std::fs::read_dir(registry.path()).unwrap().count(), 1, "the live folder stays listed");
+}

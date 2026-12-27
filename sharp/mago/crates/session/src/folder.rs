@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::fs::File;
+use std::hash::DefaultHasher;
+use std::hash::Hash as _;
+use std::hash::Hasher as _;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -265,6 +268,66 @@ impl Held {
                 }
             })
             .collect()
+    }
+}
+
+/// A folder a session was asked for, as the list of every one on this computer holds it.
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    root: PathBuf,
+    wanted: Vec<Wanted>,
+}
+
+/// Lists in the folder `registry` that the session of `root` runs `wanted`, so that any later command can end them when
+/// that session was killed.
+///
+/// # Errors
+///
+/// When `registry` can't be written.
+pub fn remember(registry: &Path, root: &Path, wanted: &[Wanted]) -> io::Result<()> {
+    fs::create_dir_all(registry)?;
+    let mut hasher = DefaultHasher::new();
+    root.hash(&mut hasher);
+    let listed = Listed { root: root.to_path_buf(), wanted: wanted.to_vec() };
+
+    fs::write(registry.join(format!("{:016x}.json", hasher.finish())), serde_json::to_vec(&listed)?)
+}
+
+/// Ends the servers of each folder `registry` lists whose session is gone, and takes the folder off the list.
+///
+/// `backend` makes each server. A folder that was deleted leaves the list too: nothing is left there to find a server
+/// by.
+pub fn end_orphans(registry: &Path, backend: impl Fn(&Wanted, &Path, &str) -> io::Result<Box<dyn Server>>) {
+    let Ok(entries) = fs::read_dir(registry) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let listed = fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Listed>(&bytes).ok());
+        let Some(Listed { root, wanted }) = listed else {
+            continue;
+        };
+        let data = data(&root);
+        if data.is_dir() {
+            // Held while its servers end, so no new session takes them over meanwhile. A live one holds it.
+            let lock = File::options().create(true).truncate(false).write(true).open(data.join("session.lock"));
+            let Ok(lock) = lock else {
+                continue;
+            };
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            let Ok(password) = secret(&root) else {
+                continue;
+            };
+            for wanted in &wanted {
+                if let Ok(server) = backend(wanted, &data, &password) {
+                    server.take_over();
+                    server.stop();
+                }
+            }
+        }
+        // One that stays listed is looked at again by the next command.
+        let _ = fs::remove_file(entry.path());
     }
 }
 

@@ -229,6 +229,12 @@ impl Server for Mysql {
         Ok((Ipv4Addr::LOCALHOST, port).into())
     }
 
+    fn take_over(&self) {
+        if self.running().is_some() {
+            *self.process.lock().unwrap_or_else(PoisonError::into_inner) = self.recorded();
+        }
+    }
+
     fn stop(&self) {
         let Some(process) = self.process.lock().unwrap_or_else(PoisonError::into_inner).take() else {
             return;

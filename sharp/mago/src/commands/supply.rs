@@ -182,6 +182,10 @@ fn start_servers(
         return Ok(());
     }
 
+    let sessions = cache()?.join("sessions");
+    folder::end_orphans(&sessions, folder::backend);
+    folder::remember(&sessions, root, &wanted)
+        .map_err(|error| format!("error: {} can't be written: {error}.", sessions.display()))?;
     let executable =
         std::env::current_exe().map_err(|error| format!("error: sharp can't find its own path: {error}."))?;
     let connected = folder::connect(root, std::process::id(), &wanted, || {
