@@ -77,6 +77,10 @@ impl Front<'_> {
         if FINDS.contains(&name) {
             self.runs_text = true;
         }
+        // It makes a `CURLFile` by its name, which the program then holds.
+        if name == b"curl_file_create" {
+            self.raises = true;
+        }
         // A row's number is twice its place, and one more for what it wrote.
         if written != 0 && arguments.len() > written.trailing_zeros() as usize {
             return self.writing_call(body, expression, name, arguments, (written, read), Some(place * 2 + 1));
