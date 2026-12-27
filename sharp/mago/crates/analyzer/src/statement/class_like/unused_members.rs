@@ -1230,7 +1230,7 @@ impl Finding {
             Self::UnheldTool { class: name, method } => {
                 let (_, class_label, _) = class_of(name)?;
                 let declared = codebase.function_likes.get(&(name, method))?;
-                let written = String::from_utf8_lossy(declared.original_name?.as_bytes()).into_owned();
+                let written = String::from_utf8_lossy(declared.original_name.as_bytes()).into_owned();
                 Issue::error(format!(
                     "`{class_label}.{written}` is marked `[McpTool]`, and no route and no `.tool` takes it, so no agent reaches it."
                 ))
