@@ -25,14 +25,14 @@ module : Sharp.Tests.Jobs
     singleton FakeClock = new FakeClock(new Instant(1_000_000));
     singleton SystemSqliteDatabase = new SystemSqliteDatabase(":memory:");
     singleton SystemPostgresDatabase(Environment environment) = new SystemPostgresDatabase(
-        Servers.part(environment.variable<string>("SHARP_TEST_POSTGRES"), 0),
-        Servers.part(environment.variable<string>("SHARP_TEST_POSTGRES"), 1),
-        Servers.part(environment.variable<string>("SHARP_TEST_POSTGRES"), 2),
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 0),
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 1),
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 2),
     );
     singleton SystemMySqlDatabase(Environment environment) = new SystemMySqlDatabase(
-        Servers.part(environment.variable<string>("SHARP_TEST_MYSQL"), 0),
-        Servers.part(environment.variable<string>("SHARP_TEST_MYSQL"), 1),
-        Servers.part(environment.variable<string>("SHARP_TEST_MYSQL"), 2),
+        Servers.part(environment.variable("SHARP_TEST_MYSQL"), 0),
+        Servers.part(environment.variable("SHARP_TEST_MYSQL"), 1),
+        Servers.part(environment.variable("SHARP_TEST_MYSQL"), 2),
     );
 }
 
