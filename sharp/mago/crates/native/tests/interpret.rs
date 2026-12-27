@@ -11431,3 +11431,48 @@ class Tree
 
     Ok(())
 }
+
+/// PHP's `foreach ($this->list as &$one)` writes into the property's array, also an array inside it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_loop_by_reference_writes_into_a_property_s_array() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    private array $list = [1, 2];
+    private array $deep = ['a' => [3, 4], 'b' => [5]];
+
+    private function raise(): void
+    {
+        $copy = $this->list;
+        foreach ($this->list as &$one) {
+            $one += 10;
+        }
+        unset($one);
+        $name = 'a';
+        foreach ($this->deep[$name] as $at => &$one) {
+            $one += $at + 20;
+            $name = 'b';
+        }
+        echo $this->list[0], ',', $this->list[1], ' ', $copy[0], ' ';
+        echo $this->deep['a'][0], ',', $this->deep['a'][1], ' ', $this->deep['b'][0], PHP_EOL;
+    }
+
+    public static function start(int $none): int
+    {
+        (new Kept())->raise();
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", source)], b"Kept", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "11,12 1 23,25 5\n0\n");
+
+    Ok(())
+}

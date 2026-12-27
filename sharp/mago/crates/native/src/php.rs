@@ -3139,6 +3139,16 @@ impl<'program> Front<'program> {
         // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
         // subject may be a generator or an object, which the interpreter walks itself.
         let mut loose = !self.script && self.loose(body, each.expression);
+        let (key, value) = match &each.target {
+            ForeachTarget::Value(target) => (None, target.value),
+            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
+        };
+        let referenced = if self.script { None } else { reference::referenced_value(value) };
+        // PHP finds the array of a loop by reference once, however its keys change while it runs.
+        let found = match each.expression {
+            Expression::ArrayAccess(_) if referenced.is_some() => self.hold_indexes(body, each.expression, written)?,
+            _ => Vec::new(),
+        };
         let array = if self.script {
             self.iterable(body, each.expression)?
         } else if loose {
@@ -3164,12 +3174,7 @@ impl<'program> Front<'program> {
         written.push(mir::Statement::Set(held, array));
         let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
         let before = body.set.clone();
-        let (key, value) = match &each.target {
-            ForeachTarget::Value(target) => (None, target.value),
-            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
-        };
         let mut first = Vec::new();
-        let referenced = if self.script { None } else { reference::referenced_value(value) };
         // PHP writes the value's target before the key's.
         let (value, bound) = match referenced {
             Some(name) => (body.temporary((Type::Mixed, None)), Some(name)),
@@ -3179,6 +3184,9 @@ impl<'program> Front<'program> {
         if let Some(name) = bound {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             first.splice(0..0, self.bound_entry(body, each, name, read)?);
+        }
+        for place in found {
+            body.held.remove(&place);
         }
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
