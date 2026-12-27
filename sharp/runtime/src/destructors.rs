@@ -38,8 +38,10 @@ pub unsafe extern "C" fn sharp_arm(object: NonNull<Header>) -> names::Words {
     names::Words::default()
 }
 
-/// Runs the object's `__destruct` where it has yet to run, and says whether something holds the object after it, so it
-/// is not to be freed. An exception that leaves the method ends the program.
+/// Runs the object's `__destruct` where it has yet to run.
+///
+/// It says whether something holds the object after it, so the object is not to be freed. An exception that leaves the
+/// method waits for the statement that let the object go to end, as one a `finally` throws.
 ///
 /// # Safety
 ///
@@ -58,16 +60,27 @@ pub unsafe extern "C" fn sharp_destruct(object: NonNull<Header>) -> bool {
     let value = Mixed::Object(held.clone());
     let class = names::class_of(&value, b"");
     drop(names::invoke_method(DESTRUCT, vec![value], &class));
-    crate::throw::end_on_a_throw();
+    let raised = crate::throw::taken_aside();
+    if let Some(raised) = NonNull::new(raised.cast_mut().cast::<Header>()) {
+        // SAFETY: what is thrown is an exception object, whose one holder waits with it.
+        crate::cycles::sharp_pending_throw(unsafe { Reference::unheld(raised) });
+    }
     crate::throw::put_back(thrown);
 
     held.let_go() > 0
 }
 
-/// Runs `__destruct` of every object that has yet to run it, in the order PHP numbered them, those one of them makes
-/// too.
+/// Runs `__destruct` of every object that has yet to run it, in the order PHP numbered them.
+///
+/// Those one of them makes run theirs too. An exception no statement is left to take, or one that leaves a method here,
+/// ends the program.
 pub fn end() {
     loop {
+        if let Some(raised) = crate::cycles::sharp_pending_take() {
+            let raised = std::mem::ManuallyDrop::new(raised).object_pointer();
+            crate::throw::put_back(raised.as_ptr().cast_const().cast());
+            crate::throw::end_on_a_throw();
+        }
         let first =
             WAITING.try_with(|waiting| waiting.borrow().first_key_value().map(|(_, object)| *object)).ok().flatten();
         let Some(object) = first else {
