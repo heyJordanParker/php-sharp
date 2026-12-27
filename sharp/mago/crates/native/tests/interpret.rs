@@ -11051,7 +11051,10 @@ fn a_package_of_a_thousand_classes_builds_within_seconds_of_processor_time() -> 
     let classes = 1000;
     let mut source = String::from("<?php\n");
     for at in 0..classes {
-        writeln!(source, "class C{at} extends Base {{ public static function take(Leaf $x): int {{ return {at}; }} }}")?;
+        writeln!(
+            source,
+            "class C{at} extends Base {{ public static function take(Leaf $x): int {{ return {at}; }} }}"
+        )?;
     }
     source.push_str("class Held { public static function start(int $none): int { $leaf = new Leaf(); $sum = $none;\n");
     // A text may call any method by its name, so the program records what each method takes.
