@@ -5574,12 +5574,6 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
 
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
-
-/// PHP 8.5 prints this line.
-#[cfg(feature = "llvm")]
-
-/// PHP 8.5 prints this line.
-#[cfg(feature = "llvm")]
 #[test]
 fn a_variadic_parameter_takes_the_arguments_left_over() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
@@ -8306,6 +8300,8 @@ echo "$said $last $count\n";
     Ok(())
 }
 
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
 #[test]
 fn an_array_keeps_a_variable_it_appends_by_reference() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
@@ -8350,6 +8346,8 @@ function filled(): string { $slot = 5; $list = [1]; $list[] = &$slot; $slot = 7;
     Ok(())
 }
 
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
 #[test]
 fn a_reference_a_call_keeps_stays_the_caller_s_variable() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
