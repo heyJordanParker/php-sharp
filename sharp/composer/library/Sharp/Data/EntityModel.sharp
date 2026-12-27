@@ -78,6 +78,10 @@ internal final class EntityModel
         return found.map(at => row[at]);
     }
 
+    /// Whether a new object read from a row gets its `TrackedEntry` only once one is asked for: the row itself still
+    /// says then what the object held, and it is read as it stands.
+    internal bool defersEntries => this.keepsRow && this.isPlain && !this.isFamily;
+
     /// Which of `columns` are the key, by place.
     internal List<bool> keyPlaces { get; }
 
