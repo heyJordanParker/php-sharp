@@ -4,7 +4,7 @@ import Sharp.Random;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-public effect class RedisLocks : Locks
+public class RedisLocks : Locks
 {
     public RedisLocks(
         private RedisConnection redis,

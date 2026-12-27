@@ -4991,7 +4991,7 @@ fn stamps_project(service: &str, binding: &str) -> tempfile::TempDir {
         ),
         (
             "app/Access/Stamps.sharp",
-            "namespace App.Access;\n\ninternal effect class Stamps : Marks\n{\n    internal override int count() readonly => 1;\n}\n",
+            "namespace App.Access;\n\ninternal class Stamps : Marks\n{\n    [Import(\"time\")]\n    private static int now() uses Clock;\n\n    internal override int count() readonly => Stamps.now() > 0 ? 1 : 0;\n}\n",
         ),
         ("app/Access/Report.sharp", &report),
         ("app/Access/Module.sharp", &module),
@@ -5047,6 +5047,60 @@ fn compile_writes_the_line_that_binds_a_real_effect_under_the_name_the_app_binds
     .unwrap();
     let by_hand = printed(&compile_tests(by_hand.path()));
     assert!(by_hand.contains("as `scoped Marks = Stamps;`"), "{by_hand}");
+}
+
+/// An app whose `Report` takes `Marks`, bound to a `Stamps` of `body`, and a test of it that binds nothing.
+fn marks_project(word: &str, body: &str) -> tempfile::TempDir {
+    let directory = stamps_project("Marks", "module : App.Access\n{\n}\n");
+    std::fs::write(
+        directory.path().join("app/Access/Stamps.sharp"),
+        format!("namespace App.Access;\n\ninternal {word}class Stamps : Marks\n{{\n{body}}}\n"),
+    )
+    .unwrap();
+
+    directory
+}
+
+#[test]
+fn compile_needs_no_binding_for_a_class_behind_an_effect_that_reaches_nothing() {
+    let directory = marks_project("", "    internal override int count() readonly => 1;\n");
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_refuses_effect_on_a_class_that_is_not_abstract() {
+    let directory = marks_project("effect ", "    internal override int count() readonly => 1;\n");
+
+    let output = printed(&compile_tests(directory.path()));
+
+    assert!(output.contains("invalid-effect"), "{output}");
+    assert!(output.contains("Write `internal class Stamps : Marks`."), "{output}");
+}
+
+#[test]
+fn compile_asks_for_the_effect_a_class_is_given_and_not_for_the_class() {
+    let directory = marks_project(
+        "",
+        "    public Stamps(private Seal seal {{ get; }}) {{}}\n\n    internal override int count() readonly => this.seal.press();\n"
+            .replace("{{", "{")
+            .replace("}}", "}")
+            .as_str(),
+    );
+    for (path, code) in [
+        ("app/Access/Seal.sharp", "namespace App.Access;\n\ninternal effect abstract class Seal\n{\n    internal abstract int press() readonly;\n}\n"),
+        ("app/Access/WaxSeal.sharp", "namespace App.Access;\n\ninternal class WaxSeal : Seal\n{\n    [Import(\"time\")]\n    private static int now() uses Clock;\n\n    internal override int press() readonly => WaxSeal.now() > 0 ? 1 : 0;\n}\n"),
+        ("app/Access/Module.sharp", "namespace App.Access;\n\nmodule\n{\n    scoped Marks = Stamps;\n    scoped Report = Report;\n    scoped Seal = WaxSeal;\n}\n"),
+    ] {
+        std::fs::write(directory.path().join(path), code).unwrap();
+    }
+
+    let output = printed(&compile_tests(directory.path()));
+
+    assert!(output.contains("Write `scoped Seal = WaxSeal;` in the test module"), "{output}");
+    assert!(!output.contains("scoped Marks = Stamps;` in the test module"), "{output}");
 }
 
 #[test]

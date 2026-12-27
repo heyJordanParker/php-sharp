@@ -9,7 +9,7 @@ import Sharp.Interop.PhpDates;
 extern Internal.configureLogExport uses none;
 extern Internal.exportLog uses Logger;
 
-public effect class SystemLogger : Logger
+public class SystemLogger : Logger
 {
     private static List<LogLevel> order = [
         LogLevel.Trace,

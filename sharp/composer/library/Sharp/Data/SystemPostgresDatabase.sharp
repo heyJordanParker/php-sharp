@@ -3,7 +3,7 @@ namespace Sharp.Data;
 import PDOException;
 import Sharp.Time.Duration;
 
-public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
+public class SystemPostgresDatabase : PostgresDatabase, Disposable
 {
     private DriverConnection database;
 

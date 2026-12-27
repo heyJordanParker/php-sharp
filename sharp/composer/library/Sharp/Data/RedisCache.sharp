@@ -3,7 +3,7 @@ namespace Sharp.Data;
 import Sharp.Async;
 import Sharp.Time.Duration;
 
-public effect class RedisCache : Cache
+public class RedisCache : Cache
 {
     private const string PREFIX = "sharp:cache:";
 

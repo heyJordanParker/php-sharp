@@ -5,7 +5,7 @@ import Sharp.Data.Locks;
 import Sharp.Data.LockTakenError;
 import Sharp.Data.MigrateOptions;
 import Sharp.Data.Migrations;
-import Sharp.Data.SystemLocks;
+import Sharp.Data.DatabaseLocks;
 import Sharp.Data.SystemSqliteDatabase;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeClock;
@@ -21,7 +21,7 @@ module : Sharp.Tests.Data
     singleton Database = new SystemSqliteDatabase(":memory:");
     singleton FakeClock = new FakeClock(new Instant(1_000_000));
     singleton Clock(FakeClock clock) = clock;
-    singleton Locks(Database database, Clock clock) = new SystemLocks(database, clock, new FakeRandom(1));
+    singleton Locks(Database database, Clock clock) = new DatabaseLocks(database, clock, new FakeRandom(1));
 }
 
 public synchronized final class LockTests

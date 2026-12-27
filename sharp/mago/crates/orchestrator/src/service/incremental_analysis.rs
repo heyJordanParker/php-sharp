@@ -2987,7 +2987,10 @@ impl IncrementalAnalysisService {
     /// analysis without the extension hosts runs them: the hosts' analysis takes their issues from it, spec section 27.
     fn check_project(&mut self) {
         let declarations = self.declarations_name();
-        let solved = self.effects_over(declarations).issues(&self.codebase);
+        let effects = self.effects_over(declarations);
+        let (solved, calls_out) = (effects.issues(&self.codebase), effects.calls_out(&self.codebase));
+        // A test's walk reads which classes are real.
+        self.codebase.calls_out = calls_out;
         let test_files = self.test_files();
         let held = self.answered(
             declarations,

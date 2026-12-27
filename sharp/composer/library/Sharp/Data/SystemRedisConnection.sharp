@@ -1,0 +1,82 @@
+namespace Sharp.Data;
+
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.request uses RedisConnection;
+
+public class SystemRedisConnection : RedisConnection
+{
+    private int? opened = null;
+
+    public SystemRedisConnection(
+        private string url,
+        private Duration syncTimeout = Duration.ofSeconds(5),
+        private Duration connectTimeout = Duration.ofSeconds(5),
+    ) {}
+
+    public override Any? command(List<string> command) =>
+        SystemRedisConnection.unserialized(this.call("command", SystemRedisConnection.fields(command)));
+
+    public override List<Any?> transaction(List<List<string>> commands)
+    {
+        string input = "";
+        for (const command of commands) {
+            input = input + SystemRedisConnection.field(SystemRedisConnection.fields(command));
+        }
+
+        return SystemRedisConnection.unserialized(this.call("transaction", input)) as List<Any?> ?? [];
+    }
+
+    private string call(string operation, string input)
+    {
+        const id = this.connected();
+
+        return SystemRedisConnection.answered(Internal.request(`redis\n${operation}\n${id}\n${input}`));
+    }
+
+    private int connected()
+    {
+        if (this.opened is int id) {
+            return id;
+        }
+        const input =
+            SystemRedisConnection.fields([
+                this.url,
+                `${this.syncTimeout.milliseconds}`,
+                `${this.connectTimeout.milliseconds}`,
+            ]);
+        try {
+            const id = global.intval(SystemRedisConnection.answered(Internal.request(`redis\nopen\n0\n${input}`)));
+            this.opened = id;
+
+            return id;
+        } catch (IOException failure) {
+            throw new IOException(`Redis: cannot connect: ${failure.getMessage()}`);
+        }
+    }
+
+    private static string answered(string answer)
+    {
+        if (global.str_starts_with(answer, "+")) {
+            return global.substr(answer, 1);
+        }
+        const end = global.strpos(answer, "\n");
+
+        throw new IOException(`Redis: ${end is int at ? global.substr(answer, at + 1) : global.substr(answer, 1)}`);
+    }
+
+    private static Any? unserialized(string reply) => global.unserialize(reply, ["allowed_classes": false]);
+
+    private static string fields(List<string> values)
+    {
+        string encoded = "";
+        for (const value of values) {
+            encoded = encoded + SystemRedisConnection.field(value);
+        }
+
+        return encoded;
+    }
+
+    private static string field(string value) => `${global.strlen(value)}:${value}`;
+}

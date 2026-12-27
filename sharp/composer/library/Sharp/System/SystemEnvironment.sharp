@@ -4,7 +4,7 @@ import Sharp.Internal;
 
 extern Internal.processorCount uses Environment;
 
-public effect class SystemEnvironment : Environment
+public class SystemEnvironment : Environment
 {
     public override List<string> arguments() => SystemEnvironment.commandLine();
 

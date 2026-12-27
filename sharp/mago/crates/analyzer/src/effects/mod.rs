@@ -143,7 +143,12 @@ pub(crate) enum Runs {
     /// A method whose effects need no solve, as its full class name and its member, with the effects a call of it has:
     /// a plain PHP method's, which its `extern` line declares, an effect class's method's, and a PHP# method's
     /// without a body, which its `uses` lists.
-    Declared { callee: (Word, Word), effects: Vec<Effect> },
+    Declared {
+        callee: (Word, Word),
+        effects: Vec<Effect>,
+        /// Whether the effects are those of the plain PHP the method is.
+        calls_out: bool,
+    },
     /// A plain PHP method or function that no `extern` line declares, as its full class name and its member, and the
     /// line it needs, as [`EffectSummary::undeclared`] holds one.
     Undeclared { callee: (Word, Word), line: (Word, Word) },
@@ -497,6 +502,12 @@ pub struct EffectSummary {
     /// The `none` a method with a body writes after `uses`, which changes nothing, spec section 29, since the method's
     /// effects come from its code.
     pub(crate) uses_none: Option<Span>,
+    /// The first use of plain PHP that has an effect, with its callee: an `extern` line with anything but `uses none`,
+    /// or an `[Import]` method with a `uses`.
+    pub(crate) calls_out: Option<(Span, (Word, Word))>,
+    /// Each `new` outside a module binding of a class behind an effect, with the span of the class written. Only a
+    /// module creates one that is real, which the solve knows.
+    pub(crate) creations: Vec<(Word, Span)>,
     /// The `Routes` calls of a method that maps routes, and each call that runs after the first of them, spec
     /// section 29: the matched route's handler runs once `main` returns, so none of those calls may have an effect.
     pub(crate) after_routes: Option<AfterRoutes>,
@@ -653,6 +664,8 @@ enum Item {
     Abstract(Option<Changed>, Body),
     /// A read of a value of the class, at the place written, that can't be copied to another thread.
     Uncopied(Changed, Word, Word),
+    /// A use of plain PHP that has an effect, which ends at a call on the object of a class behind an effect.
+    Outside,
 }
 
 impl Item {
@@ -668,7 +681,8 @@ impl Item {
             | Item::Unbuildable(..)
             | Item::Opaque(..)
             | Item::Abstract(..)
-            | Item::Uncopied(..) => None,
+            | Item::Uncopied(..)
+            | Item::Outside => None,
         }
     }
 }
@@ -707,6 +721,8 @@ pub struct Effects {
     /// Each `none` a method with a body writes after `uses`, with the position of the body.
     uses_none: Vec<(Span, usize)>,
     after_routes: Vec<AfterRoutes>,
+    /// Each `new` of [`EffectSummary::creations`], with the position of the body that makes it.
+    creations: Vec<(Word, Span, usize)>,
     /// Each call of `parallel().map` or `parallel().filter`, with the position of the body that makes it.
     parallel: Vec<(Parallel, usize)>,
     transactions: Vec<Transaction>,
@@ -732,6 +748,7 @@ struct StoredEffects<'effects> {
     undeclared: Cow<'effects, [Undeclared]>,
     uses_none: Cow<'effects, [(Span, usize)]>,
     after_routes: Cow<'effects, [AfterRoutes]>,
+    creations: Cow<'effects, [(Word, Span, usize)]>,
     parallel: Cow<'effects, [(Parallel, usize)]>,
     transactions: Cow<'effects, [Transaction]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
@@ -778,6 +795,7 @@ impl serde::Serialize for Effects {
             undeclared: Cow::Borrowed(&self.undeclared),
             uses_none: Cow::Borrowed(&self.uses_none),
             after_routes: Cow::Borrowed(&self.after_routes),
+            creations: Cow::Borrowed(&self.creations),
             parallel: Cow::Borrowed(&self.parallel),
             transactions: Cow::Borrowed(&self.transactions),
             calls: Cow::Borrowed(&self.calls),
@@ -821,6 +839,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             undeclared: stored.undeclared.into_owned(),
             uses_none: stored.uses_none.into_owned(),
             after_routes: stored.after_routes.into_owned(),
+            creations: stored.creations.into_owned(),
             parallel: stored.parallel.into_owned(),
             transactions: stored.transactions.into_owned(),
             calls: stored.calls.into_owned(),
@@ -1079,6 +1098,11 @@ impl Effects {
         // changes it makes but no effect, which the check refuses in the accessor's body.
         let accessors: Vec<bool> = summaries.iter().map(|summary| matches!(summary.body, Body::Accessor(..))).collect();
 
+        // The methods that run on the object of a class behind an effect. Such an object answers for its own calls, so
+        // a use of plain PHP stays in it, unless the object calls its own method.
+        let effect_objects: Vec<bool> =
+            summaries.iter().map(|summary| runs_on_effect_object(codebase, summary.body)).collect();
+
         // A body's items through every call, iterated over each strongly connected part, callees first, until
         // nothing grows. `quiet` is the solve for a body that builds `this`, spec section 6.2: no observer runs while
         // an object is built, so a write of `this` there or in a method it calls on `this` adds no observer, and a
@@ -1107,7 +1131,8 @@ impl Effects {
                                 .iter()
                                 .filter(|(item, _)| {
                                     let effectless = built_in_sharp[target] || accessors[target];
-                                    !(effectless && matches!(item, Item::Effect(_)))
+                                    !(effectless && matches!(item, Item::Effect(_))
+                                        || !on_this && effect_objects[target] && matches!(item, Item::Outside))
                                 })
                                 .flat_map(|(item, _)| {
                                     let call = if matches!(item, Item::Counts(..)) { held_call } else { call };
@@ -1164,6 +1189,7 @@ impl Effects {
                     shared_results: &shared_results,
                     built_in_sharp: &built_in_sharp,
                     accessors: &accessors,
+                    effect_objects: &effect_objects,
                 };
                 let count = summaries.len();
                 let mut state = groups::Solved {
@@ -1243,6 +1269,13 @@ impl Effects {
                 .filter_map(|(position, summary)| Some((summary.uses_none?, position)))
                 .collect(),
             after_routes: summaries.iter().filter_map(|summary| summary.after_routes.clone()).collect(),
+            creations: summaries
+                .iter()
+                .enumerate()
+                .flat_map(|(position, summary)| {
+                    summary.creations.iter().map(move |(class, span)| (*class, *span, position))
+                })
+                .collect(),
             parallel: summaries
                 .iter()
                 .enumerate()
@@ -1408,8 +1441,35 @@ impl Effects {
         issues.extend(check::attributes_have_no_effects(self, codebase));
         issues.extend(check::parallel_functions_share_nothing(self, codebase));
         issues.extend(check::transaction_bodies_count_nothing(self));
+        issues.extend(check::only_modules_create_real_effects(self, codebase));
 
         issues
+    }
+
+    /// The classes behind an effect whose own methods use plain PHP that has one, by their class keys, beside those the
+    /// standard library's record holds. A class is real when it or a parent of it is here.
+    #[must_use]
+    pub fn calls_out(&self, codebase: &CodebaseMetadata) -> WordSet {
+        let mut classes = codebase.library_calls_out.clone();
+        for (body, items) in self.bodies.iter().zip(&self.solved) {
+            if let Body::Method(class, _) | Body::Accessor(class, _, _) = *body
+                && summary::effect_class(codebase, class).is_some()
+                && items.iter().any(|(item, _)| matches!(item, Item::Outside))
+            {
+                classes.insert(codebase.class_key(class));
+            }
+        }
+
+        classes
+    }
+
+    /// Each class of [`EffectSummary::creations`] a body of the project creates, with the span it writes and the
+    /// imports of its file.
+    fn creations(&self) -> impl Iterator<Item = (Word, Span, &WordMap<Word>)> + '_ {
+        self.creations
+            .iter()
+            .filter(|(_, _, body)| !self.standard_library[*body])
+            .map(|(class, span, body)| (*class, *span, &*self.imports[*body]))
     }
 
     /// Each call of a method without `readonly` through a readonly value, with what the method changes in `this`, the
@@ -1580,7 +1640,7 @@ impl Effects {
                 Runs::Body(body) => {
                     (self.names[*self.index.get(body)?], self.effect_outside(codebase, *body, &value.allowed)?)
                 }
-                Runs::Declared { callee, effects } => {
+                Runs::Declared { callee, effects, .. } => {
                     let effect = effects.iter().find(|effect| is_outside(codebase, **effect, &value.allowed))?;
 
                     let impurity = Impurity {
@@ -1666,7 +1726,8 @@ impl Effects {
                         .get_class_like(*ancestor)
                         .filter(|ancestor| ancestor.flags.is_abstract_effect())
                         .map(|ancestor| ancestor.original_name);
-                    if boundary.is_some() && metadata.flags.is_effect_class() {
+                    // What is behind an effect may have any effect, spec section 29.
+                    if boundary.is_some() {
                         return None;
                     }
                     let allowed: Vec<Word> = declaration.uses.iter().copied().chain(boundary).collect();
@@ -1775,6 +1836,18 @@ pub(crate) fn holding_declaration(
 
 /// Whether `name`, a class name as the binder resolves it, is an effect, spec section 29: an abstract effect class, the
 /// standard library's among them, or `Events`.
+fn runs_on_effect_object(codebase: &CodebaseMetadata, body: Body) -> bool {
+    let (Body::Method(class, _) | Body::Accessor(class, _, _)) = body else {
+        return false;
+    };
+    let is_static = matches!(body, Body::Method(class, method)
+    if codebase.get_method(class, method).is_some_and(|method| {
+        method.method_metadata.as_ref().is_some_and(|method| method.is_static)
+    }));
+
+    !is_static && summary::effect_class(codebase, class).is_some()
+}
+
 fn is_effect(codebase: &CodebaseMetadata, name: Word) -> bool {
     codebase.class_key(name) == codebase.class_key(events())
         || codebase.get_class_like(name).is_some_and(|class| class.flags.is_abstract_effect())
@@ -1851,7 +1924,8 @@ fn own_items(summary: &EffectSummary, shared: &HashSet<Changed>) -> Vec<(Item, O
         (Item::Abstract(root.and_then(|root| resolved(root, shared)), *called), *span, *callee)
     });
     let own = effects.chain(attribute_reads).chain(builds).chain(changes).chain(counts);
-    for (item, span, cause) in own.chain(opaque).chain(abstracts).chain(uncopied) {
+    let outside = summary.calls_out.map(|(span, cause)| (Item::Outside, span, cause));
+    for (item, span, cause) in own.chain(opaque).chain(abstracts).chain(uncopied).chain(outside) {
         if !items.iter().any(|(known, _)| *known == item) {
             items.push((item, Origin { span, cause, via: None }));
         }
@@ -1867,7 +1941,9 @@ fn own_items(summary: &EffectSummary, shared: &HashSet<Changed>) -> Vec<(Item, O
 /// for one it passes on, and every effect for any other type.
 fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::IntoIter<Item> {
     let roots: Vec<Changed> = match item {
-        Item::Effect(_) | Item::AttributesOf(_) | Item::Builds(..) | Item::Unbuildable(..) => Vec::new(),
+        Item::Effect(_) | Item::AttributesOf(_) | Item::Builds(..) | Item::Unbuildable(..) | Item::Outside => {
+            Vec::new()
+        }
         Item::Changed(Changed::This) => call.receiver.iter().copied().collect(),
         Item::Changed(Changed::HeldByThis) => {
             call.receiver.iter().map(|root| root.held()).chain(call.held.iter().copied()).collect()
@@ -1928,7 +2004,7 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
     };
 
     let effect = match item {
-        Item::Effect(_) => Some(item),
+        Item::Effect(_) | Item::Outside => Some(item),
         Item::AttributesOf(index) => match call.type_arguments.get(index as usize) {
             Some(TypeArgument::Type { class: Some(class), .. }) => {
                 (!built_by_sharp(codebase, *class)).then_some(Item::Effect(Effect::Any))

@@ -6,7 +6,7 @@ extern Internal.readGlobal uses PhpGlobals;
 extern Internal.writeGlobal uses PhpGlobals;
 extern Internal.includeGlobal uses PhpGlobals;
 
-public effect class SystemPhpGlobals : PhpGlobals
+public class SystemPhpGlobals : PhpGlobals
 {
     public override Any? get(string name) => Internal.readGlobal(name);
 

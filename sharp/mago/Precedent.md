@@ -9,8 +9,10 @@
 - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
 - What each word is: the semantic token types of the Language Server Protocol.
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
-- Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
-- A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
+- Services and their tests: .NET's dependency injection, whole. `singleton`, `scoped` and `transient` services, given through constructors. A class behind an abstract one is an ordinary class. A test starts from the app's own services and replaces the ones it wants, as `WebApplicationFactory` and `ConfigureTestServices` do.
+  - Deviation: `effect` on an abstract class <- the build tells pure code from code that reaches the outside, and proves laws over pure code. .NET tells nobody.
+  - Deviation: a test replaces only what is behind an effect, as today <- it runs the app's own code, and no copy of it.
+  - Deviation: a test that reaches the outside through a service it doesn't name is a compile error <- no test charges a card by accident. .NET runs it.
 - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
 - Which tests run again: Bazel's `bazel test`. A test whose inputs are the ones it last passed with is not run. A failed test, and one with an external dependency, always runs. PHP# reads each test's inputs from the code, by rapid type analysis, where Bazel reads them from a BUILD file.
 - A project's own checks: Roslyn's analyzers. An analyzer gets the program as the compiler read it, an attribute's arguments included, and never runs the program's code.

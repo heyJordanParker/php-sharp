@@ -2,7 +2,7 @@ namespace Sharp.Data;
 
 import Sharp.Time.Duration;
 
-public synchronized effect class SystemCache : Cache
+public synchronized class SystemCache : Cache
 {
     private DriverConnection store;
     private bool ready = false;

@@ -3,7 +3,7 @@ namespace Sharp.Net;
 import Sharp.Data.RedisConnection;
 import Sharp.Time.Duration;
 
-public effect class RedisRateLimits : RateLimits
+public class RedisRateLimits : RateLimits
 {
     public RedisRateLimits(
         private RedisConnection redis,
