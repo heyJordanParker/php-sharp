@@ -105,7 +105,7 @@ namespace App.Console;
 
 import Sharp.Net.SecurityStamps;
 
-public effect class Stamps : SecurityStamps
+public class Stamps : SecurityStamps
 {
     internal string current { get; set; } = "s1";
 
