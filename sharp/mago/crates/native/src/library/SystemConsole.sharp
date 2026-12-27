@@ -20,6 +20,7 @@ extern Internal.consoleRaw uses Console;
 extern Internal.consoleTakeKey uses Console;
 extern Internal.consoleKeyName uses Console;
 extern Internal.consoleInterrupt uses Console;
+extern Internal.consoleScreen uses Console;
 
 public effect class SystemConsole : Console
 {
@@ -178,9 +179,21 @@ public effect class SystemConsole : Console
         return chosen;
     }
 
-    public override Progress progress(string label, int? total = null) => new SystemProgress(this, label, total);
+    public override Progress progress(string label, int? total = null)
+    {
+        SystemProgress.draw(this, label, 0, total);
 
-    public override Screen openScreen() => new SystemScreen(this);
+        return new SystemProgress(this, label, total);
+    }
+
+    public override Screen openScreen()
+    {
+        if (!Internal.consoleScreen(true)) {
+            throw new InvalidOperationException("Console.openScreen: a Screen needs a terminal");
+        }
+
+        return new SystemScreen(this);
+    }
 
     // The next key, or `null` once the input ended.
     internal async KeyEvent? key()

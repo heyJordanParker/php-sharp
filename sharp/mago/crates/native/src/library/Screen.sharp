@@ -10,5 +10,5 @@ public abstract class Screen : Disposable
 
     public abstract void draw(string frame) uses Console;
 
-    public abstract void dispose();
+    public abstract void dispose() uses Console;
 }

@@ -1,7 +1,6 @@
 namespace Sharp.IO;
 
 import Sharp.Internal;
-import Sharp.InvalidOperationException;
 import Sharp.System.TerminalSize;
 
 extern Internal.consoleScreen uses Console;
@@ -13,12 +12,7 @@ internal class SystemScreen : Screen
 {
     private bool open = true;
 
-    internal SystemScreen(private SystemConsole console)
-    {
-        if (!Internal.consoleScreen(true)) {
-            throw new InvalidOperationException("Console.openScreen: a Screen needs a terminal");
-        }
-    }
+    internal SystemScreen(private SystemConsole console) {}
 
     public override async (KeyEvent|TerminalSize)? read()
     {

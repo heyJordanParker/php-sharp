@@ -7,15 +7,12 @@ internal class SystemProgress : Progress
 
     private bool open = true;
 
-    internal SystemProgress(private Console console, private string label, private int? total)
-    {
-        this.draw();
-    }
+    internal SystemProgress(private Console console, private string label, private int? total) {}
 
     public override void advance(int by = 1)
     {
         this.done += by;
-        this.draw();
+        SystemProgress.draw(this.console, this.label, this.done, this.total);
     }
 
     public override void dispose()
@@ -26,26 +23,26 @@ internal class SystemProgress : Progress
         this.open = false;
     }
 
-    private void draw()
+    internal static void draw(Console console, string label, int done, int? total) uses Console
     {
-        if (this.console.isErrorRedirected()) {
+        if (console.isErrorRedirected()) {
             return;
         }
-        this.console.writeError(`\r\u{1b}[2K${this.label} ${this.shown()}`);
+        console.writeError(`\r\u{1b}[2K${label} ${SystemProgress.shown(done, total)}`);
     }
 
-    private string shown()
+    private static string shown(int done, int? total)
     {
-        if (this.total is int all) {
-            const filled = all > 0 ? (this.done < all ? this.done : all) * 20 / all : 20;
+        if (total is int all) {
+            const filled = all > 0 ? (done < all ? done : all) * 20 / all : 20;
             string bar = "";
             for (int place = 0; place < 20; place += 1) {
                 bar += place < filled ? "#" : "-";
             }
 
-            return `[${bar}] ${this.done}/${all}`;
+            return `[${bar}] ${done}/${all}`;
         }
 
-        return `${this.done}`;
+        return `${done}`;
     }
 }

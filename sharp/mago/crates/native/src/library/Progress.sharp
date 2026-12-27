@@ -5,5 +5,5 @@ public abstract class Progress : Disposable
 {
     public abstract void advance(int by = 1) uses Console;
 
-    public abstract void dispose();
+    public abstract void dispose() uses Console;
 }
