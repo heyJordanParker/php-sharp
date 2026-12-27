@@ -268,7 +268,7 @@ internal final class GraphSchema
             // The one case that is set, as JSON writes it, under its tag.
             for (const [field, fields] of written) {
                 if (fields is Map<string, Any?> own) {
-                    Map<string, Any?> tagged = [named.tagKey : named.variants.get(field) ?? ""];
+                    Map<string, Any?> tagged = [named.tagKey: named.variants.get(field) ?? ""];
                     for (const [key, each] of own) {
                         tagged[key] = each;
                     }

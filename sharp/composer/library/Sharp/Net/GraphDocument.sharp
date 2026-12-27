@@ -29,8 +29,7 @@ internal final class GraphDocument
     {
         const tokens =
             Regex.parse(
-                "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?" + "|\"\"\"(?:\\\\\"\"\"|(?!\"\"\")[\\s\\S])*\"\"\""
-                + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
+                "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?" + "|\"\"\"(?:\\\\\"\"\"|(?!\"\"\")[\\s\\S])*\"\"\"" + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
             ).ok() ?? throw new InvalidOperationException("GraphQL: the tokens' pattern does not compile");
         List<string> read = [];
         for (const found of tokens.matchAll(source)) {
@@ -261,11 +260,13 @@ internal final class GraphDocument
     /// A block string's text: without the indent its later lines share, or the blank lines around it.
     private static string block(string token)
     {
-        const lines = token.substring(3, token.length() - 3)
-            .replace(`\\"""`, `"""`)
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .split("\n");
+        const lines =
+            token
+                .substring(3, token.length() - 3)
+                .replace(`\\"""`, `"""`)
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+                .split("\n");
         let indent = -1;
         for (let i = 1; i < lines.count(); i++) {
             const text = global.ltrim(lines[i], " \t");
