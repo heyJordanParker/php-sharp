@@ -668,11 +668,12 @@ impl<'body, 'program> Body<'body, 'program> {
                 names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name))
             }));
             self.use_of(declaring, &key, format!("{}.{}", names::short_name(declaring.as_bytes()), facts.name), None);
-            self.lines.push(format!("{}if !(← {}) then", "  ".repeat(depth), parts.join(" ")));
+            let holds = self.bind(smt::apply(&parts));
+            self.lines.push(smt::branch(&format!("(not {holds})")));
             depth += 1;
         }
-        let _ = depth;
         self.lines.push(smt::THROW.to_owned());
+        self.lines.extend(std::iter::repeat_n(smt::END.to_owned(), depth));
     }
 
     /// `statements` in order. The statements after an `if` whose block returns run where its condition does not hold.
@@ -828,7 +829,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let kind = self.kind(self.checked.types().expression_type(assignment.rhs));
         let assigned = match (&assignment.operator, kind) {
             (AssignmentOperator::Assign(_), _) => value,
-            (AssignmentOperator::Addition(_), Kind::String) => format!("({local} ++ {value})"),
+            (AssignmentOperator::Addition(_), Kind::String) => format!("(str.++ {local} {value})"),
             (AssignmentOperator::Addition(_), Kind::Int) => self.bind(format!("int.add {local} {value}")),
             (AssignmentOperator::Subtraction(_), Kind::Int) => self.bind(format!("int.sub {local} {value}")),
             (AssignmentOperator::Multiplication(_), Kind::Int) => self.bind(format!("int.mul {local} {value}")),
@@ -1173,7 +1174,11 @@ impl<'body, 'program> Body<'body, 'program> {
             });
         }
 
-        if parts.is_empty() { names::string(b"") } else { format!("({})", parts.join(" ++ ")) }
+        match parts.as_slice() {
+            [] => names::string(b""),
+            [only] => only.clone(),
+            _ => format!("(str.++ {})", parts.join(" ")),
+        }
     }
 
     fn literal(&mut self, literal: &Literal) -> String {
@@ -2872,7 +2877,7 @@ impl<'body, 'program> Body<'body, 'program> {
             joined = Some(match (joined, argument.ellipsis.is_some()) {
                 (None, false) => value,
                 (Some(joined), false) => format!("({lean} {joined} {value})"),
-                (Some(joined), true) => format!("(List.foldl {lean} {joined} {value})"),
+                (Some(joined), true) => format!("({lean}.over {value} 0 {joined})"),
                 (None, true) => {
                     return self.unmodeled(argument.span(), "a named or spread argument".to_owned(), issues::ARGUMENT);
                 }

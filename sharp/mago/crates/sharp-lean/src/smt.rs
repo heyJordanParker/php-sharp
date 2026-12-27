@@ -29,6 +29,11 @@ const PRELUDE: &str = "(set-logic ALL)
 (define-fun int.text ((x Int)) String
   (ite (>= x 0) (str.from_int x) (str.++ \"-\" (str.from_int (- x)))))
 (define-fun-rec Sharp.join ((separator String) (list (Seq String)) (at Int)) String\n  (ite (>= at (seq.len list)) \"\"\n    (str.++ (ite (= at 0) \"\" separator) (seq.nth list at) (Sharp.join separator list (+ at 1)))))\n(define-fun int.count ((length Int)) Int (ite (<= length 9223372036854775807) length 9223372036854775807))\n(define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
+(define-fun min ((a Int) (b Int)) Int (ite (<= a b) a b))
+(define-fun-rec max.over ((list (Seq Int)) (at Int) (held Int)) Int
+  (ite (>= at (seq.len list)) held (max.over list (+ at 1) (max held (seq.nth list at)))))
+(define-fun-rec min.over ((list (Seq Int)) (at Int) (held Int)) Int
+  (ite (>= at (seq.len list)) held (min.over list (+ at 1) (min held (seq.nth list at)))))
 (define-fun int.quot ((x Int) (y Int)) Int (ite (>= x 0) (div x y) (- (div (- x) y))))
 (define-fun int.div ((x Int) (y Int)) (Res Int)
   (ite (= y 0) (as thrown (Res Int)) (int.ofInt (int.quot x y))))
