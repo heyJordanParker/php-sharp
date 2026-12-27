@@ -1355,7 +1355,7 @@ fn restored(
     objects: &mago_objects::Objects,
     database: &Database<'static>,
 ) -> IncrementalAnalysisService {
-    let root = first.persist(b"key", 0, objects).expect("the state is stored").expect("the service holds state");
+    let root = first.persist(b"key", 0, objects).expect("the state is stored");
     let mut restored = IncrementalAnalysisService::new(
         database.read_only(),
         prelude,

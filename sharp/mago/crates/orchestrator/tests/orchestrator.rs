@@ -380,7 +380,7 @@ fn a_restore_reads_no_unchanged_vendor_file() {
     first.analyze().unwrap();
     let store = tempfile::tempdir().unwrap();
     let objects = mago_objects::Objects::at(store.path());
-    let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+    let tree = first.persist(b"key", marker, &objects).unwrap();
 
     let (_, unchanged) = restored(root.path(), &objects, tree);
     write(root.path(), "vendor/acme/money/src/Amount.php", RENAMED);
@@ -405,7 +405,7 @@ fn a_vendor_file_written_after_its_read_is_read_again() {
     write(root.path(), "vendor/acme/money/src/Amount.php", RENAMED);
     let store = tempfile::tempdir().unwrap();
     let objects = mago_objects::Objects::at(store.path());
-    let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+    let tree = first.persist(b"key", marker, &objects).unwrap();
 
     let (mut later, read) = restored(root.path(), &objects, tree);
     let after = issues(&later.analyze_incremental(None).unwrap().issues);
@@ -424,7 +424,7 @@ fn a_restore_in_a_moved_project_reads_the_vendor_files_served_there() {
     first.analyze().unwrap();
     let store = tempfile::tempdir().unwrap();
     let objects = mago_objects::Objects::at(store.path());
-    let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+    let tree = first.persist(b"key", marker, &objects).unwrap();
     let moved = tempfile::tempdir().unwrap();
     std::fs::rename(root.path(), moved.path()).unwrap();
 

@@ -296,8 +296,8 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns [`ServerError`] when the state does not encode or an object can't be written.
-    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<Option<ObjectId>, ServerError> {
+    /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
+    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, ServerError> {
         Ok(self.service.persist(key, marker, objects)?)
     }
 
