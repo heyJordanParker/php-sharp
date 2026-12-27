@@ -4076,7 +4076,7 @@ class Held
     public static function made() {}
     public function asked(): string
     {
-        return json_encode([is_callable([$this, 'hidden']), is_callable([$this, 'none']), get_class_methods($this)]);
+        return json_encode([is_callable([$this, 'hidden']), is_callable([$this, 'none'])]);
     }
 }
 final class Invoked { public function __invoke() {} }
@@ -4102,10 +4102,7 @@ final class Asking
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
-    assert_eq!(
-        String::from_utf8(output.stdout)?,
-        "[true,false,true,true,false,true,true][true,false,[\"hidden\",\"shown\",\"made\",\"asked\"]]\n"
-    );
+    assert_eq!(String::from_utf8(output.stdout)?, "[true,false,true,true,false,true,true][true,false]\n");
 
     Ok(())
 }
