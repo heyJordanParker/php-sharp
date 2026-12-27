@@ -1912,6 +1912,58 @@ check_supplied_redis() {
   rm -r "$shop"
 }
 
+# `sharp run` of a project that reads a MySQL address nobody gave: it installs MySQL from conda-forge, has the folder's
+# session start it, applies the migrations, and runs the app as the user the code names and as its own where it names
+# none.
+check_supplied_mysql() {
+  local scratch="$TMPDIR/supplied-mysql" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemMySqlDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) = new SystemMySqlDatabase(' \
+    '        environment.require<string>("DATABASE_URL"),' '        "reports",' \
+    '        environment.require<string>("DATABASE_PASSWORD"),' '    );' \
+    '    singleton SystemMySqlDatabase(Environment environment) =' \
+    '        new SystemMySqlDatabase(environment.require<string>("DATABASE_URL"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id INTEGER PRIMARY KEY AUTO_INCREMENT)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemMySqlDatabase;' \
+    'import Sharp.IO.Console;' '' 'public class Commands' '{' '    public Commands(' \
+    '        private Database database,' '        private SystemMySqlDatabase own,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits () VALUES ()");' \
+    "        for (const database of [this.database, this.own]) {" \
+    "            const seen = await database.scalar(\"SELECT CONCAT('visit ', count(*), ' as ', current_user()) FROM visits\");" \
+    '            if (seen is string) {' '                this.console.writeLine(seen);' '            }' '        }' \
+    '    }' '}' > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Applied M20261201000000_Visits."* || $first != *"visit 1 as reports@"* ||
+    $first != *"visit 1 as sharp_app@"* || $second != *"visit 2 as reports@"* || $second == *"Applied "* ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a MySQL nobody gave an address for")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
@@ -1920,6 +1972,8 @@ if $projects; then
   add_unit 1 "sharp run names a SQLite file nobody gave a path for" '' "$root" check_supplied_sqlite
   ready_unit "$unit"
   add_unit 1 "sharp run starts a Redis nobody gave an address for" '' "$root" check_supplied_redis
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a MySQL nobody gave an address for" '' "$root" check_supplied_mysql
   ready_unit "$unit"
 fi
 

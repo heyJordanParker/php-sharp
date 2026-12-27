@@ -8,7 +8,6 @@ use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,6 +18,7 @@ use std::sync::PoisonError;
 use mago_database::process;
 
 use crate::Server;
+use crate::unprivileged::RunAs;
 
 /// The settings each server takes. An app can lock every one of its tables in one transaction of a test, and ten
 /// worktrees' servers stay small enough to run at once: few buffers, and nothing that feeds a replica.
@@ -78,8 +78,8 @@ pub struct Postgres {
     programs: PathBuf,
     data: PathBuf,
     password: String,
-    /// The user and group the server's programs run as, where `sharp` itself runs as root.
-    unprivileged: Option<(u32, u32)>,
+    /// The user the server's programs run as.
+    run_as: RunAs,
     /// The process of the running server, by which it is ended once its folder is deleted.
     process: Mutex<Option<i32>>,
 }
@@ -89,10 +89,7 @@ impl Postgres {
     /// user has `password`.
     #[must_use]
     pub fn new(programs: PathBuf, data: PathBuf, password: String) -> Self {
-        // PostgreSQL refuses to run as root, as `sharp` does in a container, so it runs as `nobody` there.
-        let unprivileged = runs_as_root().then(nobody).flatten();
-
-        Self { programs, data, password, unprivileged, process: Mutex::new(None) }
+        Self { programs, data, password, run_as: RunAs::server(), process: Mutex::new(None) }
     }
 
     fn program(&self, name: &str) -> Command {
@@ -104,21 +101,7 @@ impl Postgres {
 
     /// The server's program `name`, run as the user the server runs as.
     fn command(&self, name: &str) -> Command {
-        let mut command = Command::new(self.programs.join("bin").join(name));
-        if let Some((user, group)) = self.unprivileged {
-            // The folder `sharp` runs in may be closed to that user.
-            command.uid(user).gid(group).current_dir("/");
-        }
-
-        command
-    }
-
-    /// Makes the file or folder at `path` the server's own.
-    fn hand_over(&self, path: &Path) -> io::Result<()> {
-        match self.unprivileged {
-            Some((user, group)) => std::os::unix::fs::chown(path, Some(user), Some(group)),
-            None => Ok(()),
-        }
+        self.run_as.command(&self.programs.join("bin").join(name))
     }
 
     /// Makes an empty database folder. It is made beside its place and moved there once whole, so a start that was
@@ -132,13 +115,11 @@ impl Postgres {
         if let Some(parent) = self.data.parent() {
             fs::create_dir_all(parent)?;
         }
-        if self.unprivileged.is_some() {
-            fs::create_dir_all(&unfinished)?;
-            self.hand_over(&unfinished)?;
-        }
+        fs::create_dir_all(&unfinished)?;
+        self.run_as.hand_over(&unfinished)?;
         fs::write(&password, &self.password)?;
         fs::set_permissions(&password, fs::Permissions::from_mode(0o600))?;
-        self.hand_over(&password)?;
+        self.run_as.hand_over(&password)?;
         let made = process::output(
             self.command("initdb")
                 .arg("-D")
@@ -194,7 +175,7 @@ impl Server for Postgres {
                 let options = format!("-p {port} -h 127.0.0.1 -k '' {}", self.settings()?);
                 let log = self.data.with_extension("log");
                 File::options().append(true).create(true).open(&log)?;
-                self.hand_over(&log)?;
+                self.run_as.hand_over(&log)?;
                 let started = process::status(
                     self.program("pg_ctl").arg("-l").arg(&log).arg("-o").arg(options).args(["-w", "start"]),
                 )?;
@@ -223,58 +204,5 @@ impl Server for Postgres {
             // SAFETY: `kill` takes a process number and a signal, and reads no memory.
             unsafe { libc::kill(process, libc::SIGINT) };
         }
-    }
-}
-
-/// Whether this process runs as root.
-#[must_use]
-pub fn runs_as_root() -> bool {
-    // SAFETY: `geteuid` reads this process's own user and no memory of the caller's.
-    unsafe { libc::geteuid() == 0 }
-}
-
-/// The user and group of `nobody`, which every system has.
-fn nobody() -> Option<(u32, u32)> {
-    // SAFETY: the name ends in a null byte.
-    let record = unsafe { libc::getpwnam(c"nobody".as_ptr()) };
-    // SAFETY: the record is null or `getpwnam`'s own, read before any other call of it.
-    unsafe { record.as_ref() }.map(|user| (user.pw_uid, user.pw_gid))
-}
-
-/// The outermost folder of `path`, itself included, that a user who owns none of them can't enter.
-///
-/// # Errors
-///
-/// When a folder of `path` can't be read.
-pub fn closed_to_others(path: &Path) -> io::Result<Option<PathBuf>> {
-    let path = fs::canonicalize(path)?;
-    let mut closed = None;
-    for folder in path.ancestors() {
-        if fs::metadata(folder)?.permissions().mode() & 0o001 == 0 {
-            closed = Some(folder.to_path_buf());
-        }
-    }
-
-    Ok(closed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn the_outermost_folder_closed_to_other_users_is_named() {
-        let folder = tempfile::tempdir().unwrap();
-        let top = fs::canonicalize(folder.path()).unwrap();
-        let home = top.join("home");
-        let data = home.join("shop/.data");
-        fs::create_dir_all(&data).unwrap();
-        for (path, mode) in [(&top, 0o755), (&home, 0o700), (&data, 0o700)] {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        }
-
-        // The temporary folder's own parents are open, so the home is the first that stops another user.
-        assert_eq!(closed_to_others(&data).unwrap(), Some(home), "the outermost closed folder");
     }
 }

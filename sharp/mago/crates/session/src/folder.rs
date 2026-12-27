@@ -36,6 +36,7 @@ use serde::Serialize;
 
 use crate::Server;
 use crate::Session;
+use crate::mysql::Mysql;
 use crate::postgres::Postgres;
 use crate::redis::Redis;
 
@@ -187,6 +188,7 @@ pub fn backend(wanted: &Wanted, data: &Path, password: &str) -> io::Result<Box<d
         "postgresql" => {
             Ok(Box::new(Postgres::new(wanted.programs.clone(), data.join("postgresql"), password.to_owned())))
         }
+        "mysql-server" => Ok(Box::new(Mysql::new(wanted.programs.clone(), data.join("mysql"), password.to_owned()))),
         "redis" => Ok(Box::new(Redis::new(wanted.programs.clone(), data.join("redis"), password.to_owned()))),
         other => Err(io::Error::other(format!("sharp runs no server named {other}."))),
     }

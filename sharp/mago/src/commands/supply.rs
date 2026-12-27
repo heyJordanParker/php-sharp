@@ -16,10 +16,11 @@ use mago_database::workspace::Scope;
 use mago_packages::lock::Lock;
 use mago_session::folder;
 use mago_session::folder::Wanted;
+use mago_session::mysql;
+use mago_session::postgres;
 use mago_session::postgres::APP;
-use mago_session::postgres::OWNER;
-use mago_session::postgres::closed_to_others;
-use mago_session::postgres::runs_as_root;
+use mago_session::unprivileged::closed_to_others;
+use mago_session::unprivileged::runs_as_root;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::SERVERS;
@@ -41,12 +42,13 @@ pub struct Supplied {
 pub struct Databases {
     /// The variables that reach one as its owner, which the migrations connect with.
     pub owner: Vec<(String, String)>,
-    /// The PostgreSQL among them.
-    pub postgres: Option<PostgreSql>,
+    /// The servers among them, whose users `sharp` gives their logins.
+    pub servers: Vec<Logins>,
 }
 
-/// A PostgreSQL `sharp` supplies to a project.
-pub struct PostgreSql {
+/// A server of databases `sharp` supplies to a project.
+pub struct Logins {
+    pub server: Server,
     /// The folder its programs are installed in.
     pub programs: PathBuf,
     /// The port its session listens at.
@@ -57,7 +59,7 @@ pub struct PostgreSql {
     pub users: Vec<String>,
 }
 
-/// The variables the project at `root` needs a database for and nobody gave. A PostgreSQL's address is that of a server
+/// The variables the project at `root` needs a database for and nobody gave. A server's address is that of a server
 /// started when the app first connects, with each password of a connection to it, and a SQLite path is a file in
 /// `.data/`. `given` holds the variables `.env` sets, over those of the shell. The error is what `sharp` prints before
 /// it exits 1.
@@ -70,14 +72,14 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
     if set("SHARP_ENV").as_deref() == Some("Production") || !root.join(project::FILE).is_file() {
         return Ok(Supplied::default());
     }
-    let (mut servers, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut servers, mut mysql, mut files, mut caches) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, reached) in read(root)? {
         match reached.server {
             _ if set(&name).is_some() => {}
             Server::Postgres => servers.push((name, reached)),
+            Server::MySql => mysql.push((name, reached)),
             Server::Sqlite => files.push(name),
             Server::Redis => caches.push(name),
-            Server::MySql => {}
         }
     }
     let mut supplied = Supplied::default();
@@ -87,35 +89,46 @@ pub fn servers(root: &Path, given: &[(String, String)]) -> Result<Supplied, Stri
             let path = root.join(".data").join(format!("{}.sqlite", name.to_ascii_lowercase()));
             supplied.variables.push((name, path.to_string_lossy().into_owned()));
         }
-        supplied.databases = Some(Databases { owner: Vec::new(), postgres: None });
+        supplied.databases = Some(Databases { owner: Vec::new(), servers: Vec::new() });
     }
-    start_servers(root, servers, caches, set, &mut supplied)?;
+    let databases = [(Server::Postgres, servers), (Server::MySql, mysql)];
+    start_servers(root, databases, caches, set, &mut supplied)?;
 
     Ok(supplied)
 }
 
-/// Starts the session of `root` for the PostgreSQL that `databases` reach and the Redis that `caches` reach, and adds
+/// Starts the session of `root` for each server that `databases` reach and the Redis that `caches` reach, and adds
 /// their variables to `supplied`. `set` reads a variable somebody gave.
 fn start_servers(
     root: &Path,
-    databases: Vec<(String, Reached)>,
+    databases: [(Server, Vec<(String, Reached)>); 2],
     caches: Vec<String>,
     set: impl Fn(&str) -> Option<String>,
     supplied: &mut Supplied,
 ) -> Result<(), String> {
+    let databases: Vec<(Server, Vec<(String, Reached)>)> =
+        databases.into_iter().filter(|(_, reached)| !reached.is_empty()).collect();
+    if !databases.is_empty()
+        && runs_as_root()
+        && let Some(closed) =
+            closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
+    {
+        return Err(format!(
+            "error: a database refuses to run as root, and the user nobody can't enter {}. Keep the project in a \
+             folder every user can enter, such as /app, or give the database's address.",
+            closed.display()
+        ));
+    }
     let mut wanted = Vec::new();
-    if !databases.is_empty() {
-        if runs_as_root()
-            && let Some(closed) =
-                closed_to_others(root).map_err(|error| format!("error: {} can't be read: {error}.", root.display()))?
-        {
-            return Err(format!(
-                "error: PostgreSQL refuses to run as root, and the user nobody can't enter {}. Keep the project in a \
-                 folder every user can enter, such as /app, or give the database's address.",
-                closed.display()
-            ));
-        }
-        wanted.push(Wanted { server: "postgresql".to_owned(), programs: postgresql(root)? });
+    for (server, _) in &databases {
+        wanted.push(match server {
+            Server::MySql => {
+                let programs = installed(root, "mysql-server", &["mysql-client".to_owned()])?;
+
+                Wanted { server: "mysql-server".to_owned(), programs }
+            }
+            _ => Wanted { server: "postgresql".to_owned(), programs: postgresql(root)? },
+        });
     }
     if !caches.is_empty() {
         wanted.push(Wanted { server: "redis".to_owned(), programs: installed(root, "redis-server", &[])? });
@@ -136,31 +149,33 @@ fn start_servers(
         return Err("error: the session of this folder gave no port.".to_owned());
     }
     let password = connected.password;
-    let mut ports = connected.ports.into_iter();
-    let mut wanted = wanted.into_iter();
-    if !databases.is_empty()
-        && let (Some(server), Some(port)) = (wanted.next(), ports.next())
-    {
-        let address = |user| format!("host=127.0.0.1;port={port};dbname=postgres;user={user};password={password}");
-        let users: BTreeSet<String> = databases.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
-        let passwords: BTreeSet<String> = databases
+    let mut started = connected.ports.into_iter().zip(wanted);
+    let mut brought = Databases { owner: Vec::new(), servers: Vec::new() };
+    for (server, reached) in databases {
+        let Some((port, Wanted { programs, .. })) = started.next() else {
+            break;
+        };
+        let (database, superuser) =
+            if server == Server::MySql { (mysql::DATABASE, mysql::OWNER) } else { ("postgres", postgres::OWNER) };
+        let address = |user| format!("host=127.0.0.1;port={port};dbname={database};user={user};password={password}");
+        let users: BTreeSet<String> = reached.iter().flat_map(|(_, reached)| reached.users.iter().cloned()).collect();
+        let passwords: BTreeSet<String> = reached
             .iter()
             .flat_map(|(_, reached)| reached.passwords.iter().cloned())
             .filter(|name| set(name).is_none())
             .collect();
-        let owner =
-            databases.iter().map(|(name, _)| (name.clone(), format!("{};sharp_owner=1", address(OWNER)))).collect();
-        supplied.variables.extend(databases.into_iter().map(|(name, _)| (name, address(APP))));
+        for (name, _) in &reached {
+            brought.owner.push((name.clone(), format!("{};sharp_owner=1", address(superuser))));
+        }
+        supplied.variables.extend(reached.into_iter().map(|(name, _)| (name, address(APP))));
         supplied.variables.extend(passwords.into_iter().map(|name| (name, password.clone())));
-        let postgres = PostgreSql {
-            programs: server.programs,
-            port,
-            password: password.clone(),
-            users: users.into_iter().collect(),
-        };
-        supplied.databases = Some(Databases { owner, postgres: Some(postgres) });
+        let users = users.into_iter().collect();
+        brought.servers.push(Logins { server, programs, port, password: password.clone(), users });
     }
-    if let Some(port) = ports.next() {
+    if !brought.servers.is_empty() {
+        supplied.databases = Some(brought);
+    }
+    if let Some((port, _)) = started.next() {
         let address = format!("redis://:{password}@127.0.0.1:{port}");
         supplied.variables.extend(caches.into_iter().map(|name| (name, address.clone())));
     }

@@ -5,6 +5,8 @@ mod folder;
 #[cfg(unix)]
 mod postgres;
 #[cfg(unix)]
+mod real_mysql;
+#[cfg(unix)]
 mod real_postgres;
 #[cfg(unix)]
 mod real_redis;

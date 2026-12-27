@@ -112,6 +112,10 @@ Goes to: the program, until it ends.
 Sees: `sharp run` prints "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output. The rows are in `.data/database_path.sqlite`, named after the variable, and are there at the next run. `sharp watch` does the same.
 Goes to: the program, until it ends.
 
+## Run a project that needs MySQL
+Sees: `sharp run` prints "Installed mysql-server 9.7.4." the first time a computer takes that version, then each applied migration and the program's output, and writes `sharp.lock`. `sharp watch` does the same.
+Goes to: the program, until it ends.
+
 ## Run a project that needs Redis
 Sees: `sharp run` prints "Installed redis-server 8.2.1." the first time a computer takes that version, then the program's output, and writes `sharp.lock`. The keys are there at the next run. `sharp watch` does the same.
 Goes to: the program, until it ends.
