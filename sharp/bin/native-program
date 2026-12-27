@@ -10890,11 +10890,11 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/tool" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 # Each line, then what it wrote and the status it ended with.
-ran() {
+  ran() {
     local status=0
     "$project/tool" "$@" 2>&1 || status=$?
     echo "= $status"
-}
+  }
 {
     ran add x --times 2 --loud
     ran list -c 3 --force --tag a --tag b -- -odd-name
