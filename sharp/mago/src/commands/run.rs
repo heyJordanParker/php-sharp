@@ -64,8 +64,8 @@ pub struct App {
     program: Program,
     listen: Option<String>,
     environment: Vec<(String, String)>,
-    /// The PostgreSQL `sharp` supplied, which it brings up to date before the app starts.
-    database: Option<supply::Database>,
+    /// The databases `sharp` supplied, which it brings up to date before the app starts.
+    databases: Option<supply::Databases>,
 }
 
 impl App {
@@ -97,7 +97,7 @@ impl App {
 
         let (root, directory) = (root.to_path_buf(), root.to_path_buf());
 
-        Ok(Self { install, root, directory, program, listen, environment, database: None })
+        Ok(Self { install, root, directory, program, listen, environment, databases: None })
     }
 
     fn script(install: Install, root: &Path, file: &str) -> Self {
@@ -108,7 +108,7 @@ impl App {
             program: Program::Script(file.to_owned()),
             listen: None,
             environment: Vec::new(),
-            database: None,
+            databases: None,
         }
     }
 
@@ -121,7 +121,7 @@ impl App {
             program: Program::File { file: file.to_string_lossy().into_owned(), arguments: arguments.to_vec() },
             listen: None,
             environment: Vec::new(),
-            database: None,
+            databases: None,
         }
     }
 
@@ -130,16 +130,16 @@ impl App {
     pub fn supply_servers(&mut self) -> Result<(), String> {
         let supplied = supply::servers(&self.root, &self.environment)?;
         self.environment.extend(supplied.variables);
-        self.database = supplied.database.or_else(|| self.database.take());
+        self.databases = supplied.databases.or_else(|| self.databases.take());
 
         Ok(())
     }
 
-    /// Brings the database `sharp` supplied up to date: applies the project's pending migrations as its owner, then
-    /// gives each user the code connects as its login. The error is the code `sharp` exits with, after it printed what
+    /// Brings the databases `sharp` supplied up to date: applies the project's pending migrations as their owner, then
+    /// gives each user the code connects to a PostgreSQL as its login. The error is the code `sharp` exits with, after it printed what
     /// is wrong.
     pub fn prepare_database(&self, configuration: &Configuration, color_choice: ColorChoice) -> Result<(), ExitCode> {
-        let Some(database) = &self.database else {
+        let Some(databases) = &self.databases else {
             return Ok(());
         };
         let failed = |message: String| {
@@ -150,7 +150,7 @@ impl App {
         if !supply::migrations(&self.root).map_err(failed)?.is_empty() {
             // Each address the database gave the app gives the migrations its owner's.
             let mut as_owner = self.environment.clone();
-            as_owner.extend_from_slice(&database.owner);
+            as_owner.extend_from_slice(&databases.owner);
             let source = database_update_source("");
             let code = run_generated(configuration.clone(), color_choice, DATABASE_UPDATE_FILE, &source, &as_owner)
                 .map_err(|error| failed(format!("error: {error}")))?;
@@ -159,7 +159,10 @@ impl App {
             }
         }
 
-        postgres::give_logins(&database.programs, database.port, &database.password, &database.users)
+        let Some(server) = &databases.postgres else {
+            return Ok(());
+        };
+        postgres::give_logins(&server.programs, server.port, &server.password, &server.users)
             .map_err(|error| failed(format!("error: sharp can't give the database's users their logins: {error}")))
     }
 

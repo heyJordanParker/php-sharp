@@ -108,6 +108,10 @@ Goes to: the program, until it ends.
 Sees: `sharp run` prints "Installed postgresql 19.0." the first time a computer takes that version, then "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output, and writes `sharp.lock`. `sharp watch` does the same. An extension conda-forge has no program for prints an error naming it, exits 1 and starts nothing. A database that can't start fails the query with "cannot connect", and `.data/session.log` says why. As root, a project in a folder the user nobody can't enter prints an error naming it, exits 1 and starts nothing.
 Goes to: the program, until it ends.
 
+## Run a project that uses SQLite
+Sees: `sharp run` prints "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output. The rows are in `.data/database_path.sqlite`, named after the variable, and are there at the next run. `sharp watch` does the same.
+Goes to: the program, until it ends.
+
 ## Run a project with a setting missing or wrong
 Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production` a missing setting is an error too.
 Goes to: the program, or the shell after an error.
