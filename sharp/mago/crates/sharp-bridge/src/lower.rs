@@ -283,6 +283,7 @@ use crate::unit::Read;
 
 pub(crate) mod checked;
 mod condition;
+pub(crate) mod entity;
 pub(crate) mod inline;
 mod mapping;
 pub(crate) mod types;

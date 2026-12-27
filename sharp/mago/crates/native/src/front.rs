@@ -113,6 +113,10 @@ use crate::web;
 /// sharp/runtime's driver.
 pub const DRIVER_CONNECTION: &[u8] = include_bytes!("library/DriverConnection.sharp");
 
+/// The `Sharp.Data.EntityCode` a native program compiles in place of the library's, which calls the functions the
+/// build writes for its entity classes.
+pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
+
 /// The `Sharp.Net.SystemHttpResponseFeature` a native web program compiles in place of the library's, which reaches
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
@@ -126,6 +130,7 @@ mod constants;
 mod create;
 mod cycles;
 mod database;
+mod entity;
 mod facts;
 mod generics;
 mod inheritance;
@@ -670,6 +675,8 @@ pub struct Declared {
     base: Option<Vec<u8>>,
     /// Whether it declares a constructor.
     constructs: bool,
+    /// Whether it declares a constructor with no statement, which leaves a promoted parameter's value as it arrives.
+    empty_constructor: bool,
     /// What `constructor()` gives of the constructor the class declares or inherits.
     reflected: Option<reflect::Reflected>,
     /// The properties and fields it declares, as reflection reads them.
@@ -3983,6 +3990,7 @@ impl<'program, 'check> Front<'program, 'check> {
             implements,
             base: None,
             constructs: false,
+            empty_constructor: false,
             reflected: None,
             members: Vec::new(),
             reflected_methods: Vec::new(),
@@ -4829,6 +4837,7 @@ impl<'program, 'check> Front<'program, 'check> {
             test: None,
         };
         let mut constructs = false;
+        let mut empty_constructor = false;
         let mut abstract_fields = Vec::new();
         // Each parameter of an event is a property of it.
         for parameter in class.event.into_iter().flat_map(|parameters| &parameters.parameters) {
@@ -4933,6 +4942,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value => {
                     constructs = true;
+                    empty_constructor =
+                        matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty());
                     constructor.optional = self.optional(method)?;
                     for parameter in &method.parameter_list.parameters {
                         if self.is_console(parameter) {
@@ -5068,6 +5079,7 @@ impl<'program, 'check> Front<'program, 'check> {
             implements,
             base: None,
             constructs,
+            empty_constructor,
             reflected,
             members,
             reflected_methods,
@@ -5318,6 +5330,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 implements: self.heritage(class.inheritance, &type_parameters)?,
                 base: None,
                 constructs: false,
+                empty_constructor: false,
                 reflected: None,
                 members: Vec::new(),
                 reflected_methods: Vec::new(),
@@ -9617,6 +9630,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
             }
             if self.names_internal(object)
+                && name.value == b"entityMapping"
+                && let [Argument::Positional(class)] = arguments.arguments.as_slice()
+            {
+                return self.entity_mapping(body, class.value);
+            }
+            if self.names_internal(object)
+                && name.value == b"entityRow"
+                && let [Argument::Positional(class), Argument::Positional(values)] = arguments.arguments.as_slice()
+            {
+                return self.entity_row(body, class.value, values.value);
+            }
+            if self.names_internal(object)
                 && name.value == b"createInstance"
                 && let [Argument::Positional(of), Argument::Positional(values)] = arguments.arguments.as_slice()
             {
@@ -9697,6 +9722,14 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
+            }
+            // PHP's `get_class` of an object is the name its class value holds.
+            if names_global(object)
+                && name.value == b"get_class"
+                && let [Argument::Positional(of)] = arguments.arguments.as_slice()
+                && self.type_of(body, of.value)? == Type::Object
+            {
+                return Ok(mir::Expression::ClassOf(Box::new(self.expression(body, of.value)?)));
             }
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())

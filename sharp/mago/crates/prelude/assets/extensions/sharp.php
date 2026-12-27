@@ -1106,6 +1106,20 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
+ * The mapping of the entity class PHP names `$class`, or null for a class with no `[Table]`. Only the native build's
+ * `Sharp.Data.EntityCode` calls it.
+ */
+function entityMapping(string $class): mixed {}
+
+/**
+ * An object of the entity class PHP names `$class`, from the value of each column, by its place. Only the native
+ * build's `Sharp.Data.EntityCode` calls it.
+ *
+ * @param list<mixed> $values
+ */
+function entityRow(string $class, array $values): mixed {}
+
+/**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
  */

@@ -1648,6 +1648,22 @@ internal class Order
     public int cents { get; set; } = 0;
 }
 SHARP
+# A row makes this class through its constructor, and writes the key after it.
+cat > app/Sale.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("orders")]
+internal class Sale
+{
+    public Sale(public int cents { get; set; }, public string customer { get; }) {}
+
+    [Key]
+    public late int id { get; private set; }
+}
+SHARP
 cat > app/Shop.sharp <<'SHARP'
 namespace App;
 
@@ -1660,6 +1676,8 @@ internal class Shop : DbContext
     public Shop(Database database) : super(database) {}
 
     internal DbSet<Order> orders => this.set<Order>();
+
+    internal DbSet<Sale> sales => this.set<Sale>();
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -1712,6 +1730,9 @@ public class Commands
         for (const order of await shop.orders.filter(o => o.cents > least).toList()) {
             this.console.writeLine(`${order.id} ${order.customer} ${order.cents}`);
         }
+        for (const sale of await shop.sales.filter(s => s.cents > least).toList()) {
+            this.console.writeLine(`${sale.id} ${sale.customer} ${sale.cents} sold`);
+        }
         try {
             this.console.writeLine(`${new Order().id}`);
         } catch (InvalidOperationException unset) {
@@ -1741,13 +1762,14 @@ SQLSTATE[42703]: column "nothing" does not exist
 true
 SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 2 b 2
+2 b 2 sold
 App.Order.id is read before its first write.
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
 
 # A web program's requests query on their worker's loop, so four on each processor that each wait a second in the
 # database hold no thread. They share each worker's one connection, so they take turns on it.
-rm app/Order.sharp app/Shop.sharp
+rm app/Order.sharp app/Sale.sharp app/Shop.sharp
 cat > app/Web.sharp <<'SHARP'
 namespace App;
 

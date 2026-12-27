@@ -477,7 +477,7 @@ impl<'program> Front<'program, '_> {
 
     /// Whether the value of any type `value` may be written where the type is `kind`, and what is then written, or
     /// none for a type whose check is not compiled.
-    fn assigned(
+    pub(super) fn assigned(
         &self,
         tables: &Tables,
         kind: &Concrete,

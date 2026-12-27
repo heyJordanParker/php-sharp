@@ -491,8 +491,9 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 2] = [
+    let replaced: [(&[u8], &[u8]); 3] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
+        (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
     ];
     let own: Vec<_> = database
