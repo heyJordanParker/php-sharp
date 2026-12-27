@@ -10,17 +10,25 @@ internal final class GraphDocument
     private int at = 0;
     private Map<string, Any?> variables = [:];
 
-    public bool mutation { get; private set; } = false;
-    public List<GraphSelection> fields { get; private set; } = [];
+    public bool mutation {
+        get;
+        private set;
+    } = false;
+    public List<GraphSelection> fields {
+        get;
+        private set;
+    } = [];
 
-    private GraphDocument(private List<string> tokens) {}
+    private GraphDocument(
+        private List<string> tokens,
+    ) {}
 
     public static GraphDocument read(string source, Map<string, Any?> variables)
     {
-        const tokens = Regex.parse(
-            "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
-            + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
-        ).ok() ?? throw new InvalidOperationException("GraphQL: the tokens' pattern does not compile");
+        const tokens =
+            Regex.parse(
+                "/[\\s,]+|#[^\\n\\r]*|(?<token>[_A-Za-z]\\w*|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?" + "|\"(?:[^\"\\\\\\n\\r]|\\\\.)*\"|\\.\\.\\.|.)/",
+            ).ok() ?? throw new InvalidOperationException("GraphQL: the tokens' pattern does not compile");
         List<string> read = [];
         for (const found of tokens.matchAll(source)) {
             if (found.get("token") is string token) {
@@ -92,9 +100,7 @@ internal final class GraphDocument
                     }
                 } while (!this.take(")"));
             }
-            selections.add(
-                new GraphSelection(first, name, arguments, this.peek() == "{" ? this.selections() : []),
-            );
+            selections.add(new GraphSelection(first, name, arguments, this.peek() == "{" ? this.selections() : []));
         } while (!this.take("}"));
 
         return selections;

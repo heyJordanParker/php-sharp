@@ -30,9 +30,10 @@ internal static class GraphQl
         List<GraphRoute> asked = [];
         // Every field is checked before the first runs, so a request with a mistake changes nothing.
         for (const selection of document.fields) {
-            const route = routes.firstOrNull(
-                (GraphRoute each) => each.mutation == document.mutation && each.name() == selection.name,
-            );
+            const route =
+                routes.firstOrNull(
+                    (GraphRoute each) => each.mutation == document.mutation && each.name() == selection.name,
+                );
             if (route is null) {
                 return GraphQl.refused(`Cannot query field "${selection.name}" on type "${type}".`);
             }
@@ -82,7 +83,7 @@ internal static class GraphQl
             );
         }
 
-        return GraphQl.json(["data" : data]);
+        return GraphQl.json(["data": data]);
     }
 
     /// What `selection` asks of `route` that it doesn't have, or null.
@@ -177,15 +178,11 @@ internal static class GraphQl
         return value;
     }
 
-    private static HttpResponse refused(string message) => GraphQl.json(["errors" : [["message" : message]]]);
+    private static HttpResponse refused(string message) => GraphQl.json(["errors": [["message": message]]]);
 
     private static HttpResponse failed(GraphSelection selection, string message) =>
-        GraphQl.json(["errors" : [["message" : message, "path" : [selection.alias]]], "data" : null]);
+        GraphQl.json(["errors": [["message": message, "path": [selection.alias]]], "data": null]);
 
     private static HttpResponse json(Map<string, Any?> body) =>
-        new HttpResponse(
-            200,
-            ["content-type" : ["application/json"]],
-            Json.encode(body, escapeHtml: false).toBytes(),
-        );
+        new HttpResponse(200, ["content-type" : ["application/json"]], Json.encode(body, escapeHtml: false).toBytes());
 }

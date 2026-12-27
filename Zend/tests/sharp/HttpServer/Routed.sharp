@@ -80,11 +80,9 @@ public class Routed
         return HttpResponse.text("signed out");
     }
 
-    public HttpResponse go(OrderRoute route) =>
-        HttpResponse.redirect(Paths.order.path(new OrderRoute(route.id)));
+    public HttpResponse go(OrderRoute route) => HttpResponse.redirect(Paths.order.path(new OrderRoute(route.id)));
 
-    public HttpResponse link(HealthRoute route) =>
-        HttpResponse.text(Paths.user.path(new CreateUser("a b@c", 7)));
+    public HttpResponse link(HealthRoute route) => HttpResponse.text(Paths.user.path(new CreateUser("a b@c", 7)));
 
     public HttpResponse slug(SlugRoute route) => HttpResponse.text(route.slug);
 

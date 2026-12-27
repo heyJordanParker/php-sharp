@@ -25,10 +25,14 @@ public class Web
             .get(new RoutePath<PostsRoute>("/posts/{page?}"), (PostsRoute route) => HttpResponse.text(
                 `posts ${route.page ?? 0}`,
             ))
-            .get(new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}"), (
-                TagRoute route,
-            ) => HttpResponse.text(`tag ${route.slug}`))
-            .map([HttpMethod.Get, HttpMethod.Head], new RoutePath<PingRoute>("/ping"), (PingRoute route) => HttpResponse.text("ping"))
+            .get(new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}"), (TagRoute route) => HttpResponse.text(
+                `tag ${route.slug}`,
+            ))
+            .map(
+                [HttpMethod.Get, HttpMethod.Head],
+                new RoutePath<PingRoute>("/ping"),
+                (PingRoute route) => HttpResponse.text("ping"),
+            )
             .fallback((HttpContext c) => HttpResponse.text("fallback", 404));
     }
 }

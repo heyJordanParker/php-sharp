@@ -9,7 +9,9 @@ import Sharp.Net.Routes;
 // php-http's front controller for a page with a form and the route it posts to, in sapi/http/tests.
 public class Forms
 {
-    public Forms(private HttpContext context) {}
+    public Forms(
+        private HttpContext context,
+    ) {}
 
     public void main(HttpContext context)
     {
