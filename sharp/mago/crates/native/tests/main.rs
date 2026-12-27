@@ -5066,7 +5066,7 @@ final class Adds
     let printed = String::from_utf8(output.stdout)?;
     assert_eq!(
         printed.lines().last(),
-        Some(r#"2 3 {"known":1,"added":3} false 1 Cannot create dynamic property App\Fixed::$c"#)
+        Some(r#"2 3 {"known":1,"added":3} false true Cannot create dynamic property App\Fixed::$c"#)
     );
 
     Ok(())
