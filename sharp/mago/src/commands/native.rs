@@ -458,6 +458,18 @@ fn is_compiled(file: &File, tests: bool) -> bool {
 }
 
 /// The class the type names.
+/// The library's file `name` with `contents`, beside `child_process` in its `System` folder.
+fn added(child_process: &File, name: &str, contents: &'static [u8]) -> File {
+    let folder = child_process.name.len().saturating_sub("System/ChildProcess.sharp".len());
+    let mut path = child_process.name.get(..folder).unwrap_or_default().to_vec();
+    path.extend_from_slice(name.as_bytes());
+    let mut file = File::new(Cow::Owned(path), child_process.file_type, None, Cow::Borrowed(contents));
+    file.is_standard_library = true;
+    file.dev_packages = child_process.dev_packages.clone();
+
+    file
+}
+
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
     match hint {
         Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
@@ -513,6 +525,15 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         .collect();
     for (id, contents) in own {
         database.update(id, Cow::Borrowed(contents));
+    }
+    // The classes only a native program's library has, each beside `ChildProcess`.
+    let beside = database
+        .files()
+        .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/system/childprocess.sharp"));
+    if let Some(beside) = beside.map(|file| file.clone()) {
+        for (name, contents) in front::ADDED {
+            database.add(added(&beside, name, contents));
+        }
     }
     if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made

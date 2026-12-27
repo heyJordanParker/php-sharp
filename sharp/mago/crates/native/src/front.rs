@@ -126,6 +126,18 @@ pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFe
 ///
 /// They are `Process`, `SystemProcess`, `ChildProcess` and `FakeProcess`, whose calls reach sharp/runtime's programs.
 pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
+
+/// The classes only a native program's library has, each with its file under the library's folder.
+pub const ADDED: [(&str, &[u8]); 6] = [
+    ("System/TerminalSize.sharp", include_bytes!("library/TerminalSize.sharp")),
+    ("System/TerminalProcess.sharp", include_bytes!("library/TerminalProcess.sharp")),
+    ("System/SystemChildProcess.sharp", include_bytes!("library/SystemChildProcess.sharp")),
+    ("System/SystemTerminalProcess.sharp", include_bytes!("library/SystemTerminalProcess.sharp")),
+    ("Testing/FakeChildProcess.sharp", include_bytes!("library/FakeChildProcess.sharp")),
+    ("Testing/FakeTerminalProcess.sharp", include_bytes!("library/FakeTerminalProcess.sharp")),
+];
+
+/// The library's fake of processes, as a native program compiles it.
 pub const FAKE_PROCESS: &[u8] = include_bytes!("library/FakeProcess.sharp");
 pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
 pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");

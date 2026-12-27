@@ -120,7 +120,7 @@ fn pause(longest: Option<Duration>) {
         (longest, left) => longest.or(left),
     };
     let (kept, deadline) = (Kept::take(), DEADLINE.get());
-    sharp_server::wait(database::waited(longest));
+    sharp_server::wait(waits::waited(longest));
     kept.put_back();
     DEADLINE.set(deadline);
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {

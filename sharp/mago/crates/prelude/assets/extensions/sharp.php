@@ -1240,9 +1240,27 @@ function processSignalAwait(int $signal): void {}
  */
 function childStart(string $program, array $arguments, int $streams, string $directory, array $changes): mixed {}
 
-function childWrite(mixed $child, string $text): int {}
+/**
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function terminalStart(string $program, array $arguments, string $keepAt, string $directory, array $changes): mixed {}
 
-function childCloseInput(mixed $child): void {}
+function terminalAttach(string $path): mixed {}
+
+function childDeadline(int $nanoseconds): int {}
+
+function childReady(mixed $child, int $awaited, int $deadline): bool {}
+
+function childResize(mixed $child, int $columns, int $rows): ?string {}
+
+function childSignal(mixed $child, int $signal): ?string {}
+
+function childReadChunk(mixed $child): ?string {}
+
+function childWrite(mixed $child, string $text): ?string {}
+
+function childCloseInput(mixed $child): ?string {}
 
 function childReadLine(mixed $child): ?string {}
 
@@ -1250,7 +1268,7 @@ function childReadOutput(mixed $child): string {}
 
 function childReadErrors(mixed $child): string {}
 
-function childWait(mixed $child, int $milliseconds): int {}
+function childWait(mixed $child): int|string|null {}
 
 function childKill(mixed $child): void {}
 

@@ -24,6 +24,7 @@ impl Front<'_, '_> {
         const TEXTS: Type = Type::List(Element::Counted);
         const RUN: &[Type] = &[Type::Text, TEXTS, Type::Int, Type::Int, Type::Text, TEXTS];
         const START: &[Type] = &[Type::Text, TEXTS, Type::Int, Type::Text, TEXTS];
+        const TERMINAL: &[Type] = &[Type::Text, TEXTS, Type::Text, Type::Text, TEXTS];
         const EXEC: &[Type] = &[Type::Text, TEXTS, Type::Text, TEXTS];
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
             b"processRun" => ("sharp_process_run", Type::Int, RUN),
@@ -39,12 +40,19 @@ impl Front<'_, '_> {
             b"processSignalCatch" => ("sharp_process_signal_catch", Type::Bool, INT),
             b"processSignalAwait" => ("sharp_process_signal_arrived", Type::Bool, INT),
             b"childStart" => ("sharp_child_start", Type::Mixed, START),
-            b"childWrite" => ("sharp_child_write", Type::Int, &[Type::Mixed, Type::Text]),
-            b"childCloseInput" => ("sharp_child_close_input", Type::Bool, CHILD),
+            b"terminalStart" => ("sharp_terminal_start", Type::Mixed, TERMINAL),
+            b"terminalAttach" => ("sharp_terminal_attach", Type::Mixed, &[Type::Text]),
+            b"childDeadline" => ("sharp_wait_until", Type::Int, INT),
+            b"childReady" => ("sharp_child_ready", Type::Bool, &[Type::Mixed, Type::Int, Type::Int]),
+            b"childResize" => ("sharp_child_resize", Type::Text, &[Type::Mixed, Type::Int, Type::Int]),
+            b"childSignal" => ("sharp_child_signal", Type::Text, &[Type::Mixed, Type::Int]),
+            b"childWrite" => ("sharp_child_write", Type::Text, &[Type::Mixed, Type::Text]),
+            b"childCloseInput" => ("sharp_child_close_input", Type::Text, CHILD),
             b"childReadLine" => ("sharp_child_read_line", Type::Text, CHILD),
+            b"childReadChunk" => ("sharp_child_read_chunk", Type::Text, CHILD),
             b"childReadOutput" => ("sharp_child_read_output", Type::Text, CHILD),
             b"childReadErrors" => ("sharp_child_read_errors", Type::Text, CHILD),
-            b"childWait" => ("sharp_child_wait", Type::Int, &[Type::Mixed, Type::Int]),
+            b"childWait" => ("sharp_child_wait", Type::Mixed, CHILD),
             b"childKill" => ("sharp_child_kill", Type::Bool, CHILD),
             _ => return Ok(None),
         };
@@ -55,6 +63,9 @@ impl Front<'_, '_> {
         for (value, kind) in taken.iter().zip(parameters) {
             values.push(self.expression_as(body, value, Some(*kind))?);
         }
+        if name == b"childReady" {
+            return Ok(Some(paused_until(mir::Expression::Runtime(symbol, gives, values), Vec::new())));
+        }
         if !matches!(name, b"processRunAwait" | b"processSignalAwait") {
             return Ok(Some(mir::Expression::Runtime(symbol, gives, values)));
         }
@@ -63,17 +74,19 @@ impl Front<'_, '_> {
             return self.refuse(expression, "A call of a process with other arguments");
         };
         let over = mir::Expression::Runtime(symbol, gives, vec![mir::Expression::Local(held)]);
-        let turns = mir::Statement::Loop {
-            condition: mir::Expression::Unary(mir::Unary::Not, Box::new(over)),
-            body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
-            step: Vec::new(),
-            test_first: true,
-        };
 
-        Ok(Some(mir::Expression::Around(
-            vec![mir::Statement::Set(held, waited), turns],
-            Box::new(mir::Expression::Bool(true)),
-            Vec::new(),
-        )))
+        Ok(Some(paused_until(over, vec![mir::Statement::Set(held, waited)])))
     }
+}
+
+/// Runs `first`, then pauses the call until `over` says its wait is over, and gives `true`.
+fn paused_until(over: mir::Expression, mut first: Vec<mir::Statement>) -> mir::Expression {
+    first.push(mir::Statement::Loop {
+        condition: mir::Expression::Unary(mir::Unary::Not, Box::new(over)),
+        body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
+        step: Vec::new(),
+        test_first: true,
+    });
+
+    mir::Expression::Around(first, Box::new(mir::Expression::Bool(true)), Vec::new())
 }

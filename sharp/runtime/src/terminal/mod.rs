@@ -4,7 +4,7 @@
 
 pub mod keeper;
 pub mod modes;
-mod pty;
+pub(crate) mod pty;
 mod wire;
 
 use std::collections::VecDeque;
@@ -12,6 +12,7 @@ use std::io;
 use std::io::Error;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -160,7 +161,7 @@ impl Here {
                 if unsafe { libc::waitpid(program, &raw mut status, libc::WNOHANG) } == program {
                     self.status = Some(status);
                 }
-            } else if *output == 0 {
+            } else if *output == 0 || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(None);
             }
         }
@@ -416,14 +417,34 @@ impl TerminalProcess {
     ///
     /// Returns why the terminal can't be read.
     pub fn read(&mut self) -> io::Result<Option<Vec<u8>>> {
+        loop {
+            if let Some(read) = self.try_read()? {
+                return Ok(read);
+            }
+            let waited: Vec<_> = self.waits_on(false).into_iter().map(|fd| (fd, libc::POLLIN)).collect();
+            wait_for(&waited, None)?;
+        }
+    }
+
+    /// What [`read`](Self::read) gives, without waiting, or none where nothing is there yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the terminal can't be read.
+    pub fn try_read(&mut self) -> io::Result<Option<Option<Vec<u8>>>> {
         match &mut self.held {
             Held::Here(here) => {
-                while here.unread.is_empty() && here.open {
-                    wait_for(&[(here.terminal.as_raw_fd(), libc::POLLIN)], None)?;
-                    here.read()?;
+                if here.unread.is_empty() && here.open {
+                    let ready = wait_for(&[(here.terminal.as_raw_fd(), libc::POLLIN)], Some(Instant::now()))?;
+                    if ready.iter().any(|&ready| ready != 0) {
+                        here.read()?;
+                    }
+                }
+                if !here.unread.is_empty() {
+                    return Ok(Some(Some(std::mem::take(&mut here.unread))));
                 }
 
-                Ok((!here.unread.is_empty()).then(|| std::mem::take(&mut here.unread)))
+                Ok((!here.open).then_some(None))
             }
             Held::Kept(kept) => loop {
                 kept.take()?;
@@ -433,18 +454,34 @@ impl TerminalProcess {
                         let _ = wire::send_frame(kept.keeper.as_raw_fd(), wire::READ, &[&to.to_le_bytes()], None);
                     }
 
-                    return Ok(Some(output));
+                    return Ok(Some(Some(output)));
                 }
                 if kept.ended.is_some() {
                     kept.finish();
 
-                    return Ok(None);
+                    return Ok(Some(None));
                 }
                 if kept.replaced {
+                    return Ok(Some(None));
+                }
+                if !kept.pump(self.id, Some(Instant::now()))? {
                     return Ok(None);
                 }
-                kept.pump(self.id, None)?;
             },
+        }
+    }
+
+    /// The descriptors that are readable once there may be more output, or, with `ending`, once the program may have
+    /// ended.
+    #[must_use]
+    pub fn waits_on(&self, ending: bool) -> Vec<RawFd> {
+        match &self.held {
+            Held::Here(here) => {
+                let output = here.open.then(|| here.terminal.as_raw_fd());
+
+                output.into_iter().chain(ending.then(|| here.ending.as_raw_fd())).collect()
+            }
+            Held::Kept(kept) => vec![kept.keeper.as_raw_fd()],
         }
     }
 

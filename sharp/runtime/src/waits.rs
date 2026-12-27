@@ -2,9 +2,16 @@
 //! runs them, which sleeps until the soonest of the times once every call is paused.
 
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::os::fd::RawFd;
+use std::task::Poll;
 use std::time::Duration;
 
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+
 use crate::clock::hrtime;
+use crate::database;
 use crate::value::Text;
 
 /// A wait of at most the time it is given.
@@ -15,6 +22,47 @@ thread_local! {
     static SOONEST: Cell<Option<i64>> = const { Cell::new(None) };
     /// What waits in place of the thread's sleep, for a program whose thread has other work meanwhile.
     static PAUSE: Cell<Option<Pause>> = const { Cell::new(None) };
+    /// The descriptors whose being readable may end a paused call's wait, since the last sleep.
+    static WANTED: RefCell<Vec<RawFd>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Has the next sleep end once `descriptor` is readable.
+pub(crate) fn want(descriptor: RawFd) {
+    WANTED.with_borrow_mut(|wanted| wanted.push(descriptor));
+}
+
+/// Waits until a descriptor a paused call asked for is readable, a database call of this thread ends, or `longest`
+/// passes. The thread's loop watches them on kqueue or epoll, so a wait does no work.
+pub fn waited(longest: Option<Duration>) -> impl Future<Output = ()> {
+    let mut wanted = WANTED.take();
+    wanted.sort_unstable();
+    wanted.dedup();
+
+    async move {
+        if wanted.is_empty() {
+            return database::waited(longest).await;
+        }
+        let watched: Vec<AsyncFd<RawFd>> =
+            wanted.into_iter().filter_map(|fd| AsyncFd::with_interest(fd, Interest::READABLE).ok()).collect();
+        // One the loop can't watch is asked again at once.
+        if watched.is_empty() {
+            return;
+        }
+        let readable = std::future::poll_fn(|context| {
+            if watched.iter().any(|descriptor| descriptor.poll_read_ready(context).is_ready()) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        if longest.is_none() && !database::is_running() {
+            return readable.await;
+        }
+        tokio::select! {
+            () = readable => {}
+            () = database::waited(longest) => {}
+        }
+    }
 }
 
 /// Makes this thread's [`sharp_wait`] call `pause`, with the longest it may wait.
@@ -39,7 +87,7 @@ pub extern "C" fn sharp_wait_over(time: i64) -> bool {
     over
 }
 
-/// Sleeps until the soonest time a paused call asked for, or runs the database calls until one ends before it.
+/// Sleeps until the soonest time a paused call asked for, or until what one waits for is there before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_wait() {
     let longest =
@@ -47,7 +95,10 @@ pub extern "C" fn sharp_wait() {
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
-    if !crate::database::wait(longest)
+    if WANTED.with_borrow(|wanted| !wanted.is_empty()) {
+        return database::run(waited(longest));
+    }
+    if !database::wait(longest)
         && let Some(longest) = longest
     {
         std::thread::sleep(longest);

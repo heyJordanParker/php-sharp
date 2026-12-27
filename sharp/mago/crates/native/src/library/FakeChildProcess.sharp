@@ -1,0 +1,70 @@
+namespace Sharp.Testing;
+
+import Sharp.Bytes;
+import Sharp.System.ChildProcess;
+import Sharp.System.PosixSignal;
+import Sharp.Time.Duration;
+
+public synchronized class FakeChildProcess : ChildProcess
+{
+    public List<string> written {
+        get;
+        private set;
+    } = [];
+
+    private string left;
+
+    public FakeChildProcess(
+        string output = "",
+        private int exitCode = 0,
+    ) {
+        this.left = output;
+    }
+
+    public override async void writeInput(string text)
+    {
+        this.written.add(text);
+    }
+
+    public override async void writeInputBytes(Bytes bytes)
+    {
+        this.written.add(bytes.data);
+    }
+
+    public override async void closeInput() {}
+
+    public override async string? readOutputLine()
+    {
+        if (this.left == "") {
+            return null;
+        }
+        if (global.strpos(this.left, "\n") is int end) {
+            const line = global.substr(this.left, 0, end);
+            this.left = global.substr(this.left, end + 1);
+
+            return line;
+        }
+
+        return this.take();
+    }
+
+    public override async Bytes? readOutputChunk() => this.left == "" ? null : Bytes.held(this.take());
+
+    public override async string readOutput() => this.take();
+
+    public override async string readError() => "";
+
+    public override async int wait(Duration? timeout = null) => this.exitCode;
+
+    public override async void signal(PosixSignal signal) {}
+
+    public override async void kill() {}
+
+    private string take()
+    {
+        const rest = this.left;
+        this.left = "";
+
+        return rest;
+    }
+}

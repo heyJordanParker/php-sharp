@@ -1,57 +1,29 @@
 namespace Sharp.System;
 
-import Sharp.Internal;
+import Sharp.Bytes;
 import Sharp.Time.Duration;
 
-extern Internal.childWrite uses any;
-extern Internal.childCloseInput uses any;
-extern Internal.childReadLine uses any;
-extern Internal.childReadOutput uses any;
-extern Internal.childReadErrors uses any;
-extern Internal.childWait uses any;
-extern Internal.childKill uses any;
-
-public synchronized class ChildProcess
+public synchronized abstract class ChildProcess
 {
-    internal ChildProcess(
-        private Any child,
-    ) {}
+    public abstract async void writeInput(string text);
 
-    public async void writeInput(string text)
-    {
-        const written = Internal.childWrite(this.child, text);
-        if (written == 1) {
-            throw new IOException("ChildProcess.writeInput: the input is closed");
-        }
-        if (written != 0) {
-            throw new IOException("ChildProcess.writeInput: the program closed its input");
-        }
-    }
+    public abstract async void writeInputBytes(Bytes bytes);
 
-    public async void closeInput()
-    {
-        Internal.childCloseInput(this.child);
-    }
+    public abstract async void closeInput();
 
-    public async string? readOutputLine() => Internal.childReadLine(this.child);
+    public abstract async string? readOutputLine();
 
-    public async string readOutput() => Internal.childReadOutput(this.child);
+    // The next bytes of the output, as the program wrote them, or `null` once it ended.
+    public abstract async Bytes? readOutputChunk();
 
-    public async string readError() => Internal.childReadErrors(this.child);
+    public abstract async string readOutput();
 
-    public async int wait(Duration? timeout = null)
-    {
-        const limit = timeout is Duration after ? (after.nanoseconds + 999_999) / 1_000_000 : -1;
-        const code = Internal.childWait(this.child, limit);
-        if (code == global.PHP_INT_MIN) {
-            throw new IOException("ChildProcess.wait: the program ran past its timeout");
-        }
+    public abstract async string readError();
 
-        return code;
-    }
+    public abstract async int wait(Duration? timeout = null);
 
-    public async void kill()
-    {
-        Internal.childKill(this.child);
-    }
+    // Asks the program to end, or to do what it does on that signal.
+    public abstract async void signal(PosixSignal signal);
+
+    public abstract async void kill();
 }

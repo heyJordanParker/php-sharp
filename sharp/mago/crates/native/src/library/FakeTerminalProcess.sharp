@@ -1,0 +1,64 @@
+namespace Sharp.Testing;
+
+import Sharp.Bytes;
+import Sharp.System.PosixSignal;
+import Sharp.System.TerminalProcess;
+import Sharp.System.TerminalSize;
+import Sharp.Time.Duration;
+
+public synchronized class FakeTerminalProcess : TerminalProcess
+{
+    public List<TerminalSize> sizes {
+        get;
+        private set;
+    } = [];
+
+    private FakeChildProcess child;
+
+    public FakeTerminalProcess(string output = "", int exitCode = 0)
+    {
+        this.child = new FakeChildProcess(output, exitCode);
+    }
+
+    public List<string> written => this.child.written;
+
+    public override async void writeInput(string text)
+    {
+        await this.child.writeInput(text);
+    }
+
+    public override async void writeInputBytes(Bytes bytes)
+    {
+        await this.child.writeInputBytes(bytes);
+    }
+
+    public override async void closeInput()
+    {
+        await this.child.closeInput();
+    }
+
+    public override async string? readOutputLine() => await this.child.readOutputLine();
+
+    public override async Bytes? readOutputChunk() => await this.child.readOutputChunk();
+
+    public override async string readOutput() => await this.child.readOutput();
+
+    public override async string readError() => "";
+
+    public override async int wait(Duration? timeout = null) => await this.child.wait(timeout);
+
+    public override async void resize(TerminalSize size)
+    {
+        this.sizes.add(size);
+    }
+
+    public override async void signal(PosixSignal signal)
+    {
+        await this.child.signal(signal);
+    }
+
+    public override async void kill()
+    {
+        await this.child.kill();
+    }
+}

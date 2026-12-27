@@ -16,6 +16,8 @@ extern Internal.processExit uses any;
 extern Internal.processSignalCatch uses any;
 extern Internal.processSignalAwait uses any;
 extern Internal.childStart uses any;
+extern Internal.terminalStart uses any;
+extern Internal.terminalAttach uses any;
 
 public effect class SystemProcess : Process
 {
@@ -84,7 +86,39 @@ public effect class SystemProcess : Process
             throw new IOException(`Process.start: ${program} cannot start`);
         }
 
-        return new ChildProcess(child);
+        return new SystemChildProcess(child);
+    }
+
+    public override async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        const started =
+            Internal.terminalStart(
+                program,
+                arguments,
+                keepAt ?? "",
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
+        if (started is string why) {
+            throw new IOException(`Process.startInTerminal: ${why}`);
+        }
+
+        return new SystemTerminalProcess(started);
+    }
+
+    public override async TerminalProcess? attach(string path)
+    {
+        const found = Internal.terminalAttach(path);
+        if (found is string why) {
+            throw new IOException(`Process.attach: ${why}`);
+        }
+
+        return found is null ? null : new SystemTerminalProcess(found);
     }
 
     public override never exec(
@@ -123,7 +157,7 @@ public effect class SystemProcess : Process
     }
 
     // Each system numbers these four the same.
-    private static int number(PosixSignal signal) => match (signal) {
+    internal static int number(PosixSignal signal) => match (signal) {
             PosixSignal.SIGINT => 2,
             PosixSignal.SIGTERM => 15,
             PosixSignal.SIGHUP => 1,

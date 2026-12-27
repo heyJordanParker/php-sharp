@@ -27,6 +27,17 @@ public effect abstract class Process
         Map<string, string?> environment = [:],
     );
 
+    public abstract async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    );
+
+    // Takes over the program kept at `path`, or gives `null` where nothing is kept there.
+    public abstract async TerminalProcess? attach(string path);
+
     public abstract never exec(
         string program,
         List<string> arguments = [],

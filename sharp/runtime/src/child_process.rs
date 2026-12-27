@@ -11,13 +11,19 @@ use std::io::Seek;
 use std::io::Write;
 use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::ChildStdout;
 use std::process::Command;
+use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -30,17 +36,19 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::clock::hrtime;
+use crate::child::Setting;
 use crate::console;
 use crate::mixed::Mixed;
 use crate::names::Words;
 use crate::resource::Resource;
+use crate::terminal::TerminalProcess;
+use crate::terminal::pty;
 use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::waits::sharp_wait_over;
+use crate::waits::want;
 
-/// What a wait past its timeout gives in place of an exit code.
-const TIMED_OUT: i64 = i64::MIN;
 
 /// How often a paused call looks whether what it waits for has happened.
 const TURN: i64 = 1_000_000;
@@ -84,20 +92,45 @@ enum Run {
     Over(Ended),
 }
 
-/// A program `Process.start` started.
+/// A program a `ChildProcess` holds.
 pub(crate) struct Started {
+    of: Of,
+    /// What was read of its output and not yet given.
+    received: Vec<u8>,
+    /// Whether its output ended.
+    ended: bool,
+    code: Option<i64>,
+    /// Why the last call of it failed.
+    failure: String,
+}
+
+enum Of {
+    Piped(Box<Piped>),
+    Terminal(Box<TerminalProcess>),
+}
+
+/// A program whose streams this one holds, or shares with it.
+struct Piped {
     child: Child,
     input: Option<ChildStdin>,
     /// Its standard output until that ends.
     output: Option<ChildStdout>,
-    /// What was read of its standard output and not yet given.
-    received: Vec<u8>,
     /// The file its error output goes to, where that is piped, so a program that writes a lot there never waits for a
     /// reader.
     errors: Option<File>,
     /// Whether it leads a process group of its own.
     group: bool,
-    code: Option<i64>,
+    /// What is readable once it ended.
+    ending: OwnedFd,
+}
+
+/// What a wait of a `ChildProcess` waits for, numbered as it is passed.
+#[derive(Clone, Copy)]
+enum Awaited {
+    Line,
+    Chunk,
+    AllOutput,
+    Exit,
 }
 
 static NUMBERS: AtomicI64 = AtomicI64::new(1);
@@ -137,7 +170,7 @@ fn lacks_folder(directory: &[u8]) -> bool {
 }
 
 /// The exit code of a program, -1 for one a signal ended.
-fn code_of(status: std::process::ExitStatus) -> i64 {
+fn code_of(status: ExitStatus) -> i64 {
     status.code().map_or(-1, i64::from)
 }
 
@@ -406,93 +439,56 @@ fn start(mut command: Command, streams: [Stream; 3]) -> std::io::Result<Started>
         console::flush();
     }
     let mut child = command.stdin(input.stdio()).stdout(output.stdio()).stderr(written).spawn()?;
-
-    Ok(Started {
+    let ending = i32::try_from(child.id()).map_err(std::io::Error::other).and_then(pty::ending)?;
+    let piped = Piped {
         input: child.stdin.take(),
         output: child.stdout.take(),
         child,
-        received: Vec::new(),
         errors: file,
         group,
-        code: None,
-    })
+        ending,
+    };
+
+    Ok(Started::of(Of::Piped(Box::new(piped))))
 }
 
-impl Started {
-    /// Reads what the program wrote, waiting for some, and notes the end of its output.
-    fn read(&mut self) {
+/// The environment of a program in a terminal of its own: this program's, with the changes.
+fn environment(changes: &List<Text>) -> Vec<Vec<u8>> {
+    let mut variables: BTreeMap<Vec<u8>, Vec<u8>> =
+        std::env::vars_os().map(|(name, value)| (name.into_vec(), value.into_vec())).collect();
+    for change in changes.iter() {
+        match change.iter().position(|byte| *byte == b'=') {
+            Some(at) => {
+                let (name, value) = change.split_at(at);
+                variables.insert(name.to_vec(), value.get(1..).unwrap_or_default().to_vec());
+            }
+            None => {
+                variables.remove(&change.to_vec());
+            }
+        }
+    }
+
+    variables.into_iter().map(|(name, value)| [name.as_slice(), b"=", &value].concat()).collect()
+}
+
+impl Piped {
+    /// Reads one piece of what the program wrote, where one is there, and says whether it did or the output ended.
+    fn read(&mut self, received: &mut Vec<u8>) -> bool {
         let Some(output) = &mut self.output else {
-            return;
+            return true;
         };
+        if !readable(output.as_raw_fd()) {
+            return false;
+        }
         let mut piece = [0u8; 0x4000];
         match output.read(&mut piece) {
             Ok(0) => self.output = None,
-            Ok(read) => self.received.extend(piece.iter().take(read)),
+            Ok(read) => received.extend(piece.iter().take(read)),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => self.output = None,
         }
-    }
 
-    fn read_rest(&mut self) {
-        while self.output.is_some() {
-            self.read();
-        }
-    }
-
-    fn read_line(&mut self) -> Option<Vec<u8>> {
-        loop {
-            if let Some(end) = self.received.iter().position(|byte| *byte == b'\n') {
-                let mut line: Vec<u8> = self.received.drain(..=end).collect();
-                line.pop();
-                while line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-
-                return Some(line);
-            }
-            if self.output.is_none() {
-                return (!self.received.is_empty()).then(|| std::mem::take(&mut self.received));
-            }
-            self.read();
-        }
-    }
-
-    /// The program's exit code once it ends, or none past `timeout`, which ends its process group. Its output is read
-    /// meanwhile, so it never waits for a reader.
-    fn wait(&mut self, timeout: Option<Duration>) -> Option<i64> {
-        if let Some(code) = self.code {
-            return Some(code);
-        }
-        self.input = None;
-        let deadline = timeout.and_then(|limit| Instant::now().checked_add(limit));
-        let status = loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => break Some(code_of(status)),
-                Ok(None) => {}
-                Err(_) => break Some(-1),
-            }
-            if deadline.is_some_and(|end| Instant::now() > end) {
-                end(&self.child, self.group, libc::SIGTERM);
-                break None;
-            }
-            match &self.output {
-                Some(output) => {
-                    let mut ready = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                    // SAFETY: the call reads and writes the one structure it is given.
-                    if unsafe { libc::poll(&raw mut ready, 1, 1) } > 0 {
-                        self.read();
-                    }
-                }
-                None => std::thread::sleep(Duration::from_millis(1)),
-            }
-        };
-        self.read_rest();
-        if status.is_none() {
-            drop(self.child.wait());
-        }
-        self.code = Some(status.unwrap_or(-1));
-
-        status
+        true
     }
 
     fn errors(&mut self) -> Vec<u8> {
@@ -507,12 +503,163 @@ impl Started {
     }
 }
 
+fn readable(descriptor: RawFd) -> bool {
+    let mut ready = libc::pollfd { fd: descriptor, events: libc::POLLIN, revents: 0 };
+    // SAFETY: the call reads and writes the one structure it is given.
+    unsafe { libc::poll(&raw mut ready, 1, 0) > 0 }
+}
+
+impl Started {
+    fn of(of: Of) -> Self {
+        Self { of, received: Vec::new(), ended: false, code: None, failure: String::new() }
+    }
+
+    /// Takes one piece of the output that is there, without waiting, and says whether it did or the output ended.
+    fn fill(&mut self) -> bool {
+        if self.ended {
+            return true;
+        }
+        match &mut self.of {
+            Of::Piped(piped) => {
+                let read = piped.read(&mut self.received);
+                self.ended = piped.output.is_none();
+
+                read
+            }
+            Of::Terminal(terminal) => match terminal.try_read() {
+                Ok(Some(Some(output))) => {
+                    self.received.extend(output);
+
+                    true
+                }
+                Ok(None) => false,
+                Ok(Some(None)) | Err(_) => {
+                    self.ended = true;
+
+                    true
+                }
+            },
+        }
+    }
+
+    /// Its exit code, or none while it runs.
+    fn status(&mut self) -> Result<Option<i64>, String> {
+        if self.code.is_none() {
+            self.code = match &mut self.of {
+                Of::Piped(piped) => match piped.child.try_wait() {
+                    Ok(status) => status.map(code_of),
+                    Err(_) => Some(-1),
+                },
+                Of::Terminal(terminal) => terminal
+                    .wait(Some(Duration::ZERO))
+                    .map_err(|error| error.to_string())?
+                    .map(|status| code_of(ExitStatus::from_raw(status))),
+            };
+        }
+
+        Ok(self.code)
+    }
+
+    /// Whether what is waited for is there, and otherwise has the next sleep end once it may be.
+    fn ready(&mut self, awaited: Awaited) -> bool {
+        let over = match awaited {
+            Awaited::Line => {
+                let line = |received: &[u8]| received.contains(&b'\n');
+                line(&self.received) || (self.fill() && (self.ended || line(&self.received)))
+            }
+            Awaited::Chunk => !self.received.is_empty() || self.fill(),
+            Awaited::AllOutput => {
+                self.fill();
+
+                self.ended && !matches!(self.status(), Ok(None))
+            }
+            // What the program writes is taken meanwhile, so it never waits for a reader.
+            Awaited::Exit => {
+                if matches!(self.of, Of::Piped(_)) {
+                    self.fill();
+                }
+
+                !matches!(self.status(), Ok(None))
+            }
+        };
+        if !over {
+            let ending = matches!(awaited, Awaited::AllOutput | Awaited::Exit);
+            match &self.of {
+                Of::Piped(piped) => {
+                    let output = piped.output.as_ref().map(AsRawFd::as_raw_fd);
+                    let exit = (ending && self.ended || matches!(awaited, Awaited::Exit)).then(|| piped.ending.as_raw_fd());
+                    output.into_iter().chain(exit).for_each(want);
+                }
+                Of::Terminal(terminal) => terminal.waits_on(ending).into_iter().for_each(want),
+            }
+        }
+
+        over
+    }
+
+    fn line(&mut self) -> Option<Vec<u8>> {
+        if let Some(end) = self.received.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.received.drain(..=end).collect();
+            line.pop();
+            while line.last() == Some(&b'\r') {
+                line.pop();
+            }
+
+            return Some(line);
+        }
+
+        self.chunk()
+    }
+
+    fn chunk(&mut self) -> Option<Vec<u8>> {
+        (!self.received.is_empty()).then(|| std::mem::take(&mut self.received))
+    }
+
+    /// Types or writes the bytes, or answers why it can't.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match &mut self.of {
+            Of::Piped(piped) => match &mut piped.input {
+                None => Err("the input is closed".to_owned()),
+                Some(input) => input.write_all(bytes).map_err(|_| "the program closed its input".to_owned()),
+            },
+            Of::Terminal(terminal) => terminal.write(bytes).map_err(|error| error.to_string()),
+        }
+    }
+
+    fn signal(&mut self, signal: i32) -> Result<(), String> {
+        match &mut self.of {
+            Of::Piped(piped) => {
+                if self.code.is_none() {
+                    end(&piped.child, false, signal);
+                }
+
+                Ok(())
+            }
+            Of::Terminal(terminal) => terminal.signal(signal).map_err(|error| error.to_string()),
+        }
+    }
+
+    /// Ends a program a wait ran past its timeout for.
+    fn time_out(&mut self) {
+        match &mut self.of {
+            Of::Piped(piped) => {
+                end(&piped.child, piped.group, libc::SIGTERM);
+                drop(piped.child.wait());
+                self.code = Some(-1);
+            }
+            Of::Terminal(terminal) => drop(terminal.signal(libc::SIGTERM)),
+        }
+    }
+}
+
 // PHP lets go of a program the same way: its pipes close, and only one that ended is collected.
 impl Drop for Started {
     fn drop(&mut self) {
-        self.input = None;
-        self.output = None;
-        drop(self.child.try_wait());
+        if let Of::Piped(piped) = &mut self.of {
+            piped.input = None;
+            piped.output = None;
+            drop(piped.child.try_wait());
+        }
     }
 }
 
@@ -525,6 +672,19 @@ unsafe fn of_started<T>(child: *const Slot, ask: impl FnOnce(&mut Started) -> T)
         Mixed::Resource(resource) => resource.with_started(ask),
         _ => None,
     }
+}
+
+/// The reason a call failed, or none where it worked.
+fn reason(done: Option<Result<(), String>>) -> Option<Text> {
+    done.and_then(Result::err).map(|why| Text::new(why.into_bytes()))
+}
+
+fn held(started: Started) -> Words {
+    Words::new(Mixed::Resource(Resource::started(started)))
+}
+
+fn why(error: &str) -> Words {
+    Words::new(Mixed::String(Text::new(error.as_bytes().to_vec())))
 }
 
 /// Starts a program and gives what holds it, or null for one that can't start. `streams` is its input's [`Stream`],
@@ -542,104 +702,209 @@ pub extern "C" fn sharp_child_start(
         .then(|| start(command(&program, &arguments, &directory, &changes), streams).ok())
         .flatten();
 
-    Words::new(started.map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))))
+    started.map_or_else(|| Words::new(Mixed::Null), held)
 }
 
-/// 0 once the text is written, 1 for an input that was closed, 2 for a program that closed it.
-///
+/// Starts a program in a terminal of its own, kept at `keep_at` where that isn't empty, and gives what holds it, or
+/// why it can't start.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_terminal_start(
+    program: ManuallyDrop<Text>,
+    arguments: ManuallyDrop<List<Text>>,
+    keep_at: ManuallyDrop<Text>,
+    directory: ManuallyDrop<Text>,
+    changes: ManuallyDrop<List<Text>>,
+) -> Words {
+    console::flush();
+    let command = std::iter::once(program.to_vec()).chain(arguments.iter().map(|argument| argument.to_vec())).collect();
+    let folder = (!directory.is_empty()).then(|| directory.to_vec());
+    let setting = Setting { folder, environment: Some(environment(&changes)), group: false };
+    let keep_at = (!keep_at.is_empty()).then(|| Path::new(OsStr::from_bytes(&keep_at)));
+
+    match TerminalProcess::start(&pty::Start { command, setting }, keep_at) {
+        Ok(terminal) => held(Started::of(Of::Terminal(Box::new(terminal)))),
+        Err(error) => why(&error.to_string()),
+    }
+}
+
+/// What holds the program kept at `path`, null where nothing is kept there, or why it can't be reached.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_terminal_attach(path: ManuallyDrop<Text>) -> Words {
+    match TerminalProcess::attach(Path::new(OsStr::from_bytes(&path))) {
+        Ok(Some(terminal)) => held(Started::of(Of::Terminal(Box::new(terminal)))),
+        Ok(None) => Words::new(Mixed::Null),
+        Err(error) => why(&error.to_string()),
+    }
+}
+
 /// # Safety
 ///
 /// `child` points at a value that stays unchanged during the call, as for each function below.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_child_write(child: *const Slot, text: ManuallyDrop<Text>) -> i64 {
+pub unsafe extern "C" fn sharp_child_resize(child: *const Slot, columns: i64, rows: i64) -> Option<Text> {
+    let size = [columns, rows].map(|side| u16::try_from(side).unwrap_or(u16::MAX));
+
+    // SAFETY: the caller's contract above.
+    reason(unsafe {
+        of_started(child, |started| match &mut started.of {
+            Of::Piped(_) => Ok(()),
+            Of::Terminal(terminal) => terminal.resize(size[0], size[1]).map_err(|error| error.to_string()),
+        })
+    })
+}
+
+/// Why the text can't be written, or null once it is.
+///
+/// # Safety
+///
+/// As [`sharp_child_resize`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_child_write(child: *const Slot, text: ManuallyDrop<Text>) -> Option<Text> {
     // A program that closed its input refuses the write with a signal, unless it is ignored.
     // SAFETY: ignoring a signal installs no handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
 
     // SAFETY: the caller's contract above.
-    unsafe {
-        of_started(child, |started| match &mut started.input {
-            None => 1,
-            Some(input) => input.write_all(&text).map_or(2, |()| 0),
-        })
-    }
-    .unwrap_or(1)
+    reason(unsafe { of_started(child, |started| started.write(&text)) })
 }
 
+/// Closes a piped input, or types Ctrl+D in a terminal.
+///
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_child_close_input(child: *const Slot) -> bool {
+pub unsafe extern "C" fn sharp_child_close_input(child: *const Slot) -> Option<Text> {
     // SAFETY: the caller's contract above.
-    unsafe { of_started(child, |started| started.input = None) }.is_some()
+    reason(unsafe {
+        of_started(child, |started| match &mut started.of {
+            Of::Piped(piped) => {
+                piped.input = None;
+
+                Ok(())
+            }
+            Of::Terminal(terminal) => terminal.write(&[4]).map_err(|error| error.to_string()),
+        })
+    })
+}
+
+/// Whether what `awaited` numbers is there, or `deadline` passed, of which a negative number sets none.
+///
+/// # Safety
+///
+/// As [`sharp_child_resize`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_child_ready(child: *const Slot, awaited: i64, deadline: i64) -> bool {
+    let awaited = match awaited {
+        0 => Awaited::Line,
+        1 => Awaited::Chunk,
+        2 => Awaited::AllOutput,
+        _ => Awaited::Exit,
+    };
+    // SAFETY: the caller's contract above.
+    let ready = unsafe { of_started(child, |started| started.ready(awaited)) }.unwrap_or(true);
+
+    ready || (deadline >= 0 && sharp_wait_over(deadline))
 }
 
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_child_read_line(child: *const Slot) -> Option<Text> {
     // SAFETY: the caller's contract above.
-    unsafe { of_started(child, Started::read_line) }.flatten().map(Text::new)
+    unsafe { of_started(child, Started::line) }.flatten().map(Text::new)
 }
 
-/// All the program wrote that was not read, once it ends.
+/// # Safety
+///
+/// As [`sharp_child_resize`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_child_read_chunk(child: *const Slot) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    unsafe { of_started(child, Started::chunk) }.flatten().map(Text::new)
+}
+
+/// All the program wrote that was not read.
 ///
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_child_read_output(child: *const Slot) -> Text {
     // SAFETY: the caller's contract above.
-    let read = unsafe {
-        of_started(child, |started| {
-            started.input = None;
-            started.read_rest();
-            started.wait(None);
-
-            started.received.clone()
-        })
-    };
+    let read = unsafe { of_started(child, |started| started.received.clone()) };
 
     Text::new(read.unwrap_or_default())
 }
 
+/// All the program wrote to its error output, which a terminal has none of.
+///
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_child_read_errors(child: *const Slot) -> Text {
     // SAFETY: the caller's contract above.
     let read = unsafe {
-        of_started(child, |started| {
-            started.wait(None);
-
-            started.errors()
+        of_started(child, |started| match &mut started.of {
+            Of::Piped(piped) => piped.errors(),
+            Of::Terminal(_) => Vec::new(),
         })
     };
 
     Text::new(read.unwrap_or_default())
 }
 
-/// The exit code, or [`TIMED_OUT`] past `milliseconds`, of which a negative number sets no limit.
+/// The exit code once [`sharp_child_ready`] said the wait is over, why there is none, or null past the timeout, which
+/// ends the program.
 ///
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_child_wait(child: *const Slot, milliseconds: i64) -> i64 {
-    let timeout = u64::try_from(milliseconds).ok().map(Duration::from_millis);
-
+pub unsafe extern "C" fn sharp_child_wait(child: *const Slot) -> Words {
     // SAFETY: the caller's contract above.
-    unsafe { of_started(child, |started| started.wait(timeout)) }.flatten().unwrap_or(TIMED_OUT)
+    let status = unsafe {
+        of_started(child, |started| {
+            let status = started.status();
+            if matches!(status, Ok(None)) {
+                started.time_out();
+            }
+
+            status
+        })
+    };
+
+    match status {
+        Some(Ok(Some(code))) => Words::new(Mixed::Int(code)),
+        Some(Err(error)) => why(&error),
+        _ => Words::new(Mixed::Null),
+    }
 }
 
 /// # Safety
 ///
-/// As [`sharp_child_write`].
+/// As [`sharp_child_resize`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_child_signal(child: *const Slot, signal: i64) -> Option<Text> {
+    let signal = libc::c_int::try_from(signal).unwrap_or(0);
+
+    // SAFETY: the caller's contract above.
+    reason(unsafe { of_started(child, |started| started.signal(signal)) })
+}
+
+/// # Safety
+///
+/// As [`sharp_child_resize`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_child_kill(child: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
-    unsafe { of_started(child, |started| started.code.is_some() || started.child.kill().is_ok()) }.unwrap_or(false)
+    unsafe {
+        of_started(child, |started| match &mut started.of {
+            Of::Piped(piped) => started.code.is_some() || piped.child.kill().is_ok(),
+            Of::Terminal(terminal) => terminal.kill().is_ok(),
+        })
+    }
+    .unwrap_or(false)
 }

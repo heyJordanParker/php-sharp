@@ -1,0 +1,4 @@
+namespace Sharp.System;
+
+// The columns and rows of a terminal.
+public struct TerminalSize(int columns, int rows);
