@@ -36,7 +36,16 @@ public class Desk
 {
     [McpTool("Orders more.", name: "restock")]
     public string restock(NoRoute route) => "done";
+}
 
+SHARP,
+    'app/Shop.sharp' => <<<'SHARP'
+namespace App;
+
+import Sharp.Net.McpTool;
+
+public class Shop
+{
     [McpTool("Orders more too.", name: "restock")]
     public string again(NoRoute route) => "done";
 }
@@ -48,6 +57,7 @@ namespace App;
 module
 {
     transient Desk = Desk;
+    transient Shop = Shop;
 }
 
 SHARP,
@@ -60,7 +70,7 @@ import Sharp.Net.Routes;
 
 public class Web
 {
-    public Web(private Desk desk) {}
+    public Web(private Desk desk, private Shop shop) {}
 
     public void main(HttpContext context)
     {
@@ -72,7 +82,7 @@ public class Web
             .group("/twice", this.open, (Routes twice) => twice
                 .mcp(Paths.twice)
                 .tool(this.desk.restock)
-                .tool(this.desk.again));
+                .tool(this.shop.again));
     }
 
     private async HttpResponse open(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
