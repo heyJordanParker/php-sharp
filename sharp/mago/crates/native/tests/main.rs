@@ -4062,3 +4062,50 @@ final class Days
 
     Ok(())
 }
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_asks_what_is_callable_from_the_class_that_asks() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Held
+{
+    private function hidden() {}
+    public function shown() {}
+    public static function made() {}
+    public function asked(): string
+    {
+        return json_encode([is_callable([$this, 'hidden']), is_callable([$this, 'none']), get_class_methods($this)]);
+    }
+}
+final class Invoked { public function __invoke() {} }
+final class Asking
+{
+    public static function run(int $turns): string
+    {
+        $out = [is_callable('strlen'), is_callable('none'), is_callable(new Invoked()), is_callable(fn () => 1)];
+        foreach (['hidden', 'shown', 'made'] as $name) {
+            $out[] = is_callable([new Held(), $name]);
+        }
+
+        return json_encode($out) . (new Held())->asked();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Asking.php", &source[..])], b"App\\Asking", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "[true,false,true,true,false,true,true][true,false,[\"hidden\",\"shown\",\"made\",\"asked\"]]\n"
+    );
+
+    Ok(())
+}

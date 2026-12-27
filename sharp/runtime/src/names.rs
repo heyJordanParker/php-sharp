@@ -1365,6 +1365,14 @@ pub fn calling_at<R>(file: &[u8], line: i64, class: &[u8], called: &[u8], call: 
     call()
 }
 
+/// Runs a call compiled code of `class` makes, where `static` means `called`, at the line already running.
+pub(crate) fn calling_in<R>(class: &[u8], called: &[u8], call: impl FnOnce() -> R) -> R {
+    let _outer = Outer(SITE.get());
+    SITE.set(Site { class, called, ..SITE.get() });
+
+    call()
+}
+
 /// Runs a switch to another stack, whose calls leave this stack's site as it was.
 pub(crate) fn keeping_site<R>(switch: impl FnOnce() -> R) -> R {
     let _outer = Outer(SITE.get());
