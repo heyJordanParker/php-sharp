@@ -267,6 +267,58 @@ impl Reference {
         number.handle.get()
     }
 
+    /// Has [`Reference::disarm`] find the object, and gives its number, where it has one.
+    pub(crate) fn arm(&self) -> Option<u32> {
+        let number = self.numbered().filter(|number| number.handle.get() != 0)?;
+        number.flags.set(number.flags.get() | ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The number of the object where [`Reference::arm`] marked it, which it no longer is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn disarm(object: NonNull<Header>) -> Option<u32> {
+        // SAFETY: the caller's contract above, and the holder is never let go.
+        let object = std::mem::ManuallyDrop::new(Self(object));
+        let number = object.numbered().filter(|number| number.flags.get() & ARMED != 0)?;
+        number.flags.set(number.flags.get() & !ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The reference compiled code holds, which the caller lets go of by no drop.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn unheld(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
+    pub(crate) fn object_pointer(&self) -> NonNull<Header> {
+        self.0
+    }
+
+    /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
+    pub(crate) fn let_go(self) -> i64 {
+        let left = self.holders() - 1;
+        self.header().holders.set(left);
+        if left > 0 && self.header().table.get().visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+        std::mem::forget(self);
+
+        left
+    }
+
+    fn armed(&self) -> bool {
+        self.numbered().is_some_and(|number| number.flags.get() & ARMED != 0)
+    }
+
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
         (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
@@ -1401,6 +1453,9 @@ unsafe extern "C" {
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
+/// The flag of a numbered object whose `__destruct` has yet to run.
+const ARMED: u32 = 2;
+
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
 struct Number {
@@ -1468,11 +1523,18 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
-static FIELDS: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+
+/// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
+unsafe extern "C" fn free_fields(object: NonNull<Header>) {
+    // SAFETY: the object is live, and this is what frees it.
+    if !unsafe { crate::destructors::sharp_destruct(object) } {
+        // SAFETY: only an object of `Fields` has this free in its table.
+        unsafe { Object::<Fields>::free(object) };
+    }
+}
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1545,6 +1607,11 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
 ///
 /// `object` is live, and nothing else reads it now.
 pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    // SAFETY: the caller's contract above, and the holder is never let go.
+    let held = std::mem::ManuallyDrop::new(Reference(object));
+    if held.armed() {
+        return Some(Reference::clone(&held));
+    }
     // SAFETY: the caller's contract above.
     let table = unsafe { &object.as_ref().table };
     if !std::ptr::eq(table.get(), &raw const OWN) {
@@ -1585,7 +1652,10 @@ impl Reference {
 
     /// Runs what `keeping`'s object has to run before it is freed.
     pub(crate) fn close(&self) {
-        if let Some(cell) = self.kept()
+        if self.armed() {
+            // SAFETY: this holder keeps the object live.
+            unsafe { crate::destructors::sharp_destruct(self.0) };
+        } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {
             kept.close();
