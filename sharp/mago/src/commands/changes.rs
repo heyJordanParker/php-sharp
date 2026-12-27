@@ -332,12 +332,11 @@ impl Changes {
         }
         self.settings = settings;
         let (overrides, environment) = (&self.configuration.cli_overrides, &self.configuration.environment);
-        let loaded = Configuration::load(overrides.clone(), environment.clone())
-            .and_then(|mut configuration| {
-                (self.set_up)(&mut configuration);
+        let loaded = Configuration::load(overrides.clone(), environment.clone()).and_then(|mut configuration| {
+            (self.set_up)(&mut configuration);
 
-                Ok((sources(&configuration, &self.root)?, configuration))
-            });
+            Ok((sources(&configuration, &self.root)?, configuration))
+        });
         // The build reports settings it can't read, and the watch keeps the last ones it could.
         if let Ok((sources, configuration)) = loaded {
             self.sources = sources;

@@ -537,7 +537,11 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
     let round = |number: usize| watch.log().split("Watching for changes").nth(number).unwrap_or_default().to_owned();
 
     assert!(watch.until(|seen| rounds(seen) >= 1), "{}", watch.log());
-    crate::common::compiling::write(root, "tests/StepTests.sharp", &test.replace("private int one", "private string one"));
+    crate::common::compiling::write(
+        root,
+        "tests/StepTests.sharp",
+        &test.replace("private int one", "private string one"),
+    );
     assert!(watch.until(|seen| rounds(seen) >= 2), "{}", watch.log());
     crate::common::compiling::write(root, "tests/StepTests.sharp", test);
     assert!(watch.until(|seen| rounds(seen) >= 3), "{}", watch.log());
