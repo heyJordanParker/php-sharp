@@ -2079,6 +2079,46 @@ if [[ $output != 504 ]]; then
   exit 1
 fi
 echo "The native web program ended a request that waited past request-timeout."
+
+# `main` reads the whole request and writes the whole response.
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        const request = context.request;
+        context.response.status(201);
+        context.response.header("x-sharp", "native");
+        context.response.cookie("seen", "a b");
+        context.response.write(`${request.method.value} ${request.url} ${request.host} ${request.remoteAddress}\n`);
+        context.response.write(`${request.headers["X-Name"] ?? "none"} ${request.cookies["id"] ?? "none"}\n`);
+        context.response.write(`${request.body?.length() ?? 0}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/asked" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo asked-address
+"$project/asked" --listen 127.0.0.1:0 > asked-address &
+server=$!
+read -r -t 30 _ _ _ address < asked-address
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --dump-header asked-head \
+  --header 'x-name: jo' --header 'cookie: id=a%20b' --data 'a=one&b=2' "$address/path?q=1")"
+kill "$server"
+wait "$server"
+local host="${address#http://}"
+local expected
+expected="POST $address/path?q=1 ${host%:*} 127.0.0.1"$'\n'"jo a b"$'\n'"9"
+if [[ $output != "$expected" ]] || ! grep -q '^HTTP/1.1 201' asked-head || ! grep -q '^x-sharp: native' asked-head ||
+  ! grep -q '^set-cookie: seen=a%20b; path=/' asked-head; then
+  echo "The native web program answered a request: $output" >&2
+  cat asked-head >&2
+  exit 1
+fi
+echo "The native web program read a request and wrote its status, headers and body."
 }
 
 timeouts() {

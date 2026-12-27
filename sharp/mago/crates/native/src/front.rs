@@ -113,6 +113,10 @@ use crate::web;
 /// sharp/runtime's driver.
 pub const DRIVER_CONNECTION: &[u8] = include_bytes!("library/DriverConnection.sharp");
 
+/// The `Sharp.Net.SystemHttpResponseFeature` a native web program compiles in place of the library's, which reaches
+/// sharp/runtime/web's request and response.
+pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
+
 mod any;
 mod assignable;
 mod attributes;
@@ -132,6 +136,7 @@ mod members;
 mod methods;
 mod parse;
 mod reflect;
+mod request;
 mod tasks;
 mod type_of;
 mod values;
@@ -847,6 +852,9 @@ struct Signature {
     arguments: Vec<(Vec<u8>, Concrete)>,
 }
 
+/// A struct the program holds: the class, its name, and each field `==` compares, with its place.
+type Struct = (Instance, mir::ClassId, Vec<u8>, Vec<(usize, Concrete)>);
+
 /// The type of each of `parameters`, when `types` gives as many.
 fn bound(parameters: &[Vec<u8>], types: &[Concrete]) -> Option<Vec<(Vec<u8>, Concrete)>> {
     (parameters.len() == types.len()).then(|| parameters.iter().cloned().zip(types.iter().cloned()).collect())
@@ -1491,7 +1499,8 @@ impl Tables {
         let mut expressions = HashMap::default();
         let count = instances.len();
         let mut statics_layouts = Vec::new();
-        // A service's class is made by the container and no call, so its constructor always compiles.
+        // A service's class is made by the container and no call, so its constructor always compiles, as does that of
+        // the request's feature, which the start of each request makes.
         let served: BTreeSet<&[u8]> = bindings
             .iter()
             .flat_map(|bound| match &bound.value {
@@ -1500,6 +1509,7 @@ impl Tables {
                 Ok(Value::Expression(..)) | Err(_) => &[],
             })
             .map(Vec::as_slice)
+            .chain([web::FEATURE.as_bytes()])
             .collect();
         let entry = program.unwrap_or_else(|| web::entry(templates.values().map(|template| template.file.as_slice())));
         // Each body an interface gives is one function, which every class that leaves it in place runs.
@@ -1593,6 +1603,17 @@ impl Tables {
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
+                // A `lazy` property's value is one `==` leaves out: it follows from the other fields, and only one
+                // of two equal values may have read it.
+                let lazy: Vec<Vec<u8>> = template
+                    .fields
+                    .iter()
+                    .filter_map(|(name, _)| name.strip_suffix(LAZY))
+                    .flat_map(|name| [storage(name, true), lazy_flag(name)])
+                    .collect();
+                let compared = template.fields.iter().map(|(name, _)| !lazy.contains(name));
+                let held = held.into_iter().zip(compared).enumerate();
+                let held = held.filter_map(|(index, (field, compared))| compared.then_some((index, field))).collect();
                 structs.push((instance.clone(), id, template.name.clone(), held));
             }
 
@@ -1634,7 +1655,7 @@ impl Tables {
                     }
                     if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
-                        && taken.parameters.is_empty()
+                        && (taken.parameters.is_empty() || entry == web::ENTRY)
                         && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static));
@@ -1849,7 +1870,17 @@ impl Tables {
                     expressions: &mut expressions,
                     next: &mut next,
                 };
-                let receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+                let mut receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+                // A web program's `main` takes the request it answers, spec section 27.
+                let asks = inheritance::implementation(&templates, &signatures, &instance, PROGRAM_ENTRY.as_bytes())
+                    .is_some_and(|main| !main.parameters.is_empty());
+                if entry == web::ENTRY && asks {
+                    let feature = Instance { class: web::FEATURE.as_bytes().to_vec(), arguments: Vec::new() };
+                    let context = inheritance::implementation(&templates, &signatures, &feature, b"context")
+                        .ok_or_else(|| "The standard library has no native request.".to_owned())?;
+                    let made = container.object(&feature)?;
+                    receiver.push(mir::Expression::Call(context.id, vec![made]));
+                }
                 let call = mir::Expression::Call(main, receiver);
                 let mut start = match gives {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
@@ -2027,7 +2058,7 @@ impl Tables {
     }
 
     /// Gives each struct the program holds its `==`, once every value it holds has one.
-    fn add_struct_equalities(&mut self, structs: &[(Instance, mir::ClassId, Vec<u8>, Vec<Concrete>)]) {
+    fn add_struct_equalities(&mut self, structs: &[Struct]) {
         // Each struct with no declared `==` is taken to compare, so one that holds itself does, and each that holds a
         // value nothing compares is dropped until none is left to drop.
         let mut ready: Vec<_> =
@@ -2038,7 +2069,7 @@ impl Tables {
         while dropped {
             dropped = false;
             ready.retain(|(instance, _, _, fields)| {
-                let compares = fields.iter().all(|field| match field {
+                let compares = fields.iter().all(|(_, field)| match field {
                     Concrete::Value(_) => true,
                     Concrete::Nullable(held) if matches!(held.as_ref(), Concrete::Value(_)) => true,
                     field => self.cases_compare(field, &known, &mut Vec::new()),
@@ -2059,10 +2090,9 @@ impl Tables {
         for (instance, class, name, fields) in ready {
             let compared = fields
                 .iter()
-                .enumerate()
                 .map(|(index, field)| {
                     let read = |local| {
-                        mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), *class, index)
+                        mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), *class, *index)
                     };
                     let same =
                         |kind| mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read(0)), Box::new(read(1)));
@@ -4050,7 +4080,6 @@ impl<'program, 'check> Front<'program, 'check> {
             .parameter_list
             .parameters
             .iter()
-            .filter(|parameter| !self.is_request(method.name.value, parameter))
             .map(|parameter| self.parameter(parameter, &scope))
             .collect::<Result<Vec<_>, _>>()?;
         let returns = match &method.return_type_hint {
@@ -4811,10 +4840,6 @@ impl<'program, 'check> Front<'program, 'check> {
         for member in class.members {
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) if is_lazy(property) => {
-                    // A struct's `==` compares its fields, and one that is read holds what one that is not does not.
-                    if class.kind == Kind::Struct {
-                        return self.refuse(member, "A `lazy` property of a struct");
-                    }
                     if redispatches(&property.modifiers) {
                         return self.refuse(member, "A `virtual` or `override` `lazy` property");
                     }
@@ -4937,7 +4962,9 @@ impl<'program, 'check> Front<'program, 'check> {
                         // A library class declares more than any one program uses. A method only a call reaches, which
                         // no interface or base class dispatches, is compiled where it is called, as a static method
                         // always is, and so is a method of a library's effect that overrides one of its base.
+                        // No code calls the request's `context`: the start of each request does.
                         declared.when_used = key.starts_with(b"sharp\\")
+                            && key != web::FEATURE.as_bytes()
                             && (!declared.is_virtual && (class.inheritance.is_none() || declared.is_static)
                                 || class.is_effect
                                     && method
@@ -5555,14 +5582,6 @@ impl<'program, 'check> Front<'program, 'check> {
                 if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()))
     }
 
-    /// Whether `parameter` of the method `name` is the request a web program's `main` answers.
-    fn is_request(&self, name: &[u8], parameter: &FunctionLikeParameter<'_>) -> bool {
-        name == PROGRAM_ENTRY.as_bytes()
-            && self.checked.file().name.as_ref() == web::ENTRY.as_bytes()
-            && matches!(&parameter.hint, Some(Hint::Identifier(hint))
-                if self.checked.names().get(hint).eq_ignore_ascii_case(web::CONTEXT.as_bytes()))
-    }
-
     /// The type `hint` writes, where `scope` names the type parameters in reach.
     fn written(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
         Ok(match hint {
@@ -6095,7 +6114,6 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut body = Self::start(tables, instance, signature);
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
         let written = method.receiver.into_iter().chain(written);
-        let written = written.filter(|parameter| !self.is_request(method.name, parameter));
         let mut declared = Vec::new();
         for (parameter, kind) in written.zip(&signature.parameters) {
             let name = variable_name(parameter.variable.name);
