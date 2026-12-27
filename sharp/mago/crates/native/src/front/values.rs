@@ -9,8 +9,10 @@ use super::Front;
 use super::Instance;
 use super::Kind;
 use super::STARTED;
+use super::Specialization;
 use super::Tables;
 use super::Unsupported;
+use super::Use;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -262,6 +264,9 @@ impl<'program> Front<'program, '_> {
 
     /// What `ClassMembers.hasDefaultValue(declaring, name)` gives of the values `read`, and `defaultValue` of them.
     pub(super) fn initial_read(&self, tables: &Tables, read: Vec<mir::Expression>, value: bool) -> mir::Expression {
+        if value {
+            self.used.borrow_mut().insert(Specialization(Use::ReadsInitials));
+        }
         let function = match tables.reflection(if value { DEFAULT } else { HAS_DEFAULT }) {
             Some(function) => function,
             None => self.initial_function(tables, value),
@@ -270,8 +275,7 @@ impl<'program> Front<'program, '_> {
         mir::Expression::Call(function, read)
     }
 
-    /// The function that reads the initial value of the property the class it is given declares, by its name. A value
-    /// that runs code is not compiled yet.
+    /// The function that reads the initial value of the property the class it is given declares, by its name.
     fn initial_function(&self, tables: &Tables, value: bool) -> mir::FunctionId {
         let gives = if value { Type::Mixed } else { Type::Bool };
         let [class, name] = [mir::Local(0), mir::Local(1)];
@@ -292,10 +296,12 @@ impl<'program> Front<'program, '_> {
                 let does = match &member.initial {
                     None => none(&member.name),
                     Some(_) if !value => mir::Expression::Bool(true),
+                    // A pass that has not yet seen the program read initial values holds no function, and its code
+                    // is compiled again.
                     Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
-                        let message = b"A default value that runs code is not compiled yet.".to_vec();
+                        let function = tables.initials.get(&(instance.clone(), member.name.clone()));
 
-                        failed(Exception::Error, message)
+                        function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
                     }),
                 };
 

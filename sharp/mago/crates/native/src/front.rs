@@ -566,6 +566,8 @@ enum Use {
     Named(Concrete),
     /// The program calls `makeGenericMethod`.
     MakesGeneric,
+    /// The program calls a `defaultValue` of a property or a field.
+    ReadsInitials,
     Class(Instance),
     Method(Instance, Vec<u8>, Vec<Concrete>),
 }
@@ -729,6 +731,9 @@ pub struct Tables {
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
     interfaces: HashMap<Vec<u8>, Declared>,
+    /// The function that gives each initial value that runs code, by its class and its member's name, where the program
+    /// reads initial values.
+    initials: HashMap<(Instance, Vec<u8>), mir::FunctionId>,
     /// The interface methods, by interface with its type arguments and name, each with its slot in every class's table.
     slots: HashMap<(Instance, Vec<u8>), Slot>,
     /// Each type the program names in a `typeof` or declares a member of its own as.
@@ -1945,6 +1950,18 @@ impl Tables {
                 equality_functions.push((function, value_equality(getter.id, getter.returns, name)));
             }
         }
+        let mut initials = HashMap::default();
+        if used.iter().any(|specialization| matches!(specialization.0, Use::ReadsInitials)) {
+            let mut instances: Vec<(&Instance, &Arc<ClassInfo>)> = classes.iter().collect();
+            instances.sort_by_key(|(_, info)| info.id.0);
+            for (instance, _) in instances {
+                let members = templates.get(&instance.class).into_iter().flat_map(|template| &template.members);
+                for member in members.filter(|member| member.runs_initial()) {
+                    initials.insert((instance.clone(), member.name.clone()), mir::FunctionId(next));
+                    next += 1;
+                }
+            }
+        }
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
@@ -1975,6 +1992,7 @@ impl Tables {
             signatures,
             interfaces,
             slots,
+            initials,
             equalities,
             equality_functions,
             start,
@@ -3354,6 +3372,7 @@ pub fn lower(
             if let Some(statics) = &info.statics {
                 functions.extend(front.statics(tables, class, info, statics)?);
             }
+            functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
                 .signatures
                 .iter()
