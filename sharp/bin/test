@@ -2021,6 +2021,55 @@ workers = ["jobs:work"]/' "$shop/sharp.toml" > "$scratch/sharp.toml"
   rm -r "$shop"
 }
 
+# `sharp database upgrade` of a project held at an older PostgreSQL: the rows are there in the newer one.
+check_database_upgrade() {
+  local scratch="$TMPDIR/database-upgrade" shop install sharp first upgraded second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  cp "$shop/sharp.toml" "$scratch/sharp.toml"
+  printf '%s\n' '' '[constraints]' 'postgresql = "17.*"' >> "$shop/sharp.toml"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) =' \
+    '        new SystemPostgresDatabase(environment.require<string>("DATABASE_URL"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id SERIAL PRIMARY KEY)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.IO.Console;' '' 'public class Commands' \
+    '{' '    public Commands(' '        private Database database,' '        private Console console,' '    ) {}' '' \
+    '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits DEFAULT VALUES");' \
+    "        const seen = await this.database.scalar(\"SELECT concat('visit ', count(*), ' on ', current_setting('server_version_num')) FROM visits\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  cp "$scratch/sharp.toml" "$shop/sharp.toml"
+  upgraded="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database upgrade 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"visit 1 on 17"* || $upgraded != *"Moved the rows from PostgreSQL 17."* ||
+    $second != *"visit 2 on "* || $second == *"visit 2 on 17"* ]]; then
+    printf '%s\n' "$first" "$upgraded" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp database upgrade keeps the rows in a newer PostgreSQL")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
 if $projects; then
   add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
   ready_unit "$unit"
@@ -2033,6 +2082,8 @@ if $projects; then
   add_unit 1 "sharp run starts a MySQL nobody gave an address for" '' "$root" check_supplied_mysql
   ready_unit "$unit"
   add_unit 1 "sharp run starts a service of sharp.toml, with its tasks and workers" '' "$root" check_supplied_service
+  ready_unit "$unit"
+  add_unit 1 "sharp database upgrade keeps the rows in a newer PostgreSQL" '' "$root" check_database_upgrade
   ready_unit "$unit"
 fi
 

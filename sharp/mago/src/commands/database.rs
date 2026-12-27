@@ -1,5 +1,5 @@
-//! `sharp database shell` and `sharp database conn-uri`: the database a variable of the project reaches, as its owner,
-//! who sees every row. It is the one `sharp` supplies, or the one somebody's address names.
+//! `sharp database shell`, `conn-uri` and `upgrade`. The first two reach the database a variable of the project
+//! reaches, as its owner, who sees every row: the one `sharp` supplies, or the one somebody's address names.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -23,6 +23,27 @@ pub struct ShellCommand {
     /// The variable that reaches the database, for a project with several.
     #[arg(value_name = "VARIABLE")]
     pub variable: Option<String>,
+}
+
+/// Move a database to a new major version.
+#[derive(Parser, Debug)]
+#[command(name = "upgrade", about = "Move the databases to their newest major version, keeping the rows")]
+pub struct UpgradeCommand;
+
+impl UpgradeCommand {
+    pub fn execute(&self, root: &Path) -> ExitCode {
+        ended(supply::update_servers(root, true).and_then(|moved| {
+            for server in moved.iter().filter(|server| server.from != server.to) {
+                println!("Moved {} from {} to {}.", server.server, server.from, server.to);
+            }
+            if moved.iter().all(|server| server.from == server.to) {
+                println!("Every server is at its newest version.");
+            }
+            supply::move_rows(root)?;
+
+            Ok(ExitCode::SUCCESS)
+        }))
+    }
 }
 
 /// Print a database's address.
