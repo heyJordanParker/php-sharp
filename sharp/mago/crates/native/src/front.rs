@@ -9505,6 +9505,13 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 builtin = builtins::INT_ABS;
             }
+            if names_global(object)
+                && let [Argument::Positional(first), Argument::Positional(_)] = arguments.arguments.as_slice()
+                && let Some(floats) = builtins::of_floats(name.value)
+                && self.type_of(body, first.value)? == Type::Float
+            {
+                builtin = floats;
+            }
             let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
             if builtin.symbol == "sharp_pack"
