@@ -5103,6 +5103,62 @@ fn compile_asks_for_the_effect_a_class_is_given_and_not_for_the_class() {
     assert!(!output.contains("scoped Marks = Stamps;` in the test module"), "{output}");
 }
 
+/// Each real implementation of the library calls out of PHP#, so only a module creates it. A class built on an effect
+/// it is given, as `RedisCache` is, is ordinary code.
+#[test]
+fn compile_finds_each_system_class_of_the_library_real_and_no_class_built_on_an_effect() {
+    let real = [
+        ("Sharp.Data.SystemCache", "\"cache.sqlite\""),
+        ("Sharp.Data.SystemMySqlDatabase", "\"mysql:host=db\""),
+        ("Sharp.Data.SystemPostgresDatabase", "\"pgsql:host=db\""),
+        ("Sharp.Data.SystemRedisConnection", "\"redis://db\""),
+        ("Sharp.Data.SystemSqliteDatabase", "\":memory:\""),
+        ("Sharp.IO.SystemConsole", ""),
+        ("Sharp.IO.SystemFiles", ""),
+        ("Sharp.Interop.SystemPhpGlobals", ""),
+        ("Sharp.Logging.SystemLogger", "LogLevel.Information"),
+        ("Sharp.Net.SystemDns", ""),
+        ("Sharp.Net.SystemHttp", ""),
+        ("Sharp.Net.SystemHttpResponseFeature", ""),
+        ("Sharp.Net.SystemMail", ""),
+        ("Sharp.Net.SystemRateLimits", ""),
+        ("Sharp.System.SystemEnvironment", ""),
+        ("Sharp.System.SystemProcess", ""),
+        ("Sharp.SystemRandom", ""),
+        ("Sharp.Time.SystemClock", ""),
+    ];
+    let built = [
+        ("Sharp.Data.DatabaseLocks", "database, clock, random"),
+        ("Sharp.Data.RedisCache", "redis"),
+        ("Sharp.Data.RedisLocks", "redis, clock, random"),
+        ("Sharp.Net.RedisRateLimits", "redis"),
+    ];
+    let mut imports = String::new();
+    let mut methods = String::new();
+    for (class, arguments) in real.iter().chain(&built) {
+        let short = class.rsplit('.').next().unwrap();
+        imports.push_str(&format!("import {class};\n"));
+        methods.push_str(&format!(
+            "\n    public void make{short}(Database database, Clock clock, Random random, RedisConnection redis)\n    {{\n        const made = new {short}({arguments});\n    }}\n"
+        ));
+    }
+    let factory = format!(
+        "namespace App.Access;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.RedisConnection;\nimport Sharp.Logging.LogLevel;\nimport Sharp.Random;\nimport Sharp.Time.Clock;\n{imports}\npublic class Factory\n{{{methods}}}\n"
+    );
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("app/Access/Factory.sharp", &factory)]);
+
+    let output = printed(&compile_tests(directory.path()));
+
+    for (class, _) in real {
+        let short = class.rsplit('.').next().unwrap();
+        assert!(output.contains(&format!("`{short}` is a real effect")), "{short}\n{output}");
+    }
+    for (class, _) in built {
+        let short = class.rsplit('.').next().unwrap();
+        assert!(!output.contains(&format!("`{short}` is a real effect")), "{short}\n{output}");
+    }
+}
+
 #[test]
 fn compile_accepts_a_test_that_compares_text_the_code_works_out() {
     let codes = "namespace App.Access;\n\npublic class Codes\n{\n    public static string prefix() => \"ab\";\n}\n";
