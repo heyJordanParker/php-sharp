@@ -1690,8 +1690,11 @@ final class Legacy
             }
         }
         if (isset($_GET['memory'])) {
-            str_repeat('x', 1 << 30);
+            ini_set('memory_limit', '32M');
+            str_repeat('x', 64 << 20);
         }
+        // Reads the values the running chains hold, which walks the calls they block.
+        \Sharp\Internal\scopeValue('nothing');
         echo 'done';
 
         return 'done';
