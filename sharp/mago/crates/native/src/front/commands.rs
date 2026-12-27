@@ -54,7 +54,7 @@ impl Front<'_, '_> {
 
 /// The object that holds the recorded command, and its class.
 fn held_command(tables: &Tables, recorded: Type) -> (mir::ClassId, mir::Expression) {
-    let statics = tables.add_class(b"command", vec![recorded], None);
+    let statics = tables.add_held_class(b"command", vec![recorded]);
 
     (statics, mir::Expression::Statics(statics))
 }

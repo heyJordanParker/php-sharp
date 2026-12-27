@@ -2280,6 +2280,17 @@ impl Tables {
         mir::ClassId(self.layouts.len() + index)
     }
 
+    /// A class of one object the program holds, as the statics of a class are.
+    fn add_held_class(&self, name: &[u8], fields: Vec<Type>) -> mir::ClassId {
+        let id = self.add_class(name, fields, None);
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(class) = added.classes.get_mut(id.0 - self.layouts.len()) {
+            class.cases = vec![Vec::new()];
+        }
+
+        id
+    }
+
     /// The function of a member of a `List` that reads each `element` in turn, such as `map` or `indexOf`. It takes the
     /// list, then the member's argument of type `kind`, where the member has one. `given` is what a function argument
     /// gives, and the element's own type for a value argument.
