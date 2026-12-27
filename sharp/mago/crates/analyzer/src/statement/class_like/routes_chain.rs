@@ -7,7 +7,9 @@
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -16,16 +18,19 @@ use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::Block;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Closure;
 use mago_syntax::cst::DoWhile;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::For;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::Foreach;
+use mago_syntax::cst::If;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::Method;
+use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Program;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::Try;
@@ -66,6 +71,14 @@ struct ClassName {
     short: String,
 }
 
+/// The routes written side by side, in a method's body or in one group's `map`, and what `.openapi` refuses of them
+/// when one of those lines is there.
+#[derive(Default)]
+struct Side {
+    openapi: bool,
+    refused: Vec<(Span, String)>,
+}
+
 /// What the walk knows of the method it is in.
 struct MethodChains {
     body: Body,
@@ -85,6 +98,11 @@ struct MethodChains {
     calls: Vec<(Span, String)>,
     /// Each lambda the method writes, whose body is an effect body of its own that a call given it runs.
     written_lambdas: Vec<Span>,
+    ifs: usize,
+    /// The start of each lambda that is a group's `map`.
+    maps: Vec<u32>,
+    /// The method's body, and inside it each group's `map` the walk is in.
+    sides: Vec<Side>,
 }
 
 struct Chains<'walk, 'ctx, 'arena> {
@@ -183,6 +201,103 @@ impl Chains<'_, '_, '_> {
         }
     }
 
+    /// Keeps what `.openapi` beside this `Routes` call would refuse of it: a route in a loop or an `if`, and a handler
+    /// that gives a bare `HttpResponse`.
+    fn side_call(&mut self, call: &MethodCall<'_>) {
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return;
+        };
+        let arguments: Vec<&Expression<'_>> =
+            call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
+        let (path_at, handler_at) = match name.value {
+            b"openapi" => {
+                if let Some(side) = self.method.as_mut().and_then(|method| method.sides.last_mut()) {
+                    side.openapi = true;
+                }
+
+                return;
+            }
+            b"group" => {
+                if let (Some(map), Some(method)) = (arguments.get(2), self.method.as_mut()) {
+                    method.maps.push(map.span().start.offset);
+                }
+
+                return;
+            }
+            b"get" | b"post" | b"put" | b"patch" | b"delete" => (0, 1),
+            b"map" => (1, 2),
+            _ => return,
+        };
+        let (Some(path), Some(handler)) = (arguments.get(path_at), arguments.get(handler_at)) else {
+            return;
+        };
+        let pattern = self.pattern(path);
+        let bare = self.artifacts.get_expression_type(*handler).is_some_and(|given| {
+            given.types.iter().any(|atomic| {
+                matches!(atomic, TAtomic::Callable(TCallable::Signature(signature))
+                    if signature.get_return_type().is_some_and(gives_response))
+            })
+        });
+        let Some(method) = self.method.as_mut() else {
+            return;
+        };
+        let guard = match (method.loops.is_empty(), method.ifs) {
+            (false, _) => Some(("a loop", "loop")),
+            (true, 0) => None,
+            (true, _) => Some(("an `if`", "`if`")),
+        };
+        let qualified = &method.qualified;
+        let Some(side) = method.sides.last_mut() else {
+            return;
+        };
+        if let Some((inside, outside)) = guard {
+            side.refused.push((
+                path.span(),
+                format!(
+                    "`{qualified}` maps `{pattern}` in {inside} beside `.openapi`, and its address isn't known when the build runs. Write it outside the {outside}, or in a group with no `.openapi`."
+                ),
+            ));
+        }
+        if bare {
+            side.refused.push((
+                handler.span(),
+                format!(
+                    "The handler of `{pattern}` gives a bare `HttpResponse`, which `.openapi` can't describe. Give `Created<T>` or `FileContent`, or move a redirect to a group of its own."
+                ),
+            ));
+        }
+    }
+
+    /// A route's pattern where its `RoutePath` is written at the route, and else the value as written.
+    fn pattern(&self, path: &Expression<'_>) -> String {
+        if let Expression::Instantiation(instantiation) = path
+            && let Some(Expression::Literal(Literal::String(pattern))) = instantiation
+                .argument_list
+                .as_ref()
+                .and_then(|arguments| arguments.arguments.first())
+                .map(|argument| argument.value())
+            && let Some(pattern) = pattern.value
+        {
+            return String::from_utf8_lossy(pattern).into_owned();
+        }
+
+        quoted_source(self.context, path.span()).trim_matches('`').to_owned()
+    }
+
+    fn report_side(&mut self, side: Side) {
+        if !side.openapi {
+            return;
+        }
+        let mut refused = side.refused;
+        refused.sort_by_key(|(span, _)| span.start.offset);
+        for (span, message) in refused {
+            self.context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(message).with_annotation(Annotation::primary(span).with_message("Mapped here.")),
+            );
+        }
+    }
+
     /// Writes the calls that run after the method's first `Routes` call into its effect summary.
     fn finish(&mut self, method: MethodChains) {
         let Some((first, routes_call)) = method.first else {
@@ -233,6 +348,20 @@ impl Chains<'_, '_, '_> {
     }
 }
 
+/// Whether a handler of this return type gives an `HttpResponse`, awaited or in a `Result` or not.
+fn gives_response(given: &TUnion) -> bool {
+    given.types.iter().any(|atomic| {
+        let TAtomic::Object(TObject::Named(named)) = atomic else {
+            return false;
+        };
+        let name = named.name.as_bytes();
+
+        name.eq_ignore_ascii_case(b"Sharp\\Net\\HttpResponse")
+            || ((name.eq_ignore_ascii_case(b"Sharp\\Async") || name.eq_ignore_ascii_case(b"Sharp\\Result"))
+                && named.type_parameters.as_ref().and_then(|parameters| parameters.first()).is_some_and(gives_response))
+    })
+}
+
 fn method_body(codebase: &CodebaseMetadata, class: Word, method: &[u8]) -> Option<Body> {
     let metadata = codebase.get_class_like(class)?;
 
@@ -275,6 +404,9 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
             routes_calls: Vec::new(),
             calls: Vec::new(),
             written_lambdas: Vec::new(),
+            ifs: 0,
+            maps: Vec::new(),
+            sides: vec![Side::default()],
         });
     }
 
@@ -291,7 +423,10 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
 
     fn walk_out_method(&self, _method: &'ast Method<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
         chains.member = None;
-        if let Some(method) = chains.method.take() {
+        if let Some(mut method) = chains.method.take() {
+            if let Some(side) = method.sides.pop() {
+                chains.report_side(side);
+            }
             chains.finish(method);
         }
     }
@@ -373,20 +508,32 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
         leave_loop(chains);
     }
 
+    fn walk_in_if(&self, _node: &'ast If<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        if let Some(method) = chains.method.as_mut() {
+            method.ifs += 1;
+        }
+    }
+
+    fn walk_out_if(&self, _node: &'ast If<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        if let Some(method) = chains.method.as_mut() {
+            method.ifs -= 1;
+        }
+    }
+
     fn walk_in_closure(&self, closure: &'ast Closure<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
         enter_lambda(chains, closure.span());
     }
 
-    fn walk_out_closure(&self, _closure: &'ast Closure<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
-        leave_lambda(chains);
+    fn walk_out_closure(&self, closure: &'ast Closure<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        leave_lambda(chains, closure.span());
     }
 
     fn walk_in_arrow_function(&self, arrow: &'ast ArrowFunction<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
         enter_lambda(chains, arrow.span());
     }
 
-    fn walk_out_arrow_function(&self, _arrow: &'ast ArrowFunction<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
-        leave_lambda(chains);
+    fn walk_out_arrow_function(&self, arrow: &'ast ArrowFunction<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        leave_lambda(chains, arrow.span());
     }
 
     fn walk_in_instantiation(&self, instantiation: &'ast Instantiation<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
@@ -428,6 +575,11 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
                 }
             }
         }
+        if let Call::Method(method_call) = call
+            && chains.is_routes(method_call.object)
+        {
+            chains.side_call(method_call);
+        }
         if maps {
             chains.routes_call(span, |chains| {
                 let first =
@@ -463,11 +615,20 @@ fn enter_lambda(chains: &mut Chains<'_, '_, '_>, span: Span) {
             .and_then(|(_, callee)| callee.clone());
         method.lambdas.push(callee);
         method.written_lambdas.push(span);
+        if method.maps.contains(&span.start.offset) {
+            method.sides.push(Side::default());
+        }
     }
 }
 
-fn leave_lambda(chains: &mut Chains<'_, '_, '_>) {
-    if let Some(method) = chains.method.as_mut() {
-        method.lambdas.pop();
+fn leave_lambda(chains: &mut Chains<'_, '_, '_>, span: Span) {
+    let Some(method) = chains.method.as_mut() else {
+        return;
+    };
+    method.lambdas.pop();
+    if method.maps.contains(&span.start.offset)
+        && let Some(side) = method.sides.pop()
+    {
+        chains.report_side(side);
     }
 }
