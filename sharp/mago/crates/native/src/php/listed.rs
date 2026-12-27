@@ -85,7 +85,7 @@ impl Front<'_> {
         let held = self.held(body, false, &mut setup);
         let written = body.temporary((Type::Array, None));
         let passed = vec![data, mir::Expression::Local(held), flags, prefix];
-        setup.push(mir::Statement::Set(written, mir::Expression::Given("sharp_extract", Type::Array, passed)));
+        setup.push(mir::Statement::Set(written, mir::Expression::Runtime("sharp_extract", Type::Array, passed)));
         let mut names: Vec<_> = body.names.iter().filter(|(name, _)| name.as_slice() != b"$this").collect();
         names.sort_unstable_by_key(|(_, local)| local.0);
         for (name, &local) in names {

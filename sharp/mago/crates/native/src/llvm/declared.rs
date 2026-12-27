@@ -80,6 +80,8 @@ pub(super) struct Wrapper {
     pub functions: Vec<Function>,
     /// What `sharp_arguments` reads a call's arguments by, for a method whose parameters are known.
     pub signature: Option<Vec<u8>>,
+    /// Whether its function reads its arguments, so a call says what it passes.
+    pub lists: bool,
 }
 
 /// Whether a value of any type casts to the type, and the type boxes to one.
@@ -129,6 +131,10 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
         let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
+        let listing = match function.body.first() {
+            Some(Statement::Set(_, Expression::Given("sharp_passed_take", _, passed))) => passed.first().cloned(),
+            _ => None,
+        };
         // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
         let written = |count: usize| {
             let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
@@ -156,6 +162,13 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                     None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
                 }
             };
+            let mut body = body;
+            if let Some(name) = &listing {
+                let given = i64::try_from(count.saturating_sub(first)).unwrap_or(i64::MAX);
+                let none = Expression::ArrayOf(Vec::new());
+                let passed = vec![name.clone(), Expression::Int(given), none];
+                body.insert(0, Statement::Evaluate(Expression::Given("sharp_passed", Type::Bool, passed)));
+            }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
             let locals =
@@ -194,6 +207,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             instance: signature.is_some() && !makes && first == 1,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
+            lists: listing.is_some(),
         })
     };
 
@@ -295,6 +309,7 @@ pub(super) fn called<'context>(
     wrappers: &[FunctionValue<'context>],
     signature: Option<(PointerValue<'context>, usize)>,
     taken: &[Type],
+    lists: bool,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -308,6 +323,13 @@ pub(super) fn called<'context>(
     let mut count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
     let total = integer.const_int(taken.len() as u64, false);
     let mut holds = total;
+    if lists {
+        let keeps = module.get_function("sharp_passed_over").unwrap_or_else(|| {
+            let three = [pointer.into(), integer.into(), integer.into()];
+            module.add_function("sharp_passed_over", context.void_type().fn_type(&three, false), None)
+        });
+        builder.build_call(keeps, &[arguments.into(), count.into(), total.into()], "")?;
+    }
     if let Some((signature, first)) = signature {
         let reads = module.get_function("sharp_arguments").unwrap_or_else(|| {
             let five = [pointer.into(), pointer.into(), integer.into(), integer.into(), pointer.into()];

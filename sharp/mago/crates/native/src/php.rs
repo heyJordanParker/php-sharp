@@ -61,6 +61,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod anonymous;
+mod arguments;
 mod assign;
 mod attributes;
 mod callable;
@@ -157,6 +158,7 @@ pub fn lower_package(
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
     let mut included = Vec::new();
+    let mut listing = Vec::new();
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -169,6 +171,7 @@ pub fn lower_package(
         find(program.statements.as_slice(), &unit, &mut classes);
         runs.push(guarded::runs_more(program.statements.as_slice()));
         loaded::included(Node::Program(program), false, &mut included);
+        arguments::listing(Node::Program(program), &mut listing);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
@@ -199,6 +202,7 @@ pub fn lower_package(
         script: false,
         widened: HashSet::default(),
         unsettled: Vec::new(),
+        listing,
         later: Vec::new(),
         later_functions: Vec::new(),
         hook: None,
@@ -516,6 +520,8 @@ struct Front<'program> {
     widened: HashSet<Vec<u8>>,
     /// The variables of the function being written that may hold nothing where they are read.
     unsettled: Vec<Vec<u8>>,
+    /// The names of the functions and methods that read their arguments.
+    listing: Vec<Vec<u8>>,
     script: bool,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
@@ -593,6 +599,8 @@ struct Body {
     unset: HashSet<usize>,
     /// Whether this is the body of a compiled method with `yield`.
     suspends: bool,
+    /// What a function that reads its arguments was passed.
+    passed: Option<arguments::Passed>,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
@@ -2313,6 +2321,8 @@ impl<'program> Front<'program> {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         self.declare_unsettled(&mut body, &mut statements);
+        let named = method.name.value;
+        self.open_arguments(&mut body, Node::Method(method), named, &method.parameter_list, &mut statements);
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
@@ -4114,10 +4124,13 @@ impl<'program> Front<'program> {
         }
         let (parameters, returns) = self.signature(held, method)?;
         let from = body.back.len();
+        let written = list.arguments.as_slice();
+        let (taken, extra) = self.for_parameters(method, written);
         let arguments = match magic {
-            Some(_) => self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?,
-            None => self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?,
+            Some(_) => self.packed(body, expression, name.value, written, &parameters)?,
+            None => self.passed(body, expression, taken, &parameters, Some((held, method)))?,
         };
+        let said = if magic.is_some() { &[][..] } else { method.name.value };
         // `self::`, `parent::`, `static::` and `$this` pass on the class `static` names, and a call by a class's name or
         // on another object starts from that class.
         let forwards = match expression {
@@ -4150,7 +4163,9 @@ impl<'program> Front<'program> {
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {
             let slot = self.slot_of(held, called);
-            let call = mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments);
+            let call = self.said(body, said, written, extra, arguments, |arguments| {
+                mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments)
+            })?;
             return Ok((Self::written_back(body, from, call), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
@@ -4169,7 +4184,10 @@ impl<'program> Front<'program> {
         let narrowed = returns_static(method) && returns.is_some_and(|(kind, _)| kind == Type::Object);
         let returns = if narrowed { Some((Type::Object, Some(bound))) } else { returns };
 
-        Ok((Self::written_back(body, from, mir::Expression::Call(function, arguments)), returns))
+        let call =
+            self.said(body, said, written, extra, arguments, |arguments| mir::Expression::Call(function, arguments))?;
+
+        Ok((Self::written_back(body, from, call), returns))
     }
 
     /// Whether the class being written may call the method that `held` declares.
@@ -4308,6 +4326,22 @@ impl<'program> Front<'program> {
         Ok(values)
     }
 
+    /// The arguments a method's parameters take, and those past them, which only a method that reads its arguments
+    /// sees.
+    fn for_parameters<'call, 'arena>(
+        &self,
+        method: &Method<'_>,
+        written: &'call [Argument<'arena>],
+    ) -> (&'call [Argument<'arena>], &'call [Argument<'arena>]) {
+        let parameters = &method.parameter_list.parameters;
+        let variadic = parameters.iter().any(|parameter| parameter.ellipsis.is_some());
+        if variadic || !self.is_listing(method.name.value) {
+            return (written, &[]);
+        }
+
+        written.split_at(written.len().min(parameters.len()))
+    }
+
     fn instantiation(
         &mut self,
         body: &mut Body,
@@ -4363,7 +4397,11 @@ impl<'program> Front<'program> {
             None => Vec::new(),
         };
         let from = body.back.len();
-        let arguments = self.passed(body, expression, written, &parameters, method)?;
+        let (taken, extra) = match method {
+            Some((_, method)) => self.for_parameters(method, written),
+            None => (written, &[][..]),
+        };
+        let arguments = self.passed(body, expression, taken, &parameters, method)?;
         self.made.insert(class);
         let mut name = NEW.to_vec();
         if self.thrown_class(class) {
@@ -4371,7 +4409,12 @@ impl<'program> Front<'program> {
         }
         let constructor = self.function_of(class, &name);
 
-        Ok((Self::written_back(body, from, mir::Expression::New(id, constructor, arguments)), Type::Object))
+        let said = method.map_or(&[][..], |(_, method)| method.name.value);
+        let made = self.said(body, said, written, extra, arguments, |arguments| {
+            mir::Expression::New(id, constructor, arguments)
+        })?;
+
+        Ok((Self::written_back(body, from, made), Type::Object))
     }
 
     /// A call of one of PHP's functions.
@@ -4406,6 +4449,9 @@ impl<'program> Front<'program> {
         }
         if !self.script && !self.scoped && name == b"compact" {
             return self.compact_variables(body, expression, &arguments);
+        }
+        if let Some(read) = self.argument_call(body, expression, &name, &arguments)? {
+            return Ok(read);
         }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
             return Ok((self.defined_variables(body), Type::Mixed));

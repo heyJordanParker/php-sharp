@@ -128,7 +128,9 @@ impl Front<'_> {
         let variadic = parameters.iter().last().filter(|last| last.ellipsis.is_some());
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
-        let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
+        let listing = self.is_listing(function.name.value);
+        let taken = if variadic.is_some() || listing { written.len().min(fixed) } else { written.len() };
+        let (first, rest) = written.split_at(taken);
         if super::parameters::spreads(first) {
             let list = &function.parameter_list;
             let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written)?;
@@ -172,7 +174,10 @@ impl Front<'_> {
             passed.push(rest?);
         }
 
-        let call = mir::Expression::Call(self.function_of(class, full), passed);
+        let id = self.function_of(class, full);
+        let extra = if variadic.is_some() { &[][..] } else { rest };
+        let call =
+            self.said(body, function.name.value, written, extra, passed, |passed| mir::Expression::Call(id, passed))?;
 
         Ok(Some((Self::written_back(body, from, call), returns)))
     }
@@ -220,6 +225,8 @@ impl Front<'_> {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         self.declare_unsettled(&mut body, &mut statements);
+        let named = function.name.value;
+        self.open_arguments(&mut body, Node::Function(function), named, &function.parameter_list, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {

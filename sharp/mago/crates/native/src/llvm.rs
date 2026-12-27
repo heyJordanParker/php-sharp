@@ -495,7 +495,7 @@ fn emit<'context>(
 
                 (names.literal(signature), first)
             });
-            methods.push((wrapper, declared::called(context, module, &values, signature, taken)?));
+            methods.push((wrapper, declared::called(context, module, &values, signature, taken, wrapper.lists)?));
         }
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
@@ -525,7 +525,7 @@ fn emit<'context>(
                 let written_by = declared::writer(program, index, *at).ok_or(Failure::new("a field has no place"))?;
                 let value = declared::declared(context, module, &written_by);
                 writer(value).write(&written_by)?;
-                let write = declared::called(context, module, &[value], None, &written_by.locals)?;
+                let write = declared::called(context, module, &[value], None, &written_by.locals, false)?;
                 let visibility = context.i8_type().const_int(u64::from(property.visibility), false);
                 let held = [names.literal(&property.name).into(), names.literal(&property.declared_by).into()];
                 let written = names.literal(&property.written).into();
@@ -2969,6 +2969,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_generator"
                         | "sharp_suspend"
                         | "sharp_suspend_pair"
+                        | "sharp_extract"
+                        | "sharp_func_get_arg"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
