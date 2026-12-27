@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Prints the folder a cargo build reads the SQLite of the engine installed in $1 from, lib/libsqlite3.a with a pkg-config
+# file for it and its headers in include. libsqlite3-sys finds SQLite through PKG_CONFIG_PATH or SQLITE3_LIB_DIR, and its
+# build script reads that path, so a crate built beside one checkout's deps folder built again beside another's, with the
+# crates that build on it. So the archive and headers are copied to a path that names the archive's content, and every
+# cargo build of a crate that links SQLite reads that copy, or cargo builds libsqlite3-sys again for the one that doesn't.
+source=$1
+key="$(shasum -a 256 < "$source/lib/libsqlite3.a" | cut -c1-16)"
+copy="/tmp/sharp-sqlite/$key"
+if [[ ! -d $copy ]]; then
+  trap 'rm -rf -- "$copy.part.$$"' EXIT
+  mkdir -p /tmp/sharp-sqlite "$copy.part.$$/lib/pkgconfig" "$copy.part.$$/include"
+  cp -p "$source/lib/libsqlite3.a" "$copy.part.$$/lib/"
+  cp -p "$source/include/sqlite3.h" "$source/include/sqlite3ext.h" "$copy.part.$$/include/"
+  version="$(sed -n 's/^#define SQLITE_VERSION *"\(.*\)"$/\1/p' "$source/include/sqlite3.h")"
+  printf 'prefix=%s\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: SQLite\nDescription: SQL database engine\nVersion: %s\nLibs: -L${libdir} -lsqlite3\nLibs.private: -lm -lz\nCflags: -I${includedir}\n' \
+    "$copy" "$version" > "$copy.part.$$/lib/pkgconfig/sqlite3.pc"
+  find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
+  mv "$copy.part.$$" "$copy"
+fi
+printf '%s\n' "$copy"
