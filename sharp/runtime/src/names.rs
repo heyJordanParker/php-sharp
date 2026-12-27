@@ -1460,6 +1460,8 @@ pub(crate) fn raise_error(level: i64, message: &str) {
 /// Whether a function of the name is declared.
 #[must_use]
 pub fn has_function(name: &[u8]) -> bool {
+    // A compiled program that has called nothing by name has declared no function of PHP's yet.
+    crate::library::declare();
     NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.contains_key(&folded(name))
 }
 
