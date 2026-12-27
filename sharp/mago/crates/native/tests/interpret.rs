@@ -8934,6 +8934,11 @@ class Changed
         return $of[0] . $of['k'];
     }
 
+    private static function led(&$first, &...$vars)
+    {
+        return self::fill('w', $first, ...$vars);
+    }
+
     private static function first(&...$vars)
     {
         $vars[0] = 'set';
@@ -8952,6 +8957,7 @@ class Changed
         $seen .= $many[0] . $many[1] . ';' . $copy[0] . $copy[1] . ';';
         self::first($a);
         $seen .= self::fill('n') . \";$a;\" . self::marked(['p', 'k' => 'q']);
+        $seen .= ';' . self::led($a, $b, $list['k']) . \";$a;$b;\" . $list['k'];
 
         return $seen;
     }
@@ -8972,7 +8978,7 @@ class Changed
     let (classes, mut functions) = mago_native::php::lower(&[("Changed.php", source)], b"Changed", b"run", 1)?;
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "3;x0a;x1b;x2c;2;y0x0a;y1x1b;z0dz1e;de;0;set;p.q.\n");
+    assert_eq!(compiled(&program)?, "3;x0a;x1b;x2c;2;y0x0a;y1x1b;z0dz1e;de;0;set;p.q.;3;w0set;w1y1x1b;w2x2c\n");
 
     Ok(())
 }
