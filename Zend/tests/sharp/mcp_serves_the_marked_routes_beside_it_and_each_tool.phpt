@@ -203,3 +203,19 @@ run_program($root, 'app/Console/Agent.sharp');
 remove_project($root);
 ?>
 --EXPECT--
+php app/Console/Agent.sharp
+  200 {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28","2025-06-18"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private","resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  200 {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"add","description":"Adds an order.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"}},"required":["id"]},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}},{"name":"print","description":"Prints an order.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},{"name":"search","description":"Finds orders.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"text":{"type":"string"}},"required":["text"]}},{"name":"find","description":"Finds one order.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"}},"required":["id"]},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"},"customer":{"type":"string"}},"required":["id","customer"]}}],"ttlMs":0,"cacheScope":"private","resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"[{\"id\":7,\"customer\":\"ada open\"}]"}],"isError":false,"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"This order isn't on your desk."}],"isError":true,"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  403 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"This order isn't on your desk.","status":403}
+  200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"id\":8,\"customer\":\"Mia\"}"}],"isError":false,"structuredContent":{"id":8,"customer":"Mia"},"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"resource","resource":{"uri":"file:///print","mimeType":"application/pdf","blob":"YWI="}}],"isError":false,"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"PHP#","version":"1.0.0"}}}}
+  200 {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: ping"}}
+  404 {"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}
+  200 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"PHP#","version":"1.0.0"}}}
+  200 {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"[{\"id\":7,\"customer\":\"bo open\"}]"}],"isError":false}}
+  400 {"jsonrpc":"2.0","id":3,"error":{"code":-32020,"message":"Header mismatch"}}
+  400 {"jsonrpc":"2.0","id":4,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-06-18"],"requested":"1900-01-01"}}}
+  400 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"The antiforgery token is missing or invalid.","status":400}
+exit 0
