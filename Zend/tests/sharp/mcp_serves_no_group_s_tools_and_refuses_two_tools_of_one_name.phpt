@@ -131,3 +131,9 @@ run_program($root, 'app/Console/Agent.sharp');
 remove_project($root);
 ?>
 --EXPECT--
+php app/Console/Agent.sharp
+  200 {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
+  401
+  error: InvalidOperationException: `App.Desk.restock` and `App.Shop.again` are both the tool `restock` of one MCP server: give one another name in its `[McpTool]`
+    at app/Web.sharp:21
+exit 101

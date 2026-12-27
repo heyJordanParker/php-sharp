@@ -24,11 +24,13 @@ internal final class RouteScope
             this.served.add(tool);
         } else if (same.row.method != tool.row.method) {
             throw new InvalidOperationException(
-                `\`${same.row.method}\` and \`${tool.row.method}\` are both the tool \`${tool.row.name}\` of one MCP server: ` +
+                `\`${RouteScope.written(same)}\` and \`${RouteScope.written(tool)}\` are both the tool \`${tool.row.name}\` of one MCP server: ` +
                     "give one another name in its `[McpTool]`",
             );
         }
     }
+
+    private static string written(ServedTool tool) => tool.row.method.replace("\\", ".").replace("::", ".");
 
     public void describe(DescribedRoute route)
     {
