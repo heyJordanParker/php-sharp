@@ -9544,7 +9544,7 @@ internal class Relay
     // What the program said up to `until`, which was typed while the read waited.
     internal async string talk(string typed, string until)
     {
-        const results = await Async.parallel(this.heard(until), this.typed(typed));
+        const results = await Async.parallel(this.heard(until), this.child.writeInput(typed));
 
         return results[0];
     }
@@ -9570,13 +9570,6 @@ internal class Relay
         return read;
     }
 
-    private async string typed(string text)
-    {
-        await this.child.writeInput(text);
-
-        return "";
-    }
-
     private async string rest()
     {
         let read = "";
@@ -9590,7 +9583,7 @@ internal class Relay
     private async string send(string first, string second, string third)
     {
         await this.child.writeInput(first);
-        await Async.parallel(this.typed(second), this.typed(third));
+        await Async.parallel(this.child.writeInput(second), this.child.writeInput(third));
         await this.child.closeInput();
 
         return "";
@@ -9609,6 +9602,7 @@ import Sharp.System.Process;
 import Sharp.System.Stdio;
 import Sharp.System.TerminalProcess;
 import Sharp.System.TerminalSize;
+import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
 public class Commands
@@ -9616,6 +9610,7 @@ public class Commands
     public Commands(
         private Console console,
         private Process process,
+        private Clock clock,
     ) {}
 
     public async void main()
@@ -9712,6 +9707,28 @@ public class Commands
         const third = "b".repeat(262144);
         const through = await new Relay(this.process.start("cat")).through(big, second, third);
         this.console.writeLine(through == big + second + third ? "all of it in order" : `lost: ${through.length()}`);
+        // A write no call waits for any more still reaches the program, and its input then closes.
+        await this.process.run("mkfifo", ["go"]);
+        const late = this.process.start("sh", ["-c", "read x < go; wc -c"]);
+        const sent = await this.clock.timeout(Duration.ofMilliseconds(100), late.writeInput(big));
+        this.console.writeLine(sent is Result.Err(_) ? "timed out" : "taken in time");
+        await Async.parallel(late.wait(Duration.ofSeconds(10)), this.release("go"));
+        this.console.writeLine((await late.readOutput()).trim());
+        // So does the end of a terminal's input, typed behind one.
+        await this.process.run("mkfifo", ["typing"]);
+        const full = await this.process.startInTerminal("sh", [
+            "-c",
+            "stty raw -echo; echo ready; read x < typing; head -c 1048577 | tail -c 1 | od -An -tx1; echo done",
+        ]);
+        await this.until(full, "ready");
+        await this.clock.timeout(Duration.ofMilliseconds(100), full.writeInput(big));
+        await full.closeInput();
+        const last = await this.clock.timeout(
+            Duration.ofSeconds(10),
+            Async.parallel(this.shown(full, "done"), this.release("typing")),
+        );
+        this.console.writeLine(last is Result.Ok(const both) && both[0].contains("04") ? "typed to the end" : "stuck");
+        await full.kill();
         const endless = this.process.start("tail", ["-f", "/dev/null"]);
         await endless.kill();
         this.console.writeLine(`killed ${await endless.wait()}`);
@@ -9720,6 +9737,24 @@ public class Commands
         this.console.writeLine("told to stop");
         this.process.exit(ExitCode.failure);
     }
+    private async void release(string path)
+    {
+        await this.process.run("sh", ["-c", `echo > ${path}`]);
+    }
+
+    private async string shown(TerminalProcess shell, string text)
+    {
+        let read = "";
+        while (await shell.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+            if (read.contains(text)) {
+                break;
+            }
+        }
+
+        return read;
+    }
+
     private async void until(TerminalProcess shell, string text)
     {
         let read = "";
@@ -9770,6 +9805,9 @@ nothing kept
 Process.startInTerminal: no-such-program: No such file or directory (os error 2)
 typed while read
 all of it in order
+timed out
+1048576
+typed to the end
 killed -1
 told to stop
 OUTPUT
