@@ -25,6 +25,7 @@ pub mod csv;
 pub mod ctype;
 pub mod cycles;
 pub mod date;
+pub mod destructors;
 pub mod defined;
 mod email;
 pub mod ending;

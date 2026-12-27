@@ -120,6 +120,8 @@ pub struct Class {
     pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether the class has a `__destruct`, which an object runs before it is freed.
+    pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
