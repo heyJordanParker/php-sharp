@@ -10831,6 +10831,7 @@ SHARP
 cat > app/Listing.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Decimal;
 import Sharp.System.Argument;
 import Sharp.System.Option;
 

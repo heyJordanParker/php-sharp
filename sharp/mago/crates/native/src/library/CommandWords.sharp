@@ -59,7 +59,9 @@ internal class CommandWords
         }
         const place = Int.parse(path.substring(option.key.length() + 1)).ok() ?? 0;
 
-        return this.lists.get(option.key)?.at(place) ?? "";
+        const given = this.lists.get(option.key) ?? [];
+
+        return place < given.count() ? given[place] : "";
     }
 
     // Every option and argument, with those of each struct of options in place of the struct.
