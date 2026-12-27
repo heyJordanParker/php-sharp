@@ -162,32 +162,86 @@ impl Front<'_, '_> {
         Ok(mir::Expression::Call(whole, vec![items, function]))
     }
 
-    /// A request to sleep, `sleep\n{milliseconds}`, the one kind of request a native program makes.
+    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, or to run a
+    /// program, the requests a native program makes.
     fn slept(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'_>,
         request: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
-        if let Expression::CompositeString(CompositeString::Interpolated(string)) = request.unparenthesized()
-            && let [StringPart::Literal(kind), rest] = string.parts.as_slice()
-            && kind.value == Some(b"sleep\n".as_slice())
-            && let Some(milliseconds) = match rest {
-                StringPart::Expression(value) => Some(*value),
-                StringPart::BracedExpression(braced) => Some(braced.expression),
-                StringPart::Literal(_) => None,
-            }
-        {
-            let milliseconds = self.expression(body, milliseconds)?;
-            let nanoseconds = compare(mir::Binary::Multiply, milliseconds, mir::Expression::Int(1_000_000));
+        let value = |part: &_| match part {
+            StringPart::Expression(value) => Some(*value),
+            StringPart::BracedExpression(braced) => Some(braced.expression),
+            StringPart::Literal(_) => None,
+        };
+        let answer = Box::new(mir::Expression::Text(Vec::new()));
+        let pause = |nanoseconds| {
             let until = mir::Expression::Runtime("sharp_wait_until", Type::Int, vec![nanoseconds]);
-            let waits = mir::Statement::Evaluate(mir::Expression::Wait(Box::new(until)));
-            let answer = Box::new(mir::Expression::Text(Vec::new()));
 
-            return Ok(mir::Expression::Around(vec![waits], answer, Vec::new()));
+            mir::Statement::Evaluate(mir::Expression::Wait(Box::new(until)))
+        };
+        if let Expression::CompositeString(CompositeString::Interpolated(string)) = request.unparenthesized() {
+            match string.parts.as_slice() {
+                [StringPart::Literal(kind), rest] if kind.value == Some(b"sleep\n".as_slice()) => {
+                    if let Some(milliseconds) = value(rest) {
+                        let milliseconds = self.expression(body, milliseconds)?;
+                        let nanoseconds =
+                            compare(mir::Binary::Multiply, milliseconds, mir::Expression::Int(1_000_000));
+
+                        return Ok(mir::Expression::Around(vec![pause(nanoseconds)], answer, Vec::new()));
+                    }
+                }
+                [StringPart::Literal(kind), number, StringPart::Literal(end)]
+                    if kind.value == Some(b"signal\n".as_slice()) && end.value == Some(b"\nwait".as_slice()) =>
+                {
+                    if let Some(number) = value(number) {
+                        let number = self.expression(body, number)?;
+                        let (signal, seen) = (body.temporary(Type::Int), body.temporary(Type::Int));
+                        let count = || {
+                            let signal = mir::Expression::Local(signal);
+
+                            mir::Expression::Runtime("sharp_signal_count", Type::Int, vec![signal])
+                        };
+                        let waits = mir::Statement::Loop {
+                            condition: compare(mir::Binary::Equal, count(), mir::Expression::Local(seen)),
+                            body: vec![pause(mir::Expression::Int(10_000_000))],
+                            step: Vec::new(),
+                            test_first: true,
+                        };
+                        let before =
+                            vec![mir::Statement::Set(signal, number), mir::Statement::Set(seen, count()), waits];
+
+                        return Ok(mir::Expression::Around(before, answer, Vec::new()));
+                    }
+                }
+                _ => {}
+            }
         }
 
-        self.refuse(expression, "A wait for other than a time")
+        // `process\n…`, the request of `Process.run`, whose fields its code joins to the first line.
+        if let Expression::Binary(joined) = request.unparenthesized()
+            && let Expression::CompositeString(CompositeString::Interpolated(string)) = joined.lhs.unparenthesized()
+            && let [StringPart::Literal(kind), ..] = string.parts.as_slice()
+            && kind.value.is_some_and(|kind| kind.starts_with(b"process\n"))
+        {
+            let request = self.expression(body, request)?;
+            let run = body.temporary(Type::Int);
+            let asked = |native| mir::Expression::Runtime(native, Type::Int, vec![mir::Expression::Local(run)]);
+            let waits = mir::Statement::Loop {
+                condition: compare(mir::Binary::Equal, asked("sharp_run_over"), mir::Expression::Int(0)),
+                body: vec![pause(mir::Expression::Int(1_000_000))],
+                step: Vec::new(),
+                test_first: true,
+            };
+            let start = mir::Expression::Runtime("sharp_run_start", Type::Int, vec![request]);
+            let answer = mir::Expression::Runtime("sharp_run_answer", Type::Text, vec![mir::Expression::Local(run)]);
+            let before = vec![mir::Statement::Set(run, start), waits];
+
+            return Ok(mir::Expression::Around(before, Box::new(answer), Vec::new()));
+        }
+
+        self.refuse(expression, "A wait for other than a time, a signal or a process")
     }
 
     /// The kind of what each `Async` of the type gives.

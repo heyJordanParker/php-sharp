@@ -4114,6 +4114,76 @@ OUTPUT
 echo "The native calls of the text functions ran as expected."
 }
 
+# `Process` runs, starts and ends programs and waits for a signal. Each line is what PHP's engine prints.
+processes() {
+cd "$project"
+"$sharp" new console processes-app
+cd processes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.System.PosixSignal;
+import Sharp.System.Process;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Console console, private Process process) {}
+
+    public async void main()
+    {
+        const ran = await this.process.run("sh", ["-c", "printf out; printf err >&2; exit 2"]);
+        this.console.writeLine(`${ran.exitCode} ${ran.output} ${ran.errorOutput}`);
+        try {
+            await this.process.run("sleep", ["5"], Duration.ofMilliseconds(50));
+        } catch (IOException late) {
+            this.console.writeLine(late.getMessage());
+        }
+        const cat = this.process.start("cat");
+        await cat.writeInput("one\ntwo\n");
+        await cat.closeInput();
+        this.console.writeLine(await cat.readOutputLine() ?? "-");
+        this.console.writeLine(await cat.readOutput());
+        this.console.writeLine(`${await cat.wait()}`);
+        const fails = this.process.start("sh", ["-c", "echo no >&2; exit 3"]);
+        this.console.writeLine(`${await fails.wait()} ${await fails.readError()}`);
+        const seen = await Async.parallel(this.signalled(), this.signal());
+        this.console.writeLine(seen.join(" "));
+    }
+
+    private async string signalled()
+    {
+        await this.process.waitForSignal(PosixSignal.SIGHUP);
+
+        return "signalled";
+    }
+
+    private async string signal()
+    {
+        const sent = await this.process.run("sh", ["-c", "kill -HUP $PPID"]);
+
+        return `sent ${sent.exitCode}`;
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/processes") <(cat <<'OUTPUT'
+2 out err
+Process.run: sleep ran past its timeout
+one
+two
+
+0
+3 no
+
+signalled sent 0
+OUTPUT
+)
+echo "The native program ran its processes as expected."
+}
+
 text_parse() {
 cd "$project"
 "$sharp" new console text-parse-app
@@ -10466,7 +10536,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then

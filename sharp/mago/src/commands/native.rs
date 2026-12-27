@@ -352,6 +352,15 @@ impl Named {
             ];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
+        // A library method that narrows a value to a class reads its members, as of a `Duration` the app never names.
+        let narrowed = Node::Program(program).filter_map(|node| match node {
+            Node::TypePattern(pattern) if !members => match &pattern.hint {
+                Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+                _ => None,
+            },
+            _ => None,
+        });
+        self.made.extend(narrowed);
         // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
         // one that takes a query's lambda, which the compiler makes an `Expression`.
         if !members {

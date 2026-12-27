@@ -4662,7 +4662,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 (None, Some(items)) => {
                     let keys: Vec<TUnion> = items.keys().map(ArrayKey::to_union).collect();
 
-                    (one(keys.iter().collect())?, one(items.values().map(|(_, value)| value).collect())?)
+                    let value = one(items.values().map(|(_, value)| value).collect());
+
+                    // A shape whose items differ is a `Map` of values of any type.
+                    (one(keys.iter().collect())?, value.unwrap_or(Concrete::Value(Type::Mixed)))
                 }
                 _ => return None,
             };
@@ -12418,13 +12421,20 @@ impl<'program, 'check> Front<'program, 'check> {
                 continue;
             }
             let found = self.type_of(body, item)?;
-            if found != Type::List(element.element()) {
+            let part = if found == Type::List(element.element()) {
+                self.expression(body, item)?
+            } else if element == Type::Mixed && matches!(found, Type::List(_)) {
+                // A `List` of any value takes a copy of one of another element.
+                let value = self.boxed(body, item)?;
+                let copied = TableAnswer::Collection(b"La".to_vec());
+                table_answer(body, b"...", value, Type::List(element.element()), copied)
+            } else {
                 return self.refuse(expression, "A `...` of other than a `List` of the same elements");
-            }
+            };
             if !plain.is_empty() {
                 parts.push(mir::Expression::List(element.element(), std::mem::take(&mut plain)));
             }
-            parts.push(self.expression(body, item)?);
+            parts.push(part);
         }
         if !plain.is_empty() || parts.is_empty() {
             parts.push(mir::Expression::List(element.element(), plain));
