@@ -938,7 +938,10 @@ impl Translator<'_, '_> {
                         }
                         let case = names::member(&lean, name.value);
                         let read = names::member(&case, field.variable.name);
-                        selected.push((case, kept_field(&mut body, field.hint.as_ref(), (&read, &lean, &r#type), &mut reads)));
+                        selected.push((
+                            case,
+                            kept_field(&mut body, field.hint.as_ref(), (&read, &lean, &r#type), &mut reads),
+                        ));
                         fields.push((name.value, field.variable.name, place, count, r#type));
                     }
                     lines.push(constructor.join(" "));
@@ -1027,7 +1030,10 @@ impl Translator<'_, '_> {
                     .filter_map(|field| {
                         let field_name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
 
-                        of_case.kept_by_value(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
+                        of_case.kept_by_value(
+                            field.hint.as_ref(),
+                            &format!("({} value)", names::member(&name, field_name)),
+                        )
                     })
                     .collect();
                 let of = of_case.class_type(r#enum.name.span, full);
@@ -1113,9 +1119,7 @@ impl Translator<'_, '_> {
 
         self.members(full, &lean, &short, r#enum.members.as_slice());
         if r#enum.runs_as_classes() {
-            self.value_equality(full, &lean, &short, r#enum.name.span, &r#enum.members, |_| {
-                vec!["(= a b)".to_owned()]
-            });
+            self.value_equality(full, &lean, &short, r#enum.name.span, &r#enum.members, |_| vec!["(= a b)".to_owned()]);
         }
         // Spec section 20.2: the class of a machine's case holds the members of its block, each a definition on the
         // machine's inductive type, as `Shop.OrderStatus.Draft.pay`.
@@ -1233,10 +1237,8 @@ impl Translator<'_, '_> {
         let domain = body.class_type(span, full);
         let r#type = body.class_value_type(full);
         let key = names::member(lean, b"$classOf");
-        let arms: Vec<(String, String)> = classes
-            .iter()
-            .map(|(constructor, pattern)| (pattern.clone(), format!("{type}.{constructor}")))
-            .collect();
+        let arms: Vec<(String, String)> =
+            classes.iter().map(|(constructor, pattern)| (pattern.clone(), format!("{type}.{constructor}"))).collect();
         let text = smt::define(&key, &format!("(value {domain})"), &r#type, &smt::chosen("value", &arms), false);
         self.declare(body, key, span, text, Role::Definition);
     }
@@ -1503,8 +1505,7 @@ impl Translator<'_, '_> {
                             .iter()
                             .filter_map(|binder| binder.strip_prefix('(')?.split_once(' ').map(|(name, _)| name))
                             .collect();
-                        let call =
-                            if names.is_empty() { raw.clone() } else { format!("({raw} {})", names.join(" ")) };
+                        let call = if names.is_empty() { raw.clone() } else { format!("({raw} {})", names.join(" ")) };
                         format!(
                             "(declare-fun {raw} ({}) (Res {returns}))\n(define-fun {key} ({}) (Res {returns}) (let ((given {call})) (ite (=> ((_ is ok) given) {valid}) given (as thrown (Res {returns})))))",
                             sorts_of(&parameters),
@@ -2085,7 +2086,8 @@ impl Translator<'_, '_> {
                 let claim = if statement.binders.is_empty() {
                     key.clone()
                 } else {
-                    let applied = std::iter::once(key.clone()).chain(statement.parameters.iter().cloned()).collect::<Vec<_>>();
+                    let applied =
+                        std::iter::once(key.clone()).chain(statement.parameters.iter().cloned()).collect::<Vec<_>>();
                     format!("(forall ({}) {})", statement.binders.join(" "), smt::apply(&applied))
                 };
                 format!("{}\n(define-fun {every} () Bool {claim})", statement.text)
@@ -2232,7 +2234,8 @@ fn kept_field(
     (read, domain, sort): (&str, &str, &str),
     reads: &mut Vec<String>,
 ) -> String {
-    let Some((range, hint)) = body.range(hint, "given").zip(hint).filter(|_| !sort.contains("(Seq ") && !sort.starts_with("(Map "))
+    let Some((range, hint)) =
+        body.range(hint, "given").zip(hint).filter(|_| !sort.contains("(Seq ") && !sort.starts_with("(Map "))
     else {
         return format!("({read} {sort})");
     };

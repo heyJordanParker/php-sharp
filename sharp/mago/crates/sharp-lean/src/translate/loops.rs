@@ -101,13 +101,7 @@ impl Body<'_, '_> {
 
     /// The `Int` that `addition` adds over the elements of `list`, each named `element`, or `None` when a condition or
     /// the value it adds is no pure term.
-    fn added(
-        &mut self,
-        (element, sort): (&str, &str),
-        span: Span,
-        list: &str,
-        addition: &Addition,
-    ) -> Option<String> {
+    fn added(&mut self, (element, sort): (&str, &str), span: Span, list: &str, addition: &Addition) -> Option<String> {
         let start = self.reads_so_far();
         let mut conditions = Vec::new();
         for (condition, holds) in &addition.conditions {
@@ -134,11 +128,7 @@ impl Body<'_, '_> {
         // A read of a field is no value of its own: the local it reads is read too, and is passed where it is outside.
         let mut captured = self.captured(start, span, element);
         captured.retain(|(local, _)| !local.starts_with('('));
-        let term = if conditions.is_empty() {
-            amount
-        } else {
-            format!("(ite {} {amount} 0)", smt::all(&conditions))
-        };
+        let term = if conditions.is_empty() { amount } else { format!("(ite {} {amount} 0)", smt::all(&conditions)) };
         let binders: Vec<String> = captured.iter().map(|(local, sort)| format!("({local} {sort})")).collect();
         let passed: String = captured.iter().map(|(local, _)| format!(" {local}")).collect();
         let define = |function: &str| {

@@ -17,6 +17,7 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::package::place_of;
+use crate::smt;
 use crate::translate::Declaration;
 use crate::translate::Law;
 use crate::translate::Role;
@@ -24,7 +25,6 @@ use crate::translate::Translator;
 use crate::translate::Use;
 use crate::translate::binder;
 use crate::translate::body::Body;
-use crate::smt;
 use crate::translate::names;
 use crate::translate::parameter_name;
 use crate::translate::proof::Proof;
@@ -149,8 +149,7 @@ impl Translator<'_, '_> {
                 }
                 for parameter in method.parameter_list.parameters.iter() {
                     let value = parameter_name(parameter);
-                    let r#type =
-                        parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
+                    let r#type = parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
                     lines.push(format!("(declare-const {value} {type})"));
                     if let Some(valid) = body.valid(parameter.hint.as_ref(), &value) {
                         lines.push(format!("(assert {valid})"));
@@ -166,13 +165,11 @@ impl Translator<'_, '_> {
                     }
                     arguments.push(value);
                 }
-                let made = if arguments.is_empty() {
-                    call.to_owned()
-                } else {
-                    format!("({call} {})", arguments.join(" "))
-                };
+                let made =
+                    if arguments.is_empty() { call.to_owned() } else { format!("({call} {})", arguments.join(" ")) };
                 let kept = smt::holds(&format!("({claim} (got {made}))"), true);
-                lines.push(format!("(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) {kept})))"));
+                lines
+                    .push(format!("(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) {kept})))"));
                 closes.push(lines.join("\n"));
                 after.push(written_call(method));
             };
@@ -196,13 +193,7 @@ impl Translator<'_, '_> {
                 name: String::from_utf8_lossy(law.name.value).into_owned(),
                 statement: key,
                 span: law.name.span,
-                proof: Proof {
-                    closes,
-                    uses,
-                    after,
-                    claim: self.written_claim(law),
-                    ..Proof::default()
-                },
+                proof: Proof { closes, uses, after, claim: self.written_claim(law), ..Proof::default() },
                 breaking: None,
                 broken: None,
                 test: None,

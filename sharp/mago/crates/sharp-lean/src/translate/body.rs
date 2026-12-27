@@ -14,17 +14,17 @@ use mago_analyzer::smaller::Step;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
-use mago_codex::ttype::atomic::array::key::ArrayKey;
-use mago_codex::ttype::get_int;
-use mago_codex::ttype::get_never;
-use mago_codex::ttype::get_string;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
+use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::reference::TReference;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
+use mago_codex::ttype::get_int;
+use mago_codex::ttype::get_never;
+use mago_codex::ttype::get_string;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashSet;
 use mago_names::binding::Binding;
@@ -138,7 +138,8 @@ fn lifted_arguments(
 ) -> (String, String, Vec<(String, String)>, Vec<String>) {
     let element = "«$element»".to_owned();
     body = renamed(&body, parameter, &element);
-    let mut reads: Vec<&(String, String)> = reads.iter().filter(|(term, _)| renamed(term, parameter, "") == *term).collect();
+    let mut reads: Vec<&(String, String)> =
+        reads.iter().filter(|(term, _)| renamed(term, parameter, "") == *term).collect();
     reads.sort_by_key(|(term, _)| std::cmp::Reverse(term.len()));
 
     let mut values: Vec<(String, String)> = Vec::new();
@@ -947,7 +948,9 @@ impl<'body, 'program> Body<'body, 'program> {
             let value = format!("({view} «$of»)");
             let mut binders = vec![format!("(«$of» {from})")];
             let axiom = match declaration.kind {
-                DeclarationKind::Method { overridable: false } if self.reach.method(declaring, member.as_bytes()).is_some() => {
+                DeclarationKind::Method { overridable: false }
+                    if self.reach.method(declaring, member.as_bytes()).is_some() =>
+                {
                     let sorts = self.parameter_sorts(declaring, member.as_bytes());
                     let mut passed = String::new();
                     for (position, sort) in sorts.iter().enumerate() {
@@ -1006,10 +1009,8 @@ impl<'body, 'program> Body<'body, 'program> {
         if r#type.types.iter().all(TAtomic::is_null) {
             return NULL.to_owned();
         }
-        let class_string = r#type
-            .types
-            .iter()
-            .find(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_))));
+        let class_string =
+            r#type.types.iter().find(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_))));
         let held = if let Some(atomic) = class_string {
             match self.class_value_family(&TUnion::from_atomic(atomic.clone())) {
                 Some(family) => names::member(&names::full_name(self.reached_name(family).as_bytes()), b"$Class"),
@@ -1229,11 +1230,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let sort = self.sort_of(self.checked.types().expression_type(expression));
                 let sort = if narrowed { format!("(Option {sort})") } else { sort };
                 self.read.push((local.declaration.start.offset, lean.clone(), sort));
-                if narrowed {
-                    format!("(val {lean})")
-                } else {
-                    lean
-                }
+                if narrowed { format!("(val {lean})") } else { lean }
             }
             Some(Binding::This) => self.this(),
             Some(Binding::Member) => {
@@ -1400,16 +1397,12 @@ impl<'body, 'program> Body<'body, 'program> {
             Equality::Elements => {
                 let elements = (element_type(types.0), element_type(types.1));
 
-                self.lifted(nullable, (lhs, rhs), |body, sides| {
-                    body.elements_equal(span, false, &elements, sides)
-                })
+                self.lifted(nullable, (lhs, rhs), |body, sides| body.elements_equal(span, false, &elements, sides))
             }
             Equality::Tables if is_map_type(types.0) && is_map_type(types.1) => {
                 let values = (element_type(types.0), element_type(types.1));
 
-                self.lifted(nullable, (lhs, rhs), |body, sides| {
-                    body.elements_equal(span, true, &values, sides)
-                })
+                self.lifted(nullable, (lhs, rhs), |body, sides| body.elements_equal(span, true, &values, sides))
             }
             Equality::Numbers => return self.unmodeled(span, "a float".to_owned(), issues::FLOAT),
             Equality::Tables => {
@@ -1590,8 +1583,7 @@ impl<'body, 'program> Body<'body, 'program> {
             (true, false) => (format!("((_ is some) {lhs})"), smt::pure("false")),
             (false, true) => (format!("((_ is some) {rhs})"), smt::pure("false")),
         };
-        let value =
-            |side: &str, nullable: bool| if nullable { format!("(val {side})") } else { side.to_owned() };
+        let value = |side: &str, nullable: bool| if nullable { format!("(val {side})") } else { side.to_owned() };
         let values = (value(lhs, nullable.0), value(rhs, nullable.1));
         let present = self.nested_lines(|body| compare(body, (&values.0, &values.1)));
 
@@ -2423,9 +2415,11 @@ impl<'body, 'program> Body<'body, 'program> {
             {
                 let class_name = self.reached_name(class);
                 let lean = names::full_name(class_name.as_bytes());
-                let sorts = self.checked.types().enum_case_class(class, word(case)).map_or_else(Vec::new, |case| {
-                    self.parameter_sorts(case, b"__construct")
-                });
+                let sorts = self
+                    .checked
+                    .types()
+                    .enum_case_class(class, word(case))
+                    .map_or_else(Vec::new, |case| self.parameter_sorts(case, b"__construct"));
                 let Some(arguments) = self.arguments(&call.argument_list, &sorts) else {
                     return "default".to_owned();
                 };
@@ -2652,8 +2646,11 @@ impl<'body, 'program> Body<'body, 'program> {
         let start = self.read.len();
         let (steps, value) = self.code_term(arrow.expression);
         let locals = self.captured(start, arrow.span(), &parameter);
-        let reads: Vec<(String, String)> =
-            self.read[start..].iter().filter(|(_, term, _)| term.starts_with('(')).map(|(_, term, sort)| (term.clone(), sort.clone())).collect();
+        let reads: Vec<(String, String)> = self.read[start..]
+            .iter()
+            .filter(|(_, term, _)| term.starts_with('('))
+            .map(|(_, term, sort)| (term.clone(), sort.clone()))
+            .collect();
         let result = match name {
             "map" => self.sort_of(self.checked.types().expression_type(arrow.expression)),
             _ => "Bool".to_owned(),
@@ -2673,9 +2670,11 @@ impl<'body, 'program> Body<'body, 'program> {
         if name == "any" || name == "all" {
             // A quantifier takes no parameters, so each value the body reads from outside is named where it stands.
             let held = |term: &str| {
-                captured.iter().zip(&passed).rev().fold(held(term), |body, ((local, _), value)| {
-                    format!("(let (({local} {value})) {body})")
-                })
+                captured
+                    .iter()
+                    .zip(&passed)
+                    .rev()
+                    .fold(held(term), |body, ((local, _), value)| format!("(let (({local} {value})) {body})"))
             };
             let (quantifier, join) = if name == "any" { ("exists", "and") } else { ("forall", "=>") };
             let test = |term: &str| match join {
@@ -2685,7 +2684,8 @@ impl<'body, 'program> Body<'body, 'program> {
             if pure {
                 return test(&body);
             }
-            let computed = format!("(forall (({at} Int)) (=> (and {within}) {}))", held(&format!("((_ is ok) {body})")));
+            let computed =
+                format!("(forall (({at} Int)) (=> (and {within}) {}))", held(&format!("((_ is ok) {body})")));
             let found = test(&format!("(= {body} (ok true))"));
 
             return self.bind(format!("(ite {computed} (ok {found}) (as thrown (Res Bool)))"));
@@ -2958,8 +2958,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let receiver = self.value(object);
         let returns_null = self.reach.method(declaring, method).is_some_and(|method| method.returns_nullable);
         let present = self.nested_lines(|body| {
-            let called =
-                body.call(expression, declaring, class, method, Some(format!("(val {receiver})")), arguments);
+            let called = body.call(expression, declaring, class, method, Some(format!("(val {receiver})")), arguments);
             // The call gives the expression's sort, which is optional already where its type takes null.
             let sort = body.sort_of(body.checked.types().expression_type(expression));
             if returns_null || option_of(&sort).is_some() { called } else { format!("(some {called})") }
@@ -3796,7 +3795,7 @@ fn term(choice: &Choice) -> Option<String> {
             for (pattern, branch) in alternatives {
                 arms.push(format!("| {pattern} => {}", term(branch)?));
             }
-            return None
+            return None;
         }
         Choice::Let(name, value, branch) => format!("(let (({name} {value})) {})", term(branch)?),
     })

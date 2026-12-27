@@ -464,9 +464,11 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                             break 'arms;
                         };
                         // The guard reads what the pattern binds, so it is asked where those names are bound.
-                        let bound = test.lets.iter().rev().fold(condition, |body, (name, value)| {
-                            format!("(let (({name} {value})) {body})")
-                        });
+                        let bound = test
+                            .lets
+                            .iter()
+                            .rev()
+                            .fold(condition, |body, (name, value)| format!("(let (({name} {value})) {body})"));
                         test.conditions.push(bound);
                         let guarded = format!("{written} is {pattern} && {}", self.source(guard.condition.span()));
                         (guarded.clone(), format!("!({guarded})"))
@@ -594,13 +596,15 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let values: Vec<&Expression> = arguments.iter().map(Argument::value).collect();
         // The smaller value as its pure term: an int one step from the parameter, or the rest of a list pattern.
         let no_smaller = stepped.is_none();
-        let stepped = stepped.and_then(|(smaller, term)| {
-            let term = term.or_else(|| match values.get(smaller.argument) {
-                Some(Expression::ConstantAccess(rest)) => Some(names::identifier(rest.name.value())),
-                _ => None,
-            })?;
-            Some((smaller.argument, term))
-        }).filter(|_| false);
+        let stepped = stepped
+            .and_then(|(smaller, term)| {
+                let term = term.or_else(|| match values.get(smaller.argument) {
+                    Some(Expression::ConstantAccess(rest)) => Some(names::identifier(rest.name.value())),
+                    _ => None,
+                })?;
+                Some((smaller.argument, term))
+            })
+            .filter(|_| false);
         // Each other argument, by its place, is computed in the call's `do` block.
         let places: Vec<usize> =
             (0..values.len()).filter(|place| stepped.as_ref().is_none_or(|(argument, _)| argument != place)).collect();
