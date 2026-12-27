@@ -142,7 +142,8 @@ impl Translator<'_, '_> {
                     }
                     for (held, _) in machine.invariants.iter().filter(|(_, held)| held.as_bytes() == from) {
                         let held_claim = claim_of(&names::member(lean, held.name.value));
-                        lines.push(format!("(assert (= ({held_claim} this) (ok true)))"));
+                        let held = smt::holds(&format!("({held_claim} this)"), true);
+                        lines.push(format!("(assert {held})"));
                     }
                     arguments.push("this".to_owned());
                 }
@@ -159,7 +160,8 @@ impl Translator<'_, '_> {
                         if cases.contains(held_case) {
                             let test = machine.constructor(held_case.as_bytes());
                             let held_claim = claim_of(&names::member(lean, held.name.value));
-                            lines.push(format!("(assert (=> ((_ is {test}) {value}) (= ({held_claim} {value}) (ok true))))"));
+                            let held = smt::holds(&format!("({held_claim} {value})"), true);
+                            lines.push(format!("(assert (=> ((_ is {test}) {value}) {held}))"));
                         }
                     }
                     arguments.push(value);
@@ -169,9 +171,8 @@ impl Translator<'_, '_> {
                 } else {
                     format!("({call} {})", arguments.join(" "))
                 };
-                lines.push(format!(
-                    "(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) (= ({claim} (got {made})) (ok true)))))"
-                ));
+                let kept = smt::holds(&format!("({claim} (got {made}))"), true);
+                lines.push(format!("(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) {kept})))"));
                 closes.push(lines.join("\n"));
                 after.push(written_call(method));
             };
@@ -765,7 +766,7 @@ impl HeldCase {
         let built = smt::is(value, &format!("({})", self.constructor));
         std::iter::once(built)
             .chain(self.checks.iter().map(|checks| format!("({checks} {value})")))
-            .chain(self.invariants.iter().map(|claim| smt::holds(&format!("({claim} {value})"), false)))
+            .chain(self.invariants.iter().map(|claim| smt::holds(&format!("({claim} {value})"), true)))
             .collect()
     }
 }

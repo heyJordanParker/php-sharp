@@ -2512,7 +2512,7 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let list = self.value(call.object);
         match (name.as_str(), arguments.first()) {
-            ("count", _) if self.exact => format!("(seq.len {list})"),
+            ("count", _) if self.exact => self.bind(format!("(int.ofInt (seq.len {list}))")),
             ("count", _) => format!("(int.count (seq.len {list}))"),
             ("isEmpty", _) => format!("(= (seq.len {list}) 0)"),
             ("isNotEmpty", _) => format!("(> (seq.len {list}) 0)"),
@@ -2752,7 +2752,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
         let count = format!("(seq.len (Map.keys {map}))");
         match (name.as_str(), arguments.as_slice()) {
-            ("count", []) if self.exact => count,
+            ("count", []) if self.exact => self.bind(format!("(int.ofInt {count})")),
             ("count", []) => format!("(int.count {count})"),
             ("isEmpty", []) => format!("(= {count} 0)"),
             ("isNotEmpty", []) => format!("(> {count} 0)"),
