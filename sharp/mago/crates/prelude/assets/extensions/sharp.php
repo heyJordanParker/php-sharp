@@ -459,6 +459,20 @@ function setActivity(int $activity): void {}
 function watchActivities(callable $check): void {}
 
 /**
+ * The nanoseconds the processors worked for this thread in a server, or null in a program. php-http defines it, and
+ * `Sharp.Diagnostics` calls it.
+ *
+ * @return non-negative-int|null
+ */
+function servedWork(): ?int {}
+
+/**
+ * Adds a request's steps to those the server prints when it stops. php-http defines it, and `Sharp.Diagnostics` calls
+ * it.
+ */
+function recordSteps(string $steps): void {}
+
+/**
  * Writes `$text` to the response of the request php-http runs. php-http defines it, and the standard library's
  * `HttpResponseWriter.write` calls it.
  */
