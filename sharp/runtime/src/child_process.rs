@@ -574,6 +574,13 @@ impl Started {
 
     /// Whether what is waited for is there, and otherwise has the next sleep end once it may be.
     fn ready(&mut self, awaited: Awaited) -> bool {
+        // Every wait moves what is still queued, since the call that wrote it may have stopped waiting.
+        let taken = self.taken;
+        self.push();
+        if self.taken != taken {
+            // The call that waits for this write may have asked before this moved it, so it asks again at once.
+            sharp_wait_over(hrtime());
+        }
         let over = match awaited {
             Awaited::Line => {
                 let line = |received: &[u8]| received.contains(&b'\n');
@@ -605,6 +612,7 @@ impl Started {
                 }
                 Of::Terminal(terminal) => terminal.waits_on(ending).into_iter().for_each(want),
             }
+            self.wants_input();
         }
 
         over
@@ -674,6 +682,19 @@ impl Started {
         }
     }
 
+    /// Has the next sleep end once the program takes more, while bytes wait for it.
+    fn wants_input(&self) {
+        if self.queued.is_empty() {
+            return;
+        }
+        match &self.of {
+            Of::Piped(piped) => piped.input.as_ref().map(AsRawFd::as_raw_fd),
+            Of::Terminal(terminal) => terminal.types_on(),
+        }
+        .into_iter()
+        .for_each(want_write);
+    }
+
     /// Whether the program took the first `count` bytes written to it, or takes no more. Its output is read
     /// meanwhile, so one that answers as it reads never stops.
     fn took(&mut self, count: i64) -> bool {
@@ -685,15 +706,10 @@ impl Started {
             // A call that reads it may have asked before this took the output, so it asks again at once.
             sharp_wait_over(hrtime());
         }
+        self.wants_input();
         match &self.of {
-            Of::Piped(piped) => {
-                piped.input.as_ref().map(AsRawFd::as_raw_fd).into_iter().for_each(want_write);
-                piped.output.as_ref().map(AsRawFd::as_raw_fd).into_iter().for_each(want);
-            }
-            Of::Terminal(terminal) => {
-                terminal.types_on().into_iter().for_each(want_write);
-                terminal.waits_on(false).into_iter().for_each(want);
-            }
+            Of::Piped(piped) => piped.output.as_ref().map(AsRawFd::as_raw_fd).into_iter().for_each(want),
+            Of::Terminal(terminal) => terminal.waits_on(false).into_iter().for_each(want),
         }
 
         false
