@@ -31,6 +31,7 @@ use mago_reporting::IssueCollection;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordMap;
+use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
 
