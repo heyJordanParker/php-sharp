@@ -889,6 +889,10 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
  * each 50 to read EG(timed_out). Otherwise nothing sets it, and a waiting program uses no CPU. */
 static int sharp_longest_sleep(void)
 {
+	if (sharp_activities_watched()) {
+		return 25;
+	}
+
 	return EG(timeout_seconds) != 0 || sharp_pool_thread_runs() ? 50 : -1;
 }
 
@@ -999,6 +1003,19 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
 		zend_atomic_bool_store(&EG(timed_out), false);
 		zend_atomic_bool_store(&EG(vm_interrupt), false);
 		sharp_task_stop(scheduler, scheduler->tasks[0]);
+	}
+	/* A step past its limit ends the request it waits for, which ends the program or the query the request runs. */
+	for (size_t index = 0; index < io; index++) {
+		sharp_task *task = waiting[index];
+		if (scheduler->unwinding || task->state != SHARP_TASK_IO) {
+			continue;
+		}
+		zend_object *expired = sharp_activity_expired(task->activity);
+		if (expired != NULL) {
+			sharp_io_cancel(task->exchange);
+			task->exchange = NULL;
+			sharp_task_resume_throw(task, expired);
+		}
 	}
 	efree(watched);
 	efree(waiting);
