@@ -10,6 +10,7 @@ use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::effects::Effects;
+use mago_analyzer::effects::SettingRead;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferenceParts;
@@ -475,6 +476,12 @@ impl Server {
     #[must_use]
     pub fn families(&self) -> Vec<Family> {
         self.service.families()
+    }
+
+    /// Every setting the PHP# files read by a name they write, by file, then by place.
+    #[must_use]
+    pub fn settings(&self) -> Vec<(FileId, SettingRead)> {
+        self.service.settings()
     }
 
     /// Every PHP# class with MCP tools, by its full name, with each tool's name, method, description and argument.

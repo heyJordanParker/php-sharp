@@ -24062,6 +24062,29 @@ fn environment_require_is_called_on_an_environment_object() {
     assert_eq!(issues(deploy, &[]), ["11:46 invalid-static-method-access"]);
 }
 
+/// Spec section 29: a setting has a type, which a parameter it goes into or the text after `??` fixes, and a read
+/// that nothing fixes a type of is refused.
+#[test]
+fn a_setting_that_nothing_gives_a_type_is_refused() {
+    let deploy = (
+        "app/Ops/Deploy.sharp",
+        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public int workers() => this.environment.require(\"WORKERS\");\n\n    public string region() => this.environment.variable(\"AWS_REGION\") ?? \"us-east-1\";\n\n    public void key()\n    {\n        const key = this.environment.require(\"APP_KEY\");\n    }\n}\n",
+    );
+
+    assert_eq!(errors(deploy, &[]), ["15:21 missing-template-parameter"]);
+}
+
+/// Spec section 29: a setting is read into a type a field `parse` reads, so any other type is refused at the call.
+#[test]
+fn a_setting_read_into_a_type_no_text_gives_is_refused() {
+    let deploy = (
+        "app/Ops/Deploy.sharp",
+        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public Function<void()> hook() => this.environment.require<Function<void()>>(\"HOOK\");\n}\n",
+    );
+
+    assert_eq!(errors(deploy, &[]), ["9:39 invalid-struct"]);
+}
+
 /// Spec section 29: code has an effect by the type it holds, so a method that calls or reads through a field or a
 /// constructor parameter of a project's abstract effect class has that effect, and a law calling the method is refused,
 /// naming the class.
