@@ -8778,7 +8778,7 @@ internal class Box
         this.held = given;
     }
 
-    internal Label label => this.held;
+    internal string swap() => this.take(this.held);
 
     internal string take(Label given)
     {
@@ -8840,7 +8840,7 @@ public class Commands
     private string swapped(int width)
     {
         Box box = new Box(new Label(`held ${width}`));
-        return box.take(box.label);
+        return box.swap();
     }
 
     private List<Label> survivors()
