@@ -9855,3 +9855,67 @@ class Stored
 
     Ok(())
 }
+
+/// The bytes PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_static_method_is_called_on_an_object() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Unit
+{
+    public static function isMutable(): bool
+    {
+        return true;
+    }
+
+    protected static function named(): string
+    {
+        return static::class;
+    }
+
+    private static function secret(): string
+    {
+        return 's';
+    }
+
+    public function describe(): string
+    {
+        return ($this->isMutable() ? 'm' : 'i') . ',' . $this->named() . ',' . $this->secret();
+    }
+
+    public static function run(): string
+    {
+        $made = [new self(), new Fixed()];
+
+        return $made[0]->describe() . ';' . $made[1]->describe() . ';' . (new Fixed())->isMutable()
+            . ';' . (new self())->isMutable();
+    }
+}
+
+class Fixed extends Unit
+{
+    public static function isMutable(): bool
+    {
+        return false;
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Unit.php", source)], b"Unit", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "m,Unit,s;i,Fixed,s;;1\n");
+
+    Ok(())
+}

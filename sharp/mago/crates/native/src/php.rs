@@ -2282,7 +2282,14 @@ impl<'program> Front<'program> {
             };
             let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
 
-            (!matches!(by, Passed::This) || private) && self.uses_static(held, called, seen)
+            // `$this->` reaches a static method of the object's class, where a class below declares it again.
+            if matches!(by, Passed::This) && !private {
+                let is_static = method.modifiers.iter().any(Modifier::is_static);
+
+                return is_static && (self.overridden(class, called) || self.uses_static(held, called, seen));
+            }
+
+            self.uses_static(held, called, seen)
         })
     }
 
@@ -4198,6 +4205,20 @@ impl<'program> Front<'program> {
             (held, method) = (self.class, own);
         }
         let is_static = method.modifiers.iter().any(Modifier::is_static);
+        // A static method called on an object runs for the object's class. `$this` is of the class `static` names.
+        let mut on_this = false;
+        if is_static && let Some(object) = &receiver {
+            if !matches!(object, mir::Expression::Local(local) if *local == body.this()) {
+                let object = boxed(Type::Object, object.clone());
+                return self.named(body, object, selector, list);
+            }
+            (receiver, on_this) = (None, true);
+            if !is_private(method)
+                && let Some(declared_again) = self.method_of(self.class_named_by_static(), called)
+            {
+                (held, method) = declared_again;
+            }
+        }
         // `parent::` and `self::` call an instance method on this object.
         if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
             if !above
@@ -4223,7 +4244,7 @@ impl<'program> Front<'program> {
         // on another object starts from that class.
         let forwards = match expression {
             Expression::Call(Call::StaticMethod(call)) => above || !matches!(call.class, Expression::Identifier(_)),
-            _ => matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
+            _ => on_this || matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this()),
         };
         let by_object = receiver.is_some()
             && !above
