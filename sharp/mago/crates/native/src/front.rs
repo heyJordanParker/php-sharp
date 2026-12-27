@@ -7960,7 +7960,7 @@ impl<'program, 'check> Front<'program, 'check> {
             _ => None,
         };
         let written = match step {
-            Some((operand, operator)) => self.at(expression, self.step(body, operand, operator)?.0),
+            Some((operand, operator)) => self.at(expression, self.step(body, operand, operator, false)?.0),
             None => self.expression(body, expression)?,
         };
 
@@ -8849,11 +8849,11 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Expression::UnaryPrefix(unary) => match &unary.operator {
                 UnaryPrefixOperator::PreIncrement(_) => {
-                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Add)?;
+                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Add, false)?;
                     self.narrowed(body, expression, kind, written)
                 }
                 UnaryPrefixOperator::PreDecrement(_) => {
-                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Subtract)?;
+                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Subtract, false)?;
                     self.narrowed(body, expression, kind, written)
                 }
                 UnaryPrefixOperator::Plus(_) => self.expression(body, unary.operand)?,
@@ -8886,11 +8886,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     UnaryPostfixOperator::PostIncrement(_) => mir::Binary::Add,
                     UnaryPostfixOperator::PostDecrement(_) => mir::Binary::Subtract,
                 };
-                match self.step(body, unary.operand, operator)? {
+                match self.step(body, unary.operand, operator, true)? {
                     (mir::Expression::Assign(local, value), kind) => {
                         self.narrowed(body, expression, kind, mir::Expression::Replace(local, value))
                     }
-                    _ => return self.refuse(expression, "This step"),
+                    (written, kind) => self.narrowed(body, expression, kind, written),
                 }
             }
             Expression::Assignment(assignment) => {
@@ -9972,9 +9972,15 @@ impl<'program, 'check> Front<'program, 'check> {
         body: &mut Body<'_>,
         target: &Expression<'_>,
         operator: mir::Binary,
+        gives_old: bool,
     ) -> Result<(mir::Expression, Type), Unsupported> {
-        let (written, stored, read) = self.target(body, target)?;
+        let (written, stored, mut read) = self.target(body, target)?;
         let kind = self.type_of(body, target)?;
+        // A step of what is no local gives the value it read, which a temporary keeps past the write.
+        let old = (gives_old && !matches!(written, Target::Local(_))).then(|| body.temporary(stored));
+        if let Some(old) = old {
+            read = mir::Expression::Assign(old, Box::new(read));
+        }
         let read = self.narrowed(body, target, stored, read);
         let one = match kind {
             Type::Int => mir::Expression::Int(1),
@@ -9986,7 +9992,11 @@ impl<'program, 'check> Front<'program, 'check> {
             value = mir::Expression::Some(Box::new(value));
         }
 
-        Ok((write(written, value), stored))
+        let written = write(written, value);
+        Ok(match old {
+            Some(old) => (mir::Expression::Then(Box::new(written), Box::new(mir::Expression::Local(old))), stored),
+            None => (written, stored),
+        })
     }
 
     /// An operator on two values, which turns the `int` side of a mixed pair into a `float`.
