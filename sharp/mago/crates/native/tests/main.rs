@@ -4706,10 +4706,11 @@ enum Status: string
     case Sent = 'sent';
 }
 
-enum Side
+enum Side { case Left; case Right; }
+
+class Held
 {
-    case Left;
-    case Right;
+    public static function any(mixed $held): mixed { return $held; }
 }
 final class Cases
 {
@@ -5076,3 +5077,103 @@ final class Adds
 fn a_compiled_package_catches_what_a_destructor_throws() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 namespace App;
+
+class Log
+{
+    public static string $seen = '';
+}
+
+class Fails
+{
+    public function __construct(private string $name) {}
+
+    public function __destruct()
+    {
+        throw new \Exception($this->name);
+    }
+}
+
+class Keeps
+{
+    public ?Fails $held = null;
+
+    public function make(): void
+    {
+        $local = new Fails('return');
+        Log::$seen .= ' made';
+    }
+}
+
+class Ring
+{
+    public ?Ring $next = null;
+
+    public function __destruct()
+    {
+        throw new \Exception('cycle');
+    }
+}
+
+final class Raises
+{
+    public static ?Fails $last = null;
+
+    public static function run(int $turns): string
+    {
+        $one = new Fails('set');
+        try {
+            $one = null;
+            Log::$seen .= ' not';
+        } catch (\Exception $e) {
+            Log::$seen .= " caught {$e->getMessage()}";
+        }
+        $keeps = new Keeps();
+        try {
+            $keeps->make();
+            Log::$seen .= ' not';
+        } catch (\Exception $e) {
+            Log::$seen .= " caught {$e->getMessage()}";
+        }
+        $keeps->held = new Fails('property');
+        try {
+            $keeps->held = null;
+        } catch (\Exception $e) {
+            Log::$seen .= " caught {$e->getMessage()}";
+        }
+        $list = [new Fails('list')];
+        try {
+            $list = [];
+        } catch (\Exception $e) {
+            Log::$seen .= " caught {$e->getMessage()}";
+        }
+        $ring = new Ring();
+        $ring->next = $ring;
+        $ring = null;
+        try {
+            gc_collect_cycles();
+            Log::$seen .= ' not';
+        } catch (\Exception $e) {
+            Log::$seen .= " caught {$e->getMessage()}";
+        }
+        $seen = Log::$seen;
+        Raises::$last = new Fails('last');
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Raises.php", &source[..])], b"App\\Raises", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let printed = String::from_utf8(output.stdout)?;
+
+    assert_eq!(printed.lines().next(), Some(" caught set made caught return caught property caught list caught cycle"));
+    let reported = String::from_utf8(output.stderr)?;
+    assert!(reported.contains("last"), "{} {printed} {reported}", output.status);
+
+    Ok(())
+}
