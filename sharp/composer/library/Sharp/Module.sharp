@@ -1,5 +1,7 @@
 namespace Sharp;
 
+import Sharp.Data.NoSeeding;
+import Sharp.Data.Seeding;
 import Sharp.IO.Console;
 import Sharp.IO.Files;
 import Sharp.IO.SystemConsole;
@@ -40,5 +42,6 @@ module
         OtlpExport.fromEnvironment(environment),
     );
     singleton Dispatcher = ImmediateDispatcher;
+    transient Seeding = NoSeeding;
     scoped HttpContext = throw new ContainerError("Only a request that php-http serves holds an HttpContext.");
 }

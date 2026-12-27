@@ -1781,7 +1781,7 @@ check_supplied_database() {
     return
   fi
   rm -r "$shop/tests"
-  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' 'import Sharp.Data.Seeding;' \
     'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
     'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
     '    singleton Database(Environment environment) = new SystemPostgresDatabase(' \
@@ -1789,7 +1789,12 @@ check_supplied_database() {
     '        environment.require<string>("DATABASE_PASSWORD"),' '    );' \
     '    singleton SystemPostgresDatabase(Environment environment) =' \
     '        new SystemPostgresDatabase(environment.require<string>("DATABASE_URL"));' \
-    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+    '    transient Migrations = Migrations;' '    transient Seeding = FirstRows;' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Seeding;' '' \
+    'public class FirstRows : Seeding' '{' '    public FirstRows(private Database database) {}' '' \
+    '    public override async void run()' '    {' \
+    "        await this.database.execute(\"INSERT INTO notes SELECT 'mine' WHERE NOT EXISTS (SELECT FROM notes WHERE shop = 'mine')\");" \
+    '    }' '}' > "$shop/app/FirstRows.sharp"
   mkdir "$shop/app/Migrations"
   { printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
       'public class M20261201000000_Orders : Migration' '{' \
@@ -1799,7 +1804,7 @@ check_supplied_database() {
       'CREATE TABLE orders (shop text, place vector(2))' "INSERT INTO orders (shop) VALUES ('mine'), ('theirs')" \
       'GRANT SELECT ON orders TO app' 'ALTER TABLE orders ENABLE ROW LEVEL SECURITY' \
       "CREATE POLICY own ON orders TO app USING (shop = 'mine')" 'CREATE TABLE notes (shop text)' \
-      "INSERT INTO notes VALUES ('mine'), ('theirs')" 'ALTER TABLE notes FORCE ROW LEVEL SECURITY' \
+      "INSERT INTO notes VALUES ('theirs')" 'ALTER TABLE notes FORCE ROW LEVEL SECURITY' \
       'ALTER TABLE notes ENABLE ROW LEVEL SECURITY' "CREATE POLICY own ON notes USING (shop = 'mine')"
     printf '%s\n' '    }' '' '    public override void down(MigrationBuilder schema)' '    {' \
       '        schema.dropTable("orders");' '    }' '}'; } > "$shop/app/Migrations/M20261201000000_Orders.sharp"
@@ -1821,7 +1826,7 @@ check_supplied_database() {
     DATABASE_PASSWORD=none "${sharp[@]}" run 2>&1)" || true
   if [[ $first != *"Applied M20261201000000_Orders."* || $first != *"mine as app"* || $second != *"mine as app"* ||
     $first != *"mine as sharp_app"* || $marked != *"sharp_owner is only for"* ||
-    $second == *"Installed "* || $second == *"Applied "* || $given != *"cannot connect"* ]]; then
+    $second == *"Installed "* || $second == *"Applied "* || $second == *"mine mine"* || $given != *"cannot connect"* ]]; then
     printf '%s\n' "$first" "$second" "$given" "$marked" >&2
     cat "$shop/.data/session.log" >&2 || true
     failed+=("sharp run supplies a database nobody gave an address for")
