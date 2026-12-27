@@ -389,7 +389,7 @@ unsafe fn of_started<T>(child: *const Slot, ask: impl FnOnce(&mut Started) -> T)
 /// Starts a program and gives what holds it, or null for one that can't start.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_child_start(program: ManuallyDrop<Text>, arguments: ManuallyDrop<List<Text>>) -> Words {
-    Words::of(
+    Words::new(
         start(command(&program, &arguments))
             .map_or(Mixed::Null, |started| Mixed::Resource(Resource::started(started))),
     )
