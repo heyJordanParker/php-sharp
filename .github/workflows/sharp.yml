@@ -1996,8 +1996,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Give up the Mac when this land run can no longer merge
-        if: startsWith(github.ref, 'refs/heads/land/')
+      - name: Give up the Mac when this run is no longer worth its turn
+        if: startsWith(github.ref, 'refs/heads/land/') || github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/can-merge
