@@ -479,8 +479,7 @@ impl<'program> Front<'program, '_> {
                     && !matches!(member.written, Some(Written::Nullable(_)))
                     && self
                         .info(tables, &declaring)
-                        .and_then(|class| class.fields.get(&member.name))
-                        .is_some_and(|(_, kind)| kind.is_counted());
+                        .is_some_and(|class| class.fields.get(&member.name).is_some_and(|(_, kind)| kind.is_counted()));
                 if !late && !empty {
                     return (member.name.clone(), mir::Expression::Bool(true));
                 }
