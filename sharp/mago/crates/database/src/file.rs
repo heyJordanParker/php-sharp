@@ -90,7 +90,7 @@ pub struct File {
     /// Whether a `.sharp` file is an application's, whose code no other package uses, so spec section 5's strict rules
     /// run on it: its nearest `composer.json`, if any, does not say `"type": "library"`, it is not the standard
     /// library's, and it is not installed in `vendor/`. The loader sets it, with `is_standard_library`.
-    pub is_project: bool,
+    pub is_application: bool,
 
     /// The dev-only packages a production `.sharp` file can't use, which a production install leaves out: those its
     /// nearest `composer.lock` lists under `packages-dev`, or its `composer.json` under `require-dev` when no
@@ -132,7 +132,7 @@ impl PartialEq for File {
             && self.file_type == other.file_type
             && self.is_standard_library == other.is_standard_library
             && self.folder_namespace == other.folder_namespace
-            && self.is_project == other.is_project
+            && self.is_application == other.is_application
             && self.dev_packages == other.dev_packages
             && self.modified_ns == other.modified_ns
             && self.size == other.size
@@ -154,7 +154,7 @@ struct Written<'file> {
     file_type: FileType,
     is_standard_library: bool,
     folder_namespace: Option<&'file FolderNamespace>,
-    is_project: bool,
+    is_application: bool,
     dev_packages: &'file [DevPackage],
     #[serde(serialize_with = "serialize_bytes")]
     contents: &'file [u8],
@@ -210,7 +210,7 @@ struct Read {
     file_type: FileType,
     is_standard_library: bool,
     folder_namespace: Option<FolderNamespace>,
-    is_project: bool,
+    is_application: bool,
     dev_packages: Arc<[DevPackage]>,
     #[serde(deserialize_with = "deserialize_byte_buf")]
     contents: Vec<u8>,
@@ -232,7 +232,7 @@ impl serde::Serialize for File {
             file_type: self.file_type,
             is_standard_library: self.is_standard_library,
             folder_namespace: self.folder_namespace.as_ref(),
-            is_project: self.is_project,
+            is_application: self.is_application,
             dev_packages: &self.dev_packages,
             contents: self.contents(),
             modified_ns: self.modified_ns,
@@ -258,7 +258,7 @@ impl<'de> serde::Deserialize<'de> for File {
             file_type: read.file_type,
             is_standard_library: read.is_standard_library,
             folder_namespace: read.folder_namespace,
-            is_project: read.is_project,
+            is_application: read.is_application,
             dev_packages: read.dev_packages,
             contents: OnceLock::from(Ok(Cow::Owned(read.contents))),
             modified_ns: read.modified_ns,
@@ -320,7 +320,7 @@ impl File {
             file_type,
             is_standard_library: false,
             folder_namespace: None,
-            is_project: false,
+            is_application: false,
             dev_packages: Arc::default(),
             contents: OnceLock::from(Ok(contents)),
             modified_ns: None,
@@ -350,7 +350,7 @@ impl File {
             file_type,
             is_standard_library: false,
             folder_namespace: None,
-            is_project: false,
+            is_application: false,
             dev_packages: Arc::default(),
             contents: OnceLock::new(),
             modified_ns: None,

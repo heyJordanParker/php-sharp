@@ -297,15 +297,15 @@ impl<'input> Converter<'input, '_> {
         self.refusals.push(Refusal { span, reason: reason.into() });
     }
 
-    /// Whether the file is an application's, a project's, whose `composer.json` does not say `"type": "library"`.
-    fn in_project(&self) -> bool {
-        self.input.codebase.folder(self.input.file.id).is_some_and(|folder| self.input.library.is_project(folder))
+    /// Whether the file is an application's, whose `composer.json` does not say `"type": "library"`.
+    fn in_application(&self) -> bool {
+        self.input.codebase.folder(self.input.file.id).is_some_and(|folder| self.input.library.is_application(folder))
     }
 
     /// Whether `written`, a type a public member's signature names, holds `Any`, `Any?` or `Object` in an application,
     /// whose public members name their types.
     fn untyped_in_application(&self, written: &str) -> bool {
-        types::names_any(written) && self.in_project()
+        types::names_any(written) && self.in_application()
     }
 
     fn text(&self, span: Span) -> &'input [u8] {

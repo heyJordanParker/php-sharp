@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -63,6 +64,7 @@ use mago_codex::metadata::decode_part;
 use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
+use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
@@ -386,6 +388,8 @@ struct AnalysisReads {
     listings: StableMap<Listing, u64>,
     /// What the extension callbacks read while Mago analyzed it.
     extension: ExtensionReads,
+    /// The names its analysis asked the modules about, so a binding that answers one of them analyzes it again.
+    bindings: BTreeSet<mago_word::Word>,
 }
 
 /// What [`IncrementalAnalysisService::persist`] encodes into the [`STATE`] blob of its tree and
@@ -1076,6 +1080,8 @@ struct PassChange {
     diff: CodebaseDiff,
     /// The namespaces of each module the pass changed.
     modules: WordSet,
+    /// The names each binding the pass changed answers.
+    bindings: WordSet,
 }
 
 /// What a pass of the service found to do, which decides what its caller adds before it gives the pass's result.
@@ -3435,6 +3441,7 @@ impl IncrementalAnalysisService {
             symbol_references,
             &self.settings,
             &HashSet::default(),
+            &[],
             self.keeps_lowering_inputs,
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
@@ -4111,11 +4118,32 @@ impl IncrementalAnalysisService {
 
         // A module serves the files of its namespace and of each namespace below it, and the analyzer reads every module
         // beside each module, spec section 32, so a module that changed, before or after, re-analyzes those files.
+        // The files whose modules say what they said and stand somewhere else.
+        let mut moved_modules: HashSet<FileId> = HashSet::default();
+        // The names each binding that changed answers, before and after, in modules that are otherwise as they were.
+        let mut changed_bindings = WordSet::default();
         let mut changed_module_namespaces: WordSet = new_file_scans
             .iter()
             .flat_map(|(file_id, metadata)| {
                 let before = self.file_states.get(file_id).map_or(&[][..], |state| &state.entry_keys.modules);
-                let changed = before != metadata.modules;
+                let changed = before.len() != metadata.modules.len()
+                    || before.iter().zip(&metadata.modules).any(|(before, after)| !before.has_the_header_of(after));
+                if !changed && before != metadata.modules {
+                    moved_modules.insert(*file_id);
+                    for (before, after) in before.iter().zip(&metadata.modules) {
+                        let unmatched = |binding: &&BindingMetadata, others: &[BindingMetadata]| {
+                            !others.iter().any(|other| binding.says_what(other))
+                        };
+                        changed_bindings.extend(
+                            before
+                                .bindings
+                                .iter()
+                                .filter(|binding| unmatched(binding, &after.bindings))
+                                .chain(after.bindings.iter().filter(|binding| unmatched(binding, &before.bindings)))
+                                .flat_map(mago_analyzer::answered_names),
+                        );
+                    }
+                }
 
                 before.iter().chain(&metadata.modules).filter(move |_| changed)
             })
@@ -4132,11 +4160,16 @@ impl IncrementalAnalysisService {
         if let Some(carried) = carried {
             diff.extend(carried.diff);
             changed_module_namespaces.extend(carried.modules);
+            changed_bindings.extend(carried.bindings);
         }
         let changed = CodebaseDiff::new().with_changed(diff.get_changed().iter().copied());
         let changed_modules = changed_module_namespaces.clone();
+        let pass_bindings = changed_bindings.clone();
 
-        let body_only = diff.get_changed().is_empty() && deleted_count == 0 && changed_module_namespaces.is_empty();
+        let body_only = diff.get_changed().is_empty()
+            && deleted_count == 0
+            && changed_module_namespaces.is_empty()
+            && changed_bindings.is_empty();
 
         if !body_only {
             for &file_id in &unchanged_file_ids {
@@ -4233,12 +4266,14 @@ impl IncrementalAnalysisService {
                 symbol_references,
                 &self.settings,
                 &files_to_skip,
+                &[],
                 self.keeps_lowering_inputs,
             )?;
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
             self.analyzed_files = per_file_issues.keys().copied().collect();
-            self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
+            self.last_change =
+                Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
             #[cfg(not(target_arch = "wasm32"))]
             self.forget_checked_laws();
             self.external_symbol_references =
@@ -4587,6 +4622,9 @@ impl IncrementalAnalysisService {
                         .chain(&state.reads.extension.code.symbols)
                         .any(symbol_answered_apart)
                     || migrations_changed && !state.entry_keys.modules.is_empty()
+                    || !changed_bindings.is_empty()
+                        && (!state.entry_keys.modules.is_empty()
+                            || state.reads.bindings.iter().any(|name| changed_bindings.contains(name)))
                     || !changed_module_namespaces.is_empty()
                         && (!state.entry_keys.modules.is_empty()
                             || state
@@ -4609,7 +4647,16 @@ impl IncrementalAnalysisService {
                                 .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
                     })
             });
-            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) {
+            // A kept error that names a place in a module that moved names it where the module stood.
+            let names_a_moved_place = !moved_modules.is_empty()
+                && self.file_states.get(file_id).is_some_and(|state| {
+                    [&state.analysis_issues, &state.unreconciled_analysis_issues, &state.codebase_issues]
+                        .into_iter()
+                        .flat_map(|issues| issues.iter())
+                        .flat_map(|issue| &issue.annotations)
+                        .any(|annotation| moved_modules.contains(&annotation.span.file_id))
+                });
+            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) || names_a_moved_place {
                 invalid_files.insert(name);
             }
             if !reads_apart
@@ -4726,6 +4773,7 @@ impl IncrementalAnalysisService {
             symbol_references,
             &settings,
             &files_to_skip,
+            &asked.values().flat_map(|methods| methods.passed_over.iter().copied()).collect::<Vec<_>>(),
             self.keeps_lowering_inputs,
         )?;
         let mut per_file_call_targets = per_file_call_targets;
@@ -4785,9 +4833,11 @@ impl IncrementalAnalysisService {
             for (listing, answer) in &state.reads.listings {
                 reads.listings.entry(*listing).or_insert(*answer);
             }
+            reads.bindings.extend(&state.reads.bindings);
         }
         self.analyzed_files = per_file_issues.keys().copied().collect();
-        self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
+        self.last_change =
+            Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
         #[cfg(not(target_arch = "wasm32"))]
         self.forget_checked_laws();
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
@@ -5252,6 +5302,7 @@ impl IncrementalAnalysisService {
         current_symbol_references: SymbolReferences,
         settings: &Settings,
         skip_files: &HashSet<FileId>,
+        passed_over: &[SymbolIdentifier],
         keep_lowering_inputs: bool,
     ) -> Result<SelectiveAnalysisOutput, OrchestratorError> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -5306,6 +5357,9 @@ impl IncrementalAnalysisService {
         };
         let references_changed = before.references != *self.external_symbol_references;
         let external_symbol_references = before.references;
+        // A class asked in part is judged on all its uses, so the check reads the kept ones of its skipped methods too.
+        let mut additional_symbol_references = external_symbol_references.clone();
+        additional_symbol_references.extend(current_symbol_references.made_by(passed_over));
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
         if external_session.is_some() {
             let project_files = self
@@ -5404,8 +5458,8 @@ impl IncrementalAnalysisService {
                 if let Some(session) = external_session.as_deref() {
                     analyzer = analyzer.with_external_analysis_session(session);
                 }
-                if !external_symbol_references.is_empty() {
-                    analyzer = analyzer.with_additional_symbol_references(&external_symbol_references);
+                if !additional_symbol_references.is_empty() {
+                    analyzer = analyzer.with_additional_symbol_references(&additional_symbol_references);
                 }
                 if caller_files.contains(&file_id) {
                     let mut artifacts = analyzer.analyze_with_artifacts(program, &mut analysis_result)?;
@@ -5423,6 +5477,7 @@ impl IncrementalAnalysisService {
                         None,
                         std::mem::take(&mut artifacts.effect_summaries),
                         HashSet::default(),
+                        BTreeSet::new(),
                         None,
                         None,
                     ));
@@ -5449,6 +5504,7 @@ impl IncrementalAnalysisService {
                         None,
                         std::mem::take(&mut artifacts.effect_summaries),
                         HashSet::default(),
+                        BTreeSet::new(),
                         None,
                         None,
                     ));
@@ -5518,6 +5574,8 @@ impl IncrementalAnalysisService {
 
                 let effect_summaries = std::mem::take(&mut artifacts.effect_summaries);
                 let listings = std::mem::take(&mut artifacts.listings);
+                let asked_bindings: BTreeSet<mago_word::Word> =
+                    std::mem::take(&mut artifacts.asked_bindings).into_iter().collect();
                 // A kept lowering input holds the file's call targets until the compile releases it.
                 let (call_targets, lowering_input) = if keep_lowering_inputs && is_sharp {
                     let reaches = reaches_extension(codebase, &analysis_result.symbol_references);
@@ -5533,6 +5591,7 @@ impl IncrementalAnalysisService {
                     snapshot,
                     effect_summaries,
                     listings,
+                    asked_bindings,
                     lowering_input,
                     call_targets,
                 ))
@@ -5572,8 +5631,17 @@ impl IncrementalAnalysisService {
 
         let mut per_file_call_targets: HashMap<FileId, CallTargets> = HashMap::default();
         let listing_session = std::cell::OnceCell::new();
-        for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input, call_targets) in
-            results
+        for (
+            file_id,
+            result,
+            parse_issues,
+            snapshot,
+            effect_summaries,
+            listings,
+            asked_bindings,
+            lowering_input,
+            call_targets,
+        ) in results
         {
             per_file_effect_summaries.insert(file_id, effect_summaries);
             if caller_files.contains(&file_id) {
@@ -5593,13 +5661,16 @@ impl IncrementalAnalysisService {
             if let Some(call_targets) = call_targets {
                 per_file_call_targets.insert(file_id, call_targets);
             }
+            if !asked_bindings.is_empty() {
+                reads_by_file.entry(file_id).or_default().bindings = asked_bindings;
+            }
             if !listings.is_empty() {
                 let session = external_session
                     .as_deref()
                     .unwrap_or_else(|| listing_session.get_or_init(|| self.external_session()));
                 let listings =
                     listings.into_iter().map(|listing| (listing, listing.answer(codebase, session))).collect();
-                reads_by_file.insert(file_id, AnalysisReads { listings, ..AnalysisReads::default() });
+                reads_by_file.entry(file_id).or_default().listings = listings;
             }
             snapshots.extend(snapshot);
         }

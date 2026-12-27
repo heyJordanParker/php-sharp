@@ -140,6 +140,8 @@ struct Writer<'program> {
     lines: Vec<(u32, u32, u32)>,
     /// The registers that are globals, each with its name.
     globals: Vec<(usize, Register)>,
+    /// Whether an object may have a `__destruct`, so a statement lets go of what it held aside as it ends.
+    destructs: bool,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -169,6 +171,7 @@ fn code(
         texts,
         scopes,
         locals,
+        destructs: program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct")),
         instructions: Vec::new(),
         lines: Vec::new(),
         globals: Vec::new(),
@@ -393,6 +396,7 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_exit"
+                | "sharp_arm"
                 | "sharp_silence"
                 | "sharp_unsilence"
                 | "sharp_call_value"
@@ -728,9 +732,27 @@ impl Writer<'_> {
     fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
         for statement in statements {
             let mark = self.next;
-            self.statement(statement)?;
+            if self.destructs && matches!(statement, Statement::Evaluate(_) | Statement::Set(..)) {
+                self.let_go_after(statement)?;
+            } else {
+                self.statement(statement)?;
+            }
             self.next = mark;
         }
+
+        Ok(())
+    }
+
+    /// Writes the statement, then empties each register it held a value aside in, so an object nothing else holds runs
+    /// its `__destruct` there.
+    fn let_go_after(&mut self, statement: &Statement) -> Result<(), String> {
+        let (values, mark, most) = (File::Value as usize, self.next[File::Value as usize], self.most);
+        self.most[values] = mark;
+        self.statement(statement)?;
+        for at in mark..self.most[values] {
+            self.write_to(&Expression::Null(Type::Mixed), Slot { file: File::Value, at })?;
+        }
+        self.most[values] = self.most[values].max(most[values]);
 
         Ok(())
     }
@@ -1347,6 +1369,7 @@ impl Writer<'_> {
                 | "sharp_callable"
                 | "sharp_from_callable"
                 | "sharp_exit"
+                | "sharp_arm"
                 | "sharp_silence"
                 | "sharp_unsilence"),
                 _,
@@ -1377,6 +1400,7 @@ impl Writer<'_> {
                     "sharp_sited" => By::Sited,
                     "sharp_silence" => By::Silence,
                     "sharp_exit" => By::Exit,
+                    "sharp_arm" => By::Arm,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
                     "sharp_callable" => By::Callable,
@@ -1401,6 +1425,7 @@ impl Writer<'_> {
                     | By::FromCallable
                     | By::Silence
                     | By::Exit
+                    | By::Arm
                     | By::Unsilence
                     | By::Callable
                     | By::Clone

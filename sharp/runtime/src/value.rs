@@ -269,6 +269,57 @@ impl Reference {
         number.handle.get()
     }
 
+    /// Has [`Reference::disarm`] find the object, and gives its number, where it has one.
+    pub(crate) fn arm(&self) -> Option<u32> {
+        let number = self.numbered().filter(|number| number.handle.get() != 0)?;
+        number.flags.set(number.flags.get() | ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The number of the object where [`Reference::arm`] marked it, which it no longer is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn disarm(object: NonNull<Header>) -> Option<u32> {
+        let object = std::mem::ManuallyDrop::new(Self(object));
+        let number = object.numbered().filter(|number| number.flags.get() & ARMED != 0)?;
+        number.flags.set(number.flags.get() & !ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The reference compiled code holds, which the caller lets go of by no drop.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn unheld(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
+    pub(crate) fn object_pointer(&self) -> NonNull<Header> {
+        self.0
+    }
+
+    /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
+    pub(crate) fn let_go(self) -> i64 {
+        let left = self.holders() - 1;
+        self.header().holders.set(left);
+        if left > 0 && self.header().table.get().visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+        std::mem::forget(self);
+
+        left
+    }
+
+    fn armed(&self) -> bool {
+        self.numbered().is_some_and(|number| number.flags.get() & ARMED != 0)
+    }
+
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
         (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
@@ -892,6 +943,12 @@ pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> 
     List::new([&*left, &*right].concat())
 }
 
+/// Takes every value out of the list the slot holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_clear_mixed(list: &mut List<Held>) {
+    list.change(Vec::clear);
+}
+
 /// Adds a value of any type to the list the slot holds, which becomes its holder.
 ///
 /// # Safety
@@ -912,6 +969,38 @@ pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *con
 pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
     // SAFETY: the caller's contract above.
     list.set(index, Held(unsafe { value.read() }));
+}
+
+/// Takes the value at an index the list the slot holds has out of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.remove(index));
+
+    true
+}
+
+/// Puts a null at an index the list the slot holds has, or just past its last.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.insert(index, Held([0, 0])));
+
+    true
+}
+
+/// The index of the first value of `list` identical to the one `value` holds, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, value: ManuallyDrop<List<Held>>) -> i64 {
+    // SAFETY: compiled code gives two `List`s of values of any type.
+    let read = |list: &ManuallyDrop<List<Held>>| unsafe { boxed(std::ptr::from_ref(list).cast(), b"La") };
+    let (Mixed::Array(values), Mixed::Array(wanted)) = (read(&list), read(&value)) else {
+        return -1;
+    };
+    let Some((_, wanted)) = wanted.iter().next() else {
+        return -1;
+    };
+    let found = values.iter().position(|(_, held)| held.identical(&wanted));
+
+    found.and_then(|index| i64::try_from(index).ok()).unwrap_or(-1)
 }
 
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
@@ -1403,6 +1492,9 @@ unsafe extern "C" {
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
+/// The flag of a numbered object whose `__destruct` has yet to run.
+const ARMED: u32 = 2;
+
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
 struct Number {
@@ -1470,11 +1562,18 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
-static FIELDS: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table = Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+
+/// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
+unsafe extern "C" fn free_fields(object: NonNull<Header>) {
+    // SAFETY: the object is live, and this is what frees it.
+    if !unsafe { crate::destructors::sharp_destruct(object) } {
+        // SAFETY: only an object of `Fields` has this free in its table.
+        unsafe { Object::<Fields>::free(object) };
+    }
+}
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1547,6 +1646,10 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
 ///
 /// `object` is live, and nothing else reads it now.
 pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    let held = std::mem::ManuallyDrop::new(Reference(object));
+    if held.armed() {
+        return Some(Reference::clone(&held));
+    }
     // SAFETY: the caller's contract above.
     let table = unsafe { &object.as_ref().table };
     if !std::ptr::eq(table.get(), &raw const OWN) {
@@ -1587,7 +1690,10 @@ impl Reference {
 
     /// Runs what `keeping`'s object has to run before it is freed.
     pub(crate) fn close(&self) {
-        if let Some(cell) = self.kept()
+        if self.armed() {
+            // SAFETY: this holder keeps the object live.
+            unsafe { crate::destructors::sharp_destruct(self.0) };
+        } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {
             kept.close();
@@ -1709,6 +1815,11 @@ impl Reference {
 pub struct Keyed(Reference);
 
 impl Keyed {
+    /// The table as a `List` of counted values holds it.
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
@@ -1957,6 +2068,29 @@ unsafe fn slot(values: *const Slot, index: usize) -> Slot {
     unsafe { value.read() }
 }
 
+/// The slot of the `List` at `index`, inside the `List`, which becomes a copy first when it has other holders.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_element(list: &mut List<Reference>, index: i64) -> *mut Reference {
+    let index = usize::try_from(index).unwrap_or(usize::MAX);
+
+    &raw mut list.own()[index]
+}
+
+/// The text that stands for a `Set` where it is a key: its elements in order, each with where it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
+    let mut elements: Vec<Vec<u8>> = set
+        .iter()
+        .map(|(key, _)| match &*key {
+            Key::Word(word) => format!("{word};").into_bytes(),
+            Key::Text(text) => [format!("{}:", text.len()).as_bytes(), &**text].concat(),
+        })
+        .collect();
+    elements.sort_unstable();
+
+    Text::new(elements.concat())
+}
+
 /// The `Map` or the `Set` of the `count` entries at `keys` and `values`, whose holder it becomes.
 ///
 /// # Safety
@@ -1980,6 +2114,33 @@ pub unsafe extern "C" fn sharp_table_new(
         // SAFETY: the caller's contract above.
         let value = unsafe { slot(values, index) };
         table.put(owned(text, key), value);
+    }
+
+    table
+}
+
+/// The `Map` of the `count` entries at `keys` and `values`, whose holder it becomes, each key an `int` or a `string`
+/// held as a value of any type.
+///
+/// # Safety
+///
+/// `keys` points at `count` values of any type, and `values` at `count` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new_any_keyed(
+    keys: *const Slot,
+    values: *const Slot,
+    count: usize,
+    values_are: u8,
+) -> Keyed {
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let [word, tag] = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(tag == crate::mixed::STRING, word.cast_signed()), value);
     }
 
     table
@@ -2030,6 +2191,20 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
         Key::Text(_) => None,
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
+/// added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference {
+    let keys = table.iter().map(|(key, _)| {
+        Held(match &*key {
+            Key::Word(word) => Mixed::Int(*word).into_slot(),
+            Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+        })
+    });
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 

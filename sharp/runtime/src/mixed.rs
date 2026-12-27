@@ -55,7 +55,7 @@ const NULL: u64 = 0;
 const BOOL: u64 = 1;
 const INT: u64 = 2;
 const FLOAT: u64 = 3;
-const STRING: u64 = COUNTED_TAG;
+pub(crate) const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
 pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
@@ -332,11 +332,14 @@ impl Mixed {
                 one.len() == two.len()
                     && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.same_value(&two.1))
             }
-            (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
+            (Mixed::Map(one), Mixed::Map(two)) => {
                 one.len() == two.len()
                     && one.iter().all(|(key, one)| {
                         two.find(&key).is_some_and(|two| Mixed::of_slot(one).same_value(&Mixed::of_slot(two)))
                     })
+            }
+            (Mixed::Set(one), Mixed::Set(two)) => {
+                one.len() == two.len() && one.iter().all(|(key, _)| two.find(&key).is_some())
             }
             _ => self.identical(other),
         }

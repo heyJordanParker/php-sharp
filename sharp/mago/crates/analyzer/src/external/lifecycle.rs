@@ -1473,6 +1473,10 @@ fn read_issue(
                 .ok_or_else(|| protocol("a project lifecycle annotation must name its source file"))?,
         };
 
+        // A check reads the text the compiler parses, the class a page lowers to, so its span is in that text, which the
+        // reporter takes back to the page.
+        let size = session.source_file(file_id).map_or(size, |file| file.sharp_source().len() as u32);
+
         let start = reader.read_u32("lifecycle annotation start")?;
         let end = reader.read_u32("lifecycle annotation end")?;
         if start > end || end > size {

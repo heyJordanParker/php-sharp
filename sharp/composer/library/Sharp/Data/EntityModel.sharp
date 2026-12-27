@@ -11,7 +11,7 @@ internal final class EntityModel
         internal List<EntityColumn> keys { get; },
         internal List<EntityRelation> relations { get; },
         internal List<EntityList> lists { get; },
-        /// The row function the build wrote, as `Class::method`.
+        /// The class as PHP names it, by which the build's row function for it is found.
         private string read,
         /// Whether the row an object was read from still says, at a later save, what the object held then.
         internal bool keepsRow { get; },
@@ -68,10 +68,8 @@ internal final class EntityModel
     internal bool isPlain { get; }
 
     /// An object of the class, from the value of each column, by its place.
-    internal Object make(List<Any?> values) =>
-        global.call_user_func(this.read, values) as Object ?? throw new InvalidOperationException(
-            "A row function made no object.",
-        );
+    internal Any? make(List<Any?> values) =>
+        EntityCode.row(this.read, values) ?? throw new InvalidOperationException("A row function made no object.");
 
     internal EntityColumn key => this.keys[0];
 
@@ -89,10 +87,11 @@ internal final class EntityModel
             return known;
         }
         const written = global.str_replace(".", "\\", type.name());
-        if (!global.method_exists(written, "__sharpMapping")) {
+        const code = EntityCode.mapping(written);
+        if (code == null) {
             throw new ArgumentException(`${type.name()} has no [Table]. Name its table: [Table("...")].`);
         }
-        const mapping = EntityModel.items(global.call_user_func(global.sprintf("%s::__sharpMapping", written)));
+        const mapping = EntityModel.items(code);
         if (mapping[4] != null) {
             const unstored = EntityModel.items(mapping[4]);
 
@@ -108,7 +107,7 @@ internal final class EntityModel
         for (const item of EntityModel.items(mapping[2])) {
             const reference = EntityModel.items(item);
             const property = new EntityProperty(EntityModel.classOf(reference[0]), EntityModel.text(reference[1]));
-            const foreignKey = reference[3];
+            const foreignKey = reference[3] as string;
             const column = columns.firstOrNull(candidate => candidate.property.name == foreignKey);
             if (column == null) {
                 throw new ArgumentException(
@@ -116,7 +115,7 @@ internal final class EntityModel
                 );
             }
             relations.add(
-                new EntityRelation(property, EntityModel.classOf(reference[2]), column, reference[4] == true),
+                new EntityRelation(property, EntityModel.classOf(reference[2]), column, EntityModel.flag(reference[4])),
             );
         }
         List<EntityList> lists = [];
@@ -167,8 +166,8 @@ internal final class EntityModel
                 keys.isEmpty() ? throw new ArgumentException(`${type.name()} has no key. Mark it: [Key].`) : keys,
                 relations,
                 lists,
-                global.sprintf("%s::__sharpRow", written),
-                mapping[5] == true,
+                written,
+                EntityModel.flag(mapping[5]),
                 tagColumn,
                 tagName,
                 root,
@@ -188,11 +187,11 @@ internal final class EntityModel
             new EntityProperty(EntityModel.classOf(column[0]), EntityModel.text(column[1])),
             EntityModel.text(column[2]),
             EntityModel.typeOf(column[3]),
-            column[4] == true,
-            column[5] == true,
+            EntityModel.flag(column[4]),
+            EntityModel.flag(column[5]),
             EntityModel.items(column[6]).map(field => EntityModel.fieldOf(field)),
             EntityModel.items(column[7]).map(variant => EntityModel.caseOf(variant)),
-            column[8] == true,
+            EntityModel.flag(column[8]),
         );
     }
 
@@ -221,6 +220,8 @@ internal final class EntityModel
     private static List<Any?> items(Any? value) =>
         value as List<Any?> ?? throw new InvalidOperationException("An entity's mapping holds no list here.");
 
+    private static bool flag(Any? value) => value as bool ?? false;
+
     private static string text(Any? value) =>
         value as string ?? throw new InvalidOperationException("An entity's mapping holds no text here.");
 
@@ -229,6 +230,29 @@ internal final class EntityModel
 
     private static Class<Any?> typeOf(Any? value) =>
         value as Class<Any?> ?? throw new InvalidOperationException("An entity's mapping holds no type here.");
+
+    internal int positionOf(EntityColumn column)
+    {
+        int position = 0;
+        while (this.columns[position].name != column.name) {
+            position++;
+        }
+
+        return position;
+    }
+
+    /// The places of the columns the database computes.
+    internal List<int> computedPositions()
+    {
+        List<int> positions = [];
+        for (let position = 0; position < this.columns.count(); position++) {
+            if (this.columns[position].computedSql != null) {
+                positions.add(position);
+            }
+        }
+
+        return positions;
+    }
 
     internal List<string> columnNames()
     {

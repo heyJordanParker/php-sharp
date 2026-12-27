@@ -73,6 +73,13 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $hashed = $given + ['hashed' => password_hash($data, PASSWORD_ARGON2ID)];
     run('password_hash', $size, 'password_hash($data, PASSWORD_ARGON2ID)', $given);
     run('password_verify', $size, 'password_verify($data, $hashed)', $hashed, $flag);
+    $cipher = $given + ['key' => str_repeat('k', 32), 'nonce' => str_repeat('n', 24)];
+    $cipher['sealed'] = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($data, 'App.User.token', $cipher['nonce'],
+        $cipher['key']);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(\$data, 'App.User.token', \$nonce, \$key)", $cipher, $same);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(\$sealed, 'App.User.token', \$nonce, \$key)", $cipher, $same);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
     run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);
@@ -188,6 +195,38 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
     run('json_encode', $size, 'json_encode($value)', $given, $same);
     run('json_decode', $size, 'json_decode($text, true)', $given, static fn (array $value): string => json_encode($value));
     run('json_validate', $size, 'json_validate($text)', $given, $flag);
+    // `Class<T>.encode` gives the stored form as a value, which takes PHP an encode and a decode.
+    run('storedValue', $size, 'json_decode(json_encode($value), true)', $given,
+        static fn (array $value): string => json_encode($value));
+}
+
+// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. `variants` has no function
+// in PHP that does its work, so it has no row here.
+final class Few
+{
+    private int $id = 7;
+
+    private string $name = 'Mia';
+}
+
+eval('final class Many { ' . implode(' ', array_map(static fn (int $at): string => "private int \$field$at = $at;", range(0, 19))) . ' }');
+
+enum Id: int
+{
+    case First = 1;
+}
+
+enum Email: string
+{
+    case First = 'a';
+}
+
+foreach (['short' => [Few::class, 'id', Id::class], 'long' => [Many::class, 'field19', Email::class]] as $size => [$class, $property, $type]) {
+    $given = ['class' => $class, 'property' => $property, 'type' => $type, 'row' => new $class()];
+    run('readProperty', $size, '(new ReflectionProperty($class, $property))->getValue($row)', $given, $same);
+    run('fill', $size, '(new ReflectionProperty($class, $property))->setValue($row, 0)', $given, $same,
+        '(new ReflectionProperty($class, $property))->getValue($row)');
+    run('backingType', $size, '(new ReflectionEnum($type))->getBackingType()->getName()', $given, $same);
 }
 
 foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {

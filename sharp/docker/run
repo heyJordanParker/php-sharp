@@ -44,7 +44,7 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
     && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
     docker tag "$published" "$image"
   elif ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools" > /dev/null \
-    || ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker" > /dev/null; then
+    || ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --build-arg ALPINE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker" > /dev/null; then
     exit 1
   fi
   # A tree whose Dockerfile changed built or pulled a new image, so the images of its older hashes, the

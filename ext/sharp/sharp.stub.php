@@ -290,6 +290,8 @@ function claim(mixed $async): \Generator {}
 
 function drive(mixed $async): mixed {}
 
+function runCommand(): mixed {}
+
 function expire(int $levels): void {}
 
 function scoped(string $key, mixed $value, \Generator $call): \Generator {}

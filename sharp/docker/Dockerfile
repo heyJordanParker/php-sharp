@@ -1,4 +1,5 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
+ARG ALPINE_IMAGE=public.ecr.aws/docker/library/alpine:3.23
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
 # sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
@@ -53,7 +54,7 @@ FROM base AS test
 
 # What a native program that calls a function ICU answers links: ICU built for musl, which Debian has no package of,
 # with its data and the C++ library it needs. Its ICU is the release the engine links.
-FROM public.ecr.aws/docker/library/alpine:3.23 AS intl
+FROM ${ALPINE_IMAGE} AS intl
 RUN apk add --no-cache g++ icu-data-full icu-static \
  && mkdir /intl \
  && cp /usr/lib/libicui18n.a /usr/lib/libicuuc.a /usr/share/icu/*/icudt*.dat /intl/ \

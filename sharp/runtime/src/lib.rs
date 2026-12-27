@@ -26,8 +26,10 @@ pub mod csv;
 pub mod ctype;
 mod curl;
 pub mod cycles;
+pub mod database;
 pub mod date;
 pub mod defined;
+pub mod destructors;
 mod email;
 pub mod ending;
 pub mod file;
@@ -69,10 +71,12 @@ pub mod reflection {
 }
 pub mod resource;
 pub mod scan;
+pub mod secret;
 pub mod shared;
 pub mod signal;
 pub mod socket;
 pub mod sort;
+pub mod spread;
 pub mod statics;
 pub mod stream;
 pub mod string;
@@ -84,6 +88,7 @@ pub mod url;
 pub mod value;
 pub mod var;
 pub mod version;
+pub mod waits;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]

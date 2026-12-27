@@ -286,7 +286,9 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     };
     let mut garbage = white(&colors);
     // SAFETY: no object is freed yet.
-    let generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    let mut generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    // PHP runs them in the order it numbered them.
+    generators.sort_by_key(Reference::number);
     if !generators.is_empty() {
         for &object in &garbage {
             // SAFETY: as above.
