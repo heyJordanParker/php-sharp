@@ -2347,12 +2347,12 @@ public static class HomeRoutes
             ))
             .group(
                 "/shop",
-                async (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => {
+                (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => {
                     if (c.request.method == HttpMethod.Delete) {
                         return HttpResponse.statusCode(403);
                     }
 
-                    return await next(c);
+                    return next(c);
                 },
                 (Routes shop) => {
                     shop.get(new RoutePath<ItemRoute>("/shop/{id}"), (HttpContext c, ItemRoute route) => {
