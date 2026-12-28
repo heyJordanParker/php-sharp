@@ -38,6 +38,25 @@ enum From {
 }
 
 impl From {
+    /// The column as the `int` or `string` that `kind` names: an answer whose column is of that type gives it straight,
+    /// and every other column is read and checked as `general` does.
+    fn straight(self, place: usize, kind: &Concrete, general: mir::Expression) -> mir::Expression {
+        let Self::Answer(answer, row) = self else {
+            return general;
+        };
+        let (is, read, gives) = match kind {
+            Concrete::Value(Type::Int) => ("sharp_database_is_int", "sharp_database_int", Type::Int),
+            Concrete::Value(Type::Text) => ("sharp_database_is_text", "sharp_database_text", Type::Text),
+            _ => return general,
+        };
+        let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
+        let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place];
+        let holds = mir::Expression::Runtime(is, Type::Bool, values.clone());
+        let read = mir::Expression::Runtime(read, gives, values);
+
+        mir::Expression::Conditional(Box::new(holds), Box::new(read), Box::new(general))
+    }
+
     fn column(self, place: usize) -> mir::Expression {
         let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
         match self {
@@ -236,8 +255,9 @@ impl<'program> Front<'program, '_> {
             passed.push(match place {
                 Some(place) => {
                     let (holds, read) = self.assigned(tables, &kind, &value)?;
+                    let general = held(place, checked(holds, read, kind.kind(), &parameter.name));
 
-                    held(place, checked(holds, read, kind.kind(), &parameter.name))
+                    from.straight(place, &kind, general)
                 }
                 None => self.defaulted(tables, parameter.default.as_ref()?, &kind)?,
             });
@@ -254,7 +274,8 @@ impl<'program> Front<'program, '_> {
             let (declaring, member) = members.iter().find(|(_, member)| member.name == write.name)?;
             let kind = member.written.as_ref()?.with(&bound)?;
             let (holds, read) = self.assigned(tables, &kind, &value)?;
-            let read = held(write.place, checked(holds, read, kind.kind(), &write.name));
+            let general = held(write.place, checked(holds, read, kind.kind(), &write.name));
+            let read = from.straight(write.place, &kind, general);
             let receiver = mir::Expression::Local(object);
             // The entity's own `set` runs, and another class's property is filled past its own.
             let set = if write.own { self.accessor(tables, instance, &setter(&write.name)) } else { None };

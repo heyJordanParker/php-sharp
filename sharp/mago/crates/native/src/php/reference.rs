@@ -246,8 +246,20 @@ impl Front<'_> {
             return self.refuse(each.expression, "A reference of this form");
         };
         let mut turn = Vec::new();
+        // The array, where no place holds it: read each turn, and written back with the entry's reference in it.
+        let mut copied = None;
         let (place, named) = match each.expression {
-            Expression::Variable(Variable::Direct(_)) => (self.array_place(body, each.expression)?, None),
+            Expression::Variable(Variable::Direct(_)) | Expression::Access(_) => {
+                (self.array_place(body, each.expression)?, None)
+            }
+            Expression::ArrayAccess(_) => {
+                let array = body.temporary((Type::Mixed, None));
+                let read = self.value_of(body, each.expression, Type::Mixed)?;
+                turn.push(mir::Statement::Set(array, read));
+                copied = Some(array);
+
+                (mir::Place::Local(array), None)
+            }
             Expression::Variable(variable) if body.named_variables.is_some() => {
                 let array = body.temporary((Type::Mixed, None));
                 let (read, _) = self.named_read(body, each.expression, variable)?;
@@ -266,6 +278,9 @@ impl Front<'_> {
         turn.push(mir::Statement::Set(holder, shared));
         if let Some((variable, array)) = named {
             turn.push(self.named_set(body, variable, mir::Expression::Local(array))?);
+        }
+        if let Some(array) = copied {
+            self.written_to(body, each.expression, mir::Expression::Local(array), &mut turn)?;
         }
 
         Ok(turn)

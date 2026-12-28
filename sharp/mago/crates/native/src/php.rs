@@ -176,6 +176,7 @@ pub fn lower_package(
         loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
+        anonymous::find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -3139,6 +3140,16 @@ impl<'program> Front<'program> {
         // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
         // subject may be a generator or an object, which the interpreter walks itself.
         let mut loose = !self.script && self.loose(body, each.expression);
+        let (key, value) = match &each.target {
+            ForeachTarget::Value(target) => (None, target.value),
+            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
+        };
+        let referenced = if self.script { None } else { reference::referenced_value(value) };
+        // PHP finds the array of a loop by reference once, however its keys change while it runs.
+        let found = match each.expression {
+            Expression::ArrayAccess(_) if referenced.is_some() => self.hold_indexes(body, each.expression, written)?,
+            _ => Vec::new(),
+        };
         let array = if self.script {
             self.iterable(body, each.expression)?
         } else if loose {
@@ -3164,12 +3175,7 @@ impl<'program> Front<'program> {
         written.push(mir::Statement::Set(held, array));
         let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
         let before = body.set.clone();
-        let (key, value) = match &each.target {
-            ForeachTarget::Value(target) => (None, target.value),
-            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
-        };
         let mut first = Vec::new();
-        let referenced = if self.script { None } else { reference::referenced_value(value) };
         // PHP writes the value's target before the key's.
         let (value, bound) = match referenced {
             Some(name) => (body.temporary((Type::Mixed, None)), Some(name)),
@@ -3179,6 +3185,9 @@ impl<'program> Front<'program> {
         if let Some(name) = bound {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             first.splice(0..0, self.bound_entry(body, each, name, read)?);
+        }
+        for place in found {
+            body.held.remove(&place);
         }
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
@@ -3561,7 +3570,7 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
-            Expression::AnonymousClass(node) if self.script => {
+            Expression::AnonymousClass(node) => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
             Expression::Clone(clone) if self.script => {
@@ -4173,7 +4182,7 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) => self.callable(body, expression, partial),
-            Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
+            Expression::AnonymousClass(node) => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
