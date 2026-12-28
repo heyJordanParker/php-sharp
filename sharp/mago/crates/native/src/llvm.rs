@@ -488,6 +488,7 @@ fn emit<'context>(
         "sharp_generator",
         "sharp_suspend",
         "sharp_suspend_pair",
+        "sharp_suspend_from",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_callable_value",
@@ -3620,6 +3621,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_generator"
                         | "sharp_suspend"
                         | "sharp_suspend_pair"
+                        | "sharp_suspend_from"
                         | "sharp_object_equals"
                 ) || symbol.starts_with("sharp_offset_")
                 {

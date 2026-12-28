@@ -12278,3 +12278,51 @@ class Loader
 
     Ok(())
 }
+
+/// PHP lets a generator of a compiled class hand its work to an array or another generator with `yield from`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_generator_yields_from_an_array_and_from_another_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Steps
+{
+    public static function inner(): \\Generator
+    {
+        yield 1;
+        yield 2;
+
+        return 'r';
+    }
+
+    public static function outer(): \\Generator
+    {
+        yield 0;
+        $returned = yield from self::inner();
+        yield from ['a' => 'x', 'b' => 'y'];
+        yield $returned;
+
+        return 3;
+    }
+
+    public static function start(int $none): int
+    {
+        $steps = self::outer();
+        foreach ($steps as $key => $value) {
+            echo $key, '=', $value, ' ';
+        }
+        echo $steps->getReturn(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", source)], b"Steps", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "0=0 0=1 1=2 a=x b=y 1=r 3\n0\n");
+
+    Ok(())
+}
