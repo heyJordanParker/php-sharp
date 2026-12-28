@@ -303,6 +303,38 @@ impl<'program> Front<'program, '_> {
             Hint::Nullable(nullable) if matches!(nullable.hint, Hint::Mixed(_)) => nullable.hint,
             argument => argument,
         };
+        let named = match self.collection_values(body, argument) {
+            Some(named) => named,
+            None => self.class_values(body, argument)?,
+        };
+        let text = body.temporary(Type::Text);
+        let found = body.temporary(Type::Text);
+        let arms = named.into_iter().flat_map(|written| {
+            let dotted: Vec<u8> = written.iter().map(|&byte| if byte == b'\\' { b'.' } else { byte }).collect();
+            let value = mir::Expression::Text(written.clone());
+            let other = (dotted != written).then(|| (dotted, value.clone()));
+
+            std::iter::once((written, value)).chain(other)
+        });
+        let matched = by_text(arms.collect(), text, &mir::Expression::Null(Type::Text));
+        let read = mir::Expression::Unboxed(Type::Text, Box::new(mir::Expression::Local(held)));
+        let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(found)));
+        let matched = mir::Expression::Then(
+            Box::new(mir::Expression::Assign(text, Box::new(read))),
+            Box::new(mir::Expression::Then(
+                Box::new(mir::Expression::Assign(found, Box::new(matched))),
+                Box::new(mir::Expression::Unary(mir::Unary::Not, Box::new(null))),
+            )),
+        );
+        let string = mir::Expression::IsKind(Type::Text, Box::new(mir::Expression::Local(held)));
+        let fits = mir::Expression::And(Box::new(string), Box::new(matched));
+
+        Some((fits, mir::Expression::Local(found), Type::Text))
+    }
+
+    /// The class values of the classes and interfaces that are what `argument` names: a class, an interface, `Object`,
+    /// or `Any`, which every type's class value is.
+    fn class_values(&self, body: &Body<'_>, argument: &Hint<'_>) -> Option<Vec<Vec<u8>>> {
         // Which class values name a type, and which of them a class is.
         let (every, class) = match argument {
             Hint::Mixed(_) => (true, None),
@@ -336,29 +368,41 @@ impl<'program> Front<'program, '_> {
         if every {
             named.extend([&b"int"[..], b"float", b"bool", b"string"].map(<[u8]>::to_vec));
         }
-        let text = body.temporary(Type::Text);
-        let found = body.temporary(Type::Text);
-        let arms = named.into_iter().flat_map(|written| {
-            let dotted: Vec<u8> = written.iter().map(|&byte| if byte == b'\\' { b'.' } else { byte }).collect();
-            let value = mir::Expression::Text(written.clone());
-            let other = (dotted != written).then(|| (dotted, value.clone()));
 
-            std::iter::once((written, value)).chain(other)
-        });
-        let matched = by_text(arms.collect(), text, &mir::Expression::Null(Type::Text));
-        let read = mir::Expression::Unboxed(Type::Text, Box::new(mir::Expression::Local(held)));
-        let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(found)));
-        let matched = mir::Expression::Then(
-            Box::new(mir::Expression::Assign(text, Box::new(read))),
-            Box::new(mir::Expression::Then(
-                Box::new(mir::Expression::Assign(found, Box::new(matched))),
-                Box::new(mir::Expression::Unary(mir::Unary::Not, Box::new(null))),
-            )),
-        );
-        let string = mir::Expression::IsKind(Type::Text, Box::new(mir::Expression::Local(held)));
-        let fits = mir::Expression::And(Box::new(string), Box::new(matched));
+        Some(named)
+    }
 
-        Some((fits, mir::Expression::Local(found), Type::Text))
+    /// The class values of the collections the program names that are what `argument` names, or none where it names no
+    /// collection. A bare `List`, `Map` or `Set` is every one of its kind, and `Iterable<T>` every one that gives a `T`,
+    /// spec section 25.
+    fn collection_values(&self, body: &Body<'_>, argument: &Hint<'_>) -> Option<Vec<Vec<u8>>> {
+        let bare = match argument {
+            Hint::Identifier(name) => Some(name.value()).filter(|name| matches!(*name, b"List" | b"Map" | b"Set")),
+            _ => None,
+        };
+        let wanted = match argument {
+            Hint::Generic(_) => {
+                let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+
+                Some(self.written(argument, &scope).ok()?.with(body.arguments)?)
+            }
+            _ => None,
+        };
+        let collection =
+            matches!(wanted, Some(Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Iterable(_)));
+        if bare.is_none() && !collection {
+            return None;
+        }
+        let fits = |held: &Concrete| match (bare, &wanted) {
+            (Some(b"List"), _) => matches!(held, Concrete::List(_)),
+            (Some(b"Map"), _) => matches!(held, Concrete::Map(..)),
+            (Some(_), _) => matches!(held, Concrete::Set(_)),
+            (None, Some(wanted)) => within(held, wanted),
+            (None, None) => false,
+        };
+        let text = |held: &Concrete| type_text(&body.tables.templates, &body.tables.interfaces, held);
+
+        Some(body.tables.named.iter().filter(|held| fits(held)).filter_map(text).collect())
     }
 
     /// Whether the value of any type `held` holds is a `List` of one value of each of the `elements`, and what reads it
@@ -538,6 +582,26 @@ impl<'program> Front<'program, '_> {
         let chosen = mir::Expression::Conditional(Box::new(test), Box::new(read), Box::new(null));
 
         Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(written))), Box::new(chosen)))
+    }
+}
+
+/// Whether every value of `held` is one of `wanted`, for the types a class value of a collection holds.
+fn within(held: &Concrete, wanted: &Concrete) -> bool {
+    let any = |kind: &Concrete| match kind {
+        Concrete::Nullable(taken) => matches!(**taken, Concrete::Value(Type::Mixed)),
+        kind => *kind == Concrete::Value(Type::Mixed),
+    };
+    match (held, wanted) {
+        (held, wanted) if held == wanted || any(wanted) => true,
+        (Concrete::List(held), Concrete::List(wanted))
+        | (Concrete::Set(held), Concrete::Set(wanted))
+        | (Concrete::List(held) | Concrete::Set(held), Concrete::Iterable(wanted)) => within(held, wanted),
+        (Concrete::Map(_, _), Concrete::Iterable(wanted)) => any(wanted),
+        (Concrete::Map(key, value), Concrete::Map(wanted_key, wanted_value)) => {
+            within(key, wanted_key) && within(value, wanted_value)
+        }
+        (held, Concrete::Nullable(taken)) => within(held, taken),
+        _ => false,
     }
 }
 
