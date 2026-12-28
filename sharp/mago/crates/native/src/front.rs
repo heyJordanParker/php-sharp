@@ -3911,7 +3911,9 @@ fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expres
         .filter(|value| {
             let place = value.span();
 
-            !inner.iter().any(|lambda| lambda.start.offset <= place.start.offset && place.end.offset <= lambda.end.offset)
+            !inner
+                .iter()
+                .any(|lambda| lambda.start.offset <= place.start.offset && place.end.offset <= lambda.end.offset)
         })
         .collect()
 }
@@ -5286,9 +5288,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 runtime("sharp_route_endpoint", Type::Bool, vec![handler, argument])
             }
-            (b"openGroup", [filter]) => {
-                runtime("sharp_route_open", Type::Bool, vec![function_value(body, filter)?])
-            }
+            (b"openGroup", [filter]) => runtime("sharp_route_open", Type::Bool, vec![function_value(body, filter)?]),
             (b"closeGroup", []) => runtime("sharp_route_close", Type::Bool, Vec::new()),
             (b"callEndpoint", [context, depth, next]) => {
                 let values = vec![

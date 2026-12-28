@@ -50,10 +50,7 @@ pub fn end() {
 ///
 /// `argument` points at a value of any type compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_route_endpoint(
-    handler: ManuallyDrop<Option<Reference>>,
-    argument: *const Slot,
-) -> bool {
+pub unsafe extern "C" fn sharp_route_endpoint(handler: ManuallyDrop<Option<Reference>>, argument: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
     let argument = Mixed::of_slot(unsafe { &*argument });
     let handler = Option::clone(&handler);
