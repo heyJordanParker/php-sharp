@@ -256,6 +256,7 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        named_reads: std::cell::Cell::new(false),
         discarded: false,
         unsets,
         writes: |_| (0, 0),
@@ -606,6 +607,9 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether a property is read by its name, as of an object whose class is not known, which throws for one nothing
+    /// has written.
+    named_reads: std::cell::Cell<bool>,
     /// Whether the call being written has its result dropped, as a statement of that call alone does.
     discarded: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
@@ -1306,7 +1310,10 @@ impl<'program> Front<'program> {
         self.name_overloading();
         // A read by name throws PHP's `Error` for a property nothing has written.
         let mut held = self.used.iter().flat_map(|used| &used.properties);
-        self.raises |= !self.script && held.any(|property| self.may_be_unset(property));
+        let reads = self.named_reads.get() || self.computed || self.runs_text || self.reflects || self.unserializes;
+        // A property with no type that an `unset` removes is read through the runtime wherever it is read.
+        self.raises |=
+            !self.script && held.any(|property| (reads || property.written.is_empty()) && self.may_be_unset(property));
         let asked = self.computed || self.runs_text || self.raises || self.unserializes;
         if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
@@ -3397,7 +3404,13 @@ impl<'program> Front<'program> {
         };
         let property = Rc::clone(&self.used[id.0].properties[index]);
         let below = self.closure(class).contains(&self.class) || self.closure(self.class).contains(&class);
-        if !property.public && !below {
+        // A protected property is reached from a class that shares the class declaring it, as a sibling's object is.
+        let declared = self.class_named(property.declared_by);
+        let shared = !property.private
+            && declared.is_some_and(|declared| {
+                self.closure(declared).contains(&self.class) || self.closure(self.class).contains(&declared)
+            });
+        if !property.public && !below && !shared {
             return self.refuse(access.object, "A property PHP lets no other class reach");
         }
 
@@ -3914,6 +3927,10 @@ impl<'program> Front<'program> {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
+            // A text place takes the text of an object that has `__toString`, as PHP's coercion gives it.
+            (value, Type::Object) if kind == Type::Text && self.classes[self.text].strict == 0 => {
+                Ok(self.text_of_object(value))
+            }
             (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
                 Some(mask) => {
                     let checked = self.check(mask, boxed(found, value), told);
