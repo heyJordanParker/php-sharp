@@ -892,7 +892,7 @@ impl<'context> ExceptionLayout<'context> {
         let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
         let drop_entry = drop.as_global_value().as_pointer_value();
         let none = pointer.const_null();
-        let entries = pointer.const_array(&[drop_entry, visit, word, none, none, shared_drop]);
+        let entries = pointer.const_array(&[drop_entry, visit, word, none, none, none, shared_drop]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -993,7 +993,7 @@ fn literal_table<'context>(
     let entries = {
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        pointer.const_array(&[drop, none, none, none, none, drop])
+        pointer.const_array(&[drop, none, none, none, none, none, drop])
     };
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
