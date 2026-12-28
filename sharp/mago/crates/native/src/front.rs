@@ -2812,6 +2812,53 @@ impl Tables {
     }
 
     /// The function that gives each element of a `List` of `element`, as an `Iterable` of them does.
+    /// The function that gives each entry of a `Map` of the type `table` as a tuple of its key and its value, which it
+    /// takes first.
+    fn entries_walk(&self, table: Type, key: Type, value: Type) -> mir::FunctionId {
+        let [map, keys, values, index] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let pair = vec![key, value];
+        let class = self.add_class(b"tuple", pair.clone(), None);
+        let at = |list, kind| mir::Expression::Index(read(list), read(index), kind);
+        let entry = mir::Expression::Initialize(
+            Box::new(mir::Expression::Allocate(class)),
+            class,
+            vec![(0, at(keys, key)), (1, at(values, value))],
+        );
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let body = vec![
+            mir::Statement::Set(keys, mir::Expression::Keys(read(map), key)),
+            mir::Statement::Set(values, mir::Expression::Values(read(map), value)),
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(
+                    mir::Binary::Less,
+                    Type::Int,
+                    read(index),
+                    Box::new(mir::Expression::Count(read(keys))),
+                ),
+                body: vec![mir::Statement::Yield(entry)],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+        ];
+        let number = self.number_function();
+        self.write_function(
+            number,
+            mir::Function {
+                name: [ELEMENTS, b"$", number.0.to_string().as_bytes()].concat(),
+                parameters: 1,
+                locals: vec![table, Type::List(key.element()), Type::List(value.element()), Type::Int],
+                returns: None,
+                asynchronous: false,
+                yields: Some(tuple_type(pair)),
+                body,
+            },
+        );
+
+        number
+    }
+
     fn elements_walk(&self, element: Type) -> mir::FunctionId {
         let [list, index] = [0, 1].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
@@ -8840,17 +8887,12 @@ impl<'program, 'check> Front<'program, 'check> {
         // An `Async` is its own object. A `List` and an object of a class that names `Iterable` give one.
         // The engine declares the loop of `HttpHeaders` an array, and the compiler writes it an `Iterable` already.
         if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
-            let seen = format!(
-                "DIAG {:?} {:?}",
-                self.value_of(body, expression),
-                self.checked.types().expression_type(expression)
-            );
-            if matches!(self.value_of(body, expression), Some(Concrete::List(_) | Concrete::Map(..))) {
-                return self.refuse(expression, Box::leak(seen.into_boxed_str()));
-            }
             match self.value_of(body, expression) {
-                Some(Concrete::List(element)) => {
-                    if matches!(*element, Concrete::Nullable(_)) {
+                Some(found @ Concrete::List(_)) => {
+                    let Concrete::List(element) = &found else {
+                        return self.refuse(expression, "A `List` of these values read as an `Iterable`");
+                    };
+                    if matches!(**element, Concrete::Nullable(_)) {
                         return self.refuse(expression, "A `List` of a `T?` read as an `Iterable`");
                     }
                     let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None, None) else {
@@ -8858,7 +8900,19 @@ impl<'program, 'check> Front<'program, 'check> {
                     };
                     let list = self.expression(body, expression)?;
 
-                    return Ok(mir::Expression::Call(walk, vec![list]));
+                    return Ok(self.kept_source(body, &found, list, walk));
+                }
+                Some(found @ Concrete::Map(..)) => {
+                    let Concrete::Map(key, value) = &found else {
+                        return self.refuse(expression, "A `Map` of these values read as an `Iterable`");
+                    };
+                    if !matches!(key.kind(), Type::Int | Type::Text) || matches!(**value, Concrete::Nullable(_)) {
+                        return self.refuse(expression, "A `Map` of these values read as an `Iterable`");
+                    }
+                    let walk = body.tables.entries_walk(found.kind(), key.kind(), value.kind());
+                    let map = self.expression(body, expression)?;
+
+                    return Ok(self.kept_source(body, &found, map, walk));
                 }
                 Some(Concrete::Object(_)) => {
                     if let Some((_, source)) = self.iterable(body, expression)? {
