@@ -96,6 +96,7 @@ mod reference;
 mod scope;
 mod script;
 mod set_hook;
+mod settled;
 mod switch;
 mod traits;
 mod unset;
@@ -252,6 +253,7 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        discarded: false,
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -600,6 +602,8 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether the call being written has its result dropped, as a statement of that call alone does.
+    discarded: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -3638,6 +3642,7 @@ impl<'program> Front<'program> {
                 return Ok(mir::Statement::Evaluate(self.function_call(body, expression, call)?.0));
             }
             Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
+                self.discarded = true;
                 let (call, _) = self.call(body, expression)?;
                 return Ok(mir::Statement::Evaluate(call));
             }
@@ -4303,6 +4308,7 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        let discarded = std::mem::take(&mut self.discarded);
         if let Expression::Call(Call::StaticMethod(call)) = expression
             && computed::held_by_value(call.class)
         {
@@ -4479,7 +4485,11 @@ impl<'program> Front<'program> {
             && !kept
             && (by_object || reads_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
         {
-            return self.refuse(expression, "A call before every property is set");
+            let settled = if by_object { None } else { self.settled_by(body, method, discarded)? };
+            let Some(settled) = settled else {
+                return self.refuse(expression, "A call before every property is set");
+            };
+            body.unset.retain(|index| !settled.contains(index));
         }
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {
