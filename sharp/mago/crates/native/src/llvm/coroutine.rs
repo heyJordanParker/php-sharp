@@ -151,10 +151,6 @@ impl<'context> Writer<'context, '_, '_> {
 
     /// The frame and the object of a method with `yield` that gives values of the type, and holds `locals`.
     pub(super) fn generator(&self, gives: Type, locals: &[Type]) -> Result<Frame<'context>, Failure> {
-        if gives == Type::Mixed {
-            return Err(Failure::new("a `yield` of an `Any`"));
-        }
-
         self.frame(Some(gives), locals, true)
     }
 

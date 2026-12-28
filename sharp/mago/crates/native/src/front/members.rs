@@ -149,6 +149,7 @@ impl<'program> Front<'program, '_> {
                 captured: Vec::new(),
                 returns: Some(Type::Mixed),
                 yields: None,
+                any_items: false,
                 field: None,
             };
             let held = info.fields.get(name).or_else(|| info.statics.as_ref()?.fields.get(name));

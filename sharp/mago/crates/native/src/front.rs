@@ -1,6 +1,7 @@
 //! Writes a checked program in the middle form. It refuses each construct it does not compile yet, so no program runs
 //! with part of its source left out.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -252,6 +253,17 @@ fn tuple_of(kind: Type) -> Option<Vec<Type>> {
     };
 
     TUPLE_TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(number as usize).cloned()
+}
+
+/// `value` of the type `kind` as a value of any type, or none where a value of that type is no such value yet.
+fn boxed_as_any(kind: Type, value: mir::Expression) -> Option<mir::Expression> {
+    match kind {
+        Type::Mixed => Some(value),
+        Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
+            Some(mir::Expression::Boxed(kind, Box::new(value)))
+        }
+        _ => None,
+    }
 }
 
 /// The value the `table` holds under a `key` it has.
@@ -987,6 +999,8 @@ struct Signature {
     gives: Option<Option<Type>>,
     /// The type of the values a method with `yield` gives.
     yields: Option<Type>,
+    /// Whether it gives an `Iterable` of values of any type.
+    any_items: bool,
     /// The type of each argument the last parameter takes, when it is `...`.
     variadic: Option<Type>,
     optional: Vec<Fallback>,
@@ -997,8 +1011,8 @@ struct Signature {
 }
 
 /// A method whose slot gives an `Iterable` where it gives a `List` or a `Map`: its class, its slot, its function, what
-/// the function takes, and what it gives.
-type Widened = (usize, usize, mir::FunctionId, Vec<Type>, Concrete);
+/// the function takes, what it gives, and whether the slot's `Iterable` holds values of any type.
+type Widened = (usize, usize, mir::FunctionId, Vec<Type>, Concrete, bool);
 
 /// A struct the program holds: the class, its name, and each field `==` compares, with its place.
 type Struct = (Instance, mir::ClassId, Vec<u8>, Vec<(usize, Concrete)>);
@@ -1081,6 +1095,8 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         Some(Concrete::Iterable(element)) if method.yields => Some(element.kind()),
         _ => None,
     };
+    let any_items =
+        matches!(&returns, Some(Concrete::Iterable(element)) if matches!(**element, Concrete::Value(Type::Mixed)));
     let returns = returns.as_ref().map(Concrete::kind);
 
     Some(Signature {
@@ -1090,6 +1106,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         returns,
         gives,
         yields,
+        any_items,
         variadic,
         optional: method.optional.clone(),
         is_static: method.is_static,
@@ -1145,6 +1162,7 @@ pub fn bindings(
         changing: HashSet::default(),
         received: HashSet::default(),
         effects: None,
+        any_items: Cell::default(),
     };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
@@ -1893,7 +1911,14 @@ impl Tables {
                     {
                         let receiver = (!method.is_static).then_some(Type::Object);
                         let taken = receiver.into_iter().chain(method.parameters.iter().copied()).collect();
-                        widened.push((index, slot.index, method.id, taken, returns));
+                        let items = |declared: &HashMap<Vec<u8>, Declared>| {
+                            inheritance::declaration(declared, &interface.class, name).is_some_and(|(_, method)| {
+                                matches!(method.returns.as_ref().and_then(|returns| returns.with(&[])),
+                                    Some(Concrete::Iterable(element)) if matches!(*element, Concrete::Value(Type::Mixed)))
+                            })
+                        };
+                        let any = items(&interfaces) || items(&templates);
+                        widened.push((index, slot.index, method.id, taken, returns, any));
                     }
                     method.id
                 } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
@@ -2565,7 +2590,7 @@ impl Tables {
         order: Option<mir::FunctionId>,
     ) -> Option<mir::FunctionId> {
         if name == ELEMENTS {
-            return Some(self.elements_walk(element));
+            return self.elements_walk(element, false);
         }
         let [list, taken, result, index, held, key, best] = [0, 1, 2, 3, 4, 5, 6].map(mir::Local);
         // A member with no argument numbers the same locals, so the list's copy takes the argument's place.
@@ -2833,10 +2858,11 @@ impl Tables {
     /// Gives each method of `widened` a function of its own in its slot, which gives the `Iterable` of what the method
     /// gives.
     fn widen_slots(&mut self, widened: &[Widened]) {
-        for (class, slot, function, parameters, returns) in widened {
+        for (class, slot, function, parameters, returns, any) in widened {
             let held = mir::Local(parameters.len());
             let arguments = (0..parameters.len()).map(|index| mir::Expression::Local(mir::Local(index))).collect();
-            let Some(converted) = self.iterable_of(returns, mir::Expression::Call(*function, arguments), held) else {
+            let called = mir::Expression::Call(*function, arguments);
+            let Some(converted) = self.iterable_of(returns, called, held, *any) else {
                 continue;
             };
             let number = self.number_function();
@@ -2863,15 +2889,21 @@ impl Tables {
     /// The `Iterable` of the `List` or `Map` of the type `found` that `collection` gives, which `held` holds. It keeps
     /// what gives the collection back as a value of any type, so an `is` of the `Iterable` asks whether it was a `List`
     /// or a `Map`.
-    fn iterable_of(&self, found: &Concrete, collection: mir::Expression, held: mir::Local) -> Option<mir::Expression> {
+    fn iterable_of(
+        &self,
+        found: &Concrete,
+        collection: mir::Expression,
+        held: mir::Local,
+        any: bool,
+    ) -> Option<mir::Expression> {
         let walk = match found {
             Concrete::List(element) if !matches!(**element, Concrete::Nullable(_)) => {
-                self.walk(ELEMENTS, element.kind(), None, None)?
+                self.elements_walk(element.kind(), any)?
             }
             Concrete::Map(key, value)
                 if matches!(key.kind(), Type::Int | Type::Text) && !matches!(**value, Concrete::Nullable(_)) =>
             {
-                self.entries_walk(found.kind(), key.kind(), value.kind())
+                self.entries_walk(found.kind(), key.kind(), value.kind(), any)?
             }
             _ => return None,
         };
@@ -2910,17 +2942,26 @@ impl Tables {
 
     /// The function that gives each entry of a `Map` of the type `table` as a tuple of its key and its value, which it
     /// takes first.
-    fn entries_walk(&self, table: Type, key: Type, value: Type) -> mir::FunctionId {
+    fn entries_walk(&self, table: Type, key: Type, value: Type, any: bool) -> Option<mir::FunctionId> {
         let [map, keys, values, index] = [0, 1, 2, 3].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let pair = vec![key, value];
-        let class = self.add_class(b"tuple", pair.clone(), None);
         let at = |list, kind| mir::Expression::Index(read(list), read(index), kind);
-        let entry = mir::Expression::Initialize(
-            Box::new(mir::Expression::Allocate(class)),
-            class,
-            vec![(0, at(keys, key)), (1, at(values, value))],
-        );
+        let (entry, gives) = if any {
+            let held = vec![boxed_as_any(key, at(keys, key))?, boxed_as_any(value, at(values, value))?];
+            let listed = mir::Expression::List(mir::Element::Mixed, held);
+
+            (mir::Expression::Collected(b"La".to_vec(), Box::new(listed)), Type::Mixed)
+        } else {
+            let class = self.add_class(b"tuple", pair.clone(), None);
+            let entry = mir::Expression::Initialize(
+                Box::new(mir::Expression::Allocate(class)),
+                class,
+                vec![(0, at(keys, key)), (1, at(values, value))],
+            );
+
+            (entry, tuple_type(pair))
+        };
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
         let body = vec![
             mir::Statement::Set(keys, mir::Expression::Keys(read(map), key)),
@@ -2947,16 +2988,24 @@ impl Tables {
                 locals: vec![table, Type::List(key.element()), Type::List(value.element()), Type::Int],
                 returns: None,
                 asynchronous: false,
-                yields: Some(tuple_type(pair)),
+                yields: Some(gives),
                 body,
             },
         );
 
-        number
+        Some(number)
     }
 
-    fn elements_walk(&self, element: Type) -> mir::FunctionId {
+    /// The function that gives each element of a `List` in turn, as itself or, where `any` is set, as a value of any
+    /// type.
+    fn elements_walk(&self, element: Type, any: bool) -> Option<mir::FunctionId> {
         let [list, index] = [0, 1].map(mir::Local);
+        let item = mir::Expression::Index(
+            Box::new(mir::Expression::Local(list)),
+            Box::new(mir::Expression::Local(index)),
+            element,
+        );
+        let (item, gives) = if any { (boxed_as_any(element, item)?, Type::Mixed) } else { (item, element) };
         let read = |local| Box::new(mir::Expression::Local(local));
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
         let body = vec![
@@ -2968,7 +3017,7 @@ impl Tables {
                     read(index),
                     Box::new(mir::Expression::Count(read(list))),
                 ),
-                body: vec![mir::Statement::Yield(mir::Expression::Index(read(list), read(index), element))],
+                body: vec![mir::Statement::Yield(item)],
                 step: vec![mir::Statement::Set(index, next)],
                 test_first: true,
             },
@@ -2982,12 +3031,12 @@ impl Tables {
                 locals: vec![Type::List(element.element()), Type::Int],
                 returns: None,
                 asynchronous: false,
-                yields: Some(element),
+                yields: Some(gives),
                 body,
             },
         );
 
-        number
+        Some(number)
     }
 
     /// Writes a function of the compiler's own, and gives its number.
@@ -3877,6 +3926,7 @@ pub fn declare(
         changing: HashSet::default(),
         received: HashSet::default(),
         effects,
+        any_items: Cell::default(),
     };
 
     let statements = checked.program().statements.as_slice();
@@ -3914,8 +3964,16 @@ pub fn lower(
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
     let received = received_by_ref(checked, tables);
-    let front =
-        Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, received, effects: None };
+    let front = Front {
+        checked,
+        codebase,
+        used: RefCell::default(),
+        tests: tables.tests,
+        changing,
+        received,
+        effects: None,
+        any_items: Cell::default(),
+    };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -4028,6 +4086,8 @@ struct Front<'program, 'check> {
     received: HashSet<Vec<u8>>,
     /// The effects the analysis solved, which each declared method records. Lowering a body reads none.
     effects: Option<&'check Effects>,
+    /// Whether the next value `expression_as` lowers lands where an `Iterable` of values of any type is read.
+    any_items: Cell<bool>,
 }
 
 fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
@@ -4119,6 +4179,8 @@ struct Body<'tables> {
     returns: Option<Type>,
     /// The type of the values a `yield` in the body gives.
     yields: Option<Type>,
+    /// Whether the body gives an `Iterable` of values of any type.
+    any_items: bool,
     /// The name of the field `field` reads and writes, in an accessor.
     field: Option<Vec<u8>>,
     /// The operands of the check being lowered, each already held by a local.
@@ -6710,6 +6772,7 @@ impl<'program, 'check> Front<'program, 'check> {
             captured: Vec::new(),
             returns: Some(Type::Object),
             yields: None,
+            any_items: false,
             field: None,
         };
         let object = || Box::new(mir::Expression::Statics(statics.class));
@@ -6795,6 +6858,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 captured: Vec::new(),
                 returns: None,
                 yields: None,
+                any_items: false,
                 field: None,
             };
             let MethodBody::Concrete(block) = &method.body else {
@@ -6908,6 +6972,7 @@ impl<'program, 'check> Front<'program, 'check> {
             // A body with `yield` gives its values as it goes, and returns none.
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
             yields: signature.yields,
+            any_items: signature.any_items,
             field: None,
         };
         if !signature.is_static {
@@ -7023,6 +7088,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Code::Body(code) => match code {
                 MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
                 MethodBody::Expression(arrow) if returns.is_some() => {
+                    self.any_items.set(body.any_items);
                     let value = self.expression_as(&mut body, arrow.expression, returns)?;
                     vec![mir::Statement::Return(Some(value))]
                 }
@@ -7046,7 +7112,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 },
             },
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
-            Code::Value(value) => vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))],
+            Code::Value(value) => {
+                self.any_items.set(body.any_items);
+                vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))]
+            }
             Code::Effect(value) => vec![self.effect(&mut body, value)?],
             Code::Lazy(value) => {
                 let kept = self.field_of_this(&body, &storage(method.name, true), &method.name_span)?;
@@ -7197,7 +7266,10 @@ impl<'program, 'check> Front<'program, 'check> {
     fn leave(&self, body: &mut Body<'_>, leave: &Leave<'_>) -> Result<mir::Statement, Unsupported> {
         Ok(match leave {
             Leave::Return(r#return) => mir::Statement::Return(match r#return.value {
-                Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                Some(value) => {
+                    self.any_items.set(body.any_items);
+                    Some(self.expression_as(body, value, body.returns)?)
+                }
                 None => None,
             }),
             Leave::Continue(r#continue) => {
@@ -7744,7 +7816,10 @@ impl<'program, 'check> Front<'program, 'check> {
             Statement::Emit(emit) => self.emit(body, emit, written)?,
             Statement::Return(r#return) => {
                 let value = match r#return.value {
-                    Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                    Some(value) => {
+                        self.any_items.set(body.any_items);
+                        Some(self.expression_as(body, value, body.returns)?)
+                    }
                     None => None,
                 };
                 written.push(mir::Statement::Return(value));
@@ -8906,6 +8981,20 @@ impl<'program, 'check> Front<'program, 'check> {
         expression: &Expression<'_>,
         kind: Option<Type>,
     ) -> Result<mir::Expression, Unsupported> {
+        let any_items = self.any_items.take();
+        // A condition lands where each of its two values does.
+        if kind == Some(Type::Async)
+            && let Expression::Conditional(conditional) = expression.unparenthesized()
+            && let Some(then) = conditional.then
+        {
+            self.any_items.set(any_items);
+            let then = self.expression_as(body, then, kind)?;
+            self.any_items.set(any_items);
+            let otherwise = self.expression_as(body, conditional.r#else, kind)?;
+            let condition = self.expression(body, conditional.condition)?;
+
+            return Ok(mir::Expression::Conditional(Box::new(condition), Box::new(then), Box::new(otherwise)));
+        }
         // Where a `string` is expected, only a `Map` or a `Set` takes a member, as its key.
         if kind == Some(Type::Text)
             && let Some(key) = self.member_key(body, expression)?
@@ -8993,7 +9082,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     let held = body.temporary(found.kind());
                     let list = self.expression(body, expression)?;
-                    let Some(made) = body.tables.iterable_of(&found, list, held) else {
+                    let Some(made) = body.tables.iterable_of(&found, list, held, any_items) else {
                         return self.refuse(expression, "A `List` of these values read as an `Iterable`");
                     };
 
@@ -9008,7 +9097,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     let held = body.temporary(found.kind());
                     let map = self.expression(body, expression)?;
-                    let Some(made) = body.tables.iterable_of(&found, map, held) else {
+                    let Some(made) = body.tables.iterable_of(&found, map, held, any_items) else {
                         return self.refuse(expression, "A `Map` of these values read as an `Iterable`");
                     };
 
@@ -12720,6 +12809,7 @@ impl<'program, 'check> Front<'program, 'check> {
             captured: Vec::new(),
             returns: Some(Type::Object),
             yields: None,
+            any_items: false,
             field: None,
             loops: Vec::new(),
         };
@@ -12844,6 +12934,7 @@ impl<'program, 'check> Front<'program, 'check> {
             captured: Vec::new(),
             returns,
             yields: None,
+            any_items: false,
             // A lambda holds no `field` of its accessor yet, so one that writes it is refused.
             field: None,
         };
@@ -13117,6 +13208,25 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(())
     }
 
+    /// Whether the call `call` takes an `Iterable` of values of any type as its parameter at `position`.
+    fn takes_any_items(&self, body: &Body<'_>, call: &Expression<'_>, position: usize) -> bool {
+        let Some(target) = self.checked.types().call_target(call) else {
+            return false;
+        };
+        let tables = body.tables;
+        let class = target.class.as_bytes();
+        let Some((key, _)) = tables.templates.iter().find(|(key, _)| key.eq_ignore_ascii_case(class)) else {
+            return false;
+        };
+        let Some((_, method)) = inheritance::declaration(&tables.templates, key, target.name.as_bytes()) else {
+            return false;
+        };
+
+        let taken = method.parameters.get(position).and_then(|taken| taken.with(&[]));
+
+        matches!(taken, Some(Concrete::Iterable(element)) if matches!(*element, Concrete::Value(Type::Mixed)))
+    }
+
     fn arguments(
         &self,
         body: &mut Body<'_>,
@@ -13165,7 +13275,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 Expression::ArrowFunction(arrow) if kind == Type::Object => {
                     self.query(body, expression, value, arrow, parameter)?
                 }
-                value => self.expression_as(body, value, Some(kind))?,
+                value => {
+                    self.any_items.set(kind == Type::Async && self.takes_any_items(body, expression, parameter));
+                    self.expression_as(body, value, Some(kind))?
+                }
             };
             filled[parameter] = Some(if ordered {
                 value
