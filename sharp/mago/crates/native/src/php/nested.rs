@@ -292,7 +292,7 @@ impl Front<'_> {
         for &(entry, array, index) in levels {
             let place = self.array_place(body, array)?;
             let key = self.value_of(body, index, Type::Mixed)?;
-            let holds = self.value_of(body, array, Type::Mixed)?;
+            let holds = self.held_quietly(body, array)?;
             let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
             let passed = vec![holds, mir::Expression::Bool(false), key.clone(), from];
             let local = body.temporary((Type::Mixed, None));
@@ -321,13 +321,26 @@ impl Front<'_> {
                 continue;
             }
             // An object's own `offsetSet` is not to see the null.
-            let holds = self.value_of(body, array, Type::Mixed)?;
+            let holds = self.held_quietly(body, array)?;
             let tested = vec![holds, mir::Expression::Int(ARRAY.cast_signed())];
             let condition = mir::Expression::Given("sharp_is_type", Type::Bool, tested);
             ran.push(mir::Statement::If { condition, then: vec![emptied], otherwise: Vec::new() });
         }
 
         Ok(())
+    }
+
+    /// The array a write goes into, read with no warning where it is a variable that holds nothing yet.
+    fn held_quietly(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Variable(Variable::Direct(variable)) = array
+            && self.is_unsettled(variable.name)
+            && !body.held.contains_key(&assign::place_of(array))
+            && let Some(&local) = body.names.get(variable.name)
+        {
+            return Ok(mir::Expression::Local(local));
+        }
+
+        self.value_of(body, array, Type::Mixed)
     }
 
     fn put_back(&mut self, body: &Body, taken: Vec<Taken<'_, '_>>, ran: &mut Vec<mir::Statement>) {

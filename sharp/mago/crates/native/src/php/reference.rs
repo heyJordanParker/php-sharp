@@ -232,6 +232,16 @@ fn calls(node: Node<'_, '_>) -> bool {
     found
 }
 
+/// The shared value the array's entry at the key comes to hold.
+fn entry_shared(body: &Body, place: mir::Place, key: mir::Local) -> mir::Expression {
+    let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+    let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+    let at = mir::Expression::Local(key);
+    let at = if body.locals[key.0] == Type::Mixed { at } else { boxed(body.locals[key.0], at) };
+
+    mir::Expression::Mutate(symbol, Box::new(place), vec![at], Some(Type::Object))
+}
+
 impl Front<'_> {
     /// What a turn of `foreach ($array as &$value)` does first: `$value` comes to hold the entry's shared value.
     /// An array a variable variable names is read, has the entry shared, and is written back.
@@ -246,6 +256,21 @@ impl Front<'_> {
             return self.refuse(each.expression, "A reference of this form");
         };
         let mut turn = Vec::new();
+        // An array held by reference is taken into a local of its own, which has the entry shared, and set back.
+        if let Expression::Variable(Variable::Direct(array)) = each.expression
+            && array.name != name
+            && body.shared.contains_key(array.name)
+        {
+            self.with_shared(body, array.name, true, &mut turn, |front, body, turn| {
+                let place = front.array_place(body, each.expression)?;
+                body.set.insert(name.to_vec());
+                turn.push(mir::Statement::Set(holder, entry_shared(body, place, key)));
+
+                Ok(())
+            })?;
+
+            return Ok(turn);
+        }
         // The array, where no place holds it: read each turn, and written back with the entry's reference in it.
         let mut copied = None;
         let (place, named) = match each.expression {
@@ -269,11 +294,7 @@ impl Front<'_> {
             }
             _ => return self.refuse(each.expression, "A loop by reference over what is not a variable"),
         };
-        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-        let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
-        let at = mir::Expression::Local(key);
-        let at = if body.locals[key.0] == Type::Mixed { at } else { boxed(body.locals[key.0], at) };
-        let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![at], Some(Type::Object));
+        let shared = entry_shared(body, place, key);
         body.set.insert(name.to_vec());
         turn.push(mir::Statement::Set(holder, shared));
         if let Some((variable, array)) = named {
