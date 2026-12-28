@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+use mago_hash::HashSet;
+use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -41,6 +43,20 @@ fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
     is_this(access.object).then_some(name.value)
 }
 
+/// Adds the name of each property an `unset` of the code names.
+pub(super) fn names(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
+    if let Node::Unset(unset) = node {
+        for value in unset.values.iter() {
+            if let Expression::Access(Access::Property(access)) = value
+                && let ClassLikeMemberSelector::Identifier(name) = &access.property
+            {
+                found.insert(name.value.to_vec());
+            }
+        }
+    }
+    node.visit_children(&mut |child| names(child, found));
+}
+
 /// Whether the selector names the constructor.
 fn calls_constructor(method: &ClassLikeMemberSelector<'_>) -> bool {
     matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value.eq_ignore_ascii_case(CONSTRUCTOR))
@@ -52,8 +68,14 @@ impl<'program> Front<'program> {
     /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
-        // A property with no type starts as null.
-        if field.name.is_empty() || field.default.is_some() || field.written.is_empty() {
+        if field.name.is_empty() {
+            return false;
+        }
+        // A property with no type starts as null, and holds nothing once an `unset` removes it.
+        if field.written.is_empty() {
+            return self.removed(field);
+        }
+        if field.default.is_some() {
             return false;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -61,6 +83,12 @@ impl<'program> Front<'program> {
         };
 
         self.left_unset_by(class, CONSTRUCTOR, field) || self.restored_without(class, field)
+    }
+
+    /// Whether a property with no type is one some `unset` of the program removes, which then holds nothing until its
+    /// next write.
+    pub(super) fn removed(&self, field: &Field<'_>) -> bool {
+        !self.script && field.written.is_empty() && !field.name.is_empty() && self.unsets.contains(field.name)
     }
 
     /// Whether `__unserialize` or `__wakeup` of the class that declares the property, or of one below it, may leave it
@@ -123,7 +151,7 @@ impl<'program> Front<'program> {
     /// Whether the property's place holds [`unwritten`] until its first write. A compiled object's place of a text or
     /// an object holds no pointer instead.
     pub(super) fn holds_unwritten(&self, field: &Field<'_>) -> bool {
-        self.may_be_unset(field) && (self.script || self.storage(field) == Type::Mixed)
+        self.may_be_unset(field) && !self.removed(field) && (self.script || self.storage(field) == Type::Mixed)
     }
 
     /// The type of the property's place in an object.
@@ -162,13 +190,16 @@ impl<'program> Front<'program> {
         &mut self,
         body: &mut Body,
         object: mir::Expression,
-        class: mir::ClassId,
-        index: usize,
+        (class, index): (mir::ClassId, usize),
         field: &Field<'program>,
+        at: &impl HasSpan,
     ) -> Result<mir::Expression, Unsupported> {
         let read = |object| mir::Expression::Field(Box::new(object), class, index);
         if !self.may_be_unset(field) {
             return Ok(read(object));
+        }
+        if self.removed(field) {
+            return Ok(self.removed_read(body, object, (class, index), field, at));
         }
         let Some(thrower) = self.class_named(THROWER) else {
             return Err(self.unsupported("A read of a property that may be unset"));
@@ -202,6 +233,36 @@ impl<'program> Front<'program> {
         let before = vec![mir::Statement::Set(held, object), check];
 
         Ok(mir::Expression::Around(before, Box::new(value), Vec::new()))
+    }
+
+    /// The value of a property with no type that an `unset` may have removed, which is null with PHP's warning where
+    /// nothing was written to it since.
+    fn removed_read(
+        &self,
+        body: &mut Body,
+        object: mir::Expression,
+        (class, index): (mir::ClassId, usize),
+        field: &Field<'program>,
+        at: &impl HasSpan,
+    ) -> mir::Expression {
+        let held = body.temporary((Type::Object, Some(self.used[class.0].declared)));
+        let found = body.temporary((Type::Mixed, None));
+        let local = mir::Expression::Local(held);
+        let read = mir::Expression::Field(Box::new(local.clone()), class, index);
+        let written = mir::Expression::Runtime("sharp_is_written", Type::Bool, vec![read.clone()]);
+        let name = mir::Expression::Text(field.name.to_vec());
+        let warned = self.property_read(boxed(Type::Object, local), name, at);
+        let before = vec![
+            mir::Statement::Set(held, object),
+            mir::Statement::Set(found, mir::Expression::Null(Type::Mixed)),
+            mir::Statement::If {
+                condition: written,
+                then: vec![mir::Statement::Set(found, read)],
+                otherwise: vec![mir::Statement::Evaluate(warned)],
+            },
+        ];
+
+        mir::Expression::Around(before, Box::new(mir::Expression::Local(found)), Vec::new())
     }
 
     /// The value of a property as `isset` and `??` ask for it, which is null before the first write.
@@ -247,7 +308,7 @@ impl<'program> Front<'program> {
         };
         let field = &self.used[id.0].properties[index];
         let nothing =
-            if self.holds_unwritten(field) { unwritten() } else { mir::Expression::Null(self.storage(field)) };
+            if self.holds_unwritten(field) || self.removed(field) { unwritten() } else { mir::Expression::Null(self.storage(field)) };
         let this = Box::new(mir::Expression::Local(body.this()));
         let unset = mir::Expression::SetField(this, id, index, Box::new(nothing));
 

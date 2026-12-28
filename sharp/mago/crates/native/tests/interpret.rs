@@ -12015,3 +12015,73 @@ class Loud extends Page
 
     Ok(())
 }
+
+/// PHP lets a method remove a property that has no type, which reads as null with a warning until it is written again.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_removes_a_property_that_has_no_type() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Handle
+{
+    private $stream;
+    private $note = 'kept';
+
+    public function __construct($stream)
+    {
+        $this->stream = $stream;
+    }
+
+    public function detach()
+    {
+        if (!isset($this->stream)) {
+            return null;
+        }
+
+        $result = $this->stream;
+        unset($this->stream);
+
+        return $result;
+    }
+
+    public function has(): bool
+    {
+        return isset($this->stream);
+    }
+
+    public function read()
+    {
+        return $this->stream;
+    }
+
+    public function give($stream): void
+    {
+        $this->stream = $stream;
+    }
+
+    public static function start(int $none): int
+    {
+        $handle = new Handle('one');
+        echo $handle->detach(), '|', var_export($handle->detach(), true), '|', var_export($handle->has(), true), PHP_EOL;
+        echo var_export($handle->read(), true), PHP_EOL;
+        $handle->give('two');
+        echo $handle->read(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Handle.php", source)], b"Handle", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let shown = compiled(&program)?;
+    assert!(
+        shown.starts_with("one|NULL|false\n\nWarning: Undefined property: Handle::$stream in Handle.php on line 33\n"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("NULL\ntwo\n0\n"), "{shown}");
+
+    Ok(())
+}
