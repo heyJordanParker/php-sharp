@@ -349,7 +349,8 @@ fn emit<'context>(
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program.functions.iter().map(|function| declare(context, module, function)).collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, the function that frees it
+    // part in no cycle, what `Json.encode` writes for it, or null, how it is compared as a key, or null, its class
+    // value, or null, the function that frees it
     // while its holders are counted atomically, then the method of each interface slot, and in a program that runs a
     // `parallel()` the copy of each.
     let literal = literal_table(context, module)?;
@@ -377,7 +378,7 @@ fn emit<'context>(
         let drop_entry = layout.drop.as_global_value().as_pointer_value();
         // The table is written once the copy is, and takes the place of this one.
         layout.table = module.add_global(pointer, None, "table").as_pointer_value();
-        described.push([drop_entry, layout.visit, numbered, json, value]);
+        described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
         layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
