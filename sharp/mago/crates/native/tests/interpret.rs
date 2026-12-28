@@ -11739,3 +11739,504 @@ class Factory
 
     Ok(())
 }
+
+/// PHP lets a constructor call a method that sets a property before it reads it, while another property is unset.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_sets_the_properties_it_reads() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected string $date;
+
+    public function __construct(?string $date = null)
+    {
+        $this->date = $date === null ? 'today' : $date;
+    }
+}
+
+class Line extends Base
+{
+    protected string $format;
+    protected bool $include;
+    protected bool $breaks = false;
+
+    public function __construct(?string $format = null, ?string $date = null, bool $include = false)
+    {
+        $this->format = $format === null ? 'simple' : $format;
+        $this->includeTraces($include);
+        parent::__construct($date);
+    }
+
+    public function includeTraces(bool $include = true): self
+    {
+        $this->include = $include;
+        if ($this->include) {
+            $this->breaks = true;
+        }
+
+        return $this;
+    }
+
+    public function show(): string
+    {
+        return $this->format . ' ' . $this->date . ' ' . ($this->include ? 'with' : 'without') . ' ' . ($this->breaks ? 'breaks' : 'one line');
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Line())->show(), ', ', (new Line('long', 'now', true))->show(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Line.php", source)], b"Line", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "simple today without one line, long now with breaks\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a class that extends a built-in exception implement an interface that extends `Throwable`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_exception_of_a_namespace_extends_a_built_in_one_and_implements_an_interface()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+namespace Shop\\Event;
+
+interface Exception extends \\Throwable
+{
+}
+
+final class InvalidArgumentException extends \\InvalidArgumentException implements Exception
+{
+}
+
+class Start
+{
+    public static function start(int $none): int
+    {
+        try {
+            throw new InvalidArgumentException('bad');
+        } catch (\\Throwable $caught) {
+            echo $caught->getMessage(), ' ', $caught instanceof Exception ? 'ours' : 'plain', PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Start.php", source)], b"Shop\\Event\\Start", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "bad ours\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a method take more parameters than the interface's, when each has a default.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_takes_a_default_parameter_past_the_interface_s() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Comparator
+{
+    public function check(int $left, int $right): string;
+}
+
+class Narrow implements Comparator
+{
+    public function check(int $left, int $right, array &$seen = [], string $unit = 'units'): string
+    {
+        $seen[] = $left;
+
+        return $left < $right ? 'less by ' . ($right - $left) . ' ' . $unit . ' after ' . count($seen) : 'not less';
+    }
+}
+
+class Start
+{
+    public static function through(Comparator $comparator, int $left): string
+    {
+        return $comparator->check($left, 4);
+    }
+
+    public static function start(int $none): int
+    {
+        $comparator = new Narrow();
+        echo self::through($comparator, 1), ', ', self::through($comparator, 5), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Start.php", source)], b"Start", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "less by 3 units after 1, not less\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a constructor call a method that calls another on `$this` after it set the property that one reads.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_checks_what_it_set_through_another()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Reply
+{
+    protected int $code;
+    protected string $text;
+    protected string $body;
+
+    public function __construct(string $body = '', int $code = 200)
+    {
+        $this->body = $body;
+        $this->setCode($code);
+    }
+
+    public function setCode(int $code, ?string $text = null): static
+    {
+        $this->code = $code;
+        if ($this->isInvalid()) {
+            throw new InvalidArgumentException('bad code ' . $code);
+        }
+        if ($text === null) {
+            $this->text = $code === 200 ? 'OK' : 'other';
+
+            return $this;
+        }
+        $this->text = $text;
+
+        return $this;
+    }
+
+    public function isInvalid(): bool
+    {
+        return $this->code < 100 || $this->code >= 600;
+    }
+
+    public function show(): string
+    {
+        return $this->code . ' ' . $this->text . ' ' . $this->body;
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Reply('hi'))->show(), ', ', (new Reply('there', 404))->show(), PHP_EOL;
+        try {
+            new Reply('', 7);
+        } catch (InvalidArgumentException $error) {
+            echo $error->getMessage(), PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reply.php", source)], b"Reply", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "200 OK hi, 404 other there\nbad code 7\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a constructor call a method that a class below declares again, when each sets the property it touches.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_a_class_below_declares_again() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Page
+{
+    protected string $title;
+    protected int $views;
+
+    public function __construct(string $title)
+    {
+        $this->views = 1;
+        $this->label($title);
+    }
+
+    public function label(string $title): static
+    {
+        $this->title = $title;
+
+        return $this;
+    }
+
+    public function show(): string
+    {
+        return $this->title . ' ' . $this->views;
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Page('plain'))->show(), ', ', (new Loud('quiet'))->show(), PHP_EOL;
+
+        return $none;
+    }
+}
+
+class Loud extends Page
+{
+    public function label(string $title): static
+    {
+        $this->title = strtoupper($title);
+
+        return $this;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Page.php", source)], b"Page", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "plain 1, QUIET 1\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a method remove a property that has no type, which reads as null with a warning until it is written again.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_removes_a_property_that_has_no_type() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Handle
+{
+    private $stream;
+    private $note = 'kept';
+
+    public function __construct($stream)
+    {
+        $this->stream = $stream;
+    }
+
+    public function detach()
+    {
+        if (!isset($this->stream)) {
+            return null;
+        }
+
+        $result = $this->stream;
+        unset($this->stream);
+
+        return $result;
+    }
+
+    public function has(): bool
+    {
+        return isset($this->stream);
+    }
+
+    public function read()
+    {
+        return $this->stream;
+    }
+
+    public function give($stream): void
+    {
+        $this->stream = $stream;
+    }
+
+    public static function start(int $none): int
+    {
+        $handle = new Handle('one');
+        echo $handle->detach(), '|', var_export($handle->detach(), true), '|', var_export($handle->has(), true), PHP_EOL;
+        echo var_export($handle->read(), true), PHP_EOL;
+        $handle->give('two');
+        echo $handle->read(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Handle.php", source)], b"Handle", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let shown = compiled(&program)?;
+    assert!(
+        shown.starts_with("one|NULL|false\n\nWarning: Undefined property: Handle::$stream in Handle.php on line 32\n"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("NULL\ntwo\n0\n"), "{shown}");
+
+    Ok(())
+}
+
+/// PHP lets code remove several properties at once, and a property of another object of a known class.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_removes_several_properties_and_one_of_another_object() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Easy
+{
+    public $handle = 'curl';
+}
+
+class Pair
+{
+    private $left = 1;
+    private $right = 2;
+
+    public function clear(Easy $easy): void
+    {
+        unset($this->left, $this->right);
+        unset($easy->handle);
+    }
+
+    public function has(Easy $easy): string
+    {
+        return var_export(isset($this->left), true) . var_export(isset($this->right), true) . var_export(isset($easy->handle), true);
+    }
+
+    public static function start(int $none): int
+    {
+        $pair = new Pair();
+        $easy = new Easy();
+        echo $pair->has($easy), PHP_EOL;
+        $pair->clear($easy);
+        echo $pair->has($easy), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Pair.php", source)], b"Pair", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "truetruetrue\nfalsefalsefalse\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a constructor call a method that sets the property it needs, and then goes on to call anything.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_goes_on_once_the_properties_are_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    protected array $items;
+
+    public function put(string $key, string $value): void
+    {
+        $this->items[$key] = $value;
+    }
+
+    public function all(): string
+    {
+        return implode(',', $this->items);
+    }
+}
+
+class Files extends Bag
+{
+    public function __construct(array $items = [])
+    {
+        $this->fill($items);
+    }
+
+    public function fill(array $items): void
+    {
+        $this->items = [];
+        foreach ($items as $key => $value) {
+            $this->put($key, $value);
+        }
+    }
+
+    public function put(string $key, string $value): void
+    {
+        parent::put($key, strtoupper($value));
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Files(['a' => 'x', 'b' => 'y']))->all(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Files.php", source)], b"Files", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "X,Y\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets an expression write into an array that a `static` variable holds.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_expression_writes_into_the_array_of_a_static_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Names
+{
+    public static function upper(string $key): string
+    {
+        static $cache = [];
+
+        return $cache[$key] ??= strtoupper($key) . count($cache);
+    }
+
+    public static function seen(string $key): bool
+    {
+        static $seen = [];
+
+        if ($seen[$key] ??= false) {
+            return true;
+        }
+        $seen[$key] = true;
+
+        return false;
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::upper('a'), self::upper('b'), self::upper('a'), PHP_EOL;
+        echo var_export(self::seen('x'), true), var_export(self::seen('x'), true), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Names.php", source)], b"Names", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "A0B1A0\nfalsetrue\n0\n");
+
+    Ok(())
+}

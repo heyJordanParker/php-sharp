@@ -347,6 +347,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         computed: false,
         clones_any: false,
         reflects: false,
+        discarded: false,
+        unsets: HashSet::default(),
         raises: false,
         unserializes: false,
         writes: compiled.writes,

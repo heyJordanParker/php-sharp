@@ -1151,12 +1151,35 @@ pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> 
     // SAFETY: the field was declared for objects of this class.
     let words = unsafe { (field.read)(object) };
     if !words.is_written() {
-        return Some(field.declared_by.clone());
+        // A property with no type holds nothing only after an `unset`, which `removed` tells.
+        return (!field.written.is_empty()).then(|| field.declared_by.clone());
     }
     // SAFETY: reading a property gives one holder of its value.
     drop(unsafe { words.take() });
 
     None
+}
+
+/// Whether the object's class is a compiled one, and an `unset` removed the property of the name, which has no type.
+pub(crate) fn removed(object: &Reference, name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let object = object.object();
+    let Some(class) = names.tables.get(&table(object)).and_then(|class| names.classes.get(class)) else {
+        return false;
+    };
+    let Some(field) = class.fields.iter().rev().find(|field| field.name == name) else {
+        return false;
+    };
+    // SAFETY: the field was declared for objects of this class.
+    let words = unsafe { (field.read)(object) };
+    if words.is_written() {
+        // SAFETY: reading a property gives one holder of its value.
+        drop(unsafe { words.take() });
+
+        return false;
+    }
+
+    field.written.is_empty()
 }
 
 impl Class {

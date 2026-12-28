@@ -64,6 +64,7 @@ mod anonymous;
 mod arguments;
 mod assign;
 mod attributes;
+mod bridged;
 mod callable;
 mod classes;
 mod cloning;
@@ -96,6 +97,7 @@ mod reference;
 mod scope;
 mod script;
 mod set_hook;
+mod settled;
 mod switch;
 mod traits;
 mod unset;
@@ -180,6 +182,7 @@ fn lower_reached(
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
     let mut traced = false;
+    let mut unsets = HashSet::default();
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
@@ -203,6 +206,7 @@ fn lower_reached(
         anonymous::leave_dormant(&mut classes, reached);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
+        unset::names(Node::Program(program), &mut unsets);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
@@ -252,6 +256,8 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        discarded: false,
+        unsets,
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -600,6 +606,10 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether the call being written has its result dropped, as a statement of that call alone does.
+    discarded: bool,
+    /// The names of the properties an `unset` somewhere in the program removes.
+    unsets: HashSet<Vec<u8>>,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -1722,10 +1732,11 @@ impl<'program> Front<'program> {
 
     /// The method a class or interface has by the name, its own or one it inherits, and which declares it.
     fn method_of(&self, declared: usize, name: &[u8]) -> Option<(usize, &'program Method<'program>)> {
-        self.closure(declared).into_iter().find_map(|at| {
-            // A class's own concrete method comes before an interface's declaration of it.
-            self.find_method(at, name).map(|method| (at, method))
-        })
+        let found = || self.closure(declared).into_iter().filter_map(|at| Some((at, self.find_method(at, name)?)));
+
+        // A class's method, its own or one it extends, comes before an interface's declaration of it, wherever the
+        // interface stands among what the class has.
+        found().find(|(at, _)| !self.is_interface(*at)).or_else(|| found().next())
     }
 
     /// Whether a class below this one declares the method again, so the object's class picks which runs.
@@ -1762,8 +1773,12 @@ impl<'program> Front<'program> {
                 let Some((held, _)) = found else {
                     return Err(self.unsupported("A method an object's class does not have"));
                 };
-                self.same_signature(declaring, held, &name)?;
-                table.push(Some(self.function_bound(held, &name, class)));
+                let function = if self.same_signature(declaring, held, &name)? {
+                    self.bridge_of(declaring, held, &name, class)
+                } else {
+                    self.function_bound(held, &name, class)
+                };
+                table.push(Some(function));
             }
             tables.push(table);
         }
@@ -1771,8 +1786,9 @@ impl<'program> Front<'program> {
         Ok(tables)
     }
 
-    /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes.
-    fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<(), Unsupported> {
+    /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes. A
+    /// method may take more parameters, each with a default, and then a bridge calls it. Says whether one does.
+    fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<bool, Unsupported> {
         self.file = self.classes[class].file;
         let found = (self.method_of(interface, name), self.find_method(class, name));
         let (Some((interface, declared)), Some(method)) = found else {
@@ -1783,11 +1799,18 @@ impl<'program> Front<'program> {
             let parameters: Vec<Type> = signature.0.iter().map(|kind| kind.0).collect();
             (parameters, signature.1.map(|kind| kind.0))
         };
-        if held(&wanted) != held(&given) {
+        let (wanted, given) = (held(&wanted), held(&given));
+        let extra = given.0.len().saturating_sub(wanted.0.len());
+        let leaves_out = method.parameter_list.parameters.iter().skip(wanted.0.len());
+        if wanted.1 != given.1
+            || given.0.len() < wanted.0.len()
+            || given.0[..wanted.0.len()] != wanted.0[..]
+            || leaves_out.clone().any(|parameter| parameter.default_value.is_none())
+        {
             return Err(self.unsupported("A method whose signature differs from its interface's"));
         }
 
-        Ok(())
+        Ok(extra > 0)
     }
 
     /// The method the class declares by the name.
@@ -2414,6 +2437,9 @@ impl<'program> Front<'program> {
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
         }
+        if name.starts_with(bridged::THROUGH) {
+            return self.bridge_function(class, name);
+        }
         if name.starts_with(set_hook::SET_HOOK) {
             return self.set_hook_function(class, name);
         }
@@ -2839,11 +2865,8 @@ impl<'program> Front<'program> {
                     written.extend(self.loose_unset(body, value)?);
                 }
             }
-            Statement::Unset(unset)
-                if let [value] = unset.values.as_slice()
-                    && let Some(unset) = self.field_unset(body, value)? =>
-            {
-                written.push(unset);
+            Statement::Unset(unset) if let Some(unset) = self.field_unsets(body, unset.values.as_slice())? => {
+                written.extend(unset);
             }
             Statement::Unset(unset)
                 if !self.script
@@ -3638,6 +3661,7 @@ impl<'program> Front<'program> {
                 return Ok(mir::Statement::Evaluate(self.function_call(body, expression, call)?.0));
             }
             Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
+                self.discarded = true;
                 let (call, _) = self.call(body, expression)?;
                 return Ok(mir::Statement::Evaluate(call));
             }
@@ -3818,7 +3842,7 @@ impl<'program> Front<'program> {
                         if !again || body.unset.contains(&index) {
                             return self.refuse(expression, "This write to a property");
                         }
-                        let read = self.field_read(body, object.clone(), class, index, &property)?;
+                        let read = self.field_read(body, object.clone(), (class, index), &property, expression)?;
                         let operand = match value {
                             Some(value) => self.value(body, value)?,
                             None => one,
@@ -4291,7 +4315,7 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "A property read before it is set");
                 }
 
-                Ok((self.field_read(body, object, class, index, &property)?, property.kind.0))
+                Ok((self.field_read(body, object, (class, index), &property, expression)?, property.kind.0))
             }
             _ => self.refuse(expression, "This expression"),
         }
@@ -4303,6 +4327,7 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        let discarded = std::mem::take(&mut self.discarded);
         if let Expression::Call(Call::StaticMethod(call)) = expression
             && computed::held_by_value(call.class)
         {
@@ -4479,7 +4504,11 @@ impl<'program> Front<'program> {
             && !kept
             && (by_object || reads_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
         {
-            return self.refuse(expression, "A call before every property is set");
+            let settled = self.settled_by(body, class, called, discarded)?;
+            let Some(settled) = settled else {
+                return self.refuse(expression, "A call before every property is set");
+            };
+            body.unset.retain(|index| !settled.contains(index));
         }
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {

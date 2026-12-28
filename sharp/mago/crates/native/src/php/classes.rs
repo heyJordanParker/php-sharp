@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
@@ -628,7 +629,7 @@ impl Front<'_> {
         &self,
         object: mir::Expression,
         name: mir::Expression,
-        access: &Access<'_>,
+        access: &impl HasSpan,
     ) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
