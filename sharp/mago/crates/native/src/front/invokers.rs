@@ -112,7 +112,37 @@ impl<'program> Front<'program, '_> {
             text: dotted(&type_text(&tables.templates, &tables.interfaces, &found)?),
         };
 
-        self.invoker_of(tables, instance, method, &wanted, self.declared_here(tables).map(Vec::as_slice))
+        let made = self.invoker_of(tables, instance, method, &wanted, self.declared_here(tables).map(Vec::as_slice))?;
+        if let mir::Expression::Initialize(_, class, _) = &made {
+            self.defaulting(tables, instance, method, wanted, *class)?;
+        }
+
+        Some(made)
+    }
+
+    /// Gives `class`, the value of `method`, a function for each count of trailing arguments a call of it may leave
+    /// out, at that count's slot, which takes the rest and runs each default the declaration writes, spec section 27.
+    fn defaulting(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        method: &Method,
+        mut wanted: Wanted,
+        class: mir::ClassId,
+    ) -> Option<()> {
+        let (_, declared) = declared_in(tables, instance, &method.name)?;
+        let optional = method.parameters.iter().rev().take_while(|held| held.default.is_some()).count();
+        if !declared.type_parameters.is_empty() || declared.variadic {
+            return Some(());
+        }
+        let mut shorter = Vec::new();
+        for _ in 0..optional.min(wanted.parameters.len()) {
+            wanted.parameters.pop();
+            shorter.push(self.invoker_function(tables, instance, method, &wanted, &[], Vec::new())?);
+        }
+        tables.answer_shorter(class, shorter);
+
+        Some(())
     }
 
     /// `method.createDelegate<TFunction>()` or `createInvoker` written in the app, whose class reaches the methods a call

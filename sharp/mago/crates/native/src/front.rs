@@ -2491,6 +2491,14 @@ impl Tables {
     }
 
     /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
+    /// Gives the added class a slot for each of `functions`, after the ones it has.
+    fn answer_shorter(&self, class: mir::ClassId, functions: Vec<mir::FunctionId>) {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(class) = added.classes.get_mut(class.0 - self.layouts.len()) {
+            class.methods.extend(functions.into_iter().map(Some));
+        }
+    }
+
     fn add_class(&self, name: &[u8], fields: Vec<Type>, function: Option<mir::FunctionId>) -> mir::ClassId {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
         let found = added.classes.iter().position(|class| {
@@ -12478,10 +12486,18 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some((parameters, returns)) = function_of(kind) else {
             return self.refuse(expression, "A call of a value that is no function");
         };
+        // A call of a method's value may leave out trailing arguments, and runs the function of the slot that counts
+        // them.
+        let positional = arguments
+            .arguments
+            .iter()
+            .all(|argument| matches!(argument, Argument::Positional(argument) if argument.ellipsis.is_none()));
+        let omitted = if positional { parameters.len().saturating_sub(arguments.arguments.len()) } else { 0 };
+        let taken = &parameters[..parameters.len() - omitted];
         let mut values = vec![callee];
-        values.append(&mut self.arguments(body, expression, arguments, &parameters, None, &[])?);
+        values.append(&mut self.arguments(body, expression, arguments, taken, None, &[])?);
 
-        Ok(mir::Expression::Invoke(0, returns, values))
+        Ok(mir::Expression::Invoke(omitted, returns, values))
     }
 
     /// A lambda: a function of its own, and an object that holds what it captures, whose one slot runs it.
