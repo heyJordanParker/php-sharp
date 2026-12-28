@@ -3759,7 +3759,7 @@ impl<'program> Front<'program> {
                 });
                 holder.map(mir::Expression::Local)
             }
-            Expression::Access(held @ Access::StaticProperty(_)) => {
+            Expression::Access(held @ (Access::StaticProperty(_) | Access::Property(_))) => {
                 let (statics, class, index, field) = self.property(body, held)?;
                 let cell = mir::Expression::Field(Box::new(statics), class, index);
                 self.celled(&field).then_some(cell)

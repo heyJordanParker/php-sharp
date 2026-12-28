@@ -2,6 +2,7 @@
 //! the value the reference holds, and not a copy written back once.
 
 use mago_hash::HashSet;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ClassLikeMember;
@@ -96,6 +97,22 @@ impl<'program> Front<'program> {
         kept
     }
 
+    /// Each property of `$this` that a call in the class passes where the function keeps the reference, by name.
+    pub(super) fn kept_properties(&self, class: usize) -> Vec<&'program [u8]> {
+        let mut passes = Vec::new();
+        for member in self.classes[class].members {
+            property_passes(Node::ClassLikeMember(member), &mut passes);
+        }
+
+        passes
+            .into_iter()
+            .filter_map(|(called, method, place, name)| {
+                let reached = self.named_functions(called?, method);
+                self.keeps(reached, place).then_some(name)
+            })
+            .collect()
+    }
+
     /// Every method, or every plain function, of the name. A call's class isn't known before its function is written.
     fn named_functions(&self, name: &[u8], method: bool) -> Vec<Reached<'program>> {
         if !method {
@@ -116,13 +133,15 @@ impl<'program> Front<'program> {
     }
 }
 
-/// What the node's call passes of the variable, when the node is a call that passes it.
-fn passed_by<'arena>(node: Node<'_, 'arena>, name: &[u8]) -> Option<Passed<'arena>> {
+/// The function a call names, whether it is a method, and the list of arguments, when the node is a call.
+fn called_by<'ast, 'arena>(
+    node: Node<'ast, 'arena>,
+) -> Option<(Option<&'arena [u8]>, bool, &'ast ArgumentList<'arena>)> {
     let selected = |selector: &ClassLikeMemberSelector<'arena>| match selector {
         ClassLikeMemberSelector::Identifier(identifier) => Some(identifier.value),
         _ => None,
     };
-    let (called, method, list): (_, _, &ArgumentList<'arena>) = match node {
+    let called = match node {
         Node::FunctionCall(call) => {
             let called = match call.function {
                 Expression::Identifier(identifier) => Some(identifier.value().rsplit(|&byte| byte == b'\\').next()?),
@@ -136,6 +155,13 @@ fn passed_by<'arena>(node: Node<'_, 'arena>, name: &[u8]) -> Option<Passed<'aren
         Node::Instantiation(new) => (Some(CONSTRUCTOR), true, new.argument_list.as_ref()?),
         _ => return None,
     };
+
+    Some(called)
+}
+
+/// What the node's call passes of the variable, when the node is a call that passes it.
+fn passed_by<'arena>(node: Node<'_, 'arena>, name: &[u8]) -> Option<Passed<'arena>> {
+    let (called, method, list) = called_by(node)?;
     let places: Vec<_> = list
         .arguments
         .iter()
@@ -150,4 +176,24 @@ fn passed_by<'arena>(node: Node<'_, 'arena>, name: &[u8]) -> Option<Passed<'aren
         .collect();
 
     (!places.is_empty()).then_some(Passed { name: called, method, places })
+}
+
+/// A call that passes a property of `$this`: the function it names, whether it is a method, the place and the property.
+type Pass<'arena> = (Option<&'arena [u8]>, bool, usize, &'arena [u8]);
+
+/// Each property of `$this` that a call in the node passes where the function keeps the reference, with the class
+/// the call stands in, as an index of the classes.
+fn property_passes<'arena>(node: Node<'_, 'arena>, found: &mut Vec<Pass<'arena>>) {
+    if let Some((called, method, list)) = called_by(node) {
+        for (place, argument) in list.arguments.iter().enumerate() {
+            if let Argument::Positional(positional) = argument
+                && let Expression::Access(Access::Property(access)) = positional.value
+                && matches!(access.object, Expression::Variable(Variable::Direct(one)) if one.name == b"$this")
+                && let ClassLikeMemberSelector::Identifier(name) = &access.property
+            {
+                found.push((called, method, place, name.value));
+            }
+        }
+    }
+    node.visit_children(&mut |child| property_passes(child, found));
 }
