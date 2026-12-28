@@ -6,6 +6,7 @@ use mago_syntax::cst::Expression;
 
 use super::Body;
 use super::Concrete;
+use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Kind;
@@ -15,6 +16,7 @@ use super::Tables;
 use super::Unsupported;
 use super::Use;
 use super::Written;
+use super::any::any_shape;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -294,7 +296,7 @@ impl<'program> Front<'program, '_> {
         };
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
-            let Some((members, _)) = listed(tables, &instance) else {
+            let Some((members, arguments)) = listed(tables, &instance) else {
                 continue;
             };
             let declared = members.into_iter().filter(|(declaring, _)| *declaring == instance.class.as_slice());
@@ -304,11 +306,18 @@ impl<'program> Front<'program, '_> {
                     Some(_) if !value => mir::Expression::Bool(true),
                     // A pass that has not yet seen the program read initial values holds no function, and its code
                     // is compiled again.
-                    Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
-                        let function = tables.initials.get(&(instance.clone(), member.name.clone()));
+                    Some(initial) => initial
+                        .as_ref()
+                        .and_then(|initial| {
+                            let kind = member.written.as_ref().and_then(|written| written.with(&arguments));
 
-                        function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
-                    }),
+                            boxed_initial(initial, kind.as_ref())
+                        })
+                        .unwrap_or_else(|| {
+                            let function = tables.initials.get(&(instance.clone(), member.name.clone()));
+
+                            function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
+                        }),
                 };
 
                 (member.name.clone(), does)
@@ -691,6 +700,22 @@ impl<'program> Front<'program, '_> {
 
         self.taken(tables, kind, value)
     }
+}
+
+/// The initial value `default` of a member of the type `kind`, as a value of any type: the empty collection a `[:]` writes
+/// is a `Map`, which the array PHP reads it as is too.
+fn boxed_initial(default: &Fallback, kind: Option<&Concrete>) -> Option<mir::Expression> {
+    let (Fallback::EmptyList, Some(Concrete::Map(key, _))) = (default, kind) else {
+        return boxed_default(default);
+    };
+    let key = key.kind();
+    if !matches!(key, Type::Int | Type::Text) {
+        return boxed_default(default);
+    }
+    let shape = any_shape(&Concrete::Map(Box::new(Concrete::Value(key)), Box::new(Concrete::Value(Type::Mixed))))?;
+    let empty = mir::Expression::Table { key, values: mir::Element::Mixed, entries: Vec::new() };
+
+    Some(mir::Expression::Collected(shape, Box::new(empty)))
 }
 
 /// The value `field` holds, of the type `held`, as a value of any type.

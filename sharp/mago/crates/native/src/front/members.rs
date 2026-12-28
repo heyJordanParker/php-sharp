@@ -65,6 +65,8 @@ pub(super) struct Member {
     is_abstract: bool,
     is_override: bool,
     pub(super) is_field: bool,
+    /// Whether it keeps a value of its own.
+    has_storage: bool,
     /// Whether it is storage a `Field` reads.
     pub(super) stored: bool,
     /// The text of the class value of its type, where its type names no type parameter.
@@ -110,6 +112,7 @@ struct Declaration<'declaration, 'arena> {
     modifiers: &'declaration Sequence<'arena, Modifier<'arena>>,
     hint: Option<&'declaration Hint<'arena>>,
     is_field: bool,
+    has_storage: bool,
     runs_accessor: bool,
     /// Whether it runs a `get` and a `set`.
     hooks: [bool; 2],
@@ -186,6 +189,7 @@ impl<'program> Front<'program, '_> {
                             modifiers: &plain.modifiers,
                             hint: plain.hint.as_ref(),
                             is_field: true,
+                            has_storage: true,
                             runs_accessor: false,
                             hooks: [false; 2],
                             initial: match item {
@@ -202,6 +206,7 @@ impl<'program> Front<'program, '_> {
                         modifiers: &hooked.modifiers,
                         hint: hooked.hint.as_ref(),
                         is_field: false,
+                        has_storage: self.checked.names().has_storage(&hooked.hook_list),
                         runs_accessor: runs_accessor(&hooked.hook_list),
                         hooks: accessors_run(&hooked.hook_list),
                         initial: hooked.initial_value.as_ref().map(|initial| initial.value),
@@ -214,6 +219,7 @@ impl<'program> Front<'program, '_> {
                         modifiers: &computed.modifiers,
                         hint: computed.hint.as_ref(),
                         is_field: false,
+                        has_storage: false,
                         runs_accessor: true,
                         hooks: [true, false],
                         initial: None,
@@ -230,6 +236,7 @@ impl<'program> Front<'program, '_> {
                             modifiers: &parameter.modifiers,
                             hint: parameter.hint.as_ref(),
                             is_field: parameter.hooks.is_none(),
+                            has_storage: true,
                             runs_accessor: parameter.hooks.as_ref().is_some_and(runs_accessor),
                             hooks: parameter.hooks.as_ref().map_or([false; 2], accessors_run),
                             initial: None,
@@ -313,6 +320,7 @@ impl<'program> Front<'program, '_> {
             is_abstract,
             is_override,
             is_field,
+            has_storage: declared.has_storage,
             stored,
             spelled,
             names,
@@ -775,7 +783,8 @@ pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> O
         }
     }
     // PHP declares no property of an `extern` one's name, so it follows the others.
-    members.sort_by_key(|(_, member)| member.is_extern);
+    // A static that keeps no value is no property of PHP's, so it follows the others too.
+    members.sort_by_key(|(_, member)| (member.is_extern, member.is_static && !member.has_storage));
 
     Some((members, arguments))
 }
