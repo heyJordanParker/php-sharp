@@ -7570,7 +7570,19 @@ impl<'program, 'check> Front<'program, 'check> {
                         return self.refuse(declaration.value, "An unpacking of a value that is no tuple");
                     };
                     let held = body.temporary(kind);
-                    written.push(mir::Statement::Set(held, self.expression(body, declaration.value)?));
+                    // A value of any type the checker proved a tuple is read into one.
+                    let found = self.checked.types().expression_type(declaration.value);
+                    let value = match (self.raw(body, declaration.value)?, self.concrete(found, body.arguments)) {
+                        (Some(read), Some(Concrete::Tuple(elements))) => {
+                            let any = body.temporary(Type::Mixed);
+                            written.push(mir::Statement::Set(any, read));
+                            let (test, tuple, _) = self.tuple_test(body, any, declaration.value, &elements)?;
+
+                            mir::Expression::Then(Box::new(test), Box::new(tuple))
+                        }
+                        _ => self.expression(body, declaration.value)?,
+                    };
+                    written.push(mir::Statement::Set(held, value));
                     for (index, (name, element)) in unpack.names.iter().zip(&elements).enumerate() {
                         let value = self.element(body, held, &elements, index);
                         written.push(self.declare(body, name.value, name.span.start.offset, *element, value));

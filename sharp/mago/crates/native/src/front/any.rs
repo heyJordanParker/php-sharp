@@ -1,6 +1,7 @@
 //! `Any`, a value of any type: what holds one as it is, and what goes in as one.
 
 use mago_names::binding::Binding;
+use mago_span::HasSpan;
 use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
@@ -353,20 +354,20 @@ impl<'program> Front<'program, '_> {
 
     /// Whether the value of any type `held` holds is a `List` of one value of each of the `elements`, and what reads it
     /// as that tuple.
-    fn tuple_test(
+    pub(super) fn tuple_test(
         &self,
         body: &mut Body<'_>,
         held: mir::Local,
-        hint: &Hint<'_>,
+        at: &impl HasSpan,
         elements: &[Concrete],
     ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
         let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
         if !kinds.iter().all(|kind| matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text)) {
-            return self.refuse(hint, "A type test of an `Any` for this type");
+            return self.refuse(at, "A type test of an `Any` for this type");
         }
         let any = Concrete::List(Box::new(Concrete::Value(Type::Mixed)));
         let Some(shape) = any_shape(&any) else {
-            return self.refuse(hint, "A type test of an `Any` for this type");
+            return self.refuse(at, "A type test of an `Any` for this type");
         };
         let read = body.temporary(any.kind());
         let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
