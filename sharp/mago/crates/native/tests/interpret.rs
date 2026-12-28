@@ -12857,3 +12857,53 @@ class Chain
 
     Ok(())
 }
+
+/// PHP gives the value assigned where an assignment to a property by a computed name, or a list, is read.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_assignment_to_a_computed_property_or_a_list_gives_its_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    public string $first = '';
+    public string $second = '';
+    private int $left = 2;
+
+    public function set(string $name, string $value): string
+    {
+        return $this->{$name} = $value;
+    }
+
+    public function take(): ?array
+    {
+        if ($this->left === 0) {
+            return null;
+        }
+        --$this->left;
+
+        return [$this->left, 'row' . $this->left];
+    }
+
+    public static function start(int $none): int
+    {
+        $bag = new Bag();
+        $copy = $bag->set('first', 'a');
+        echo $copy, $bag->first, \"\\n\";
+        while (list($index, $row) = $bag->take()) {
+            echo $index, $row, \"\\n\";
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "aa\n1row1\n0row0\n0\n");
+
+    Ok(())
+}

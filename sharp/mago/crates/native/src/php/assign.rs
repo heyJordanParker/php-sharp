@@ -5,6 +5,7 @@ use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
+use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Variable;
@@ -18,6 +19,7 @@ use super::is_this;
 use super::reference;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 /// Refuses a write of another type to a variable, which has its function written again with it of any type.
@@ -104,8 +106,13 @@ impl Front<'_> {
 
             return Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(result)), Vec::new()), kind));
         }
+        // An assignment to a place that reading again would run twice gives the value assigned, which is held.
         let appended = match assignment {
-            Expression::Assignment(assignment) if matches!(target, Expression::ArrayAppend(_)) => Some(assignment.rhs),
+            Expression::Assignment(assignment)
+                if matches!(assignment.operator, AssignmentOperator::Assign(_)) && gives_value_assigned(target) =>
+            {
+                Some(assignment.rhs)
+            }
             _ => None,
         };
         if appended.is_none() && !read_again(target) {
@@ -316,7 +323,16 @@ impl Front<'_> {
             let checked = self.check(super::ARRAY, mir::Expression::Local(held), UNTOLD);
             let array = mir::Expression::Cast(Type::Array, Box::new(checked));
             let read = mir::Expression::ArrayGet(Box::new(array), Box::new(key));
-            self.written_to(body, target, read, written)?;
+            // PHP takes null apart into nulls, with no error.
+            let null = mir::Expression::Null(Type::Mixed);
+            let given = (mir::Expression::Local(held), Type::Mixed);
+            let is_null = self.mixed(node, MixedOperator::Identical, given, (null.clone(), Type::Mixed))?;
+            let chosen = mir::Expression::Conditional(
+                Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
+                Box::new(null),
+                Box::new(read),
+            );
+            self.written_to(body, target, chosen, written)?;
         }
 
         Ok(())
@@ -328,6 +344,17 @@ pub(super) fn place_of(expression: &Expression<'_>) -> (u32, u32) {
     let span = expression.span();
 
     (span.start.offset, span.end.offset)
+}
+
+/// Whether an assignment to the target gives the value assigned, with no read of the target.
+fn gives_value_assigned(target: &Expression<'_>) -> bool {
+    match target {
+        Expression::ArrayAppend(_) | Expression::List(_) | Expression::Array(_) => true,
+        Expression::Access(Access::Property(access)) => {
+            !matches!(access.property, ClassLikeMemberSelector::Identifier(_))
+        }
+        _ => false,
+    }
 }
 
 /// Whether reading the target once more after writing it, its keys held, runs nothing a second time.
