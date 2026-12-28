@@ -481,7 +481,7 @@ impl Reference {
         };
 
         // SAFETY: both live while they have a holder, and the two are of the class whose `==` this is.
-        std::ptr::eq(one, two) && unsafe { (one.equals)(self.0, other.0) }
+        std::ptr::fn_addr_eq(one.equals, two.equals) && unsafe { (one.equals)(self.0, other.0) != 0 }
     }
 
     /// The object's `hash()`, or its address where its class has no `==`.
@@ -709,7 +709,7 @@ impl Text {
 
     /// The hash of the bytes as a key, worked out once for each text.
     #[inline]
-    fn key_hash(&self) -> u64 {
+    pub(crate) fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
         let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
         if hash != 0 {
@@ -1199,7 +1199,7 @@ pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: us
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
 /// functions the runtime calls.
 pub struct Keying {
-    pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> bool,
+    pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> u8,
     pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
 }
 
@@ -2278,6 +2278,13 @@ impl Keyed {
         self.0.colour_as(&ENTRIES);
     }
 
+    /// Gives up a key and a value the table was to hold, and holds neither.
+    fn discard(&self, key: Key, value: Slot) {
+        let entries = self.entries();
+        let mut gone = if entries.mixed { Self::of_mixed() } else { Self::new(entries.counted) };
+        gone.put(key, value);
+    }
+
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
@@ -2308,15 +2315,31 @@ pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
     ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(name) }))
 }
 
-/// The key compiled code passes as one word, which `text` says is a `string`'s pointer. The caller stays its holder.
-fn borrowed(text: bool, word: i64) -> ManuallyDrop<Key> {
-    ManuallyDrop::new(owned(text, word))
+/// What the word compiled code passes as a key is, where it is no number: a `string`'s pointer, or an object's.
+const TEXT: u8 = 1;
+const OBJECT: u8 = 2;
+
+/// The key compiled code passes as one word, which `kind` says what it is of. The caller stays its holder.
+fn borrowed(kind: u8, word: i64) -> ManuallyDrop<Key> {
+    ManuallyDrop::new(owned(kind, word))
 }
 
 /// The key compiled code passes as one word, whose holder the table becomes.
-fn owned(text: bool, word: i64) -> Key {
+fn owned(kind: u8, word: i64) -> Key {
     match NonNull::new(word as *mut Header) {
-        Some(object) if text => Key::Text(Text(Reference(object))),
+        Some(object) if kind == TEXT => Key::Text(Text(Reference(object))),
+        Some(object) if kind == OBJECT => {
+            let object = Reference(object);
+            // An enum's case is its one object, and so its own word.
+            match object.header().table.get().keyed {
+                Some(_) => Key::Object(object),
+                None => {
+                    std::mem::forget(object);
+
+                    Key::Word(word)
+                }
+            }
+        }
         _ => Key::Word(word),
     }
 }
@@ -2371,7 +2394,7 @@ pub unsafe extern "C" fn sharp_table_new(
     keys: *const i64,
     values: *const Slot,
     count: usize,
-    text: bool,
+    kind: u8,
     values_are: u8,
 ) -> Keyed {
     // 0 for values with no holder to count, 1 for counted ones, 2 for values of any type.
@@ -2383,7 +2406,7 @@ pub unsafe extern "C" fn sharp_table_new(
         let key = unsafe { key.read() };
         // SAFETY: the caller's contract above.
         let value = unsafe { slot(values, index) };
-        table.put(owned(text, key), value);
+        table.put(owned(kind, key), value);
     }
 
     table
@@ -2410,7 +2433,7 @@ pub unsafe extern "C" fn sharp_table_new_any_keyed(
         let [word, tag] = unsafe { key.read() };
         // SAFETY: the caller's contract above.
         let value = unsafe { slot(values, index) };
-        table.put(owned(tag == crate::mixed::STRING, word.cast_signed()), value);
+        table.put(owned(u8::from(tag == crate::mixed::STRING), word.cast_signed()), value);
     }
 
     table
@@ -2418,8 +2441,8 @@ pub unsafe extern "C" fn sharp_table_new_any_keyed(
 
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
-    table.find(&borrowed(text, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
+    table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.
@@ -2428,16 +2451,25 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: b
 ///
 /// `value` points at a slot, or is null for a `Set`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, text: bool, value: *const Slot) -> bool {
+pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, value: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
     let value = unsafe { slot(value, 0) };
 
-    table.put(owned(text, key), value)
+    let key = owned(kind, key);
+    if matches!(key, Key::Object(_)) {
+        let _ = table.find(&key);
+        if crate::throw::pending() {
+            table.discard(key, value);
+
+            return false;
+        }
+    }
+    table.put(key, value)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) -> bool {
-    table.remove(&borrowed(text, key))
+pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, kind: u8) -> bool {
+    table.remove(&borrowed(kind, key))
 }
 
 #[unsafe(no_mangle)]
@@ -2447,8 +2479,8 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Reference {
-    if text {
+pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Reference {
+    if kind == TEXT {
         let keys = table.iter().filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
@@ -2460,7 +2492,7 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
-        Key::Object(_) => None,
+        Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
     List::new(keys.collect::<Vec<_>>()).0

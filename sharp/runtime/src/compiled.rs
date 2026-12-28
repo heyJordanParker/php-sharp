@@ -999,3 +999,34 @@ pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
 
     List::new(values.collect())
 }
+
+/// The hash of a struct that declares none, which takes one part more of its value.
+fn hashed(held: i64, part: u64) -> i64 {
+    held.wrapping_mul(31).wrapping_add(part.cast_signed())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_int(held: i64, value: i64) -> i64 {
+    hashed(held, value.cast_unsigned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_bool(held: i64, value: bool) -> i64 {
+    hashed(held, u64::from(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_float(held: i64, value: f64) -> i64 {
+    // `-0.0 == 0.0`, so the two hash as one.
+    hashed(held, if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_text(held: i64, value: ManuallyDrop<Text>) -> i64 {
+    hashed(held, value.key_hash())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_object(held: i64, value: *const std::ffi::c_void) -> i64 {
+    hashed(held, value as u64)
+}

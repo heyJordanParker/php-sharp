@@ -15,6 +15,7 @@ fn problems(value: &Mixed, shape: &[u8]) -> Vec<(String, String)> {
             let path = match &*key {
                 Key::Text(text) => String::from_utf8_lossy(text).into_owned(),
                 Key::Word(word) => word.to_string(),
+                Key::Object(_) => unreachable!("an array of PHP values has no key that is an object"),
             };
             // SAFETY: a problem is a `string`.
             let problem = unsafe { std::mem::transmute_copy::<u64, ManuallyDrop<Text>>(&slot[0]) };

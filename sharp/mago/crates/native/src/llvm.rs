@@ -74,6 +74,7 @@ mod cycles;
 mod declared;
 mod facts;
 mod goto;
+mod keys;
 mod layouts;
 mod parse;
 mod trace;
@@ -690,6 +691,30 @@ fn emit<'context>(
         // Nothing reads the placeholder after this.
         other.replace_all_uses_with(read);
     }
+    // One function compares the objects of every class that takes one `==`, so the runtime sees they compare.
+    let mut adapters: HashMap<(FunctionId, bool), PointerValue<'context>> = HashMap::default();
+    for (class, described) in program.classes.iter().zip(&mut described) {
+        let Some((equals, hash)) = class.keyed else {
+            continue;
+        };
+        // A thread of a run compares shared objects, so it counts their holders atomically.
+        let mut adapter = |id: FunctionId, compares: bool| -> Result<_, Failure> {
+            if let Some(written) = adapters.get(&(id, compares)) {
+                return Ok(*written);
+            }
+            let function = if shares { copies.function(id) } else { functions[id.0] };
+            let written = keys::adapter(context, module, function, compares)?;
+            adapters.insert((id, compares), written);
+
+            Ok(written)
+        };
+        let parts = [adapter(equals, true)?.into(), adapter(hash, false)?.into()];
+        let keying = module.add_global(context.const_struct(&parts, false).get_type(), None, "keying");
+        keying.set_initializer(&context.const_struct(&parts, false));
+        keying.set_constant(true);
+        keying.set_linkage(Linkage::Private);
+        described[4] = keying.as_pointer_value();
+    }
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
@@ -1088,7 +1113,7 @@ impl<'context> Tables<'context> {
     fn new(context: &'context Context, module: &Module<'context>) -> Self {
         let pointer = BasicMetadataTypeEnum::from(context.ptr_type(AddressSpace::default()));
         let integer = BasicMetadataTypeEnum::from(context.i64_type());
-        let flag = BasicMetadataTypeEnum::from(context.bool_type());
+        let flag = BasicMetadataTypeEnum::from(context.i8_type());
         let object = context.ptr_type(AddressSpace::default());
         let truth = context.bool_type();
         let declare = |name: &str, signature| module.add_function(name, signature, None);
@@ -1181,6 +1206,15 @@ impl<'context> Arrays<'context> {
                 context.i64_type().fn_type(&[word, word, pointer, pointer], false),
             ),
         }
+    }
+}
+
+/// What the word of a key of the type is, as `sharp_table_new` reads it: a number, a `string` or an object.
+fn key_kind(key: Type) -> u64 {
+    match key {
+        Type::Text => 1,
+        Type::Object => 2,
+        _ => 0,
     }
 }
 
@@ -2638,7 +2672,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: BasicValueEnum<'context>,
         kind: Type,
     ) -> Result<(IntValue<'context>, IntValue<'context>), Failure> {
-        let truth = self.context.bool_type();
+        let of = self.context.i8_type();
         if kind == Type::Mixed {
             let held = key.into_struct_value();
             let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
@@ -2646,7 +2680,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let string = self.context.i64_type().const_int(COUNTED_TAG, false);
             let text = self.builder.build_int_compare(IntPredicate::EQ, tag, string, "")?;
 
-            return Ok((word, text));
+            return Ok((word, self.builder.build_int_z_extend(text, of, "")?));
         }
         let word = match key {
             BasicValueEnum::PointerValue(object) => {
@@ -2655,7 +2689,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             key => key.into_int_value(),
         };
 
-        Ok((word, truth.const_int(u64::from(kind == Type::Text), false)))
+        Ok((word, of.const_int(key_kind(kind), false)))
     }
 
     /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
@@ -2712,10 +2746,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return self.called(self.runtime.tables.new_any_keyed, &arguments);
         }
-        let text = self.context.bool_type().const_int(u64::from(key == Type::Text), false);
-        let arguments = [keys.into(), values.into(), count.into(), text.into(), kind.into()];
+        let of = self.context.i8_type().const_int(key_kind(key), false);
+        let arguments = [keys.into(), values.into(), count.into(), of.into(), kind.into()];
+        let table = self.called(self.runtime.tables.new, &arguments)?;
+        self.key_threw(key, &[table])?;
 
-        self.called(self.runtime.tables.new, &arguments)
+        Ok(table)
+    }
+
+    /// Throws here what an object's `==` or `hash()` threw while the runtime looked for it as a key. `held` is what
+    /// this code holds then.
+    fn key_threw(&mut self, key: Type, held: &[BasicValueEnum<'context>]) -> Result<(), Failure> {
+        if key != Type::Object {
+            return Ok(());
+        }
+        let mark = self.kept.len();
+        for value in held {
+            self.keep(*value);
+        }
+        self.crossed()?;
+        self.kept.truncate(mark);
+
+        Ok(())
     }
 
     /// The `Map` or `Set`, the key's word and the key, which is kept while the key is worked out.
@@ -2755,6 +2807,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, word, key) = self.keyed(table, key, kind)?;
         let slot = self.found(table, word)?;
+        self.key_threw(kind, &[table, key])?;
         self.release(key)?;
         let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
@@ -2786,6 +2839,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, word, key) = self.keyed(table, key, kind)?;
         let slot = self.found(table, word)?;
+        self.key_threw(kind, &[table, key])?;
         self.release(key)?;
         self.release(table)?;
 
@@ -2823,6 +2877,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (word, text) = self.word(key, kind)?;
         let arguments = [slot.into(), word.into(), text.into(), held.into()];
         let new = self.called(self.runtime.tables.put, &arguments)?;
+        let held: Vec<_> = object.into_iter().chain(value).collect();
+        self.key_threw(kind, &held)?;
         if let Some(object) = object {
             self.release(object)?;
         }
@@ -2846,6 +2902,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (word, text) = self.word(key, kind)?;
         let arguments = [slot.into(), word.into(), text.into()];
         let had = self.called(self.runtime.tables.remove, &arguments)?;
+        let held: Vec<_> = object.into_iter().chain([key]).collect();
+        self.key_threw(kind, &held)?;
         self.release(key)?;
         if let Some(object) = object {
             self.release(object)?;
@@ -3137,8 +3195,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let keys = if *kind == Type::Mixed {
                     self.called(self.runtime.tables.any_keys, &[table.into()])?
                 } else {
-                    let text = self.context.bool_type().const_int(u64::from(*kind == Type::Text), false);
-                    self.called(self.runtime.tables.keys, &[table.into(), text.into()])?
+                    let of = self.context.i8_type().const_int(key_kind(*kind), false);
+                    self.called(self.runtime.tables.keys, &[table.into(), of.into()])?
                 };
                 self.release(table)?;
                 keys

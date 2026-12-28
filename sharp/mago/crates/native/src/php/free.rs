@@ -320,6 +320,7 @@ impl<'program> Front<'program> {
         }
 
         Ok(Some(mir::Class {
+            keyed: None,
             name: Vec::new(),
             fields: Vec::new(),
             late: Vec::new(),

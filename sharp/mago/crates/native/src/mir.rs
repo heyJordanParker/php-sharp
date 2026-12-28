@@ -169,6 +169,8 @@ pub struct Class {
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
     /// `Json.encode` writes for it.
     pub writes: Option<FunctionId>,
+    /// The `==` and the `hash()` of a class whose objects key a `Map` or a `Set` by them, spec section 19.
+    pub keyed: Option<(FunctionId, FunctionId)>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
     /// Each field of a PHP class, in the order of the fields.

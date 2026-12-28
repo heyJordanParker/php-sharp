@@ -187,6 +187,7 @@ const EXPECTATIONS: &[u8] = b"sharp\\internal\\expectations";
 
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
+const HASH: &[u8] = b"hash";
 
 /// The name of the method `operator <=>` runs as.
 const COMPARISON: &[u8] = b"op_Comparison";
@@ -826,6 +827,8 @@ pub struct Tables {
     makes_generic: bool,
     /// The function that is each struct's `==`, for a struct whose fields all have one.
     equalities: HashMap<Instance, mir::FunctionId>,
+    /// The `hash()` of each instance that has one.
+    hashes: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
     /// The class of a web app's singletons, what builds them, and what disposes them.
@@ -1661,6 +1664,7 @@ impl Tables {
                 late,
                 json: None,
                 writes: None,
+                keyed: None,
                 value: type_of::type_text(&templates, &interfaces, &found),
                 name: template.name.clone(),
                 fields,
@@ -1860,6 +1864,7 @@ impl Tables {
                     late,
                     json: None,
                     writes: None,
+                    keyed: None,
                     value: None,
                     name: [template.name.as_slice(), b"::statics"].concat(),
                     fields: kinds,
@@ -2055,6 +2060,7 @@ impl Tables {
                 destructs: false,
                 json: None,
                 writes: None,
+                keyed: None,
                 numbered: false,
                 properties: Vec::new(),
                 inherited: Vec::new(),
@@ -2104,6 +2110,12 @@ impl Tables {
                 equalities.insert(instance.clone(), signature.id);
             }
         }
+        let mut hashes: HashMap<Instance, mir::FunctionId> = HashMap::default();
+        for instance in classes.keys() {
+            if let Some(signature) = inheritance::implementation(&templates, &signatures, instance, HASH) {
+                hashes.insert(instance.clone(), signature.id);
+            }
+        }
         for ((instance, name, _), signature) in &signatures {
             if name == EQUALITY && interfaces.contains_key(&instance.class) {
                 equalities.insert(instance.clone(), signature.id);
@@ -2118,6 +2130,12 @@ impl Tables {
                 next += 1;
                 equalities.insert(instance.clone(), function);
                 equality_functions.push((function, value_equality(getter.id, getter.returns, name)));
+                if !hashes.contains_key(instance) {
+                    let function = mir::FunctionId(next);
+                    next += 1;
+                    hashes.insert(instance.clone(), function);
+                    equality_functions.push((function, value_hash(getter.id, getter.returns, name)));
+                }
             }
         }
         let mut initials = HashMap::default();
@@ -2164,6 +2182,7 @@ impl Tables {
             slots,
             initials,
             equalities,
+            hashes,
             equality_functions,
             start,
             worker,
@@ -2175,8 +2194,66 @@ impl Tables {
             tests,
         };
         tables.add_struct_equalities(&structs);
+        tables.key_classes();
 
         Ok(tables)
+    }
+
+    /// Has each class with an `==` and a `hash()` compared by them where its objects are keys.
+    fn key_classes(&mut self) {
+        for (instance, info) in &self.classes {
+            let (Some(equals), Some(hash)) = (self.equalities.get(instance), self.hashes.get(instance)) else {
+                continue;
+            };
+            if let Some(class) = self.layouts.get_mut(info.id.0) {
+                class.keyed = Some((*equals, *hash));
+            }
+        }
+    }
+
+    /// The `hash()` of a struct that declares none: its whole value, so two that are `==` give one. A field whose value
+    /// no part is taken of leaves it as it is, which `==` allows.
+    fn struct_hash(&self, class: mir::ClassId, fields: &[(usize, Concrete)]) -> mir::Expression {
+        let mut hash = mir::Expression::Int(0);
+        for (index, field) in fields {
+            let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, *index);
+            let taken = |symbol, held, value| mir::Expression::Runtime(symbol, Type::Int, vec![held, value]);
+            let of = |kind: Type| match kind {
+                Type::Int => Some("sharp_hash_int"),
+                Type::Float => Some("sharp_hash_float"),
+                Type::Bool => Some("sharp_hash_bool"),
+                Type::Text => Some("sharp_hash_text"),
+                Type::Mixed => Some("sharp_hash_any"),
+                _ => None,
+            };
+            hash = match field {
+                Concrete::Value(kind) => match of(*kind) {
+                    Some(symbol) => taken(symbol, hash, read),
+                    None => hash,
+                },
+                Concrete::Nullable(held) => match held.as_ref() {
+                    Concrete::Value(kind @ (Type::Int | Type::Float | Type::Bool)) => match of(*kind) {
+                        Some(symbol) => mir::Expression::Conditional(
+                            Box::new(mir::Expression::IsNull(Box::new(read.clone()))),
+                            Box::new(hash.clone()),
+                            Box::new(taken(symbol, hash, mir::Expression::Unwrap(Box::new(read)))),
+                        ),
+                        None => hash,
+                    },
+                    _ => hash,
+                },
+                Concrete::Object(held) => match self.hashes.get(held) {
+                    Some(function) => taken("sharp_hash_int", hash, mir::Expression::Call(*function, vec![read])),
+                    None if self.templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) => {
+                        taken("sharp_hash_object", hash, read)
+                    }
+                    None => hash,
+                },
+                _ => hash,
+            };
+        }
+
+        hash
     }
 
     /// Gives each struct the program holds its `==`, once every value it holds has one.
@@ -2205,9 +2282,18 @@ impl Tables {
             });
         }
         // Each has its number before any is written, since one may hold another.
-        for (instance, ..) in &ready {
+        let mut unhashed = Vec::new();
+        for (instance, class, name, fields) in ready.iter().map(|held| &**held) {
             let number = self.number_function();
             self.equalities.insert(instance.clone(), number);
+            if !self.hashes.contains_key(instance) {
+                let number = self.number_function();
+                self.hashes.insert(instance.clone(), number);
+                unhashed.push((number, *class, name, fields));
+            }
+        }
+        for (number, class, name, fields) in unhashed {
+            self.write_function(number, hash_function(name, self.struct_hash(class, fields)));
         }
         for (instance, class, name, fields) in ready {
             let compared = fields
@@ -2341,6 +2427,7 @@ impl Tables {
                 signatures: Vec::new(),
                 json: None,
                 writes: None,
+                keyed: None,
                 value: None,
             };
             added.classes.push(class);
@@ -3492,6 +3579,27 @@ fn value_equality(getter: mir::FunctionId, returns: Option<Type>, name: &[u8]) -
         yields: None,
         body: vec![mir::Statement::Return(Some(mir::Expression::Binary(mir::Binary::Equal, kind, value(0), value(1))))],
     }
+}
+
+/// The `hash()` of a struct, which gives `hash` for the struct it takes.
+fn hash_function(name: &[u8], hash: mir::Expression) -> mir::Function {
+    mir::Function {
+        name: [name, b"::hash"].concat(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![mir::Statement::Return(Some(hash))],
+    }
+}
+
+/// The `hash()` of a backed struct that computes its value, which `getter` reads.
+fn value_hash(getter: mir::FunctionId, returns: Option<Type>, name: &[u8]) -> mir::Function {
+    let value = mir::Expression::Call(getter, vec![mir::Expression::Local(mir::Local(0))]);
+    let symbol = if returns == Some(Type::Text) { "sharp_hash_text" } else { "sharp_hash_int" };
+
+    hash_function(name, mir::Expression::Runtime(symbol, Type::Int, vec![mir::Expression::Int(0), value]))
 }
 
 /// The classes `checked` declares.
@@ -7579,10 +7687,13 @@ impl<'program, 'check> Front<'program, 'check> {
         // `int|string` key is held as a value of any type, whose tag says which of the two it is.
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
-            key => is_case_key(tables, key),
+            key => {
+                is_case_key(tables, key) || matches!(key, Concrete::Object(held) if tables.hashes.contains_key(held))
+            }
         };
         if !keys {
-            return self.refuse(at, "A key other than an `int`, a `string` or an enum's case");
+            return self
+                .refuse(at, "A key other than an `int`, a `string`, an enum's case or a struct or class with `==`");
         }
 
         Ok(Some((key.kind(), value)))

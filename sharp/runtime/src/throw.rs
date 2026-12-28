@@ -157,6 +157,20 @@ pub extern "C" fn sharp_raise(exception: *const std::ffi::c_void) {
     THROWN.set(exception);
 }
 
+/// Sends what an `==` or a `hash()` the runtime called threw to the code that asked for the key, unless one already is
+/// on its way there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_key_threw(exception: *const std::ffi::c_void) {
+    if THROWN.get().is_null() {
+        THROWN.set(exception);
+    }
+}
+
+/// Whether an exception is on its way to the code that asked for what threw it.
+pub(crate) fn pending() -> bool {
+    !THROWN.get().is_null()
+}
+
 /// The exception the last call by name threw, with its holder, or null. The call's result is null then.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_thrown() -> *const std::ffi::c_void {
