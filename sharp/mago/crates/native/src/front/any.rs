@@ -258,10 +258,18 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         if let Some((read, kind)) = named {
-            return Ok((kind == Type::Mixed).then_some(read));
+            return Ok(match kind {
+                Type::Mixed => Some(read),
+                // A collection plain PHP gave is an array, which `is` and `as` read as it stands.
+                Type::List(_) | Type::Table { .. } => Some(mir::Expression::Boxed(kind, Box::new(read))),
+                _ => None,
+            });
         }
         match self.type_of(body, expression) {
             Ok(Type::Mixed) => Ok(Some(self.expression(body, expression)?)),
+            Ok(kind @ (Type::List(_) | Type::Table { .. })) => {
+                Ok(Some(mir::Expression::Boxed(kind, Box::new(self.expression(body, expression)?))))
+            }
             _ => Ok(None),
         }
     }
@@ -700,7 +708,11 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
 /// `string`s, or a `Set` of `int`s or `string`s.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
-    let held = |kind: &Concrete| built_in(kind) || matches!(kind, Concrete::Value(Type::Mixed));
+    let held = |kind: &Concrete| {
+        built_in(kind)
+            || matches!(kind, Concrete::Value(Type::Mixed))
+            || matches!(kind, Concrete::List(_) | Concrete::Map(..)) && is_built_in(kind)
+    };
     match kind {
         Concrete::List(element) => held(element),
         Concrete::Map(key, value) => built_in(key) && held(value),

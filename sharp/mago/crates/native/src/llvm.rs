@@ -152,7 +152,10 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
-        module.verify().map_err(|message| message.to_string())?;
+        module.verify().map_err(|message| {
+            let _ = std::fs::write("/tmp/th_ika7yk3twbiz/verify.log", message.to_string());
+            message.to_string()
+        })?;
     }
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
@@ -1727,7 +1730,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
         self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
-        let goes_on = self.statements(&function.body)?;
+        let goes_on = self.statements(&function.body).map_err(|failure| {
+            Failure::new(&format!("{}, in {}", failure.0, String::from_utf8_lossy(&function.name)))
+        })?;
         if self.jumps.blocks.keys().any(|name| !self.jumps.placed.contains(name)) {
             return Err(Failure::new("A label only a statement no run reaches holds"));
         }
