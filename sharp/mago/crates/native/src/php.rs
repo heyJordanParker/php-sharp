@@ -234,6 +234,7 @@ fn lower_reached(
         bound: 0,
         script: false,
         widened: HashSet::default(),
+        ending: HashMap::default(),
         kept: HashSet::default(),
         counting: HashMap::default(),
         traced,
@@ -566,6 +567,8 @@ struct Front<'program> {
     /// Whether the function being written is a script's, whose variables hold values of any type.
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
+    /// The flag a chain with `?->` in it sets when one of its `?->` found null, by the place of that `?->`.
+    ending: HashMap<(u32, u32), mir::Local>,
     /// The variables of the function being written that may hold nothing where they are read.
     unsettled: Vec<Vec<u8>>,
     /// The variables of the function being written that it passes where the call keeps the reference.
@@ -4369,8 +4372,8 @@ impl<'program> Front<'program> {
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
             Expression::Call(Call::Method(call)) => {
-                if expressions::short_circuits(call.object) {
-                    return self.refuse(expression, "A call after `?->`, which null skips whole");
+                if expressions::short_circuits(call.object) && !body.held.contains_key(&assign::place_of(call.object)) {
+                    return self.chained(body, expression, call);
                 }
                 let (object, class) = match self.receiver(body, call.object)? {
                     (object, Some(class)) => (object, class),
