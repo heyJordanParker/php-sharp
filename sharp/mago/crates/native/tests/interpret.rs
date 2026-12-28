@@ -11602,3 +11602,46 @@ class Sent
 
     Ok(())
 }
+
+/// PHP loops by reference over an array that the loop's variable itself holds by reference.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_loop_by_reference_writes_into_an_array_held_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Sorted
+{
+    private static function raise(array &$list): void
+    {
+        foreach ($list as &$one) {
+            $one += 10;
+        }
+    }
+
+    public static function start(int $none): int
+    {
+        $list = [1, 2];
+        self::raise($list);
+        echo $list[0], ',', $list[1], ' ';
+        $groups = ['a' => [3, 4], 'b' => [5]];
+        foreach ($groups as &$group) {
+            foreach ($group as $at => &$one) {
+                $one += $at + 20;
+            }
+        }
+        unset($group, $one);
+        echo $groups['a'][0], ',', $groups['a'][1], ' ', $groups['b'][0], PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Sorted.php", source)], b"Sorted", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "11,12 23,25 25\n0\n");
+
+    Ok(())
+}
