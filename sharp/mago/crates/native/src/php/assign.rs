@@ -14,6 +14,7 @@ use super::Front;
 use super::UNTOLD;
 use super::Value;
 use super::boxed;
+use super::reference;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
@@ -84,6 +85,25 @@ impl Front<'_> {
         assignment: &Expression<'_>,
         target: &Expression<'_>,
     ) -> Result<Value, Unsupported> {
+        // A variable held by reference keeps its array in a shared place, which a local of its own holds meanwhile.
+        if let Some(name) = reference::part_of_shared(body, target) {
+            let mut ran = Vec::new();
+            let mut found = None;
+            self.with_shared(body, name, false, &mut ran, |front, body, ran| {
+                let (value, kind) = front.assigned(body, assignment, target)?;
+                let class = front.class_of(body, &value);
+                let result = body.temporary((kind, class));
+                ran.push(mir::Statement::Set(result, value));
+                found = Some((result, kind));
+
+                Ok(())
+            })?;
+            let Some((result, kind)) = found else {
+                return self.refuse(target, "An assignment to this inside an expression");
+            };
+
+            return Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(result)), Vec::new()), kind));
+        }
         let appended = match assignment {
             Expression::Assignment(assignment) if matches!(target, Expression::ArrayAppend(_)) => Some(assignment.rhs),
             _ => None,

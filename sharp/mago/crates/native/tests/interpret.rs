@@ -12194,3 +12194,49 @@ class Files extends Bag
 
     Ok(())
 }
+
+/// PHP lets an expression write into an array that a `static` variable holds.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_expression_writes_into_the_array_of_a_static_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Names
+{
+    public static function upper(string $key): string
+    {
+        static $cache = [];
+
+        return $cache[$key] ??= strtoupper($key) . count($cache);
+    }
+
+    public static function seen(string $key): bool
+    {
+        static $seen = [];
+
+        if ($seen[$key] ??= false) {
+            return true;
+        }
+        $seen[$key] = true;
+
+        return false;
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::upper('a'), self::upper('b'), self::upper('a'), PHP_EOL;
+        echo var_export(self::seen('x'), true), var_export(self::seen('x'), true), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Names.php", source)], b"Names", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "A0B1A0\nfalsetrue\n0\n");
+
+    Ok(())
+}
