@@ -349,6 +349,28 @@ impl<'program> Front<'program, '_> {
         node: &impl HasSpan,
     ) -> Result<mir::Statement, Unsupported> {
         let tables = body.tables;
+        if let Some((local, instance)) = body.this.as_ref()
+            && let Some(plain) = tables.plain_base(&instance.class)
+        {
+            let mut values = vec![mir::Expression::Local(*local)];
+            if let Some(initializer) = initializer {
+                for argument in &initializer.argument_list.arguments {
+                    let Argument::Positional(argument) = argument else {
+                        return self.refuse(node, "A named argument");
+                    };
+                    values.push(self.expression_as(body, argument.value, Some(mir::Type::Mixed))?);
+                }
+            } else if !passed.is_empty() {
+                return self.refuse(node, "A constructor that gives its parameters to a class of plain PHP");
+            }
+            self.plain.borrow_mut().insert((plain.name.clone(), Vec::new()));
+
+            return Ok(mir::Statement::Evaluate(mir::Expression::Runtime(
+                "link new",
+                mir::Type::Mixed,
+                [vec![mir::Expression::Text(plain.name.clone())], values].concat(),
+            )));
+        }
         let Some((object, base)) = self.base_of(body) else {
             return self.refuse(node, "A `super(…)` or a `this(…)`");
         };
