@@ -2,75 +2,29 @@
 
 ## Request
 
-12-24, on a table that says "First build 42 s":
+12-24: "3s max", for a first build. The laws are 24.2 s of a 34.5 s first build; the rest is the work "The first build of a large project takes 42 s and 2 GB".
 
-> 3s max
+12-26: "I want to time everything in processor seconds, not clock seconds." Every number here is processor seconds, with its cores.
 
-- The laws are 24.2 s of a 34.5 s first build. The rest of the build is the work "The first build of a large project takes 42 s and 2 GB".
-
-12-26:
-
-> I want to time everything in processor seconds, not clock seconds. In all proejcts.
-
-> we also need processor count
-
-- Every number here is processor seconds, with the cores it ran on.
-
-> explore ALL of those libraries AND a prototype on php#
-> I want this to be absurdly fast
-
-- Five provers ran on the same 830 laws. Z3 ran in a prototype of `sharp`.
+12-26: "explore ALL of those libraries AND a prototype on php#", "I want this to be absurdly fast". Five provers ran on the same 830 laws, and Z3 in a prototype of `sharp`.
 
 12-28, returning revision 12:
 
-> I'd approve Z3 as the direction. I wouldn't approve revision 12 as written.
-
-> The most important thing to get right is the translation from PHP# into mathematics. Even a perfect solver will happily prove the wrong theorem if we give it one.
-
-- `sharp-laws` owns that translation as typed verification conditions, under "The verification conditions".
-
-> I wouldn't introduce Boogie itself as another runtime dependency. I'd copy its responsibility inside the existing Rust compiler.
-
-- The verification conditions take Boogie's place, inside `sharp-laws`.
-
-> I'd make the PHP# semantics the thing we test independently. Generate small programs and concrete inputs, evaluate them through PHP# itself, and compare those results with what the verification translation says. Include overflow, exceptions, recursion, collections, interfaces and combinations of those features.
-
-- "The meaning is tested against PHP#" below. It runs in `sharp`'s CI, never in a build.
-
-> A failed confirmation must leave the law unproven.
-
-- "Three verdicts" below.
-
-> I'd retain deterministic solver budgets and separately benchmark processor seconds for the complete law.
-
-- "One budget for each law" below, and Done when 2.
-
-> But the proposed final architecture hasn't been measured.
-
-- "One set of numbers" below says what was measured and on what. Done when 1 measures the architecture that ships.
-
-> Build typed terms directly, share identical expressions within the build, and measure how much solver setup remains necessary while preserving isolation between proofs.
-
-- "Terms built once" below.
-
-> Run a second solver on every build: No. Remove independent kernel verification: Yes, as an explicit trade-off. Treat the three-second build as established: No.
-
-- No build asks a second solver. The trade-off stands under User's perspective and in the Decision.
+> I'd approve Z3 as the direction. The most important thing to get right is the translation from PHP# into mathematics. I'd copy [Boogie's] responsibility inside the existing Rust compiler. I'd make the PHP# semantics the thing we test independently. A failed confirmation must leave the law unproven. I'd retain deterministic solver budgets and separately benchmark processor seconds for the complete law. Build typed terms directly, share identical expressions, and measure how much solver setup remains necessary while preserving isolation between proofs. Run a second solver on every build: No. Remove independent kernel verification: Yes, as an explicit trade-off.
 
 ## Related requests
 
-- **11-30:** "working against lean seems dodgy; is that their direction?"
-- **11-20:** "THE GOAL IS RAW FUCKING SPEED. We want INSTANT compilation." and "Not by skipping shit. Not by cahcing shit. By being fucking fast."
-- **10-21:** laws and their proofs are written in PHP#, and nobody reads Lean. That stays.
-- **12-27:** "Lean is for a person who writes them. Dafny asks a solver."
+- 11-30: "working against lean seems dodgy; is that their direction?"
+- 11-20: "Not by skipping shit. Not by cahcing shit. By being fucking fast."
+- 12-27: "Lean is for a person who writes them. Dafny asks a solver."
 
 ## Problem
 
-An agent builds a fresh checkout of a large project, as each CI run does. Its 830 laws take 135.5 processor seconds with Lean, the median of 3 on the Mac test host. One true law took 17 s and ended unproven.
+An agent builds a fresh checkout of a large project, as each CI run does. Its 830 laws take 135.5 processor seconds with Lean, the median of 3 by 0.24.154's build log. One true law took 17 s and ended unproven.
 
 ## Why
 
-A fresh checkout, a CI run and a save answer at once, so agents write laws without a cost.
+A fresh checkout, a CI run and a save answer at once, so agents write laws at no cost.
 
 ## Goal
 
@@ -82,12 +36,11 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws witho
 
 ## Root cause
 
-1. The agent waited 135.5 processor seconds for 830 laws, nearly all of it Lean searching for proofs.
-2. Lean is made for a person who writes the proofs. PHP# has nobody, so Lean tries one list of tactics on every law.
+1. The agent waited 135.5 processor seconds, nearly all of it Lean searching for proofs.
+2. Lean is made for a person who writes proofs. PHP# has nobody, so Lean tries one list of tactics on every law.
 
-**Root cause:** decision 057 proves laws with Lean, "Lean stays underneath". The Module's Precedent is Dafny, which gives each law to a solver.
-**Also causes:** Lean's files are 129 MB of the download, and a true law stays unproven.
-**Proof:** the same 830 laws with Z3 in the prototype: 2.27 processor seconds, all proven.
+**Root cause:** decision 057, "Lean stays underneath". The Module's Precedent is Dafny, which gives each law to a solver.
+**Proof:** the same 830 laws with Z3 in the prototype: 1.58 processor seconds, all proven.
 **Decided by:** the language owner.
 
 ## Solution
@@ -96,26 +49,14 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws witho
 
 ## Ways
 
-| | Lean, as today | `grind`, `lean-smt`, Lean-blaster | cvc5 | Z3, revision 12 | Z3, verification conditions |
-| --- | --- | --- | --- | --- | --- |
-| "3s max", laws in at most 2 | no: 135.5 | no: over 2,000 | no: 5.9 | yes: 2.27 | yes: 2.27 |
-| "absurdly fast" | no | no | no | yes | yes |
-| each of the 830 laws ends as today | yes | no: at most 720 | yes | yes | yes |
-| laws and proofs written in PHP# | yes | yes | yes | yes | yes |
-| no second solver in a build | yes | yes | yes | yes | yes |
-| PHP#'s meaning tested against PHP# | no | no | no | no | yes |
-| a failed confirmation leaves it unproven | n/a | n/a | no | no | yes |
-| a deterministic budget for a whole law | no | no | no | no: per case | yes |
-
-A Z3 proof checked in each build by Lean's kernel or cvc5 adds 5.9 to 135 processor seconds, so "3s max" refuses it.
+`shaping.md` holds the fit check of shape B against Lean, the Lean-based provers, cvc5, revision 12 and a kernel check per proof. Each other way fails "3s max": Lean 135.5, the Lean-based provers over 2,000, cvc5 5.9, a kernel check 5.9 to 135 more.
 
 ## User's perspective
 
-- **They get** a large project's laws proven in about 2 processor seconds instead of 135.5, and the value that breaks a false law where one is confirmed.
-- **A false law** is refused with `fails for` and its value when PHP#'s own meaning breaks it on that value. Otherwise it is refused as not proven, as today.
-- **They download** about 90 MB less: Lean's files go, and Z3 adds 37 MB.
-- **Stays:** every law, proof body and error text. Every law that builds today builds after this ships.
-- **They give up an independently checked proof.** Lean's kernel checks each proof Lean finds. Z3's "no such value" is final, as in Dafny. A fault in Z3 itself could pass a false law. Checking Z3's proofs in every build costs more than the whole build may take. The tests of PHP#'s meaning catch a fault in the translation, which is the part PHP# writes.
+- **They get** a large project's laws in about 1.6 processor seconds instead of 135.5, and the value that breaks a false law where PHP#'s meaning confirms it.
+- **They download** about 90 MB less: Lean goes, Z3 adds 37 MB.
+- **Stays:** every law, proof body and error text. Every law that builds today builds after this.
+- **They give up an independently checked proof.** Z3's "no such value" is final, as in Dafny, so a fault in Z3 could pass a false law. A check per build costs more than the build may take.
 
 ## UX
 
@@ -126,88 +67,61 @@ A Z3 proof checked in each build by Lean's kernel or cvc5 adds 5.9 to 135 proces
   error[law-unproven]: law timesIsZero is not proven
     when n > 0, still to show: m.add(m.times(n - 1)).amount == 0
 +   fails for: m = Money(1, ""), n = 1
-    help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)
 ```
 
-3. Where no value is confirmed, the same error prints without `fails for`, as today.
-
-The language owner approved `fails for` on 12-24. UX.md of `sharp/mago` gains no section.
+3. Where no value is confirmed, the error prints as today. The language owner approved `fails for` on 12-24.
 
 ## Architecture
 
 ```diff title="sharp build, with laws to prove"
-  sharp build
-    read and check the code                          <- as today
-    crates/sharp-laws                                <- was crates/sharp-lean
--     translate each law, and the code it reaches, to Lean
--     unpack Lean, load its library, elaborate every module
--     search a proof with fixed steps, then freely
--     check the proof with Lean's kernel
-+     meaning: each law's cases as typed verification conditions
-+     evaluate: a condition on concrete values, every call run to its end
-+     z3: each condition as one question, within the law's budget
-+     verdict: proven, broken (the evaluator confirms the value), or unproven
-    refuse the files whose law isn't proven          <- as today
-    keep each outcome in .sharp/proofs.json          <- as today
+  read and check the code                       <- as today
+  crates/sharp-laws                             <- was crates/sharp-lean
+-   translate each law to Lean, load Lean, search a proof, check it in the kernel
++   meaning: each law's cases as typed verification conditions
++   evaluate: a condition on concrete values, every call run to its end
++   z3: each group of up to 16 cases in one context, within the law's budget
++   verdict: proven, broken (evaluate confirms the value), or unproven
+  refuse the files whose law isn't proven       <- as today
+  keep each outcome in .sharp/proofs.json       <- as today
 ```
 
-**The fault in revision 12:** its translation wrote Z3 terms straight from the analyzer's tree, so PHP#'s meaning lived nowhere it could be tested alone, and a value Z3 named stayed a broken verdict when confirming it failed.
+**The fault in revision 12:** it wrote Z3 terms straight from the analyzer's tree, so PHP#'s meaning lived nowhere it could be tested alone.
 
-**The boundaries.** `meaning` alone knows PHP#: each operation, such as `+` on `int` with its overflow throw, is defined once there. `z3` alone knows Z3. `evaluate` runs conditions, and knows neither. `verdict` decides from the two answers.
+**The boundaries.** `meaning` alone knows PHP#: each operation, such as `+` on `int` with its overflow throw, is defined once there. `z3` alone knows Z3. `evaluate` knows neither. `verdict` decides from both answers.
 
 ### The verification conditions
 
-A verification condition is compiler data: a typed term tree with the case's assumptions, its goal, and the definitions of the methods it reaches. Its types are PHP#'s: `int` with 64-bit limits, `bool`, a class, struct or enum as a data type, `List`, `Map`, `Res`, `Option`, and a value of an interface as an unknown type with its pure members. `questions.md` holds how each form of PHP# is written. A method that calls itself is written out a few calls deep, its last call unknown, as Dafny's fuel does. A form `meaning` can't write is refused with today's text.
+A condition is compiler data: a typed term tree with the case's assumptions, its goal, and the definitions of the methods it reaches, each method given one way. `questions.md` holds how each form of PHP# is written. A form `meaning` can't write is refused with today's text.
 
 ### Three verdicts
 
-- **Proven:** Z3 finds no value that breaks the condition. With an unknown last call, this holds for every result that call could have.
-- **Broken:** Z3 names values, and `evaluate` runs the case on them, every call to its end, and the goal is false. `fails for` prints them.
-- **Unproven:** neither. A value the evaluator doesn't confirm sends the law to the next round, and after the last one it ends unproven.
-
-The language owner's `down(n)`, with `0 <= n <= 3`, written out 2 calls deep, gets `n = 2` from Z3. `evaluate` runs `down(2)` to 0, the goal holds, and round 3 proves it.
+- **Proven:** Z3 finds no value that breaks the condition.
+- **Broken:** Z3 names values, `evaluate` runs the case on them to its end, and the goal is false.
+- **Unproven:** neither. An unconfirmed value sends the law to the next round, and after the last it ends unproven.
 
 ### The meaning is tested against PHP#
 
-`sharp`'s CI generates small PHP# programs and concrete inputs, as Csmith does for C compilers: `int` arithmetic at its limits, throws, recursion, `List` and `Map`, interfaces, and their combinations. Each program runs three ways, which must agree:
-
-1. `sharp run`, PHP#'s own runtime.
-2. `evaluate` on the program's verification conditions.
-3. Z3 on the same conditions with the inputs fixed.
-
-A difference names the program, the input and the three results. The twins of revision 12, a false copy of each law of the spec, the library and `sharp/mago/tests/laws.rs`, stay as regression tests.
+`sharp`'s CI generates small programs and inputs, as Csmith does: `int` at its limits, throws, recursion, `List`, `Map`, interfaces, and their combinations. `sharp run`, `evaluate`, and Z3 with the inputs fixed must agree on each.
 
 ### One budget for each law
 
-A law gets one count of Z3's steps for all its cases, rounds and smaller values, and one count of `evaluate`'s steps for confirming. Both counts end the same way on every machine with the same Z3 build. Processor seconds are measured apart from them, per whole law, on the Mac test host, by Done when 2. `questions.md` holds the counts.
+One count of Z3 steps, 2,600,000, serves all of a law's cases and rounds; `questions.md` holds the rounds. Steps end the same on every machine with the same Z3 build: on the 830 laws, Mac and Linux arm64 gave every case the same steps in 3 runs. A law's steps in its group differ from asked alone by 6% at the median and 2.4 times at most, 2,710 against 1,108. The largest law takes 630,123, so the budget leaves room above both. Processor seconds are measured per law, apart from the steps.
 
 ### Terms built once
 
-`meaning` writes each term once for the build: two equal terms are one value, so a term the cases of many laws share is built and kept once. Z3 gets them per group of up to 16 cases of one file, in one Z3 context, in a fixed order, and each case gets a fresh solver in that context, so no question sees another's facts. A context kept for a whole worker would see groups in the order the threads take them, and Z3's search, and so its steps, would depend on that order. In the prototype, writing each repeated term once took its questions from 678 MB to 22 MB, and building Z3's terms is about a third of its time, so `meaning` hands Z3 shared terms directly, never text.
+`meaning` builds each term once for the build, and hands Z3 shared terms, never text. Each group of up to 16 cases of one file gets one Z3 context in a fixed order, and each case a fresh solver in it, so no case sees another's facts. A context per case costs 6.67 processor seconds instead of 1.58 and changes no verdict. The checker writes no file per library declaration, so `Type.ARRAY` and `Type.array` can't collide.
 
 ### One set of numbers
 
-Every number here comes from prototype 80f9837eaac on the Mac test host's 20 cores, the median of 3, on the large project's 830 laws:
+[how-it-is-built.md](how-it-is-built.md) holds them, from one prototype run.
 
-- **Lean:** 135.5 processor seconds.
-- **Z3:** 2.27, of which 0.57 asks each proof a second time, which this design drops.
-- **A new web project's whole first build:** 0.34.
+### The five questions and the Decision
 
-The large project's whole first build is not measured: its copy had 1,756 errors outside the laws. Its 3 processor seconds belong to the work "The first build of a large project takes 42 s and 2 GB".
+[how-it-is-built.md](how-it-is-built.md) holds both: Dafny is the one Precedent, and decision 122, "A solver proves the laws", replaces 109 and 057's parts on Lean.
 
-### The five questions
+### Breadboard
 
-1. **One Precedent?** Dafny: verification conditions, as Boogie writes them, decided by Z3. Deviations: Z3 runs inside `sharp`, and Boogie's role is a part of `sharp-laws`.
-2. **For the whole Module?** Yes. Lean was the deviation.
-3. **What does the work need?** The meaning of each PHP# operation, stored once in `meaning`; each law's conditions, worked out from it; Z3's answer and the evaluator's, worked out from those.
-4. **Does today's Architecture support it?** No. It writes for Lean, so `sharp-lean` becomes `sharp-laws` with the four parts above.
-5. **One simple call?** Yes: `sharp build`.
-
-### Decisions
-
-`docs/decisions/116-a-solver-proves-the-laws.md` replaces 109, whose file goes, and the parts of 057 on Lean:
-
-> A law is a claim over every value, and nobody writes its proof but in PHP#. So PHP# turns each law into typed verification conditions, and the solver Z3 decides them, as Dafny does through Boogie. Z3's proof is final: PHP# gives up the independent check Lean's kernel made, because it costs more than a whole build may take. PHP#'s meaning of each operation is stored once, and `sharp`'s CI tests it against PHP#'s runtime on generated programs. A law is broken only when PHP#'s meaning confirms the value; otherwise it is unproven. A second solver in each build was refused, because it adds 5.9 processor seconds.
+None: no screen. The four parts above are the code affordances.
 
 ## sharp, `sharp/mago`
 
@@ -349,45 +263,32 @@ The large project's whole first build is not measured: its copy had 1,756 errors
 
 ## Related work
 
-Decisions: `docs/decisions/057-laws-and-lean-files.md` keeps what a law is and how its body proves it.
-
-Designs:
-
-- `the-law-checker-starts-ready/design.md` is replaced.
-- `a-false-law-shows-its-value/design.md` searches values by running a law's own code, once the interpreter is in `sharp`. A value it finds is broken only once `evaluate` confirms it, as here.
-- `a-save-reads-what-the-edit-reaches/design.md` cuts the rest of a save, and keeps `proofs.json`.
-
+Decisions: 057 keeps what a law is. 109 goes.
+Designs: `the-law-checker-starts-ready` is replaced; `a-false-law-shows-its-value` confirms each value through `evaluate`.
 Other projects: none.
 
 ## Overlaps
 
-- "Calls itself on a smaller value" stood in the analyzer and in `sharp-lean`. The analyzer owns it.
-- What a PHP# operation means stood in each place that wrote Lean or Z3. `meaning` in `sharp-laws` owns it.
+- What a PHP# operation means stood in each writer of Lean or Z3. `meaning` owns it.
 
 ## Verification
 
-`verification.md` lists each check: every law ends as before, PHP#'s meaning agrees with its runtime on generated programs, and a value is printed only when confirmed.
+`verification.md` lists each check.
 
 ## Done when
 
-On the `sharp` that CI built, on the Mac test host, each number the median of 3 with the cores it ran on:
+On the `sharp` CI built, Mac test host, median of 3, with its cores:
 
-1. The frozen project's first build spends at most 2 processor seconds on its laws, by the build's log. Today: 135.5.
-2. The build's log names each law's processor seconds and Z3 steps; the slowest law takes at most 1 processor second, and every law ends with the same steps on the Mac and on Linux.
-3. The generated-program tests of PHP#'s meaning pass in CI: `sharp run`, `evaluate` and Z3 agree on every program, and a copy of `sharp` whose `meaning` writes `+` on `int` without its overflow throw fails them.
-4. `down(n)` with `0 <= n <= 3` ends proven, and no law prints a `fails for` value the evaluator didn't confirm: a test in `sharp/mago/tests/laws.rs`.
-5. The two methods `isEven` and `isOdd`, which call each other, leave `alwaysEven`, `neverEven` and `nonsense` refused, each with its confirmed value.
-6. That first build and all its processes peak at no more memory than 0.24.201's, today 2.5 GB, and `ps` shows no solver process.
-7. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing, and the archive is at least 90 MB smaller than 0.24.201's.
+1. The frozen project's first build spends at most 2 processor seconds on its laws, by its log.
+2. The log names each law's seconds and steps; the slowest law takes at most 1, and every law ends with the same steps on Mac and Linux.
+3. The generated-program tests pass, and a `sharp` whose `+` on `int` drops its overflow throw fails them.
+4. `down(n)` with `0 <= n <= 3` ends proven, and no `fails for` prints an unconfirmed value.
+5. `isEven` and `isOdd`, calling each other, leave `alwaysEven`, `neverEven` and `nonsense` refused with values.
+6. Memory peaks no higher than 0.24.201's 2.5 GB, and no solver process runs.
+7. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing; the archive is 90 MB smaller.
 
 ## Revisions
 
-- 13: the language owner's review of 12-28. Each law becomes typed verification conditions in `sharp-laws`, as Dafny does through Boogie; three verdicts, a value broken only once the evaluator confirms it; PHP#'s meaning tested against `sharp run` on generated programs in CI; one step budget per law, its processor seconds measured apart; one set of numbers, from one prototype run; each term written once for the build and handed to Z3 directly; the lost kernel check stated as a trade-off. Refused in 12: "facts can't contradict" claimed as proof of correctness, a value that failed confirmation kept as broken, limits per case read as a processor-second ceiling, numbers from 823- and 830-law runs mixed, and a whole build taken as measured.
-- 12: each fixed fact follows from the question's other facts, with the reason; no new refusal, since every form the translation knows gets a true law and a false twin in `sharp`'s CI. Refused in 11: fixed facts tested one by one, and `law-form-untested` could stop a law that builds today.
-- 11: each method given as definitions alone, one way in a question, in place of asking each proof the other way round; the laws at most 2 of the 3 processor seconds, with the processor count; the whole first build of a new web project measured. Refused in 10: no measured first build, a contradiction harder than 1,000 steps, and a refusal the UX lacked.
-- 10: each proven question asked the other way round in 1,000 steps, which keeps the laws at 2.27 processor seconds on the Mac. Measured in 9: 25,000 steps took the laws to 3.41, and the filter it named asks 708 questions, not 179.
-- 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
-- 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.
-- 7: the prototype's newest numbers, with the Mac and the spec run. Refused in 6: results nobody had seen, a limit that fitted one law, and memory it didn't explain.
-- 6: Z3 takes cvc5's place, and a changed law is asked in three rounds.
-- 1 to 5: with cvc5.
+- 14: measured one context per group against one per case, and Mac against Linux; the other-way ask dropped; no file per library declaration; detail moved to side files. Refused in 13: Mac and Linux unmeasured, isolation's cost unmeasured, a design over 10,000 characters.
+- 13: typed verification conditions, three verdicts, meaning tested against PHP#, one budget per law. Refused in 12: no tested meaning, an unconfirmed value kept as broken.
+- 1 to 12: cvc5, then Z3 with per-case limits; `how-it-is-built.md` keeps their numbers.

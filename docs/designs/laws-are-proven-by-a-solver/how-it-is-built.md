@@ -9,6 +9,10 @@
 
 ## Time and load
 
+**One set of numbers, which design.md rests on.**
+
+Prototype 80f9837eaac, frozen project, 830 laws, Mac test host's 20 cores, median of 3: Z3 1.58 (Linux 1.18). Lean's 135.5 is 0.24.154's log. The large project's whole build is not timed: its copy stops at 1,756 errors outside the laws.
+
 **Earlier runs, kept for their history.** Design.md's "One set of numbers" holds the numbers this design rests on. The Mac test host's 20 cores, with revision 10's limits and the second ask, on the 823 laws of an older copy, at a load of about 20:
 
 - **First build:** 2.91, 2.96 and 3.17 processor seconds, median 2.96. About 0.13 is translation.
@@ -53,3 +57,17 @@ PHP#'s build makes Z3 5.5.0 from its source, pinned by SHA-256, and keeps the st
 ## A second solver
 
 No build asks one. cvc5 gave the same answers as Z3 on all 830 laws and their false twins, and asking it in every build would add 5.9 processor seconds. It reads the same conditions, so it would miss a fault in `meaning`; the generated-program tests catch that.
+
+## The five questions
+
+1. **One Precedent?** Dafny. Deviations: Z3 runs inside `sharp`, and Boogie's role is a part of `sharp-laws`.
+2. **For the whole Module?** Yes. Lean was the deviation.
+3. **What does the work need?** Each operation's meaning, stored once in `meaning`; each law's conditions, worked out from it; the verdict, from Z3 and `evaluate`.
+4. **Does today's Architecture support it?** No: it writes for Lean, so `sharp-lean` becomes `sharp-laws`.
+5. **One simple call?** Yes: `sharp build`.
+
+## Decisions
+
+A new decision, 122, "A solver proves the laws", replaces 109, whose file goes, and 057's parts on Lean:
+
+> PHP# turns each law into typed verification conditions, and Z3 decides them, as Dafny does through Boogie. Z3's proof is final: PHP# gives up the check Lean's kernel made, because it costs more than a build may take. PHP#'s meaning of each operation is stored once and tested against its runtime on generated programs. A law is broken only when that meaning confirms the value.

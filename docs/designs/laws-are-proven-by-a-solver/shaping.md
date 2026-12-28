@@ -19,6 +19,8 @@ An agent builds a fresh checkout of a large project. Its 830 laws take 135.5 pro
 - R10: the next speed comes from building the solver's inputs, not from solving ("Build typed terms directly, share identical expressions").
 - R11: no other check is rewritten here ("I wouldn't rewrite unrelated existing checks as part of this change").
 - R12: every law that builds today ends as it does today.
+- R13: a law ends the same in CI on Linux as on a builder's Mac.
+- R14: no proof sees another's facts ("preserving isolation between proofs").
 
 ## Shapes
 
@@ -43,10 +45,14 @@ An agent builds a fresh checkout of a large project. Its 830 laws take 135.5 pro
 | R10 | no | yes | yes |
 | R11 | yes | yes | yes |
 | R12 | yes | yes | yes |
+| R13 | yes | yes | yes |
+| R14 | yes | yes | yes |
 
 **B is picked.**
 
 ## Spikes
+
+- Prototype 80f9837eaac, 830 laws, 874 cases, median of 3: Mac and Linux arm64 give every case the same verdict and steps. One Z3 context per group of 16 cases with a fresh solver per case: 1.58 processor seconds on the Mac; one context per case: 6.67, no verdict changed, 713 laws change steps by 6% at the median and 2.4 times at most. B keeps one context per group.
 
 - Prototype 80f9837eaac, `solve/ask.rs` and `solve.rs:660`: a case whose values fail confirmation ends `Ended::Broken(None)`, "no value of it is confirmed". R7 holds in A only for printing.
 - The language owner's run, `down(n)` with `0 <= n <= 3`: written out 2 deep, Z3 names `n = 2`; 4 deep, proven. Under B, the evaluator runs `down(2)` to 0, the claim holds, and the next round proves it.
