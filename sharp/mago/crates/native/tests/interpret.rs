@@ -12853,3 +12853,55 @@ echo Log::$said;
 
     Ok(())
 }
+
+/// PHP ends a whole chain with null where a `?->` in it finds null, and runs none of the rest.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_after_a_null_safe_call_is_skipped_with_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Limit
+{
+    public function next(): Limit
+    {
+        echo \"next\\n\";
+
+        return $this;
+    }
+
+    public function done(): string
+    {
+        return 'done';
+    }
+}
+
+class Chain
+{
+    private static function make(bool $present): ?Limit
+    {
+        return $present ? new Limit() : null;
+    }
+
+    public static function start(int $none): int
+    {
+        $found = self::make(true);
+        $missing = self::make(false);
+        echo $found?->next()->done(), \"\\n\";
+        var_export($missing?->next()->done());
+        echo \"\\n\";
+        $missing?->next()->next();
+        echo \"end\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Chain.php", source)], b"Chain", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "next\ndone\nNULL\nend\n0\n");
+
+    Ok(())
+}
