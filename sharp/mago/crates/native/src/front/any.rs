@@ -13,11 +13,16 @@ use mago_syntax::cst::TypePattern;
 use super::Body;
 use super::Concrete;
 use super::Front;
+use super::Instance;
 use super::Kind;
 use super::Unsupported;
+use super::attributes::answers_to;
 use super::inheritance;
+use super::members::classes;
+use super::reflect::by_text;
 use super::shape_of;
 use super::tuple_type;
+use super::type_of::type_text;
 use crate::mir;
 use crate::mir::Type;
 
@@ -221,6 +226,9 @@ impl<'program> Front<'program, '_> {
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
         let class_value = matches!(hint, Hint::Generic(generic) if generic.name.value == b"Class");
+        if let Some(classed) = self.class_value_test(body, held, hint) {
+            return Ok(classed);
+        }
         // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
             Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)))
@@ -263,6 +271,84 @@ impl<'program> Front<'program, '_> {
         };
 
         Ok((test, mir::Expression::Unboxed(kind, value), kind))
+    }
+
+    /// What `type_test` gives for `Class<T>` of a class or an interface named alone, or of `Object`, `Any` or `Any?`,
+    /// spec section 25: a `string` that names a class value of one, by PHP#'s dots or PHP's backslashes, read as the
+    /// text a class value holds it by.
+    fn class_value_test(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        hint: &Hint<'_>,
+    ) -> Option<(mir::Expression, mir::Expression, Type)> {
+        let Hint::Generic(generic) = hint else {
+            return None;
+        };
+        let mut arguments = generic.type_arguments.arguments.iter();
+        let (b"Class", Some(argument), None) = (generic.name.value, arguments.next(), arguments.next()) else {
+            return None;
+        };
+        let argument = match argument {
+            Hint::Nullable(nullable) if matches!(nullable.hint, Hint::Mixed(_)) => nullable.hint,
+            argument => argument,
+        };
+        // Which class values name a type, and which of them a class is.
+        let (every, class) = match argument {
+            Hint::Mixed(_) => (true, None),
+            Hint::Object(_) => (false, None),
+            Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
+                let key = self.checked.names().get(name).to_ascii_lowercase();
+                let interface = body.tables.interfaces.contains_key(&key);
+                if !interface && !body.tables.templates.contains_key(&key) {
+                    return None;
+                }
+
+                (false, Some(key))
+            }
+            _ => return None,
+        };
+        let wanted = class.map(|key| {
+            type_text(
+                &body.tables.templates,
+                &body.tables.interfaces,
+                &Concrete::Object(Instance { class: key, arguments: Vec::new() }),
+            )
+        });
+        let mut named: Vec<Vec<u8>> = classes(body.tables)
+            .into_iter()
+            .filter(|(instance, _)| match &wanted {
+                Some(Some(wanted)) => answers_to(body.tables, &instance.class).contains(wanted),
+                _ => true,
+            })
+            .map(|(_, text)| text)
+            .collect();
+        if every {
+            named.extend([&b"int"[..], b"float", b"bool", b"string"].map(<[u8]>::to_vec));
+        }
+        let text = body.temporary(Type::Text);
+        let found = body.temporary(Type::Text);
+        let arms = named.into_iter().flat_map(|written| {
+            let dotted: Vec<u8> = written.iter().map(|&byte| if byte == b'\\' { b'.' } else { byte }).collect();
+            let value = mir::Expression::Text(written.clone());
+            let other = (dotted != written).then(|| (dotted, value.clone()));
+
+            std::iter::once((written, value)).chain(other)
+        });
+        let matched = by_text(arms.collect(), text, &mir::Expression::Null(Type::Text));
+        let read = mir::Expression::Unboxed(Type::Text, Box::new(mir::Expression::Local(held)));
+        let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(found)));
+        let matched = mir::Expression::Then(
+            Box::new(mir::Expression::Assign(text, Box::new(read))),
+            Box::new(mir::Expression::Then(
+                Box::new(mir::Expression::Assign(found, Box::new(matched))),
+                Box::new(mir::Expression::Unary(mir::Unary::Not, Box::new(null))),
+            )),
+        );
+        let string = mir::Expression::IsKind(Type::Text, Box::new(mir::Expression::Local(held)));
+        let fits = mir::Expression::And(Box::new(string), Box::new(matched));
+
+        Some((fits, mir::Expression::Local(found), Type::Text))
     }
 
     /// Whether the value of any type `held` holds is a `List` of one value of each of the `elements`, and what reads it
