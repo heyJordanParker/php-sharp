@@ -3744,6 +3744,24 @@ impl<'program> Front<'program> {
         Ok((place, key))
     }
 
+    /// `$one = &$object->name`, which makes the variable hold the shared value the property holds.
+    fn variable_bound(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        (name, holder): (&[u8], mir::Local),
+        source: &Access<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let (object, class, index, field) = self.property(body, source)?;
+        if !self.celled(&field) {
+            return self.refuse(expression, "A reference of this form");
+        }
+        body.set.insert(name.to_vec());
+        let cell = mir::Expression::Field(Box::new(object), class, index);
+
+        Ok(mir::Statement::Set(holder, cell))
+    }
+
     /// `$object->name = &$one`, which makes the property hold the shared value a variable or a static property holds.
     fn bound_property(
         &mut self,
@@ -3962,6 +3980,17 @@ impl<'program> Front<'program> {
             {
                 body.set.extend([one.name.to_vec(), other.name.to_vec()]);
                 return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && let Expression::Access(held @ (Access::StaticProperty(_) | Access::Property(_))) =
+                        prefix.operand
+                    && let Some(&holder) = body.shared.get(one.name) =>
+            {
+                return self.variable_bound(body, expression, (one.name, holder), held);
             }
             Expression::Assignment(assignment)
                 if assignment.operator.is_assign()
