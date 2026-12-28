@@ -13292,7 +13292,7 @@ impl<'program, 'check> Front<'program, 'check> {
         for value in answers {
             let found = self.checked.types().expression_type(value);
             match self.concrete(found, body.arguments) {
-                Some(Concrete::Async(_)) if found.is_some_and(|found| found.types.len() > 1) => {
+                Some(Concrete::Async(_)) if found.types.len() > 1 => {
                     return self.refuse(value, "A lambda that gives a `T|Async<T>` in one expression");
                 }
                 Some(Concrete::Async(_)) => waited = true,
