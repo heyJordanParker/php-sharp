@@ -12415,3 +12415,51 @@ class Fall
 
     Ok(())
 }
+
+/// PHP lets a method of a class take more parameters than the one it overrides, and a call with those arguments runs it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_with_more_arguments_than_the_interface_method_takes_reaches_the_override()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Maker
+{
+    public function make(string $name): string;
+}
+
+class Loud implements Maker
+{
+    public function make(string $name, ?string $mark = null): string
+    {
+        return strtoupper($name) . ($mark ?? '');
+    }
+}
+
+class Shop
+{
+    public static function start(int $none): int
+    {
+        $maker = new Loud();
+        if ($maker instanceof Maker) {
+            echo self::run($maker), \"\\n\";
+        }
+
+        return $none;
+    }
+
+    private static function run(Maker $maker): string
+    {
+        return $maker->make('a', '!');
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Shop.php", source)], b"Shop", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "A!\n0\n");
+
+    Ok(())
+}

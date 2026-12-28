@@ -4430,6 +4430,14 @@ impl<'program> Front<'program> {
                 _ => self.refuse(expression, "A call of a method the class does not declare"),
             };
         };
+        // An override may take more parameters than the method of its parent, so a call with more arguments goes to
+        // the method of the object's own class, by its name.
+        if let Some(object) = &receiver
+            && magic.is_none()
+            && self.widened(class, name.value, method, list.arguments.as_slice())
+        {
+            return self.named(body, boxed(Type::Object, object.clone()), selector, list);
+        }
         let is_private = |method: &Method<'_>| method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
         // A private method of the class being written is the one its own methods call.
         if receiver.is_some()
@@ -4585,6 +4593,29 @@ impl<'program> Front<'program> {
             given(mir::Expression::Text(name.to_vec()), Type::Text, called.0),
             given(mir::Expression::ArrayOf(items), Type::Array, passed.0),
         ])
+    }
+
+    /// Whether a call passes more arguments than the method takes, and a class below its class declares the method with
+    /// parameters for them, none of which takes its argument by reference.
+    fn widened(&self, class: usize, name: &[u8], method: &Method<'_>, arguments: &[Argument<'_>]) -> bool {
+        let taken = method.parameter_list.parameters.len();
+        if arguments.len() <= taken || parameters::spreads(arguments) {
+            return false;
+        }
+        let declares = |below: usize| self.find_method(below, name).filter(|found| !std::ptr::eq(*found, method));
+        let mut wider = false;
+        for below in self.below(class) {
+            let Some(found) = declares(below) else {
+                continue;
+            };
+            let list = &found.parameter_list.parameters;
+            if list.iter().skip(taken).take(arguments.len() - taken).any(|parameter| parameter.ampersand.is_some()) {
+                return false;
+            }
+            wider |= list.len() > taken;
+        }
+
+        wider
     }
 
     /// Whether some class extends this one.
