@@ -36,6 +36,20 @@ const BASELINE = 'sharp/baseline/spec';
 const NATIVE_BASELINE = 'sharp/baseline/native-spec';
 const SELF_TEST = 'sharp/spec-self-test.md';
 const HARNESS = 'sharp/harness';
+
+// What a program catches where an example claims that PHP class: the PHP# type that extends it, which the spec's table of
+// exception types lists, or `Throwable` for the PHP classes a PHP# file can't name without an import.
+const NATIVE_CATCHES = [
+    'TypeError' => 'Throwable',
+    'ArgumentCountError' => 'Throwable',
+    'Error' => 'Throwable',
+    'ValueError' => 'ArgumentException',
+    'LogicException' => 'InvalidOperationException',
+    'UnexpectedValueException' => 'FormatException',
+    'DivisionByZeroError' => 'DivideByZeroException',
+    'ArithmeticError' => 'OverflowException',
+    'RuntimeException' => 'IOException',
+];
 // Records nothing itself: sharp's native compiler writes what each call of `value` is given.
 const NATIVE_OUTCOME = "namespace App;\n\ninternal class Outcome\n{\n    public static void value<T>(int line, T value) {}\n}\n";
 // What measures an example: this script. A pull request that changes it changes nothing else that runs, so a feature
@@ -1566,7 +1580,8 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
         static function (array $m) use ($claims): string {
-            $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            $claimed = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            $class = NATIVE_CATCHES[$claimed] ?? $claimed;
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
