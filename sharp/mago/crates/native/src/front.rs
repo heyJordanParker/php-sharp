@@ -1889,8 +1889,11 @@ impl Tables {
                         && matches!(method.returns, Some(Type::List(_) | Type::Table { .. }))
                         && let Some((_, declared)) = inheritance::declaration(&templates, &instance.class, name)
                         && let Some(returns) = declared.returns.as_ref().and_then(|returns| returns.with(&[]))
+                        && method.by_ref.is_none()
                     {
-                        widened.push((index, slot.index, method.id, method.parameters.clone(), returns));
+                        let receiver = (!method.is_static).then_some(Type::Object);
+                        let taken = receiver.into_iter().chain(method.parameters.iter().copied()).collect();
+                        widened.push((index, slot.index, method.id, taken, returns));
                     }
                     method.id
                 } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
