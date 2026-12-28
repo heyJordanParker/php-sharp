@@ -996,6 +996,10 @@ struct Signature {
     arguments: Vec<(Vec<u8>, Concrete)>,
 }
 
+/// A method whose slot gives an `Iterable` where it gives a `List` or a `Map`: its class, its slot, its function, what
+/// the function takes, and what it gives.
+type Widened = (usize, usize, mir::FunctionId, Vec<Type>, Concrete);
+
 /// A struct the program holds: the class, its name, and each field `==` compares, with its place.
 type Struct = (Instance, mir::ClassId, Vec<u8>, Vec<(usize, Concrete)>);
 
@@ -1690,6 +1694,7 @@ impl Tables {
         ordered.sort_by_key(|(_, slot)| slot.index);
         // The slots a case of an enum with data fills with its enum's methods, once every method has its signature.
         let mut inherited: Vec<(usize, usize, Instance, Vec<u8>)> = Vec::new();
+        let mut widened: Vec<Widened> = Vec::new();
         let facts = facts::records(&templates, &interfaces, instances.iter().chain(&implemented));
         for (index, instance) in instances.into_iter().enumerate() {
             let template = templates.get(&instance.class).ok_or_else(|| unknown(&instance.class))?;
@@ -1878,6 +1883,15 @@ impl Tables {
                     continue;
                 }
                 let function = if let Some(method) = found {
+                    // A method that gives a `List` or a `Map` where the slot's gives an `Iterable` runs through a function
+                    // of its own, which gives the `Iterable`.
+                    if slot.returns == Some(Type::Async)
+                        && matches!(method.returns, Some(Type::List(_) | Type::Table { .. }))
+                        && let Some((_, declared)) = inheritance::declaration(&templates, &instance.class, name)
+                        && let Some(returns) = declared.returns.as_ref().and_then(|returns| returns.with(&[]))
+                    {
+                        widened.push((index, slot.index, method.id, method.parameters.clone(), returns));
+                    }
                     method.id
                 } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
                     let function = mir::FunctionId(next);
@@ -2286,6 +2300,7 @@ impl Tables {
         };
         tables.add_struct_equalities(&structs);
         tables.key_classes();
+        tables.widen_slots(&widened);
 
         Ok(tables)
     }
@@ -2490,7 +2505,6 @@ impl Tables {
         mir::Program { classes, functions, main, worker, facts: self.facts.clone() }
     }
 
-    /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
     /// Gives the added class a slot for each of `functions`, after the ones it has.
     fn answer_shorter(&self, class: mir::ClassId, functions: Vec<mir::FunctionId>) {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2499,6 +2513,7 @@ impl Tables {
         }
     }
 
+    /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
     fn add_class(&self, name: &[u8], fields: Vec<Type>, function: Option<mir::FunctionId>) -> mir::ClassId {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
         let found = added.classes.iter().position(|class| {
@@ -2812,6 +2827,84 @@ impl Tables {
     }
 
     /// The function that gives each element of a `List` of `element`, as an `Iterable` of them does.
+    /// Gives each method of `widened` a function of its own in its slot, which gives the `Iterable` of what the method
+    /// gives.
+    fn widen_slots(&mut self, widened: &[Widened]) {
+        for (class, slot, function, parameters, returns) in widened {
+            let held = mir::Local(parameters.len());
+            let arguments = (0..parameters.len()).map(|index| mir::Expression::Local(mir::Local(index))).collect();
+            let Some(converted) = self.iterable_of(returns, mir::Expression::Call(*function, arguments), held) else {
+                continue;
+            };
+            let number = self.number_function();
+            let mut locals = parameters.clone();
+            locals.push(returns.kind());
+            self.write_function(
+                number,
+                mir::Function {
+                    name: b"iterable".to_vec(),
+                    parameters: parameters.len(),
+                    locals,
+                    returns: Some(Type::Async),
+                    asynchronous: false,
+                    yields: None,
+                    body: vec![mir::Statement::Return(Some(converted))],
+                },
+            );
+            if let Some(place) = self.layouts.get_mut(*class).and_then(|class| class.methods.get_mut(*slot)) {
+                *place = Some(number);
+            }
+        }
+    }
+
+    /// The `Iterable` of the `List` or `Map` of the type `found` that `collection` gives, which `held` holds. It keeps
+    /// what gives the collection back as a value of any type, so an `is` of the `Iterable` asks whether it was a `List`
+    /// or a `Map`.
+    fn iterable_of(&self, found: &Concrete, collection: mir::Expression, held: mir::Local) -> Option<mir::Expression> {
+        let walk = match found {
+            Concrete::List(element) if !matches!(**element, Concrete::Nullable(_)) => {
+                self.walk(ELEMENTS, element.kind(), None, None)?
+            }
+            Concrete::Map(key, value)
+                if matches!(key.kind(), Type::Int | Type::Text) && !matches!(**value, Concrete::Nullable(_)) =>
+            {
+                self.entries_walk(found.kind(), key.kind(), value.kind())
+            }
+            _ => return None,
+        };
+        let walked = mir::Expression::Call(walk, vec![mir::Expression::Local(held)]);
+        let Some(shape) = any::any_shape(found) else {
+            return Some(mir::Expression::Then(
+                Box::new(mir::Expression::Assign(held, Box::new(collection))),
+                Box::new(walked),
+            ));
+        };
+        let kind = found.kind();
+        let number = self.number_function();
+        let class = self.add_class(b"lambda", vec![kind], Some(number));
+        let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, 0);
+        self.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: 1,
+                locals: vec![Type::Object],
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(mir::Expression::Collected(shape, Box::new(read))))],
+            },
+        );
+        let source = mir::Expression::Initialize(
+            Box::new(mir::Expression::Allocate(class)),
+            class,
+            vec![(0, mir::Expression::Local(held))],
+        );
+        let kept = mir::Expression::Kept(Box::new(walked), Box::new(source));
+
+        Some(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(collection))), Box::new(kept)))
+    }
+
     /// The function that gives each entry of a `Map` of the type `table` as a tuple of its key and its value, which it
     /// takes first.
     fn entries_walk(&self, table: Type, key: Type, value: Type) -> mir::FunctionId {
@@ -8895,12 +8988,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     if matches!(**element, Concrete::Nullable(_)) {
                         return self.refuse(expression, "A `List` of a `T?` read as an `Iterable`");
                     }
-                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None, None) else {
+                    let held = body.temporary(found.kind());
+                    let list = self.expression(body, expression)?;
+                    let Some(made) = body.tables.iterable_of(&found, list, held) else {
                         return self.refuse(expression, "A `List` of these values read as an `Iterable`");
                     };
-                    let list = self.expression(body, expression)?;
 
-                    return Ok(self.kept_source(body, &found, list, walk));
+                    return Ok(made);
                 }
                 Some(found @ Concrete::Map(..)) => {
                     let Concrete::Map(key, value) = &found else {
@@ -8909,10 +9003,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     if !matches!(key.kind(), Type::Int | Type::Text) || matches!(**value, Concrete::Nullable(_)) {
                         return self.refuse(expression, "A `Map` of these values read as an `Iterable`");
                     }
-                    let walk = body.tables.entries_walk(found.kind(), key.kind(), value.kind());
+                    let held = body.temporary(found.kind());
                     let map = self.expression(body, expression)?;
+                    let Some(made) = body.tables.iterable_of(&found, map, held) else {
+                        return self.refuse(expression, "A `Map` of these values read as an `Iterable`");
+                    };
 
-                    return Ok(self.kept_source(body, &found, map, walk));
+                    return Ok(made);
                 }
                 Some(Concrete::Object(_)) => {
                     if let Some((_, source)) = self.iterable(body, expression)? {

@@ -28,48 +28,6 @@ use crate::mir;
 use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
-    /// What walks the collection, a `found` that `collection` gives, as an `Iterable`: the `Async` of `walk`, which keeps
-    /// what gives the collection back as a value of any type, so an `is` of the `Iterable` asks whether it was a
-    /// `List` or a `Map`.
-    pub(super) fn kept_source(
-        &self,
-        body: &mut Body<'_>,
-        found: &Concrete,
-        collection: mir::Expression,
-        walk: mir::FunctionId,
-    ) -> mir::Expression {
-        let Some(shape) = any_shape(found) else {
-            return mir::Expression::Call(walk, vec![collection]);
-        };
-        let kind = found.kind();
-        let held = body.temporary(kind);
-        let number = body.tables.number_function();
-        let class = body.tables.add_class(b"lambda", vec![kind], Some(number));
-        let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, 0);
-        let collected = mir::Expression::Collected(shape, Box::new(read));
-        body.tables.write_function(
-            number,
-            mir::Function {
-                name: b"lambda".to_vec(),
-                parameters: 1,
-                locals: vec![Type::Object],
-                returns: Some(Type::Mixed),
-                asynchronous: false,
-                yields: None,
-                body: vec![mir::Statement::Return(Some(collected))],
-            },
-        );
-        let source = mir::Expression::Initialize(
-            Box::new(mir::Expression::Allocate(class)),
-            class,
-            vec![(0, mir::Expression::Local(held))],
-        );
-        let walked = mir::Expression::Call(walk, vec![mir::Expression::Local(held)]);
-        let kept = mir::Expression::Kept(Box::new(walked), Box::new(source));
-
-        mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(collection))), Box::new(kept))
-    }
-
     /// The literal where `kind` holds values of any type, or none when `kind` holds another.
     pub(super) fn any_literal(
         &self,
