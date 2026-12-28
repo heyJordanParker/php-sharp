@@ -48,6 +48,19 @@ impl Front<'_> {
             let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
             return self.spread_call(body, pair, call.argument_list.arguments.as_slice());
         }
+        // A compiled program calls the pair the way it calls any value that names a method.
+        if !self.script {
+            let pair = [class, method].map(mir::Item::Next);
+            let callee = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+            let mut passed = vec![callee];
+            for argument in self.arguments(call.argument_list.arguments.as_slice())? {
+                passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+            }
+            // A class a value names may be any class of the program, so each has its tables.
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+
+            return Ok(self.located(expression, mir::Expression::Runtime("sharp_call_value", mir::Type::Mixed, passed)));
+        }
         let mut passed = vec![class, method];
         for argument in self.arguments(call.argument_list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
