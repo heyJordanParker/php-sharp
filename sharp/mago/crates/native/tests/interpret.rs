@@ -13158,3 +13158,51 @@ class Made
 
     Ok(())
 }
+
+/// PHP lets a variable hold a reference to a new entry of an array, and the entry takes what the variable is given.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_variable_takes_a_reference_to_a_new_entry_of_an_array_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Queue
+{
+    private array $items = [];
+
+    public function add(string $kind, string $value): void
+    {
+        $slot = &$this->items[$kind][];
+        $slot = $value;
+    }
+
+    public function show(): string
+    {
+        $parts = [];
+        foreach ($this->items as $kind => $values) {
+            $parts[] = $kind . ':' . implode(',', $values);
+        }
+
+        return implode(' ', $parts);
+    }
+
+    public static function start(int $none): int
+    {
+        $queue = new Queue();
+        $queue->add('a', 'x');
+        $queue->add('b', 'y');
+        $queue->add('a', 'z');
+        echo $queue->show(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a:x,z b:y\n0\n");
+
+    Ok(())
+}

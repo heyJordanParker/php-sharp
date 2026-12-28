@@ -1132,6 +1132,12 @@ impl Array {
         shared
     }
 
+    /// [`Array::share`] of a new entry with the next key, as `&$array[]` makes.
+    pub fn share_next(&mut self) -> Shared {
+        let next = self.table().next_key();
+        self.share(&Key::Word(next))
+    }
+
     /// Makes the key's entry hold the shared value, as `$array[$key] = &$value` does. The array is a table from now on.
     pub fn bind(&mut self, key: Key, shared: Shared) {
         let table = self.table();
