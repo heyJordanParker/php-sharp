@@ -3279,6 +3279,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Failed(operand) => self.failed(operand)?,
             Expression::Taken(operand, gives) => return self.taken(operand, *gives),
             Expression::Cancel(operand) => self.cancelled(operand)?,
+            Expression::Kept(operand, source) => self.kept_origin(operand, source)?,
+            Expression::Origin(operand) => self.origin(operand)?,
             Expression::Valid(local) => self.valid(*local)?,
             Expression::Current(local, kind) => self.current_value(*local, *kind)?,
             Expression::Exception(kind, message) => {

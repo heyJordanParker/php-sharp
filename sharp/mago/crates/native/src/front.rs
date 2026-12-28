@@ -8840,6 +8840,14 @@ impl<'program, 'check> Front<'program, 'check> {
         // An `Async` is its own object. A `List` and an object of a class that names `Iterable` give one.
         // The engine declares the loop of `HttpHeaders` an array, and the compiler writes it an `Iterable` already.
         if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
+            let seen = format!(
+                "DIAG {:?} {:?}",
+                self.value_of(body, expression),
+                self.checked.types().expression_type(expression)
+            );
+            if !matches!(expression.unparenthesized(), Expression::Conditional(_)) {
+                return self.refuse(expression, Box::leak(seen.into_boxed_str()));
+            }
             match self.value_of(body, expression) {
                 Some(Concrete::List(element)) => {
                     if matches!(*element, Concrete::Nullable(_)) {

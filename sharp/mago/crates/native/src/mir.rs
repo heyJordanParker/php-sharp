@@ -634,6 +634,10 @@ pub enum Expression {
     Taken(Box<Expression>, Option<Type>),
     /// Stops a paused `Async` where it stands, which runs its `finally` blocks. Gives `true`.
     Cancel(Box<Expression>),
+    /// The `Async` of the first operand, once it keeps the object of the second, which [`Expression::Origin`] reads.
+    Kept(Box<Expression>, Box<Expression>),
+    /// The object [`Expression::Kept`] stored in an `Async`, or null where it stored none.
+    Origin(Box<Expression>),
     /// Whether the paused body the local holds stands at a value.
     Valid(Local),
     /// The value of the type the paused body the local holds stands at.
