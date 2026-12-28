@@ -188,7 +188,9 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             (Expression::Variable(Variable::Direct(one)), Expression::Variable(Variable::Direct(other))) => {
                 names.extend([one.name, other.name]);
             }
-            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_)) => names.push(one.name),
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) => {
+                names.push(one.name);
+            }
             (
                 Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
                 Expression::Variable(Variable::Direct(other)),
