@@ -296,7 +296,7 @@ impl<'program> Front<'program, '_> {
         };
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
-            let Some((members, arguments)) = listed(tables, &instance) else {
+            let Some((members, _)) = listed(tables, &instance) else {
                 continue;
             };
             let declared = members.into_iter().filter(|(declaring, _)| *declaring == instance.class.as_slice());
@@ -308,11 +308,7 @@ impl<'program> Front<'program, '_> {
                     // is compiled again.
                     Some(initial) => initial
                         .as_ref()
-                        .and_then(|initial| {
-                            let kind = member.written.as_ref().and_then(|written| written.with(&arguments));
-
-                            boxed_initial(initial, kind.as_ref())
-                        })
+                        .and_then(|initial| boxed_initial(initial, member.written.as_ref()))
                         .unwrap_or_else(|| {
                             let function = tables.initials.get(&(instance.clone(), member.name.clone()));
 
@@ -702,16 +698,16 @@ impl<'program> Front<'program, '_> {
     }
 }
 
-/// The initial value `default` of a member of the type `kind`, as a value of any type: the empty collection a `[:]` writes
+/// The initial value `default` of a member written as `written`, as a value of any type: the empty collection a `[:]` writes
 /// is a `Map`, which the array PHP reads it as is too.
-fn boxed_initial(default: &Fallback, kind: Option<&Concrete>) -> Option<mir::Expression> {
-    let (Fallback::EmptyList, Some(Concrete::Map(key, _))) = (default, kind) else {
+fn boxed_initial(default: &Fallback, written: Option<&Written>) -> Option<mir::Expression> {
+    let (Fallback::EmptyList, Some(Written::Map(key, _))) = (default, written) else {
         return boxed_default(default);
     };
-    let key = key.kind();
-    if !matches!(key, Type::Int | Type::Text) {
-        return boxed_default(default);
-    }
+    let key = match key.as_ref() {
+        Written::Value(key @ (Type::Int | Type::Text)) => *key,
+        _ => return boxed_default(default),
+    };
     let shape = any_shape(&Concrete::Map(Box::new(Concrete::Value(key)), Box::new(Concrete::Value(Type::Mixed))))?;
     let empty = mir::Expression::Table { key, values: mir::Element::Mixed, entries: Vec::new() };
 
