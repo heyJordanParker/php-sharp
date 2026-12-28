@@ -72,7 +72,10 @@ Facts that contradict each other let Z3 prove any claim. The prototype once wrot
 - **Each method is one function, defined by its body,** in one way in each question. A definition holds for some values whatever else holds, so definitions never contradict each other or the other facts.
 - **Written out or recursive:** a method is written out a few calls deep, the last call a function nothing is known of, or given as Z3's own recursive definition where the analyzer sees its recursion get smaller. A recursion that doesn't get smaller is refused before any question, as today.
 - **The methods of a cycle are written together,** the same way, as Dafny writes a cluster of functions that call each other.
-- **A fixed fact a form adds,** such as a joined list's first item and rest, or the keys a filter keeps, has a test in `sharp`'s CI that Z3 finds values for it. That catches a fixed fact written wrong once, for every project.
+- **A fixed fact a form adds follows from the question's other facts,** so it never removes a case they allow. Two facts that each find values alone can still find none together; two facts that each follow from the rest can't, because every case the rest allows has both. There are two kinds:
+  - **A joined list's first item and rest** is true of every two lists. `sharp`'s CI asks Z3 for two lists it fails on, and Z3 finds none.
+  - **An induction fact,** such as the keys a filter keeps or a sum over a joined list, joins a question only after Z3 proved each of its steps from the method's definition, as the prototype does. A step Z3 doesn't prove within its limit leaves the fact out, and the law fails to prove, never proves wrongly.
+  - A new kind of fixed fact is a new form, so it comes with its CI proof and its twins, as below.
 
 On today's prototype, `isEven` and `isOdd`, which call each other, leave `alwaysEven`, `neverEven` and `nonsense` refused with values: `n = 1`, `n = -9223372036854775805` and `n = -9223372036854775807`, in 0.037 processor seconds.
 
@@ -81,7 +84,7 @@ On today's prototype, `isEven` and `isOdd`, which call each other, leave `always
 A question that drops or weakens part of a claim keeps facts that agree, and the false law is proven. That fault lives in the translation of one form of claim, such as `&&`, `||`, a comparison, `foreach` over a list, or a call to another law's method. So `sharp`'s own tests catch it there:
 
 - **One twin for each part:** for every law of the spec, the library and `sharp/mago/tests/laws.rs`, each comparison and each call of its claim is turned false in a twin of its own, and every twin must be refused. A question that dropped that part still proves its twin, and the test fails.
-- **Every form has twins:** the tests list each form the translation knows. A law in a project whose claim uses a form outside that list is refused by the build with `error[law-form-untested]`, naming the form, so no law an agent writes later reaches a translation no twin has tested.
+- **Every form has a true law and a twin:** the translation names each form it knows in one list, and a form the translation reads that the list lacks doesn't compile. `sharp`'s CI proves a true law and refuses a false twin for every form on that list. Today's Lean build proves the forms this translation knows and refuses the rest as unmodeled, so a law that proves today meets the same list, and no law of a project meets a form no twin tested.
 - **In `sharp`'s CI, never in a project's build,** so a build pays nothing for it.
 
 One solver serves up to 16 cases of a file and is then freed. The longest group starts first, so no core waits for another.

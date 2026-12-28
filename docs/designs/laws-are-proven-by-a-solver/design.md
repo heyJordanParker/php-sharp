@@ -14,7 +14,7 @@
 
 > we also need processor count
 
-- The laws used 2.27 processor seconds on the Mac test host's 20 cores, the median of 3, today 135.5. 0.57 of it asked each proof the other way round, which goes in this revision. The laws get at most 2 of the 3, and the rest of the build 1, by the first build's own design.
+- The laws used 2.27 processor seconds on the Mac test host's 20 cores, the median of 3, today 135.5. 0.57 of it asked each proof the other way round, which revision 11 removed. The laws get at most 2 of the 3, and the rest of the build 1, by the first build's own design.
 - A whole first build of a new web project took 0.34 processor seconds on those 20 cores with the prototype, the median of 3. The frozen project's whole build is timed once it builds without errors, as Done when 1 says.
 - The Mac ran at a load of about 20, Linux on 3 to 4 of 32 cores.
 
@@ -82,7 +82,7 @@ The other 103 false laws take no value.
 - **They download** about 90 MB less.
 - **Stays:** every law, proof body and error text.
 - **Every law ends as it does today.** The prototype proves every true law and refuses each one turned false. The 212 law tests and the spec's 492 examples pass. 1 of 720 false laws loses its values and stays refused.
-- **A question's facts can't contradict each other.** Each method reaches Z3 as definitions alone, written one way in each question, and a definition has values whatever else holds. The prototype once wrote two methods that call each other two ways in one question, and proved `n == 7` for every `n`. Twins catch a question that drops part of a claim, and a test in `sharp`'s CI each fixed fact, as `questions.md` says.
+- **A question's facts can't contradict each other.** Each method reaches Z3 as definitions alone, and each fixed fact a form adds follows from what the question already holds: a joined list's first item is true of every two lists, and a filter's kept keys are proven by induction from the method's definition before they join. A fact that follows from the others holds in every case they allow, so no set of them contradicts. The prototype once wrote two methods that call each other two ways in one question, and proved `n == 7` for every `n`. Twins catch a question that drops part of a claim, as `questions.md` says.
 - **A fault in Z3 itself** could pass a false law, as in Dafny. cvc5 gave the same answers on every law and false twin, and is asked once more before this ships. Asking it in every build would add 5.9 processor seconds.
 
 ## UX
@@ -97,15 +97,7 @@ The other 103 false laws take no value.
     help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)
 ```
 
-3. It writes a law whose claim uses a form no twin of `sharp`'s tests covers:
-
-```text title="sharp build"
-error[law-form-untested]: law sortedStaysSorted uses a form sharp can't prove yet
-  form: a `match` in the claim
-  help: write the claim with `if` and comparisons
-```
-
-He approved `fails for` on 12-24. UX.md of `sharp/mago` gains one section, "A law sharp can't prove", for step 3.
+He approved `fails for` on 12-24. A law in a project never meets a form Z3 wasn't tested on: every form the translation knows has a true law and a false twin in `sharp`'s own CI, so a law that builds today builds after this ships. UX.md of `sharp/mago` gains no section.
 
 ## Architecture
 
@@ -138,7 +130,7 @@ A changed law gets a short check, a search for a value that breaks it, and a lon
 
 ### A method is given as definitions alone
 
-Z3 proves any claim from facts that contradict each other. A question's facts are the case's own conditions, the claims of the laws it calls, each proven, and definitions: each method as one function, defined by its body. A definition holds for some values whatever else holds, so definitions can't contradict. A method is written out a few calls deep, or as Z3's own recursive definition where the analyzer sees its recursion get smaller, and the methods of a cycle are written together. The few fixed facts a form adds, such as a joined list's first item, each have a test in `sharp`'s CI that Z3 finds values for them. `questions.md` holds the rule.
+Z3 proves any claim from facts that contradict each other. A question's facts are the case's own conditions, the claims of the laws it calls, each proven, and definitions: each method as one function, defined by its body. A definition holds for some values whatever else holds, so definitions can't contradict. A method is written out a few calls deep, or as Z3's own recursive definition where the analyzer sees its recursion get smaller, and the methods of a cycle are written together. The few fixed facts a form adds, such as a joined list's first item, each follow from the rest: the join's fact is true of every two lists, which `sharp`'s CI proves, and each induction fact joins only once Z3 proved its steps from the question's own definitions. A fact that follows from the others leaves every case they allow, so fixed facts that hold one by one also hold together. `questions.md` holds the rule.
 
 `how-it-is-built.md` holds what goes, where Z3 comes from, and the other provers.
 
@@ -326,6 +318,7 @@ On the `sharp` that CI built, on the Mac test host:
 
 ## Revisions
 
+- 12: each fixed fact follows from the question's other facts, with the reason; no new refusal, since every form the translation knows gets a true law and a false twin in `sharp`'s CI. Refused in 11: fixed facts tested one by one, and `law-form-untested` could stop a law that builds today.
 - 11: each method given as definitions alone, one way in a question, in place of asking each proof the other way round; the laws at most 2 of the 3 processor seconds, with the processor count; the whole first build of a new web project measured. Refused in 10: no measured first build, a contradiction harder than 1,000 steps, and a refusal the UX lacked.
 - 10: each proven question asked the other way round in 1,000 steps, which keeps the laws at 2.27 processor seconds on the Mac. Measured in 9: 25,000 steps took the laws to 3.41, and the filter it named asks 708 questions, not 179.
 - 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
