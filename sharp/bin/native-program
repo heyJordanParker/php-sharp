@@ -2385,6 +2385,7 @@ expected='GET /:<!doctype html>
 <body><h1>routed</h1></body>
 </html>
 
+
  200
 GET /shop/7:item 7, then 8 200
 GET /shop/x:404
