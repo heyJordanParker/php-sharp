@@ -8761,7 +8761,7 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
         // A literal of objects of different classes that lands where a `List` is read is that `List`, not a tuple.
-        if let Some(Type::List(mir::Element::Counted)) = kind
+        if kind == Some(Type::List(mir::Element::Counted))
             && let Expression::Array(array) = expression.unparenthesized()
             && array.colon.is_none()
             && matches!(self.type_of(body, expression), Ok(Type::Tuple(_)))
