@@ -13206,3 +13206,53 @@ class Queue
 
     Ok(())
 }
+
+/// The classes and functions of a package join those of a program, and each still finds its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_joins_the_program_after_its_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Queue
+{
+    private array $items = [];
+
+    public function add(string $kind, string $value): void
+    {
+        $this->items[$kind][] = $value;
+    }
+
+    public function show(): string
+    {
+        $parts = [];
+        foreach ($this->items as $kind => $values) {
+            $parts[] = $kind . ':' . implode(',', $values);
+        }
+
+        return implode(' ', $parts);
+    }
+
+    public static function start(int $none): int
+    {
+        $queue = new Queue();
+        $queue->add('a', 'x');
+        $queue->add('b', 'y');
+        $queue->add('a', 'z');
+        echo $queue->show(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let (own, mut own_functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 1)?;
+    own_functions.insert(0, printing(Expression::Int(0)));
+    let program =
+        Program { classes: own, functions: own_functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let (classes, functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 0)?;
+    let at = program.functions.len();
+    let mut joined = mago_native::package::join(program, classes, functions, &[], &[]);
+    joined.functions[0] = printing(Expression::Call(FunctionId(at), vec![Expression::Int(0)]));
+    assert_eq!(compiled(&joined)?, "a:x,z b:y\n0\n");
+
+    Ok(())
+}

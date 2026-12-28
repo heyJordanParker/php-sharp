@@ -32,6 +32,7 @@ const METHODS: &[(&[u8], names::Call)] = &[
     (b"getParentClass", get_parent_class),
     (b"hasMethod", has_method),
     (b"getMethod", get_method),
+    (b"getMethods", get_methods),
     (b"hasProperty", has_property),
     (b"getProperty", get_property),
     (b"getProperties", get_properties),
@@ -203,6 +204,15 @@ unsafe extern "C" fn get_method(_: *const c_void, arguments: *const Words, count
         let name = values.first().map_or_else(Vec::new, |name| crate::mixed::text_of(name, &mut |_| {}).to_vec());
 
         reflection_method::described(class, &name)
+    })
+}
+
+unsafe extern "C" fn get_methods(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        let listed = names::methods_declared(class).into_iter().map(reflection_method::mirror);
+
+        Words::new(Mixed::Array(Array::list(listed)))
     })
 }
 
