@@ -570,8 +570,13 @@ impl<'program> Front<'program, '_> {
             let wanted =
                 members.into_iter().filter(|(_, member)| if fields { member.stored } else { !member.is_field });
             let described = wanted.map(|(declaring, member)| {
-                let declaring = Concrete::Object(library(declaring));
-                let declaring = type_text(&tables.templates, &tables.interfaces, &declaring)?;
+                // Each set of type arguments keeps statics of its own, so a static names the class that holds them.
+                let held = if member.is_static && declaring == instance.class.as_slice() {
+                    instance.clone()
+                } else {
+                    library(declaring)
+                };
+                let declaring = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(held))?;
                 let mut values = Vec::new();
                 if !fields {
                     values.push(mir::Expression::Text(text.clone()));
