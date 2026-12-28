@@ -12805,3 +12805,47 @@ class Wrap
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: an object is closed where its last holder lets go, also when a temporary read it first.
+#[test]
+fn a_variable_read_by_an_operator_is_closed_at_its_unset() -> Result<(), Box<dyn std::error::Error>> {
+    let reads = ["(int) $a", "(bool) $a", "(float) $a", "$a == null", "$a === null", "$a instanceof T", "$a != $a"];
+    for read in reads {
+        let text = format!(
+            "
+class T {{ public function __destruct() {{ echo 'closed '; }} }}
+function once() {{ $a = new T(); $x = {read}; unset($a); echo 'unset '; }}
+once();
+for ($i = 0; $i < 2; $i++) {{ $a = new T(); $x = {read}; unset($a); echo 'unset '; }}
+"
+        );
+        let mut output = Vec::new();
+
+        mago_native::eval::run(text.as_bytes(), &mut output)?;
+
+        assert_eq!(String::from_utf8(output)?, "closed unset closed unset closed unset ", "{read}");
+    }
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints: `array_pop` gives its element away, so the object closes where the result is dropped.
+#[test]
+fn a_popped_object_is_closed_where_the_result_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class T {
+    public function __construct(public string $n) {}
+    public function __destruct() { echo \"closed {$this->n}\\n\"; }
+}
+$l = [new T('one'), new T('two')];
+array_pop($l); echo \"popped\\n\";
+unset($l[0]);  echo \"unset\\n\";
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "closed two\npopped\nclosed one\nunset\n");
+
+    Ok(())
+}
