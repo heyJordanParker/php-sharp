@@ -399,6 +399,11 @@ impl Front<'_, '_> {
             if !template.type_parameters.is_empty() || template.is_abstract || template.variant.is_some() {
                 continue;
             }
+            // A `parse` that takes more than the value, as `Int.parse` does, reads a number and builds no object.
+            let takes_more = |method: &super::DeclaredMethod| method.name == b"parse" && method.parameters.len() > 1;
+            if template.methods.iter().any(takes_more) {
+                continue;
+            }
             if parent.is_some_and(|parent| !self.codebase.is_instance_of(keyed(template), parent)) {
                 continue;
             }
