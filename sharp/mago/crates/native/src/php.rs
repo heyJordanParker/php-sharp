@@ -150,6 +150,28 @@ pub fn lower_package(
     method: &[u8],
     first: usize,
 ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    // An anonymous class is in the program once a `new` of it is reached, so the program is lowered again until no
+    // `new` reaches a class it leaves out.
+    let mut reached = HashSet::default();
+    loop {
+        let mut asked = Vec::new();
+        let lowered = lower_reached(sources, loaded, class, method, first, &reached, &mut asked);
+        if asked.is_empty() {
+            return lowered;
+        }
+        reached.extend(asked);
+    }
+}
+
+fn lower_reached(
+    sources: &[(&str, &[u8])],
+    loaded: &[&str],
+    class: &[u8],
+    method: &[u8],
+    first: usize,
+    reached: &HashSet<(usize, u32)>,
+    asked: &mut Vec<(usize, u32)>,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
@@ -176,6 +198,9 @@ pub fn lower_package(
         loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
+        anonymous::find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
+        // Before the classes of PHP are read, which what a class extends asks for.
+        anonymous::leave_dormant(&mut classes, reached);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -239,6 +264,8 @@ pub fn lower_package(
         compiled_declarations: HashMap::default(),
         running,
         never,
+        reached: reached.clone(),
+        asked: Vec::new(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -248,7 +275,10 @@ pub fn lower_package(
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec(), class));
-    front.program(Vec::new())
+    let lowered = front.program(Vec::new());
+    asked.append(&mut front.asked);
+
+    lowered
 }
 
 /// A class or an interface of the files.
@@ -594,6 +624,10 @@ struct Front<'program> {
     running: HashMap<usize, Vec<u8>>,
     /// The places of the files the program never loads.
     never: HashSet<usize>,
+    /// The anonymous classes the program holds, each by its file and where its body starts.
+    reached: HashSet<(usize, u32)>,
+    /// The anonymous classes a `new` asked for that the program does not hold.
+    asked: Vec<(usize, u32)>,
 }
 
 /// The locals of the function being written.
@@ -3569,7 +3603,7 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
-            Expression::AnonymousClass(node) if self.script => {
+            Expression::AnonymousClass(node) => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
             Expression::Clone(clone) if self.script => {
@@ -4181,7 +4215,7 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) => self.callable(body, expression, partial),
-            Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
+            Expression::AnonymousClass(node) => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
