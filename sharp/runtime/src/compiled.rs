@@ -1030,3 +1030,21 @@ pub extern "C" fn sharp_hash_text(held: i64, value: ManuallyDrop<Text>) -> i64 {
 pub extern "C" fn sharp_hash_object(held: i64, value: *const std::ffi::c_void) -> i64 {
     hashed(held, value as u64)
 }
+
+/// The hash of a field of any type, which `==` compares where it holds a built-in value: one number is one part,
+/// whether it is held as an `int` or a `float`.
+///
+/// # Safety
+///
+/// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_hash_any(held: i64, value: *const Slot) -> i64 {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Bool(value) => sharp_hash_bool(held, value),
+        Mixed::Int(value) => sharp_hash_float(held, value as f64),
+        Mixed::Float(value) => sharp_hash_float(held, value),
+        Mixed::String(text) => hashed(held, text.key_hash()),
+        _ => held,
+    }
+}

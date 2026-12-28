@@ -1543,7 +1543,7 @@ public class Commands
     {
         const hidden = typeof(Commands).method("hidden") ?? throw new ArgumentOutOfRangeException("name", "hidden");
         this.console.writeLine(hidden.createDelegate<Function<string(Commands)>>()(this));
-        this.console.writeLine(hidden.createDelegate<Function<Any?(Object)>>()(this) as string ?? "none");
+        this.console.writeLine(hidden.createDelegate<Function<Any?(Object)>>()(this) as string ?? this.hidden());
         const add = typeof(Sums).method("add") ?? throw new ArgumentOutOfRangeException("name", "add");
         const sum = add.createDelegate<Function<int(Sums, int, int)>>();
         this.console.writeLine(`${sum(new Sums(), 1, 2)}`);
@@ -1677,7 +1677,7 @@ internal class Audit
 
     internal int open { get; set; } = 5;
 
-    internal Any? read() => typeof(Audit).fields()[0].get(this);
+    internal Any? read() => typeof(Audit).fields()[0].get(this) ?? this.count;
 }
 SHARP
 "$sharp" debug native "$project/delegates" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -4119,9 +4119,9 @@ SHARP
 cat > app/Pair.sharp <<'SHARP'
 namespace App;
 
-internal struct Pair<A, B>
+internal struct Pair<TFirst, TSecond>
 {
-    internal Pair(internal A first { get; }, internal B second { get; }) {}
+    internal Pair(internal TFirst first { get; }, internal TSecond second { get; }) {}
 }
 SHARP
 "$sharp" debug native "$project/text-parse" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -10317,7 +10317,12 @@ public class Bin
 
     public static string make() => "made";
 
-    public void use() => this.spare = null;
+    public void use()
+    {
+        if (this.spare != null) {
+            this.spare = null;
+        }
+    }
 
     public static void raise() => Bin.start = 40;
 }
