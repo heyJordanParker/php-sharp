@@ -11739,3 +11739,65 @@ class Factory
 
     Ok(())
 }
+
+/// PHP lets a constructor call a method that sets a property before it reads it, while another property is unset.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_sets_the_properties_it_reads() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected string $date;
+
+    public function __construct(?string $date = null)
+    {
+        $this->date = $date === null ? 'today' : $date;
+    }
+}
+
+class Line extends Base
+{
+    protected string $format;
+    protected bool $include;
+    protected bool $breaks = false;
+
+    public function __construct(?string $format = null, ?string $date = null, bool $include = false)
+    {
+        $this->format = $format === null ? 'simple' : $format;
+        $this->includeTraces($include);
+        parent::__construct($date);
+    }
+
+    public function includeTraces(bool $include = true): self
+    {
+        $this->include = $include;
+        if ($this->include) {
+            $this->breaks = true;
+        }
+
+        return $this;
+    }
+
+    public function show(): string
+    {
+        return $this->format . ' ' . $this->date . ' ' . ($this->include ? 'with' : 'without') . ' ' . ($this->breaks ? 'breaks' : 'one line');
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Line())->show(), ', ', (new Line('long', 'now', true))->show(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Line.php", source)], b"Line", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "simple today without one line, long now with breaks\n0\n");
+
+    Ok(())
+}
