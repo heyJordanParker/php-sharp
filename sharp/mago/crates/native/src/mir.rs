@@ -136,6 +136,8 @@ pub struct Property {
     pub written: Vec<u8>,
     /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
     pub word: Option<FunctionId>,
+    /// The function that writes it for the object, as plain PHP's code holds it, where no field holds it as it does.
+    pub set: Option<FunctionId>,
     /// The class its place holds an object of, and empty for one that holds no object.
     pub takes: Vec<u8>,
     /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
@@ -187,6 +189,8 @@ pub struct Class {
     pub restricted: Vec<(FunctionId, u8)>,
     /// What each method function of the class and the ones above it takes of a call by name.
     pub signatures: Vec<(FunctionId, Vec<Taken>)>,
+    /// The traits `class_uses` finds for the class, and for each trait it uses: the name and the traits it uses.
+    pub uses: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
 }
 
 /// A parameter a call by name fills.

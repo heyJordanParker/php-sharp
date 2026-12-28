@@ -302,6 +302,19 @@ fn reader(held: &Class, at: usize, value: Expression) -> Function {
 /// What writes a property of a class, the value given as one of any type, for the property at the place.
 pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
     let held = program.classes.get(class)?;
+    if let Some(set) = held.properties.get(at).and_then(|property| property.set) {
+        let call = Expression::Call(set, vec![Expression::Local(Local(0)), Expression::Local(Local(1))]);
+
+        return Some(Function {
+            yields: None,
+            name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+            parameters: 2,
+            locals: vec![Type::Object, Type::Mixed],
+            returns: Some(Type::Mixed),
+            asynchronous: false,
+            body: vec![Statement::Return(Some(call))],
+        });
+    }
     // A property no field holds, as an enum case's, is never written.
     let set = held.fields.get(at).map(|kind| {
         let value = Box::new(Expression::Local(Local(1)));

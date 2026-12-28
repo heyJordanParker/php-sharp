@@ -321,7 +321,7 @@ impl Front<'_> {
             let place = self.array_place(body, array)?;
             let key = self.value_of(body, index, Type::Mixed)?;
             let holds = self.held_quietly(body, array)?;
-            let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+            let from = mir::Expression::Text(self.classes[self.class].full.to_vec());
             let passed = vec![holds, mir::Expression::Bool(false), key.clone(), from];
             let local = body.temporary((Type::Mixed, None));
             let read = mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed);
