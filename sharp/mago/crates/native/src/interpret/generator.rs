@@ -496,10 +496,11 @@ fn delegate_all(from: &Mixed) -> Result<Mixed, Fault> {
             let mut entry = current(object)?;
             while let Some((key, held)) = entry {
                 let sent = suspend_from(vec![held, key]);
-                if throw::throwing() {
-                    return Ok(Mixed::Null);
+                // What `throw` gave the generator around goes on to the one it delegates to.
+                match names::thrown() {
+                    Some(exception) => delegate(object, Mixed::Null, Some(exception))?,
+                    None => delegate(object, sent, None)?,
                 }
-                delegate(object, sent, None)?;
                 entry = current(object)?;
             }
 
