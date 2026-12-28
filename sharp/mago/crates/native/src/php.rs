@@ -4502,7 +4502,7 @@ impl<'program> Front<'program> {
             && !kept
             && (by_object || reads_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
         {
-            let settled = if by_object { None } else { self.settled_by(body, method, discarded)? };
+            let settled = self.settled_by(body, class, called, discarded)?;
             let Some(settled) = settled else {
                 return self.refuse(expression, "A call before every property is set");
             };
