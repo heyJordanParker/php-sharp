@@ -8363,6 +8363,37 @@ impl<'program, 'check> Front<'program, 'check> {
         body.tables.written("toList", 2, locals, list, written)
     }
 
+    /// The function that gives each value of a `Map` of a `T?`, in the order of the keys, as a value of any type, which
+    /// the `List` of a `T?` holds.
+    fn mixed_values(&self, body: &Body<'_>, key: Type, value: Type) -> mir::FunctionId {
+        let [keys, map, result, index, held] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let list = Type::List(mir::Element::Mixed);
+        let found = mir::Expression::Boxed(value, Box::new(stored(*read(map), *read(held), key, value)));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(keys)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![
+                mir::Statement::Set(held, mir::Expression::Index(read(keys), read(index), key)),
+                mir::Statement::Append(mir::Place::Local(result), found),
+            ],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let table = Type::Table { text: key == Type::Text, values: value.element() };
+        let locals = vec![Type::List(key.element()), table, list, Type::Int, key];
+        let written = vec![
+            mir::Statement::Set(result, mir::Expression::List(mir::Element::Mixed, Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+
+        body.tables.written("values", 2, locals, list, written)
+    }
+
     /// The function that gathers the entries of the `Map` another function gives for each value of a `List`.
     fn flat_entries(&self, body: &Body<'_>, element: Type, kind: Type, key: Type, value: Type) -> mir::FunctionId {
         let [list, taken, result, index, held, answered] = [0, 1, 2, 3, 4, 5].map(mir::Local);
@@ -11689,6 +11720,13 @@ impl<'program, 'check> Front<'program, 'check> {
                         && !self.holds_null(body, object) =>
                 {
                     mir::Expression::Values(table, value)
+                }
+                // A `Map` of a `T?` reads its values as the values of any type a `List` of a `T?` holds.
+                (b"sortedBy", Some(value), [argument]) if value.is_maybe() || self.holds_null(body, object) => {
+                    let values = self.mixed_values(body, key, value);
+                    let keys = mir::Expression::Keys(table.clone(), key);
+                    let source = mir::Expression::Call(values, vec![keys, *table]);
+                    return self.walked(body, expression, b"sortedBy", source, Type::Mixed, Some(argument));
                 }
                 // A `Map`'s members read its values, and a `Set`'s its values, which are its keys.
                 (
