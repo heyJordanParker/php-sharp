@@ -7829,9 +7829,6 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                 }
                 _ => self.refuse(expression, "A collection other than a `List`"),
-                    }
-                }
-                _ => self.refuse(expression, "A collection other than a `List`"),
             },
         }
     }
