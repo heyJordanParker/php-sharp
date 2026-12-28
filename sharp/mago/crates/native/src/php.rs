@@ -3112,7 +3112,13 @@ impl<'program> Front<'program> {
             let local = clause.variable.as_ref().map(|variable| {
                 let local = body.temporary((Type::Object, class));
                 // A method that runs text holds the variable in its scope's local, which takes the exception.
-                let held = body.scope.and_then(|_| body.names.get(variable.name).copied());
+                let mut held = body.scope.and_then(|_| body.names.get(variable.name).copied());
+                // A variable the function gives another type is held by a local of any type, which takes the exception.
+                if held.is_none() && self.widened.contains(variable.name) {
+                    let any = body.temporary((Type::Mixed, None));
+                    body.names.insert(variable.name.to_vec(), any);
+                    held = Some(any);
+                }
                 if held.is_none() {
                     body.names.insert(variable.name.to_vec(), local);
                 }

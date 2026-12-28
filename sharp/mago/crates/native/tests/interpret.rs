@@ -12768,3 +12768,40 @@ class Check
 
     Ok(())
 }
+
+/// A variable that a `catch` holds and the function writes another class to keeps both.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_caught_exception_variable_takes_an_exception_of_another_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Outer extends Exception
+{
+}
+
+class Wrap
+{
+    public static function start(int $none): int
+    {
+        try {
+            throw new RuntimeException('inner');
+        } catch (Exception $e) {
+            if (!$e instanceof Outer) {
+                $e = new Outer('wrapped ' . $e->getMessage());
+            }
+            echo get_class($e), ' ', $e->getMessage(), \"\\n\";
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Wrap.php", source)], b"Wrap", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "Outer wrapped inner\n0\n");
+
+    Ok(())
+}
