@@ -176,7 +176,6 @@ pub fn lower_package(
         loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
-        anonymous::find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -3570,7 +3569,7 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
-            Expression::AnonymousClass(node) => {
+            Expression::AnonymousClass(node) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
             Expression::Clone(clone) if self.script => {
@@ -4182,7 +4181,7 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) => self.callable(body, expression, partial),
-            Expression::AnonymousClass(node) => self.anonymous_object(body, expression, node),
+            Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
