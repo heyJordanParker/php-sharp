@@ -1203,6 +1203,13 @@ pub struct Keying {
     pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
 }
 
+/// Whether the two objects are equal as values of an interface: one object, or two of one class whose `==` says so.
+/// The `==` leaves what it throws for the code that asked.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_equals(one: ManuallyDrop<Reference>, two: ManuallyDrop<Reference>) -> bool {
+    one.same_key(&two)
+}
+
 /// What a reader of PHP arrays does with a key that is an object: only a `Map` or a `Set` of a PHP# program holds one,
 /// and the checker gives none of those readers one.
 #[cold]

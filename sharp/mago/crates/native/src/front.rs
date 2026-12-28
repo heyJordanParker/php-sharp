@@ -2967,6 +2967,9 @@ impl Tables {
             Concrete::Value(Type::Mixed) => mir::Expression::Runtime("sharp_any_equals", Type::Bool, vec![left, right]),
             Concrete::Object(held) => match self.equalities.get(held) {
                 Some(function) => mir::Expression::Call(*function, vec![left, right]),
+                None if self.compared_by_class(held) => {
+                    mir::Expression::Runtime("sharp_object_equals", Type::Bool, vec![left, right])
+                }
                 None => match self.templates.get(&held.class)?.kind {
                     Kind::Enum => compare(Type::Object, left, right),
                     Kind::Union => mir::Expression::Call(self.enum_equality(held)?, vec![left, right]),
@@ -3039,6 +3042,16 @@ impl Tables {
             },
             _ => return None,
         })
+    }
+
+    /// Whether `held` is an interface whose values compare by the `==` of their own class, spec section 19. An enum
+    /// with data compares its cases by a function of the enum, which no class names.
+    fn compared_by_class(&self, held: &Instance) -> bool {
+        self.interfaces.contains_key(&held.class)
+            && !self.templates.values().any(|template| {
+                template.kind == Kind::Union
+                    && closure(&self.interfaces, &template.implements, &[]).iter().any(|it| it.class == held.class)
+            })
     }
 
     /// The function that says whether two values of the enum with data hold the same case and equal values in it. An
@@ -7898,9 +7911,8 @@ impl<'program, 'check> Front<'program, 'check> {
         // `int|string` key is held as a value of any type, whose tag says which of the two it is.
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
-            key => {
-                is_case_key(tables, key) || matches!(key, Concrete::Object(held) if tables.hashes.contains_key(held))
-            }
+            Concrete::Object(held) if tables.hashes.contains_key(held) || tables.compared_by_class(held) => true,
+            key => is_case_key(tables, key),
         };
         if !keys {
             return self
@@ -9282,8 +9294,19 @@ impl<'program, 'check> Front<'program, 'check> {
                         let instance = self
                             .class_of(body, binary.lhs)
                             .filter(|instance| self.class_of(body, binary.rhs).as_ref() == Some(instance));
-                        let instance =
-                            of_interface.filter(|instance| body.tables.equalities.contains_key(instance)).or(instance);
+                        let instance = of_interface
+                            .clone()
+                            .filter(|instance| body.tables.equalities.contains_key(instance))
+                            .or(instance);
+                        let compared = of_interface.filter(|held| !body.tables.equalities.contains_key(held));
+                        if compared.is_some_and(|held| body.tables.compared_by_class(&held)) {
+                            let equal = mir::Expression::Runtime("sharp_object_equals", Type::Bool, vec![lhs, rhs]);
+
+                            return Ok(match operator {
+                                BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                                _ => equal,
+                            });
+                        }
                         // A struct the program does not hold yet has its `==` once it does.
                         let function = instance.and_then(|instance| match body.tables.equalities.get(&instance) {
                             Some(function) => Some(*function),
@@ -11593,7 +11616,22 @@ impl<'program, 'check> Front<'program, 'check> {
                         Type::Float => "sharp_list_has_float",
                         Type::Bool => "sharp_list_has_bool",
                         Type::Text => "sharp_list_has_text",
-                        _ => return self.refuse(expression, "`contains` of a `List` of these values"),
+                        _ => {
+                            let kind = self.type_of(body, object)?;
+                            let held = self.concrete(self.checked.types().expression_type(object), body.arguments);
+                            let found = match &held {
+                                Some(Concrete::List(held)) => body.tables.list_position(kind, held, element),
+                                _ => None,
+                            };
+                            let Some(function) = found else {
+                                return self.refuse(expression, "`contains` of a `List` of these values");
+                            };
+                            let value = self.expression_as(body, value.value, Some(element))?;
+                            let at = Box::new(mir::Expression::Call(function, vec![*list, value]));
+                            let zero = Box::new(mir::Expression::Int(0));
+
+                            return Ok(mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, at, zero));
+                        }
                     };
                     let value = self.expression_as(body, value.value, Some(element))?;
                     mir::Expression::Runtime(symbol, Type::Bool, vec![*list, value])

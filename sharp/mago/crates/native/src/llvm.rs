@@ -3618,6 +3618,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_generator"
                         | "sharp_suspend"
                         | "sharp_suspend_pair"
+                        | "sharp_object_equals"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
