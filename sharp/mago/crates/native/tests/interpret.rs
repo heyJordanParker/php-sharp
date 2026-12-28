@@ -13206,3 +13206,126 @@ class Queue
 
     Ok(())
 }
+
+/// The classes and functions of a package join those of a program, and each still finds its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_joins_the_program_after_its_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Queue
+{
+    private array $items = [];
+
+    public function add(string $kind, string $value): void
+    {
+        $this->items[$kind][] = $value;
+    }
+
+    public function show(): string
+    {
+        $parts = [];
+        foreach ($this->items as $kind => $values) {
+            $parts[] = $kind . ':' . implode(',', $values);
+        }
+
+        return implode(' ', $parts);
+    }
+
+    public static function start(int $none): int
+    {
+        $queue = new Queue();
+        $queue->add('a', 'x');
+        $queue->add('b', 'y');
+        $queue->add('a', 'z');
+        echo $queue->show(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let (own, mut own_functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 1)?;
+    own_functions.insert(0, printing(Expression::Int(0)));
+    let program =
+        Program { classes: own, functions: own_functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let (classes, functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 0)?;
+    let at = program.functions.len();
+    let mut joined = mago_native::package::join(program, classes, functions);
+    joined.functions[0] = printing(Expression::Call(FunctionId(at), vec![Expression::Int(0)]));
+    assert_eq!(compiled(&joined)?, "a:x,z b:y\n0\n");
+
+    Ok(())
+}
+
+fn php_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            php_files(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "php") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+#[ignore = "reads the packages of the folder PACKAGE_PROBE names"]
+fn probe_the_php_front_on_packages() -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(folder) = std::env::var("PACKAGE_PROBE") else {
+        return Ok(());
+    };
+    let mut found = Vec::new();
+    php_files(std::path::Path::new(&folder), &mut found);
+    found.sort();
+    let skip = std::env::var("PACKAGE_SKIP").unwrap_or_default();
+    let skip: Vec<&str> = skip.split(',').filter(|part| !part.is_empty()).collect();
+    found.retain(|path| !skip.iter().any(|part| path.display().to_string().contains(part)));
+    let texts: Vec<(String, Vec<u8>)> =
+        found.iter().filter_map(|path| Some((path.display().to_string(), std::fs::read(path).ok()?))).collect();
+    let mut said = String::new();
+    for entry in std::env::var("PACKAGE_ENTRIES")?.split(',') {
+        let (class, method) = entry.split_once("::").unwrap_or((entry, ""));
+        let kept = "/tmp/th_ika7yk3twbiz/dropped.txt";
+        let mut dropped: Vec<String> =
+            std::fs::read_to_string(kept).unwrap_or_default().lines().map(str::to_owned).collect();
+        loop {
+            std::fs::write(kept, dropped.join("\n"))?;
+            let sources: Vec<(&str, &[u8])> = texts
+                .iter()
+                .filter(|(file, _)| !dropped.contains(file))
+                .map(|(file, text)| (file.as_str(), text.as_slice()))
+                .collect();
+            let loaded: Vec<&str> = Vec::new();
+            let lowered =
+                mago_native::php::lower_linked(&sources, &loaded, &[(class.as_bytes(), method.as_bytes())], 0);
+            match lowered {
+                Ok((classes, functions)) => {
+                    said.push_str(&format!(
+                        "{entry}: {} classes, {} functions, {} files left out\n",
+                        classes.len(),
+                        functions.len(),
+                        dropped.len()
+                    ));
+                    break;
+                }
+                Err(unsupported) => {
+                    let left_out = unsupported.construct.contains("no file declares")
+                        && texts.iter().any(|(file, _)| *file == unsupported.file)
+                        && !dropped.contains(&unsupported.file);
+                    if left_out {
+                        dropped.push(unsupported.file);
+                        continue;
+                    }
+                    said.push_str(&format!("{entry}: {unsupported} ({} files left out)\n", dropped.len()));
+                    break;
+                }
+            }
+        }
+    }
+    std::fs::write("/tmp/th_ika7yk3twbiz/probe.log", said)?;
+
+    Ok(())
+}
