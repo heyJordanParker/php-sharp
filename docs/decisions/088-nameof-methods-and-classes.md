@@ -13,7 +13,7 @@ The language owner's ruling of 11-11. It extends [decision 52](052-nameof.md).
 <!-- example decision-088-chosen: statements
 namespace App.Orders;
 public class Route { public static void get(string path, string action) { } }
-public class OrdersController { public void index() { } private void audit() { } }
+public class OrdersController { public void index() { } private void audit() { } public void log() => this.audit(); }
 public class Counted { }
 Counted row = new Counted();
 -->

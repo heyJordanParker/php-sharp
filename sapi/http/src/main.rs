@@ -310,10 +310,6 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    // A server that moved to a new process of itself runs no engine, and only watches that process.
-    if let Some(code) = sharp_server::supervise_successor() {
-        return code;
-    }
     let mut arguments = std::env::args().skip(1);
     if std::env::args().nth(1).as_deref() == Some("run") {
         return run_program(arguments.skip(1));
@@ -342,10 +338,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = sharp_server::stop_on_signal() {
-        eprintln!("php-http: the stop signals: {error}");
-        return ExitCode::FAILURE;
-    }
     let name = text("php-http");
     let mut argv = [name.into_raw(), null_mut()];
     let script_text = text(&script);
@@ -373,6 +365,24 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    // The first process runs no engine, and only starts and watches the workers, which run what follows.
+    let address = listen.clone().unwrap_or_else(|| settings.listen.clone());
+    match sharp_server::first_process(&address) {
+        Some(Ok(code)) => return code,
+        Some(Err(error)) => {
+            eprintln!("php-http: {error}");
+            return if error.kind() == std::io::ErrorKind::InvalidInput {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        None => {}
+    }
+    if let Err(error) = sharp_server::stop_on_signal() {
+        eprintln!("php-http: the stop signals: {error}");
+        return ExitCode::FAILURE;
+    }
     let extensions = load_extensions(&newest);
     let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
     // SAFETY: the names live until main returns, past the engine's startup, which copies what it keeps.

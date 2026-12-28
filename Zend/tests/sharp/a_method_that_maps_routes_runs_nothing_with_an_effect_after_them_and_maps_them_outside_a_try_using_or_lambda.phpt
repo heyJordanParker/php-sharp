@@ -4,6 +4,8 @@ A method that maps routes runs nothing with an effect after its first Routes cal
 <?php
 require __DIR__ . '/project.inc';
 
+// The clock is a member only in a `main` that reads it, since a member nothing reads is an error.
+$member = static fn (string $main): string => str_contains($main, 'this.clock') ? 'private ' : '';
 $web = static fn (string $main): string => <<<SHARP
 namespace App;
 
@@ -15,7 +17,7 @@ import Sharp.Time.Clock;
 
 public class Web
 {
-    public Web(private Clock clock) {}
+    public Web({$member($main)}Clock clock) {}
 
     public void main(HttpContext context)
     {
@@ -68,7 +70,7 @@ SHARP,
 SHARP,
     'a-pure-step-after-the-routes' => <<<'SHARP'
         const routes = new Routes(context).get(Paths.order, this.show);
-        const beta = 1 + 2 > 2;
+        const beta = [1, 2].count() > 1;
         if (beta) {
             routes.get(Paths.admin, this.admin);
         }

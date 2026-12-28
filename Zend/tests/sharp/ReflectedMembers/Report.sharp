@@ -6,8 +6,6 @@ public static class Report
     private static Property property(Class<Object> type, string name) =>
         type.properties().first(property => property.name == name);
 
-    private static Field field(Class<Object> type, string name) => type.fields().first(field => field.name == name);
-
     // A static read and written through its Property, and a static method invoked with no receiver, through an invoker.
     internal static List<Any?> statics()
     {

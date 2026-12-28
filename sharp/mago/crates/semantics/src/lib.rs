@@ -1,12 +1,14 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
+use mago_span::Span;
 use mago_syntax::cst::Program;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::error::ParseError;
@@ -74,12 +76,47 @@ impl SemanticsChecker {
     }
 }
 
+/// Makes each issue the compiler reports on a PHP# file an error, since the language has no warnings.
+///
+/// The checks `is_gone` names are not PHP#'s, so their issues are dropped, unless one is an error by itself. An extension's issue, whose code holds
+/// a `/`, keeps its level, and so does every issue of a PHP file. Runs after [`drop_follow_on_issues`], so a raised
+/// issue hides no other on its line.
+#[must_use]
+pub fn refuse_sharp_issues(
+    issues: IssueCollection,
+    is_sharp: impl Fn(FileId) -> bool,
+    is_gone: impl Fn(&str) -> bool,
+) -> IssueCollection {
+    let (mut own, others): (Vec<_>, Vec<_>) = issues.into_iter().partition(|issue| {
+        issue.code.as_deref().is_none_or(|code| !code.contains('/'))
+            && issue.primary_span().is_some_and(|span| is_sharp(span.file_id))
+    });
+    let written: HashSet<Span> = own
+        .iter()
+        .filter(|issue| issue.code.as_deref() == Some(SEMANTICS_ISSUE_CODE))
+        .filter_map(Issue::primary_span)
+        .collect();
+    own.retain(|issue| {
+        issue.level == Level::Error
+            || !(issue.code.as_deref().is_some_and(&is_gone)
+                || issue.code.as_deref() == Some("incompatible-readonly-modifier")
+                    && issue.primary_span().is_some_and(|span| written.contains(&span)))
+    });
+    for issue in &mut own {
+        issue.level = Level::Error;
+    }
+
+    others.into_iter().chain(own).collect()
+}
+
 /// Returns the analyzer issues of one file to report beside its parse errors and semantic issues.
 ///
 /// In a PHP# file, an analyzer issue on a line that holds a parse error or a semantic error, or whose span overlaps
 /// one, as `exit(` does with a refused argument on the next line, is dropped as a follow-on of that refusal, as a
 /// missing `: super(…)` is beside the parse error of `: base(row)`. The file cannot run until the refusal is fixed, so an issue
-/// dropped there shows up one fix later at worst. A PHP file keeps every analyzer issue.
+/// dropped there shows up one fix later at worst. Where a file stands follows from no refusal, so its `project-shape`
+/// issue is kept: a migration moved out of `app/Migrations/` is refused its name on the same line. A PHP file keeps every
+/// analyzer issue.
 #[must_use]
 pub fn drop_follow_on_issues(
     file: &File,
@@ -103,11 +140,12 @@ pub fn drop_follow_on_issues(
     analyzer_issues
         .into_iter()
         .filter(|issue| {
-            issue.primary_span().is_none_or(|span| {
-                span.file_id != file.id
-                    || !(refused_lines.contains(&file.line_number(span.start.offset))
-                        || refusals.iter().any(|refusal| !refusal.is_before(&span) && !span.is_before(refusal)))
-            })
+            issue.code.as_deref() == Some("project-shape")
+                || issue.primary_span().is_none_or(|span| {
+                    span.file_id != file.id
+                        || !(refused_lines.contains(&file.line_number(span.start.offset))
+                            || refusals.iter().any(|refusal| !refusal.is_before(&span) && !span.is_before(refusal)))
+                })
         })
         .collect()
 }

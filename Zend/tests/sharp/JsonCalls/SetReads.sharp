@@ -14,7 +14,7 @@ public class SetReads
     internal static string intKeyed(Any? value)
     {
         const map = typeof(Map<int, string>).parse(value).unwrap();
-        return `${map.keys()[0] is int} ${Json.encode(map)}`;
+        return `${SetReads.opaque(map.keys()[0]) is int} ${Json.encode(map)}`;
     }
 
     internal static string levels(Any? value)
@@ -30,4 +30,6 @@ public class SetReads
     }
 
     internal static string maybe(Any? value) => Json.encode(typeof(List<int?>).parse(value).unwrap());
+
+    private static Any? opaque(Any? value) => value;
 }

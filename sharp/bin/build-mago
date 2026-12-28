@@ -291,27 +291,6 @@ crates_vendor() {
   fi
   printf '%s\n' "$copy"
 }
-# The same holds for the engine's SQLite, which libsqlite3-sys finds through PKG_CONFIG_PATH or SQLITE3_LIB_DIR: its build
-# script reads that path, so a package built beside one checkout's deps folder built again beside another's, with the
-# crate that builds on it. So it takes the archive and headers of the folder `source` holds to a copy at a path that names
-# the archive's content, with a pkg-config file for it, and the cargo builds read that copy.
-crates_sqlite() {
-  local source=$1 key copy version
-  key="$(shasum -a 256 < "$source/lib/libsqlite3.a" | cut -c1-16)"
-  copy="/tmp/sharp-sqlite/$key"
-  if [[ ! -d $copy ]]; then
-    mkdir -p /tmp/sharp-sqlite "$copy.part.$$/lib/pkgconfig" "$copy.part.$$/include"
-    temporaries+=("$copy.part.$$")
-    cp -p "$source/lib/libsqlite3.a" "$copy.part.$$/lib/"
-    cp -p "$source/include/sqlite3.h" "$source/include/sqlite3ext.h" "$copy.part.$$/include/"
-    version="$(sed -n 's/^#define SQLITE_VERSION *"\(.*\)"$/\1/p' "$source/include/sqlite3.h")"
-    printf 'prefix=%s\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: SQLite\nDescription: SQL database engine\nVersion: %s\nLibs: -L${libdir} -lsqlite3\nLibs.private: -lm -lz\nCflags: -I${includedir}\n' \
-      "$copy" "$version" > "$copy.part.$$/lib/pkgconfig/sqlite3.pc"
-    find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
-    mv "$copy.part.$$" "$copy"
-  fi
-  printf '%s\n' "$copy"
-}
 # The third-party crates of the two cargo builds the engine's build makes outside sharp/mago's workspace, ext/sharp's
 # release library, which make builds, and php-http's tests, are a package each, as third_party_crates' packages hold the
 # workspace's: they compiled from source on every run, 330 registry crates in the engine step of run 49777528563 against
@@ -390,7 +369,7 @@ engine_crates() {
   fi
   mkdir -p "$target_dir"
   "$record" "install the engine's third-party crates package" -- bash -o pipefail -c \
-    'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target_dir"
+    'zstd -q -d --long=30 -c "$1" | tar --ignore-zeros -xf - -C "$2"' bash "$file" "$target_dir"
   printf '%s\n' "$package" > "$target_dir/$profile/engine-crates"
 }
 
@@ -514,7 +493,7 @@ build_engine() {
     rm -rf "$stage"
     mkdir -p "$stage" "$(dirname "$file")"
     (cd "$deps/install" && find . \( -type f -o -type l \) -cnewer "$marker" -print0 | tar --null -T - -cf -) \
-      | tar -xf - -C "$stage"
+      | tar --ignore-zeros -xf - -C "$stage"
     "$root/sharp/bin/relocate" out @@PREFIX@@ "$deps/install" "$stage"
     temporaries+=("$file.part.$$")
     tar -czf "$file.part.$$" -C "$stage" .
@@ -783,8 +762,8 @@ build_engine() {
       mkdir -p "$configured_stage"
       tar -xzf "$configured_file" -C "$configured_stage"
       "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$configured_stage"
-      (cd "$configured_stage/source" && tar -cf - .) | tar -xf - -C "$root"
-      (cd "$configured_stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+      (cd "$configured_stage/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
+      (cd "$configured_stage/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
       (cd "$configured_stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$configured_reference")
       (cd "$configured_stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$configured_reference")
       rm -rf "$configured_stage"
@@ -799,9 +778,9 @@ build_engine() {
       (cd "$root" && "$record" buildconf -- ./buildconf --force)
       (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
       mkdir -p "$configured_stage/source" "$configured_stage/engine"
-      (cd "$root" && tar -cf - configure main/php_config.h.in) | tar -xf - -C "$configured_stage/source"
+      (cd "$root" && tar -cf - configure main/php_config.h.in) | tar --ignore-zeros -xf - -C "$configured_stage/source"
       (cd "$engine" && find . ! -path . ! -path ./config.log \( -type f -o -type l -o -type d \) -newer "$configured_marker" -print0) > "$configured_list"
-      (cd "$engine" && tar --null --no-recursion -T "$configured_list" -cf -) | tar -xf - -C "$configured_stage/engine"
+      (cd "$engine" && tar --null --no-recursion -T "$configured_list" -cf -) | tar --ignore-zeros -xf - -C "$configured_stage/engine"
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$configured_stage"
       tar -czf "$configured_file.part.$$" -C "$configured_stage" .
       mv "$configured_file.part.$$" "$configured_file"
@@ -862,7 +841,7 @@ build_engine() {
   # build compile every object. Raise it whenever what a package holds or how it is installed changes. A raise that is
   # forgotten fails the staging run, since the clean copy publish_packages builds installs each package and compiles the
   # first object it still lacks (#2138). A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
-  objects_format=6
+  objects_format=7
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
@@ -1025,10 +1004,10 @@ build_engine() {
         tar -xzf "$file" -C "$stage"
         "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$stage"
         if [[ $kind == g* ]]; then
-          (cd "$stage/source" && tar -cf - .) | tar -xf - -C "$root"
+          (cd "$stage/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
           (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
         else
-          (cd "$stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+          (cd "$stage/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
           (cd "$stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
         fi
         rm -rf "$stage"
@@ -1107,7 +1086,7 @@ build_engine() {
       package_build_notice objects "$started_wall" "$started_cpu"
     fi
   fi
-  sqlite_copy="$(crates_sqlite "$deps/install")"
+  sqlite_copy="$("$root/sharp/bin/engine-sqlite" "$deps/install")"
   export SHARP_PKG_CONFIG_PATH="$sqlite_copy/lib/pkgconfig"
   engine_crates ext-sharp "$root/ext/sharp" "$engine/ext/sharp/target" release sharp \
     env CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" make -C "$engine" ext/sharp/target/release/libsharp.a
@@ -1140,7 +1119,7 @@ build_engine() {
           fi
         done
       } | LC_ALL=C sort -z -u) > "$list"
-      [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/source"
+      [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar --ignore-zeros -xf - -C "$stage/source"
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
       tar -czf "${generated_files[index]}.part.$$" -C "$stage" .
       rm -rf "$stage"
@@ -1159,7 +1138,7 @@ build_engine() {
       mkdir -p "$stage/engine"
       if [[ -d "$engine/$folder" ]]; then
         (cd "$engine" && find "$folder" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0) > "$list"
-        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/engine"
+        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar --ignore-zeros -xf - -C "$stage/engine"
       fi
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
       tar -czf "${upstream_files[index]}.part.$$" -C "$stage" .
@@ -1337,7 +1316,7 @@ fi
 # installs it. Its build script reads these, and without SQLITE3_STATIC it names the library as -lsqlite3, which no
 # Rust archive bundles, so the final link resolves it against the engine's archive alone.
 if $links_engine; then
-  sqlite_copy="$(crates_sqlite "${MAGO_ENGINE:-$install}")"
+  sqlite_copy="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$install}")"
   export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/include"
 fi
 
@@ -1418,13 +1397,14 @@ temporaries+=("$messages.part.$$")
 rm -f "$messages"
 mkdir -p "$target"
 jobs=$("$root/sharp/bin/jobs")
-# Each cargo run leaves its own line in the build record, under the build's.
+# Each cargo run leaves its own line in the build record, under the build's. It runs from sharp/mago, so cargo reads
+# that folder's .cargo/config.toml from wherever build-mago was called.
 cargo_in_target() {
   local command=$1
   shift
-  RUSTUP_TOOLCHAIN=$toolchain PATH="$(dirname "$cargo"):$PATH" "$record" "cargo $command" -- "$cargo" "$command" --locked \
-    --manifest-path "$root/sharp/mago/Cargo.toml" --target-dir "$target" --jobs "$jobs" \
-    --message-format=json-render-diagnostics "$@"
+  (cd "$root/sharp/mago" && RUSTUP_TOOLCHAIN=$toolchain PATH="$(dirname "$cargo"):$PATH" \
+    "$record" "cargo $command" -- "$cargo" "$command" --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
+    --target-dir "$target" --jobs "$jobs" --message-format=json-render-diagnostics "$@")
 }
 # cargo test prints its messages on its standard output among the tests' own lines, so each message goes to the file and
 # every other line prints.
@@ -1469,7 +1449,7 @@ crates_commands() {
   case $1 in
     tests | bin)
       profile=debug
-      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --test suite$features")
+      commands=("build --workspace --exclude sharp-web --exclude sharp-server --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --exclude sharp-web --exclude sharp-server --test suite$features")
       ;;
     release) profile=release commands=("build --profile release --bin sharp$features") ;;
   esac
@@ -1483,7 +1463,7 @@ third_party_crates() {
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
     --manifest-path "$root/sharp/mago/Cargo.toml")"
   mapfile -t members < <(grep -oE '"name":"[^"]+","version"' <<< "$metadata" | sed -E 's/^"name":"([^"]+)".*/\1/')
-  folder=$PWD
+  folder=$root/sharp/mago
   while :; do
     for name in config config.toml; do
       [[ -f $folder/.cargo/$name ]] && configs+=("$folder/.cargo/$name")
@@ -1500,7 +1480,7 @@ third_party_crates() {
   # A package outside the workspace that sits in the repository, as ext/sharp, prints with its absolute folder, which
   # goes into the hash as its path in the repository.
   packages="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
-    --workspace --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
+    --workspace --exclude sharp-web --exclude sharp-server --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
     | { grep -vE "^($(IFS='|'; echo "${members[*]}")) v" || true; } | LC_ALL=C sort -u)"
   packages=${packages//"($root/"/"("}
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
@@ -1633,7 +1613,7 @@ third_party_crates() {
       "The third-party crates of cargo $(printf '%s, ' "${commands[@]}" | sed 's/, $//'), built by sharp/bin/build-mago for $built_for."
   fi
   mkdir -p "$target"
-  "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target"
+  "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar --ignore-zeros -xf - -C "$2"' bash "$file" "$target"
   printf '%s\n' "$package" > "$built"
 }
 # Every git a test starts reads no system or global git config, as sharp/bin/test runs the tests (#1067).
@@ -1678,12 +1658,12 @@ case $mode in
       exit 0
     fi
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
-      cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
+      cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   bin)
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
+    cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   release)
@@ -1701,7 +1681,7 @@ case $mode in
     # either did. A caller whose RUSTC_WORKSPACE_WRAPPER is clippy-driver had each crate linted as the tests' build
     # compiled it, so no second compile runs.
     failed=()
-    cargo_in_target test --workspace --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
+    cargo_in_target test --workspace --exclude sharp-web --exclude sharp-server --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
       || failed+=("$package's tests")
     # With cargo's build.warnings = "deny", in the release profile (#977, #1394).
     [[ ${RUSTC_WORKSPACE_WRAPPER:-} == */clippy-driver ]] \
@@ -1749,7 +1729,7 @@ lay_out_standard_library() {
   published="$target/standard-library.$$"
   temporaries+=("$published")
   mkdir -p "$published"
-  tar -C "$root/sharp" -cf - composer harness | tar -C "$published" -xf -
+  tar -C "$root/sharp" -cf - composer harness | tar --ignore-zeros -C "$published" -xf -
   (cd "$published/composer" \
     && "$record" "sharp publish of the standard library" -- "$built" --no-version-check --threads "$jobs" publish)
   for folder in "$(dirname "$built")/library-code" "${MAGO_ENGINE:-$install}/bin/library-code"; do
@@ -1763,7 +1743,7 @@ lay_out_standard_library() {
   temporaries+=("$library.$$")
   mkdir -p "$library.$$"
   (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library .sharp) \
-    | tar -C "$library.$$" -xf -
+    | tar --ignore-zeros -C "$library.$$" -xf -
   rm -rf "$library"
   mv "$library.$$" "$library"
   # The engine finds the library beside its library-code, so each library-code above has a library beside it.

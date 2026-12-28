@@ -280,4 +280,6 @@ public class Overflow
         let n = ~0; // -1, which the checker types as any `int` and the optimizer still folds
         return z ** n;
     }
+
+    public int held() => this.big;
 }

@@ -451,6 +451,52 @@ land_run_that_cannot_merge_gives_up_the_mac() {
     fi
   done
 }
+# sharp/bin/mac-turn is the one line for the two Macs: it lets a run go on once fewer than 2 older runs still have their
+# Mac job to finish, and keeps it waiting until then. The fixture's gh answers from a file per run, and its sleep ends
+# the next job in the fixture's list, so a run that waits goes on as soon as an older one finishes.
+run_waits_for_a_mac_behind_older_runs() {
+  local folder="$TMPDIR/mac-turn" case name in_progress queued finishes expected waits status printed id
+  rm -rf "$folder"
+  mkdir -p "$folder/tools"
+  cat > "$folder/tools/gh" << 'GH'
+#!/bin/sh
+case "$*" in
+  *status=in_progress*) cat "$FAKE/in_progress" ;;
+  *status=queued*) cat "$FAKE/queued" ;;
+  */jobs*) id=${2#*actions/runs/}; cat "$FAKE/job-${id%%/*}" 2> /dev/null || true ;;
+  *) echo in_progress ;;
+esac
+GH
+  cat > "$folder/tools/sleep" << 'SLEEP'
+#!/bin/sh
+read -r next < "$FAKE/finishes" || exit 1
+sed -i.old 1d "$FAKE/finishes"
+echo completed > "$FAKE/job-$next"
+echo slept >> "$FAKE/slept"
+SLEEP
+  chmod +x "$folder/tools/gh" "$folder/tools/sleep"
+  # The name, the runs in progress, the queued runs, the order their Mac jobs finish in, and how often the run of
+  # number 50 waits.
+  for case in "first in line|50|||0" \
+    "one older run|40 50|||0" \
+    "two older runs|30 40 50 60||30|1" \
+    "three older runs|40 50|10 20|10 20|2" \
+    "newer runs|50 60 70|80||0"; do
+    IFS='|' read -r name in_progress queued finishes waits <<< "$case"
+    rm -f "$folder"/job-* "$folder/slept"
+    tr ' ' '\n' <<< "$in_progress" > "$folder/in_progress"
+    tr ' ' '\n' <<< "$queued" > "$folder/queued"
+    tr ' ' '\n' <<< "$finishes" > "$folder/finishes"
+    status=0
+    printed="$(PATH="$folder/tools:$PATH" FAKE="$folder" GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=50 \
+      "$root/sharp/bin/mac-turn" 2>&1)" || status=$?
+    expected="$(grep -c . "$folder/slept" 2> /dev/null || true)"
+    if [[ $status -ne 0 || ${expected:-0} -ne $waits ]]; then
+      echo "run_waits_for_a_mac_behind_older_runs: with $name it exited $status after ${expected:-0} waits, not $waits, and printed: $printed" >&2
+      return 1
+    fi
+  done
+}
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
 # `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
@@ -1844,7 +1890,7 @@ GIT
 fake_build_mago() {
   local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
-  cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
+  cp "$root/sharp/bin/build-mago" "$root/sharp/bin/engine-sqlite" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
     cp -R "$root/sharp/.cargo" "$fake/sharp/.cargo"
   fi
@@ -1858,6 +1904,11 @@ RECORD
   echo 'version = 4' > "$fake/sharp/mago/Cargo.lock"
   echo '<?php' > "$fake/sharp/mago/vendor/autoload.php"
   echo '[toolchain]' > "$fake/rust-toolchain.toml"
+  # The engine each run names in MAGO_ENGINE, whose SQLite sharp/bin/engine-sqlite copies.
+  mkdir -p "$fake/engine/lib" "$fake/engine/include"
+  echo sqlite > "$fake/engine/lib/libsqlite3.a"
+  echo '#define SQLITE_VERSION "3.0.0"' > "$fake/engine/include/sqlite3.h"
+  : > "$fake/engine/include/sqlite3ext.h"
   cat > "$fake/tools/rustup" <<'RUSTUP'
 #!/usr/bin/env bash
 case $1 in
@@ -2172,6 +2223,7 @@ gate_workflows() {
   step checkouts_retry_once
   step release_ships_one_sharp
   step land_run_that_cannot_merge_gives_up_the_mac
+  step run_waits_for_a_mac_behind_older_runs
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
@@ -3020,11 +3072,11 @@ gate_mago_checks() {
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the build runs on a copy in the run's folder, beside a copy of
     # the harness its includes name, and leaves the source tree as it found it.
-    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
+    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar --ignore-zeros -C "$TMPDIR" -xf -
     step "$sharp" --colors never --workspace "$TMPDIR/composer" build
     # The extension SDK's PHP, which its composer.json autoloads, builds with no error, on a copy for the same reason.
     mkdir "$TMPDIR/sdk"
-    tar -C "$root/sharp/mago" -cf - composer.json composer vendor | tar -C "$TMPDIR/sdk" -xf -
+    tar -C "$root/sharp/mago" -cf - composer.json composer vendor | tar --ignore-zeros -C "$TMPDIR/sdk" -xf -
     step "$sharp" --colors never --workspace "$TMPDIR/sdk" build
     # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
     step bash -c 'cd "$1" && git ls-files -z "*.sharp" | xargs -0 "$2" --colors never format --verify-no-changes' _ "$root" "$sharp"
@@ -3114,6 +3166,15 @@ local_sources() {
     return 1
   fi
 }
+# A tar that reads a pipe stops at the archive's end marker, and its writer's write of the padding behind it then fails,
+# which pipefail makes the step's failure where SIGPIPE is ignored, as the CI runner ignores it.
+tar_reads_its_whole_input() {
+  if git grep -nE '\|[[:space:]]*tar[^|;&]*[[:space:]]-[[:alpha:]]*x|tar[^|;&]*[[:space:]]-[[:alpha:]]*xf -([^[:alnum:]]|$)' \
+    -- sharp/bin sharp/docker .github | grep -v -e --ignore-zeros; then
+    echo "A tar that reads a pipe stops at the archive's end marker. Pass --ignore-zeros, so it reads to the end of its input." >&2
+    return 1
+  fi
+}
 # The fuzz crate's Cargo.lock holds the version sharp/mago/Cargo.lock holds of every package, by name and source, that
 # both hold, so the fuzz targets build the code the workspace builds. Its own resolve of #303's workspace-hack took clap
 # 4.1.13 where the workspace holds 4.6.6, and clap 4.1.13's rustix 0.37.28 failed every nightly fuzz build (#1546).
@@ -3145,7 +3206,7 @@ fuzz_lock_versions() {
 # cargo writes each Cargo.lock as it likes, and --locked only compares the resolve, so a lock whose text cargo would write
 # differently passes every --locked command and is rewritten by the first command that isn't, as MAGO_CHECKS's cargo deny
 # and cargo hakari do: the tree of staging run 48827770022 named the third-party crates' package by another hash than
-# its clean copy (#2392). An unlocked cargo metadata in each of the five workspaces writes each lock as cargo would, in
+# its clean copy (#2392). An unlocked cargo metadata in each of the four workspaces writes each lock as cargo would, in
 # the sharp/docker image staging builds in, and unchanged_by names each lock it changed.
 cargo_lock_files() {
   sharp/docker/run sh -c '
@@ -3153,11 +3214,12 @@ cargo_lock_files() {
     shift
     for folder; do
       (cd "$folder" && rustup run "$rust" cargo metadata --format-version 1 > /dev/null) || exit 1
-    done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz sharp/runtime/web ext/sharp sapi/http
+    done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz ext/sharp sapi/http
 }
 # The generated files that read no build output, which gate_pre_land runs as sharp/bin/land does before it pushes.
 generated_without_build_output() {
   step local_sources
+  step tar_reads_its_whole_input
   step fuzz_lock_versions
   step unchanged_by cargo_lock_files
   step unchanged_by php_src_generated

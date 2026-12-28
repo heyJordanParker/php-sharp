@@ -601,7 +601,7 @@ fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
     let failing = "namespace App;\n\npublic class Failing\n{\n    \
                    public static Failing make()\n    {\n        throw new IOException(\"the service failed to build\");\n    }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Failing failing) { }\n\n    \
+               public Web(Failing failing) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let project = Project::new(
         "failing-singleton",
@@ -690,9 +690,9 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
 /// request.
 #[test]
 fn a_worker_builds_a_singleton_its_front_controller_reaches_through_a_transient_before_it_listens() {
-    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(private Slow slow) { }\n}\n";
+    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(Slow slow) { }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Boot boot) { }\n\n    \
+               public Web(Boot boot) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let module = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n    \
                   transient Boot(Slow slow) = new Boot(slow);\n}\n";
@@ -734,7 +734,7 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             (
                 "app/Web.sharp",
                 "namespace App;\n\nimport App.Delivery.Courier;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-                 public Web(private Courier courier) { }\n\n    \
+                 public Web(Courier courier) { }\n\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
             ),
         ],
@@ -840,22 +840,14 @@ fn cached_array(save: usize) -> String {
     text
 }
 
-/// Each save rewrites a large plain PHP file, so opcache holds each old copy until it restarts, which it can't while a
-/// worker keeps its request open. php-http then moves to a new process of itself, so opcache takes files again, and each
-/// request meanwhile is answered.
-#[test]
-fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
-    let index = |save: usize| {
-        format!(
-            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
-             public void main(HttpContext context)\n    {{\n        context.response.write(`{save} ${{Probe.state()}}`);\n    \
-             }}\n}}\n"
-        )
-    };
+/// php-http on a 32 MB opcache, over a front controller that answers `<save> <process> <restart pending>`, compiled
+/// with `server`, its `extra.sharp.server`. Each [`save`] rewrites a large plain PHP file, so opcache holds each old
+/// copy until it restarts, which it can't while a worker keeps its request open.
+fn full_opcache(name: &str, server: &str) -> (Project, Server) {
     let probe = "<?php\n\nnamespace App;\n\nfinal class Probe\n{\n    public static function state(): string\n    {\n        \
                  require __DIR__ . '/../cache.php';\n        $status = opcache_get_status(false);\n\n        \
                  return getmypid() . ' ' . (int) $status['restart_pending'];\n    }\n}\n";
-    let project = Project::new("full-opcache", &[("app/Probe.php", probe), ("app/Web.sharp", &index(0))]);
+    let project = Project::new(name, &[("app/Probe.php", probe), ("app/Web.sharp", &answering_save(0))]);
     project.write("cache.php", &cached_array(0));
     project.write(
         "vendor/autoload.php",
@@ -867,44 +859,90 @@ fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
         "ini/opcache.ini",
         "opcache.enable_cli=1\nopcache.memory_consumption=32\nopcache.file_update_protection=0\nopcache.jit=disable\n",
     );
+    project.server(server);
+    project.compile();
     let ini = project.root.join("ini");
     let server = Server::serving(
         &project.root.join("app/Web.sharp"),
         &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))],
     );
-    let first = server.get("/", &[]).body;
-    let mut processes = vec![first.split(' ').nth(1).expect("the process").to_owned()];
+    (project, server)
+}
 
-    let mut last = first;
-    for save in 1..=12 {
-        project.write("cache.php", &cached_array(save));
-        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + save as u64);
-        std::fs::File::options()
-            .write(true)
-            .open(project.root.join("cache.php"))
-            .and_then(|file| file.set_modified(modified))
-            .expect("the file's time");
-        project.write("app/Web.sharp", &index(save));
-        project.compile();
-        let served = within_two_seconds(
-            || server.get("/", &[]),
-            |reply| reply.status != 200 || reply.body.starts_with(&format!("{save} ")),
-        );
-        assert_eq!(served.status, 200, "save {save}: {}", server.stderr.lock().expect("the stderr buffer"));
-        assert!(served.body.starts_with(&format!("{save} ")), "save {save}: {}", served.body);
-        let process = served.body.split(' ').nth(1).expect("the process").to_owned();
-        if !processes.contains(&process) {
-            processes.push(process);
+fn answering_save(number: usize) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
+         public void main(HttpContext context)\n    {{\n        context.response.write(`{number} ${{Probe.state()}}`);\n    \
+         }}\n}}\n"
+    )
+}
+
+/// Makes save `number` of a [`full_opcache`] project, and returns the body that serves it, within 2 s.
+fn save(project: &Project, server: &Server, number: usize) -> String {
+    project.write("cache.php", &cached_array(number));
+    let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + number as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(project.root.join("cache.php"))
+        .and_then(|file| file.set_modified(modified))
+        .expect("the file's time");
+    project.write("app/Web.sharp", &answering_save(number));
+    project.compile();
+    let served = within_two_seconds(
+        || server.get("/", &[]),
+        |reply| reply.status != 200 || reply.body.starts_with(&format!("{number} ")),
+    );
+    assert_eq!(served.status, 200, "save {number}: {}", server.stderr.lock().expect("the stderr buffer"));
+    assert!(served.body.starts_with(&format!("{number} ")), "save {number}: {}", served.body);
+    served.body
+}
+
+/// The process a [`full_opcache`] project's `body` names.
+fn process(body: &str) -> String {
+    body.split(' ').nth(1).expect("the process").to_owned()
+}
+
+/// php-http moves to a new process when opcache is full, so opcache takes files again, and each request meanwhile is
+/// answered.
+#[test]
+fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
+    let (project, server) = full_opcache("full-opcache", "");
+    let mut last = server.get("/", &[]).body;
+    let mut processes = vec![process(&last)];
+
+    for number in 1..=12 {
+        last = save(&project, &server, number);
+        if !processes.contains(&process(&last)) {
+            processes.push(process(&last));
         }
-        last = served.body;
     }
 
     assert!(processes.len() > 1, "one process served all 12 saves: {last}");
     // The requests after the last switch can fill opcache, which the next save moves from.
-    project.write("app/Web.sharp", &index(13));
+    project.write("app/Web.sharp", &answering_save(13));
     project.compile();
     let moved = within_two_seconds(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
     assert!(moved.ends_with(" 0"), "opcache waits for its restart: {moved}");
+}
+
+/// A connection that sends half a request's head keeps the process the server moves from draining. Each save is served
+/// all the same, the move of the process that took its place included.
+#[test]
+fn a_save_while_a_request_holds_the_old_process_is_served() {
+    let (project, server) = full_opcache("held-opcache", "request-headers-timeout = 300\nshutdown-timeout = 300\n");
+    let _held = send(&server, b"GET / HTTP/1.1\r\nHost: localhost\r\n");
+    let mut processes = vec![process(&server.get("/", &[]).body)];
+    let mut number = 0;
+
+    while processes.len() < 3 {
+        number += 1;
+        assert!(number <= 30, "30 saves moved the server {} times", processes.len() - 1);
+        let body = save(&project, &server, number);
+        if !processes.contains(&process(&body)) {
+            processes.push(process(&body));
+        }
+    }
+    save(&project, &server, number + 1);
 }
 
 /// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's

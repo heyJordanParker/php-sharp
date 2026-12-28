@@ -31,21 +31,21 @@ cd "$root/sharp/mago"
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
-  local target=$2 archive
+  local target=$2 archive cargo
   case $1 in
     runtime)
-      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib \
-        --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo=(cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib
+        --crate-type staticlib)
       archive=libsharp_runtime.a
       ;;
     interpreter)
-      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p mago-native --features interpret \
-        --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo=(cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p mago-native --features interpret
+        --lib --crate-type staticlib)
       archive=libmago_native.a
       ;;
     web)
-      MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
-        --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo=(env MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --manifest-path "$root/sharp/mago/Cargo.toml"
+        -p sharp-web)
       archive=libsharp_web.a
       ;;
     *)
@@ -53,6 +53,8 @@ build_library() {
       exit 1
       ;;
   esac
+  "$root/sharp/bin/record" "cargo build of the native $1 library" -- "${cargo[@]}" --target-dir "$target" \
+    ${runtime_target[@]+"${runtime_target[@]}"}
   mkdir -p "$build/native-libraries"
   cp "$target/$profile/$archive" "$build/native-libraries/$archive"
 }
@@ -88,32 +90,21 @@ fi
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
-# both builds lint as they compile. The package's name holds the features the caller passes and the cargo configurations
-# above its folder, so the bin runs from the root with the features of the Mac job's test build, and installs no second
-# package over that build's there. Neither build then compiles a workspace crate again but those the interpreter changes.
+# both builds lint as they compile. The package's name holds the features the caller passes, so the bin builds with the
+# features of the Mac job's test build, and installs no second package over that build's there. Neither build then
+# compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
-# sharp/runtime/web has a target folder of its own, so it builds beside the compiler and waits on none of it. Only what
-# links it waits for it: the web sections below, and the interpreter's tests, which read web_built.
-mkfifo "$project/web_built"
-exec 8<> "$project/web_built"
-web_build=
-if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
-  (
-    trap 'echo >&8' EXIT
-    build_library web "$build/native-library"
-  ) &
-  web_build=$!
-else
-  echo >&8
-fi
 (cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
-# The runtime and the interpreter build into the compiler's folder, from the same place and for the same macOS as the
-# bin, so each crate the bin's build holds compiles once. sharp/runtime/web is a workspace of its own, with its own flags.
+# The libraries build into the compiler's folder, from the same place and for the same macOS as the bin, so each crate
+# the bin's build holds compiles once.
 if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
-  for library in runtime interpreter; do
-    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 && build_library "$library" "$build/mago-native")
+  # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
+  sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
+  for library in runtime interpreter web; do
+    (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
+      SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
   done
 fi
 sharp="$build/mago-native/debug/sharp"
@@ -359,7 +350,7 @@ public class Commands
 
         let larger = sum > factorial ? sum : factorial;
         let held = turns++;
-        if (half > 3 && !(larger == 0) || this.divide(1, 0) == 0) {
+        if (half > 3 && !(this.plain(larger) == 0) || this.divide(1, 0) == 0) {
             this.console.writeLine(`larger ${larger}, held ${held}, turns ${turns}, gcd ${Divisor.of(84, 36)}`);
         }
         let tally = new Tally();
@@ -373,7 +364,7 @@ public class Commands
         let same = moved == new Point { x: 3, y: 2 } ? 1 : 0;
         let differs = moved != start ? 1 : 0;
         this.console.writeLine(`point ${start.x} ${moved.x} ${moved.y}, same ${same}, differs ${differs}`);
-        let suit = Suit.Spades;
+        let suit = this.drawn(Suit.Spades);
         let spades = suit == Suit.Spades ? 1 : 0;
         let hearts = suit != Suit.Hearts ? 1 : 0;
         this.console.writeLine(`suit ${suit.doubled()}, spades ${spades}, not hearts ${hearts}`);
@@ -676,16 +667,16 @@ public class Commands
         Label? label = null;
         label?.put("lost");
         int words = label?.words.count() ?? -1;
-        label = new Label("here");
+        label = this.labelled(new Label("here"));
         label?.put("kept");
         string text = label?.text ?? "nobody";
-        this.console.writeLine(`label ${words} ${text} ${label.words[0]}`);
+        this.console.writeLine(`label ${words} ${text} ${label?.words.getOrNull(0) ?? "nobody"}`);
         string? name = null;
         this.console.writeLine(name ?? "unnamed");
-        name = "Ada";
+        name = this.named("Ada");
         this.console.writeLine(name ?? "unnamed");
         float? price = null;
-        price = 2.0;
+        price = this.priced(2.0);
         bool? sold = null;
         this.console.writeLine(`${(price ?? 0.5) == 2.0} ${sold ?? true} ${sold == null}`);
     }
@@ -718,6 +709,17 @@ public class Commands
     {
         return value;
     }
+
+    // Each hides what the checker would know of its argument, so what follows runs as it reads.
+    private int plain(int value) => value;
+
+    private Suit drawn(Suit suit) => suit;
+
+    private Label? labelled(Label label) => label;
+
+    private string? named(string name) => name;
+
+    private float? priced(float price) => price;
 
     private int divide(int a, int b)
     {
@@ -1996,9 +1998,11 @@ internal class Node
         this.named[child.name] = child;
     }
 
-    public void answer(Function<string() uses none> call)
+    public Function<string() uses none> answer(Function<string() uses none> call)
     {
         this.call = call;
+
+        return this.call;
     }
 
     public Node after() => this.next ?? this;
@@ -2038,10 +2042,12 @@ internal class Linked
 {
     private Any? held = null;
 
-    public void link()
+    public Any? link()
     {
         Map<string, Linked> links = ["self": this];
         this.held = links;
+
+        return this.held;
     }
 }
 SHARP
@@ -2254,7 +2260,13 @@ mkdir -p "$project/timeout/app"
 cd "$project/timeout"
 printf '[workspace]\nname = "app/timeout"\nversion = "0.1.0"\nnamespace = "App"\n\n[server]\nrequest-timeout = 1\nshutdown-timeout = 1\n' > sharp.toml
 problem='{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.5","title":"Gateway Timeout","status":504}'
+# Only the first program calls `slow`, and a method nothing calls is an error.
+slow='private static int slow(int n) => n < 2 ? n : Web.slow(n - 1) + Web.slow(n - 2);'
 for work in 'context.response.write(`${Web.slow(60)}`);' 'while (true) {}'; do
+  helper=""
+  if [[ $work == *slow* ]]; then
+    helper=$slow
+  fi
   cat > app/Web.sharp <<SHARP
 namespace App;
 
@@ -2278,7 +2290,7 @@ public class Web
         }
     }
 
-    private static int slow(int n) => n < 2 ? n : Web.slow(n - 1) + Web.slow(n - 2);
+    $helper
 }
 SHARP
   "$sharp" debug native "$project/timed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -8469,10 +8481,27 @@ interpreter() {
 # The compiler's tests and the interpreter's, built from the folder the compiler's build runs cargo in.
 cd "$root/sharp/mago"
 local tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
-# The tests compile while the web library builds, and run once it has, since some link it.
 "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}" --no-run
-read -r -u 8
-"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}"
+# cargo test runs a package's test programs one after the other, so each runs here, beside the other.
+local line number programs=() pids=() failed=0
+while read -r line; do
+  [[ $line == *'"reason":"compiler-artifact"'*'"kind":["test"]'* && $line =~ \"executable\":\"([^\"]+)\" ]] &&
+    programs+=("${BASH_REMATCH[1]}")
+  true
+done < "$build/mago-native/crate-mago-native.json"
+if ((${#programs[@]} != 2)); then
+  echo "The build of mago-native's tests names ${#programs[@]} test programs, not its native and interpret ones." >&2
+  return 1
+fi
+for number in 0 1; do
+  (cd "$root/sharp/mago/crates/native" && "${programs[number]}") > "$project/tests-$number.out" 2>&1 &
+  pids+=($!)
+done
+for number in 0 1; do
+  wait "${pids[number]}" || failed=1
+  cat "$project/tests-$number.out"
+done
+return "$failed"
 }
 
 modules() {
@@ -8607,7 +8636,7 @@ internal class Cursor : Disposable
 {
     public Cursor(
         private Console console,
-        private Journal journal,
+        Journal journal,
     ) {}
 
     public void dispose() => this.console.writeLine("cursor closed");
@@ -8734,7 +8763,7 @@ public class Commands
         private Home home,
         private Environment environment,
         private Dns dns,
-        private Cursor cursor,
+        Cursor cursor,
         private Mailer mailer,
         private Receipt receipt,
         private List<Rule> rules,
@@ -8831,8 +8860,8 @@ namespace App;
 
 internal class Labels
 {
-    internal string describe(Level level = Level.low, Map<string, int> counts = [:]) =>
-        `${level == Level.low} ${counts.count()}`;
+    internal string describe(Level level = Level.Low, Map<string, int> counts = [:]) =>
+        `${level == Level.Low} ${counts.count()}`;
 }
 SHARP
 cat > app/Level.sharp <<'SHARP'
@@ -8840,8 +8869,8 @@ namespace App;
 
 internal enum Level
 {
-    case low;
-    case high;
+    case Low;
+    case High;
 }
 SHARP
 "$sharp" debug native "$project/defaults" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -10371,9 +10400,6 @@ for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
-  if [[ $section == web && -n $web_build ]]; then
-    wait "$web_build"
-  fi
   read -r -u 9
   (
     trap 'echo >&9' EXIT
