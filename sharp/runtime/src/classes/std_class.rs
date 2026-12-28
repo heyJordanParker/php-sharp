@@ -77,6 +77,9 @@ pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], li
         assert!(names::raise(b"error", &message), "{message}");
     }
 
+    // A property with no type that an `unset` removed is found by nobody, as a property that was never declared.
+    let found = if matches!(found, Some(Mixed::Null)) && names::removed(held, name) { None } else { found };
+
     found.or_else(|| overloaded::call(held, b"__get", name, None)).unwrap_or_else(|| {
         let class = names::class_of(object, b"");
         // The warning can run the program's handler, which may drop the object.
