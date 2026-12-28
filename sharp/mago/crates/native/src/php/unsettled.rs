@@ -21,6 +21,14 @@ impl Front<'_> {
         self.unsettled.iter().any(|held| held == name)
     }
 
+    /// Whether a write names a variable of the function's own that may hold nothing where it is written.
+    pub(super) fn written_unset(&self, body: &Body, name: &[u8]) -> bool {
+        name != b"$GLOBALS"
+            && !body.set.contains(name)
+            && !body.globals.contains(name)
+            && !body.shared.contains_key(name)
+    }
+
     /// Holds the variable as one that may hold nothing, which has its function written again.
     pub(super) fn unsettle<T>(&mut self, node: &impl HasSpan, name: &[u8]) -> Result<T, Unsupported> {
         if !self.is_unsettled(name) {

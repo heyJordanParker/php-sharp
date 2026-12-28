@@ -11551,3 +11551,54 @@ class Made
 
     Ok(())
 }
+
+/// PHP makes the array where a write meets a variable that nothing was written to on the way there.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_write_into_a_variable_that_holds_nothing_makes_the_array() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Sent
+{
+    private static function options(): array
+    {
+        $options['now'] = 1;
+        $options['errors'] = 0;
+
+        return $options;
+    }
+
+    private static function kept(bool $first): void
+    {
+        if ($first) {
+            $kept['a'] = 1;
+        }
+        $kept['b'] = 2;
+        echo implode(',', array_keys($kept)), ' ';
+    }
+
+    public static function start(int $none): int
+    {
+        echo implode(',', array_keys(self::options())), ' ';
+        self::kept(true);
+        self::kept(false);
+        foreach ([1, 2, 3] as $one) {
+            $seen[$one % 2][] = $one;
+        }
+        echo count($seen[1]), count($seen[0]);
+        $next[] = 7;
+        echo $next[0], PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Sent.php", source)], b"Sent", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "now,errors a,b b 217\n0\n");
+
+    Ok(())
+}
