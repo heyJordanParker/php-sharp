@@ -5283,10 +5283,16 @@ impl<'program, 'check> Front<'program, 'check> {
                 if self.method_of(body.tables, &routes, b"dispatch", Vec::new()).is_none() {
                     return self.refuse(expression, "A route without the library's `Routes`");
                 }
+                // A method passed as the handler gives its response itself, where a lambda gives an `Async` of it.
+                let function = self.checked.types().expression_type(handler);
+                let plain = match self.concrete(function, body.arguments) {
+                    Some(Concrete::Function(Some(returns), ..)) => returns.kind() != Type::Async,
+                    _ => false,
+                };
                 let handler = function_value(body, handler)?;
                 let argument = self.expression_as(body, argument, Some(Type::Mixed))?;
 
-                runtime("sharp_route_endpoint", Type::Bool, vec![handler, argument])
+                runtime("sharp_route_endpoint", Type::Bool, vec![handler, argument, mir::Expression::Bool(plain)])
             }
             (b"openGroup", [filter]) => runtime("sharp_route_open", Type::Bool, vec![function_value(body, filter)?]),
             (b"closeGroup", []) => runtime("sharp_route_close", Type::Bool, Vec::new()),
@@ -5322,11 +5328,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let none = |local| mir::Expression::IsNull(Box::new(read(local)));
         let some = |local| mir::Expression::Unary(mir::Unary::Not, Box::new(none(local)));
         let empty = mir::Expression::IsNull(Box::new(argument()));
+        let plain = || runtime("sharp_route_plain", Type::Bool, Vec::new());
+        let given = |values| mir::Expression::Call(ready, vec![mir::Expression::Invoke(0, Some(Type::Object), values)]);
         let body = vec![
             mir::Statement::Set(held, runtime("sharp_route_filter", Type::Object, vec![read(depth)])),
             when(some(held), run(vec![read(held), read(context), read(next)])),
             mir::Statement::Set(held, runtime("sharp_route_handler", Type::Object, Vec::new())),
             when(none(held), mir::Statement::Return(Some(mir::Expression::Call(ready, vec![object()])))),
+            when(plain(), mir::Statement::Return(Some(given(vec![read(held), read(context), object()])))),
             when(empty, run(vec![read(held), read(context)])),
             run(vec![read(held), read(context), object()]),
         ];
