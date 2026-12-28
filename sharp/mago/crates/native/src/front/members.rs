@@ -33,6 +33,7 @@ use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
+use super::facts::parameters;
 use super::names_self;
 use super::reflect::boxed_default;
 use super::reflect::by_text;
@@ -666,7 +667,15 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
 
 /// The text of the class value of the type of `member`, with `arguments` for its class's type parameters.
 fn member_type(tables: &Tables, member: &Member, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
-    let text = |written: &Written| declared_text(tables, &written.with(arguments)?);
+    let text = |written: &Written| {
+        let text = type_text(&tables.templates, &tables.interfaces, &written.with(arguments)?)?;
+        // The bound of a type parameter says `Any?` where none is written, which no other type does.
+        let kept = text.windows(7).filter(|window| *window == b" : Any?").count();
+        let rest = text.len() - kept * 7;
+        let alone = text.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'\\').filter(|word| *word == b"Any");
+
+        (alone.count() == kept && rest > 0).then_some(text)
+    };
     let written = member.own.as_ref().or(member.written.as_ref());
     // The checker's text leaves out the names of a tuple's elements, which the class value keeps.
     if !member.names.is_empty() {
@@ -768,8 +777,13 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 /// are not compiled yet: an interface's. A generic class named without its arguments gives none for its parameters.
 pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
-    let mut arguments =
-        if instance.arguments.is_empty() { Vec::new() } else { bound(&template.type_parameters, &instance.arguments)? };
+    // A class value without type arguments reads each type parameter as itself.
+    let given = if instance.arguments.is_empty() {
+        parameters(&tables.templates, &tables.interfaces, template)
+    } else {
+        instance.arguments.clone()
+    };
+    let mut arguments = bound(&template.type_parameters, &given)?;
     arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
     let mut members: Vec<(&[u8], &Member)> = Vec::new();
     let mut class = template;

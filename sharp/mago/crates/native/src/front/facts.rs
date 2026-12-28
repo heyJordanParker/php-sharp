@@ -611,7 +611,7 @@ fn gives_each_argument(declared: &Declared) -> bool {
 }
 
 /// Each type parameter of the definition as the type a class value names it: its name, a colon and its bound.
-fn parameters(templates: &Declarations, interfaces: &Declarations, template: &Declared) -> Vec<Concrete> {
+pub(super) fn parameters(templates: &Declarations, interfaces: &Declarations, template: &Declared) -> Vec<Concrete> {
     template
         .type_parameters
         .iter()
