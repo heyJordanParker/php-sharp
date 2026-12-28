@@ -564,6 +564,7 @@ impl Front<'_> {
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
+        self.dumps |= !self.script;
 
         Ok((self.runtime_array("sharp_to_array", value), Type::Array))
     }
@@ -583,7 +584,9 @@ impl Front<'_> {
         {
             return self.refuse(access.object, "A property that holds a reference, reached by its name");
         }
-        self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        let computed = !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        self.computed |= computed;
+        self.computed_names |= computed;
         self.named_reads.set(true);
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {

@@ -6,6 +6,7 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Statement;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -23,10 +24,7 @@ impl Front<'_> {
         &self,
         expression: &'held Expression<'tree>,
     ) -> Option<&'held Expression<'tree>> {
-        property_written(expression).filter(|property| {
-            matches!(property, Expression::Access(Access::Property(access))
-                if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if self.bound_named(name.value)))
-        })
+        property_written(expression).filter(|property| self.bound_root(property))
     }
 
     /// The property under the entry an `unset` removes, when some `&` binds a property of that name.
@@ -38,10 +36,52 @@ impl Front<'_> {
         while let Expression::ArrayAccess(access) = held {
             held = access.array;
         }
-        let named = matches!(held, Expression::Access(Access::Property(access))
-            if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if self.bound_named(name.value)));
+        (self.bound_root(held) && !std::ptr::eq(held, value)).then_some(held)
+    }
 
-        (named && !std::ptr::eq(held, value)).then_some(held)
+    /// Whether the expression is a property, or a static property, whose name some `&` binds.
+    fn bound_root(&self, expression: &Expression<'_>) -> bool {
+        match expression {
+            Expression::Access(Access::Property(access)) => {
+                matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if self.bound_named(name.value))
+            }
+            Expression::Access(Access::StaticProperty(access)) => {
+                matches!(&access.property, Variable::Direct(name)
+                    if self.bound_named(name.name.strip_prefix(b"$").unwrap_or(name.name)))
+            }
+            _ => false,
+        }
+    }
+
+    /// A `return` of a write into the array of such a property, which gives the array back before it returns.
+    pub(super) fn return_celled_part(
+        &mut self,
+        body: &mut Body,
+        property: &Expression<'_>,
+        statement: &Statement<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        let calls = calls(Node::Statement(statement));
+        let mut returned = None;
+        self.with_celled(body, property, Node::Statement(statement), calls, written, |front, body, written| {
+            let mut inner = Vec::new();
+            front.statement(body, statement, &mut inner)?;
+            match (inner.pop(), body.returns) {
+                (Some(mir::Statement::Return(Some(value))), Some(kind)) => {
+                    let local = body.temporary(kind);
+                    inner.push(mir::Statement::Set(local, value));
+                    returned = Some(mir::Statement::Return(Some(mir::Expression::Local(local))));
+                }
+                (Some(other), _) => inner.push(other),
+                (None, _) => {}
+            }
+            written.append(&mut inner);
+
+            Ok(())
+        })?;
+        written.extend(returned);
+
+        Ok(())
     }
 
     pub(super) fn write_celled_part(
@@ -71,7 +111,7 @@ impl Front<'_> {
         written: &mut Vec<mir::Statement>,
         write: impl FnOnce(&mut Self, &mut Body, &mut Vec<mir::Statement>) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let Expression::Access(held @ Access::Property(access)) = property else {
+        let Expression::Access(held) = property else {
             return self.refuse(property, "This access");
         };
         let (object, class, index, field) = self.property(body, held)?;
@@ -94,7 +134,7 @@ impl Front<'_> {
             written.push(mir::Statement::Evaluate(shared("sharp_shared_set", Type::Bool, given)));
         }
         let mut places = Vec::new();
-        reaches(within, &access.property, &mut places);
+        reaches(within, held, &mut places);
         places.push(place_of(property));
         for place in &places {
             body.held.insert(*place, (local, Type::Mixed));
@@ -114,15 +154,22 @@ impl Front<'_> {
     }
 }
 
-/// The place of each access of `$this->name` inside the node.
-fn reaches(node: Node<'_, '_>, name: &ClassLikeMemberSelector<'_>, found: &mut Vec<(u32, u32)>) {
-    if let Node::PropertyAccess(access) = node
-        && matches!((&access.property, name), (ClassLikeMemberSelector::Identifier(one), ClassLikeMemberSelector::Identifier(other))
-            if one.value == other.value)
-        && matches!(access.object, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
-    {
-        let span = access.span();
+/// The place of each access of the same property of `$this`, or of the same static property, inside the node.
+fn reaches(node: Node<'_, '_>, held: &Access<'_>, found: &mut Vec<(u32, u32)>) {
+    let same = match (node, held) {
+        (Node::PropertyAccess(access), Access::Property(wanted)) => {
+            matches!((&access.property, &wanted.property), (ClassLikeMemberSelector::Identifier(one), ClassLikeMemberSelector::Identifier(other))
+                if one.value == other.value)
+                && matches!(access.object, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
+        }
+        (Node::StaticPropertyAccess(access), Access::StaticProperty(wanted)) => {
+            matches!((&access.property, &wanted.property), (Variable::Direct(one), Variable::Direct(other)) if one.name == other.name)
+        }
+        _ => false,
+    };
+    if same {
+        let span = node.span();
         found.push((span.start.offset, span.end.offset));
     }
-    node.visit_children(&mut |child| reaches(child, name, found));
+    node.visit_children(&mut |child| reaches(child, held, found));
 }

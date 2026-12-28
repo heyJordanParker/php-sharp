@@ -62,6 +62,20 @@ pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<(i64, u32)> {
     Some((place * 2 + i64::from(written != 0), written))
 }
 
+/// The functions that give an object's properties by their names.
+const DUMPS: [&[u8]; 10] = [
+    b"serialize",
+    b"var_export",
+    b"var_dump",
+    b"print_r",
+    b"json_encode",
+    b"get_object_vars",
+    b"get_class_vars",
+    b"property_exists",
+    b"iterator_to_array",
+    b"array_walk",
+];
+
 impl Front<'_> {
     /// A call of one of PHP's functions that names an argument, or nothing for a call this does not place: one that
     /// names a parameter the function writes, or names the arguments out of the order of its parameters.
@@ -160,6 +174,7 @@ impl Front<'_> {
             return self.refuse(expression, "A call of this function");
         };
         self.unserializes |= name == b"unserialize" && !self.script;
+        self.dumps |= DUMPS.contains(&name) && !self.script;
         // It names a method as text, so every method a call by name reaches is written.
         self.computed |= name == b"is_callable" && !self.script;
         if FINDS.contains(&name) {
