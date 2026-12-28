@@ -2339,12 +2339,15 @@ import Sharp.Net.Routes;
 
 public static class HomeRoutes
 {
+    private static HttpResponse about(HttpContext c, ItemRoute route) => HttpResponse.text(`about ${route.id}`);
+
     public static void map(HttpContext context)
     {
         new Routes(context)
             .get(new RoutePath<HomeRoute>("/"), (HttpContext c, HomeRoute route) => HttpResponse.html(
                 new HomePage(title: "routed"),
             ))
+            .get(new RoutePath<ItemRoute>("/about/{id}"), HomeRoutes.about)
             .group(
                 "/shop",
                 (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => {
@@ -2372,7 +2375,7 @@ mkfifo routes-address
 server=$!
 read -r -t 30 _ _ _ address < routes-address
 local asked answers=""
-for asked in "GET /" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /none"; do
+for asked in "GET /" "GET /about/3" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /none"; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --request "${asked% *}" \
     --write-out ' %{http_code}' "${address%/}${asked#* }")"
   answers+="$asked:$output"$'\n'
@@ -2387,6 +2390,7 @@ expected='GET /:<!doctype html>
 
 
  200
+GET /about/3:about 3 200
 GET /shop/7:item 7, then 8 200
 GET /shop/x:404
 POST /shop/7:405
