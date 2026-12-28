@@ -11890,3 +11890,71 @@ class Start
 
     Ok(())
 }
+
+/// PHP lets a constructor call a method that calls another on `$this` after it set the property that one reads.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_checks_what_it_set_through_another()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Reply
+{
+    protected int $code;
+    protected string $text;
+    protected string $body;
+
+    public function __construct(string $body = '', int $code = 200)
+    {
+        $this->body = $body;
+        $this->setCode($code);
+    }
+
+    public function setCode(int $code, ?string $text = null): static
+    {
+        $this->code = $code;
+        if ($this->isInvalid()) {
+            throw new InvalidArgumentException('bad code ' . $code);
+        }
+        if ($text === null) {
+            $this->text = $code === 200 ? 'OK' : 'other';
+
+            return $this;
+        }
+        $this->text = $text;
+
+        return $this;
+    }
+
+    public function isInvalid(): bool
+    {
+        return $this->code < 100 || $this->code >= 600;
+    }
+
+    public function show(): string
+    {
+        return $this->code . ' ' . $this->text . ' ' . $this->body;
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Reply('hi'))->show(), ', ', (new Reply('there', 404))->show(), PHP_EOL;
+        try {
+            new Reply('', 7);
+        } catch (InvalidArgumentException $error) {
+            echo $error->getMessage(), PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reply.php", source)], b"Reply", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "200 OK hi, 404 other there\nbad code 7\n0\n");
+
+    Ok(())
+}

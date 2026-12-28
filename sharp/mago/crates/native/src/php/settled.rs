@@ -1,5 +1,5 @@
-//! A method a constructor calls on `$this` while some property is unset, which sets each of those it touches before
-//! it reads any of them, so the call cannot read a property that holds nothing.
+//! A method a constructor calls on `$this` while some property is unset, which sets each of those it touches before it
+//! reads any of them, so the call cannot read a property that holds nothing.
 
 use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
@@ -7,6 +7,7 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Variable;
@@ -14,8 +15,14 @@ use mago_syntax::cst::Variable;
 use super::Body;
 use super::Front;
 use super::Unsupported;
-use super::hands_out_this;
 use super::scope;
+
+/// How many methods deep a call on `$this` is followed.
+const DEPTH: usize = 4;
+
+fn is_this(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::Variable(Variable::Direct(this)) if this.name == b"$this")
+}
 
 /// The name of the property `$this->name` reads or writes, where the node is that.
 fn own_property<'program>(node: Node<'program, 'program>) -> Option<&'program [u8]> {
@@ -23,11 +30,7 @@ fn own_property<'program>(node: Node<'program, 'program>) -> Option<&'program [u
         return None;
     };
     match (access.object, &access.property) {
-        (Expression::Variable(Variable::Direct(this)), ClassLikeMemberSelector::Identifier(name))
-            if this.name == b"$this" =>
-        {
-            Some(name.value)
-        }
+        (object, ClassLikeMemberSelector::Identifier(name)) if is_this(object) => Some(name.value),
         _ => None,
     }
 }
@@ -40,10 +43,52 @@ fn mentions(node: Node<'_, '_>, name: &[u8]) -> bool {
     found
 }
 
-/// Whether the statement is `return $this;`.
-fn returns_this(statement: &Statement<'_>) -> bool {
-    matches!(statement, Statement::Return(returned)
-        if matches!(returned.value, Some(Expression::Variable(Variable::Direct(this))) if this.name == b"$this"))
+/// Whether the code says `return $this;`.
+fn returns_this(node: Node<'_, '_>) -> bool {
+    let mut found = matches!(node, Node::Return(returned) if returned.value.is_some_and(is_this));
+    node.visit_children(&mut |child| found = found || returns_this(child));
+
+    found
+}
+
+/// Whether other code may get hold of `$this`: it is used as anything but the object of a property's name, of a call
+/// of a method it has, or of a `return`.
+fn escapes(node: Node<'_, '_>) -> bool {
+    match node {
+        Node::Return(returned) if returned.value.is_some_and(is_this) => return false,
+        Node::PropertyAccess(_) if own_property(node).is_some() => return false,
+        Node::MethodCall(call)
+            if is_this(call.object) && matches!(call.method, ClassLikeMemberSelector::Identifier(_)) =>
+        {
+            let mut found = false;
+            node.visit_children(&mut |child| {
+                let object = matches!(child, Node::Expression(held) if std::ptr::eq(held, call.object));
+                found = found || (!object && escapes(child));
+            });
+
+            return found;
+        }
+        _ => {}
+    }
+    let mut found = match node {
+        Node::DirectVariable(variable) => variable.name == b"$this",
+        Node::StaticMethodCall(_) => true,
+        _ => false,
+    };
+    node.visit_children(&mut |child| found = found || escapes(child));
+
+    found
+}
+
+/// The methods the code calls on `$this`.
+fn calls_on_this<'program>(node: Node<'program, 'program>, found: &mut Vec<&'program [u8]>) {
+    if let Node::MethodCall(call) = node
+        && is_this(call.object)
+        && let ClassLikeMemberSelector::Identifier(name) = &call.method
+    {
+        found.push(name.value);
+    }
+    node.visit_children(&mut |child| calls_on_this(child, found));
 }
 
 /// Whether the statement is `$this->name = value;`, where the value never names the property.
@@ -73,28 +118,47 @@ impl Front<'_> {
         method: &Method<'_>,
         discarded: bool,
     ) -> Result<Option<Vec<usize>>, Unsupported> {
-        let MethodBody::Concrete(block) = &method.body else {
-            return Ok(None);
-        };
-        if scope::runs_text(Node::Method(method)) {
-            return Ok(None);
-        }
         let id = self.use_class(self.class)?;
         let unset: Vec<(usize, &[u8])> =
             body.unset.iter().filter_map(|&index| Some((index, self.used[id.0].properties.get(index)?.name))).collect();
-        let mut settled = Vec::new();
+
+        self.settles(method, &unset, discarded, 0)
+    }
+
+    /// The properties of the list that the method sets before it reads any of them, none where it could read one.
+    fn settles(
+        &mut self,
+        method: &Method<'_>,
+        unset: &[(usize, &[u8])],
+        discarded: bool,
+        depth: usize,
+    ) -> Result<Option<Vec<usize>>, Unsupported> {
+        let MethodBody::Concrete(block) = &method.body else {
+            return Ok(None);
+        };
+        if depth > DEPTH || scope::runs_text(Node::Method(method)) || method.modifiers.iter().any(Modifier::is_static) {
+            return Ok(None);
+        }
+        let mut settled: Vec<usize> = Vec::new();
         for statement in block.statements.iter() {
-            if returns_this(statement) {
-                if !discarded {
-                    return Ok(None);
-                }
-                continue;
-            }
-            if hands_out_this(Node::Statement(statement)) {
+            let node = Node::Statement(statement);
+            if escapes(node) || (returns_this(node) && !discarded) {
                 return Ok(None);
             }
-            for &(index, name) in &unset {
-                if settled.contains(&index) || !mentions(Node::Statement(statement), name) {
+            let left: Vec<(usize, &[u8])> =
+                unset.iter().filter(|(index, _)| !settled.contains(index)).copied().collect();
+            let mut calls = Vec::new();
+            calls_on_this(node, &mut calls);
+            for name in calls {
+                let Some((_, called)) = self.method_of(self.class, name) else {
+                    return Ok(None);
+                };
+                if self.overridden(self.class, name) || self.settles(called, &left, false, depth + 1)?.is_none() {
+                    return Ok(None);
+                }
+            }
+            for &(index, name) in &left {
+                if !mentions(node, name) {
                     continue;
                 }
                 if !sets(statement, name) {
