@@ -12240,3 +12240,178 @@ class Names
 
     Ok(())
 }
+
+/// PHP lets a method that runs text keep a `static` variable, which the text reads and writes as the method does.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_that_runs_text_keeps_a_static_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Loader
+{
+    public static function load(string $code): int
+    {
+        static $count = 0;
+        static $files = [];
+
+        $count++;
+        $files[$code] ??= strlen($code);
+        eval($code);
+
+        return $count * 100 + count($files);
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::load('$count += 10;'), ' ', self::load('$count += 10;'), ' ', self::load('$count = 0;'), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Loader.php", source)], b"Loader", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1101 2201 2\n0\n");
+
+    Ok(())
+}
+
+/// PHP lets a generator of a compiled class hand its work to an array or another generator with `yield from`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_generator_yields_from_an_array_and_from_another_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Steps
+{
+    public static function inner(): \\Generator
+    {
+        yield 1;
+        yield 2;
+
+        return 'r';
+    }
+
+    public static function outer(): \\Generator
+    {
+        yield 0;
+        $returned = yield from self::inner();
+        yield from ['a' => 'x', 'b' => 'y'];
+        yield $returned;
+
+        return 3;
+    }
+
+    public static function start(int $none): int
+    {
+        $steps = self::outer();
+        foreach ($steps as $key => $value) {
+            echo $key, '=', $value, ' ';
+        }
+        echo $steps->getReturn(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", source)], b"Steps", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "0=0 0=1 1=2 a=x b=y 1=r 3\n0\n");
+
+    Ok(())
+}
+
+/// PHP gives what `send` passes to the generator that a `yield from` delegates to.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_generator_passes_a_sent_value_to_the_one_it_delegates_to() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Talk
+{
+    public static function inner(): \\Generator
+    {
+        $got = yield 'a';
+        echo 'inner got ', $got, \"\\n\";
+
+        return 'done';
+    }
+
+    public static function outer(): \\Generator
+    {
+        $returned = yield from self::inner();
+        echo 'outer ', $returned, \"\\n\";
+    }
+
+    public static function start(int $none): int
+    {
+        $talk = self::outer();
+        echo $talk->current(), \"\\n\";
+        $talk->send('S');
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Talk.php", source)], b"Talk", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a\ninner got S\nouter done\n0\n");
+
+    Ok(())
+}
+
+/// PHP throws what `throw` gives into the generator that a `yield from` delegates to, where it can catch it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_generator_throws_into_the_one_it_delegates_to() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Fall
+{
+    public static function inner(): \\Generator
+    {
+        try {
+            yield 'b';
+        } catch (\\Exception $caught) {
+            echo 'inner caught ', $caught->getMessage(), \"\\n\";
+            yield 'c';
+        }
+
+        return 'done';
+    }
+
+    public static function outer(): \\Generator
+    {
+        $returned = yield from self::inner();
+        echo 'outer ', $returned, \"\\n\";
+    }
+
+    public static function start(int $none): int
+    {
+        $fall = self::outer();
+        echo $fall->current(), \"\\n\";
+        echo $fall->throw(new \\Exception('boom')), \"\\n\";
+        $fall->next();
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Fall.php", source)], b"Fall", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "b\ninner caught boom\nc\nouter done\n0\n");
+
+    Ok(())
+}

@@ -10,6 +10,7 @@ use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
+use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -298,7 +299,8 @@ impl Generator {
             return Err(Fault::Form);
         };
         let value = paused.get(&Key::Word(0)).ok_or(Fault::Form)?;
-        self.give(paused.get(&Key::Word(1)), value, false);
+        let delegated = paused.get(&Key::Word(2)).is_some();
+        self.give(paused.get(&Key::Word(1)), value, delegated);
 
         Ok(())
     }
@@ -471,6 +473,87 @@ pub unsafe extern "C" fn sharp_suspend_pair(key: *const Words, value: *const Wor
     let [key, value] = [key, value].map(|held| unsafe { &*held }.value());
 
     suspend(vec![value, key])
+}
+
+/// A compiled `yield from`, which gives each entry of the iterable as a `yield` of its own does, and then what the
+/// iterable returned where it is a generator.
+///
+/// # Safety
+///
+/// `from` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_suspend_from(from: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let from = unsafe { &*from }.value();
+
+    ended(guarded(|| Ok(Words::new(delegate_all(&from).map_err(Fault::message)?))))
+}
+
+/// Gives each entry of the value, whose keys stay its own.
+fn delegate_all(from: &Mixed) -> Result<Mixed, Fault> {
+    match from {
+        Mixed::Object(object) if is_one(object) => {
+            let mut entry = current(object)?;
+            while let Some((key, held)) = entry {
+                let sent = suspend_from(vec![held, key]);
+                // What `throw` gave the generator around goes on to the one it delegates to.
+                match names::thrown() {
+                    Some(exception) => delegate(object, Mixed::Null, Some(exception))?,
+                    None => delegate(object, sent, None)?,
+                }
+                entry = current(object)?;
+            }
+
+            returned(object)
+        }
+        Mixed::Object(_) if super::is_aggregate(from) => {
+            let inner = names::invoke_method(b"getIterator", vec![from.clone()], b"");
+            if throw::throwing() {
+                return Ok(Mixed::Null);
+            }
+
+            delegate_all(&inner)
+        }
+        Mixed::Object(_) => {
+            let call = |name: &[u8]| names::invoke_method(name, vec![from.clone()], b"");
+            call(b"rewind");
+            while !throw::throwing() && call(b"valid").to_bool() && !throw::throwing() {
+                let key = call(b"key");
+                let held = call(b"current");
+                suspend_from(vec![held, key]);
+                if throw::throwing() {
+                    break;
+                }
+                call(b"next");
+            }
+
+            Ok(Mixed::Null)
+        }
+        Mixed::Array(array) => {
+            let mut position = 0;
+            while let Some((next, key, held)) = array.entry_from(position) {
+                suspend_from(vec![held, compiled::key_value(&key)]);
+                if throw::throwing() {
+                    break;
+                }
+                position = next;
+            }
+
+            Ok(Mixed::Null)
+        }
+        _ => Err(refused(b"Error", "Can use \"yield from\" only with arrays and Traversables")),
+    }
+}
+
+/// What a `yield from` gives: the value and the key, and a third part that says the key is the delegate's own.
+fn suspend_from(mut paused: Vec<Mixed>) -> Mixed {
+    paused.push(Mixed::Bool(true));
+    let mut array = Array::new();
+    for (at, part) in paused.into_iter().enumerate() {
+        array.insert(Key::Word(at as i64), part);
+    }
+
+    names::invoke_static(b"Fiber", b"suspend", vec![Mixed::Array(array)], b"")
 }
 
 fn suspend(paused: Vec<Mixed>) -> Words {

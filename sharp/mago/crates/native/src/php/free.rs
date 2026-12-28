@@ -274,6 +274,7 @@ impl<'program> Front<'program> {
         self.unsettle_listed(Node::Function(function))?;
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
+            reference::declare_statics(&mut body, function.body.statements.as_slice(), &mut statements);
         } else {
             let block = function.body.statements.as_slice();
             reference::declare_shared(&mut body, block, &mut statements);
