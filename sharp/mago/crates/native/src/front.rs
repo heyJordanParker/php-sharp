@@ -2790,7 +2790,7 @@ impl Tables {
                 )
             }
             (b"toSet", false) => {
-                let text = text(element)?;
+                let text = if element == Type::Object { false } else { text(element)? };
                 (
                     Type::Table { text, values: mir::Element::Word },
                     Some(mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }),
@@ -10515,6 +10515,22 @@ impl<'program, 'check> Front<'program, 'check> {
         array: &Array<'_>,
         (key, value): (Type, Option<Type>),
     ) -> Result<mir::Expression, Unsupported> {
+        if value.is_none() && array.elements.iter().any(|element| matches!(element, ArrayElement::Variadic(_))) {
+            let mut items = Vec::new();
+            for element in array.elements.iter() {
+                items.push(match element {
+                    ArrayElement::Value(element) => (false, element.value),
+                    ArrayElement::Variadic(element) => (true, element.value),
+                    _ => return self.refuse(expression, "A literal that has keys or holes"),
+                });
+            }
+            let list = self.listed(body, expression, key, &items)?;
+            let Some(walk) = body.tables.walk(b"toSet", key, None, None) else {
+                return self.refuse(expression, "A `Set` literal that spreads values of this type");
+            };
+
+            return Ok(mir::Expression::Call(walk, vec![list]));
+        }
         let mut entries = Vec::new();
         for element in array.elements.iter() {
             entries.push(match (element, value) {
