@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Lays out the install in the folder FOLDER from the sharp SHARP and the php-http PHP_HTTP, as action.yml explains.
+set -euo pipefail
+# Composer's release 2.11.4 and the SHA-256 getcomposer.org publishes for its composer.phar.
+COMPOSER_VERSION=2.11.4
+COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
+mkdir -p "$FOLDER/bin" "$FOLDER/libexec/sharp"
+"$(cd "$(dirname "$0")/../../.." && pwd)/sharp/bin/network" curl --fail --silent --show-error --location \
+  "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar" --output "$FOLDER/libexec/sharp/composer.phar"
+echo "$COMPOSER_SHA256  $FOLDER/libexec/sharp/composer.phar" | shasum -a 256 --check --strict
+install -m 755 "$SHARP" "$FOLDER/bin/sharp"
+install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
+while read -r name; do
+  if [[ $name != sharp ]]; then
+    cp -R "$(dirname "$SHARP")/$name" "$FOLDER/libexec/sharp/$name"
+    ln -s "../libexec/sharp/$name" "$FOLDER/bin/$name"
+  fi
+done < "$(dirname "$SHARP")/layout"
+# The time build-mago gave the library's sources before it compiled them, which the copies above don't keep.
+TZ=UTC find "$FOLDER/libexec/sharp/library/library" -type f -exec touch -t 200001010000 {} +

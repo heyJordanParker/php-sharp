@@ -500,12 +500,41 @@ build_engine() {
     mv "$file.part.$$" "$file"
     rm -rf "$stage"
   }
-  # Installs the package file into $deps/install, writing @@PREFIX@@ back as the install folder in each file it holds.
+  # Installs the package file into $deps/install, writing @@PREFIX@@ back as the install folder in each file it holds,
+  # through the folder stage, so one install never rewrites the files of another under way.
   unpack_library() {
-    local file=$1
-    mkdir -p "$deps/install"
-    tar -xzf "$file" -C "$deps/install"
-    "$root/sharp/bin/relocate" in @@PREFIX@@ "$deps/install" "$deps/install"
+    local file=$1 stage=$2
+    rm -rf "$stage"
+    mkdir -p "$stage" "$deps/install"
+    tar -xzf "$file" -C "$stage"
+    "$root/sharp/bin/relocate" in @@PREFIX@@ "$deps/install" "$stage"
+    (cd "$stage" && tar -cf - .) | tar --ignore-zeros -xf - -C "$deps/install"
+    rm -rf "$stage"
+  }
+  # Downloads the package file from url, where it isn't here, and installs it as the library name of the key.
+  install_library() {
+    local name=$1 version=$2 package=$3 file=$4 url=$5 key=$6
+    if [[ ! -f "$file" ]]; then
+      mkdir -p "$deps/packages"
+      "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
+      mv "$file.part.$$" "$file"
+    fi
+    unpack_library "$file" "$deps/unpacking-$name"
+    echo "$name $version installed from its package $package"
+    printf '%s\n' "$key" > "$deps/$name-$version.built"
+  }
+  # The libraries' packages install beside each other, since none needs another, each with its log kept whole. A build
+  # from an archive needs the libraries before it, so it waits for them, as everything that reads an install does.
+  local -a installing=() installing_pids=()
+  wait_for_libraries() {
+    local i failed=false
+    for i in "${!installing[@]}"; do
+      wait "${installing_pids[i]}" || failed=true
+      cat "$deps/installing-${installing[i]}.log"
+      rm "$deps/installing-${installing[i]}.log"
+    done
+    installing=() installing_pids=()
+    ! $failed || exit 1
   }
   static_library() {
     local name=$1 version=$2 archive="$root/sharp/engine-deps/$3" sha256=$4
@@ -535,22 +564,20 @@ build_engine() {
     local url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
     if [[ ! -f "$file" ]]; then
       found="$(package_status "$url")"
-      if [[ $found == 200 ]]; then
-        mkdir -p "$deps/packages"
-        temporaries+=("$file.part.$$")
-        "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
-        mv "$file.part.$$" "$file"
-      elif [[ $found != 404 ]]; then
+      if [[ $found != 200 && $found != 404 ]]; then
         echo "$url answered HTTP $found, so $name $version's package can't be read" >&2
         exit 1
       fi
     fi
-    if [[ -f "$file" ]]; then
-      unpack_library "$file"
-      echo "$name $version installed from its package $package"
-      printf '%s\n' "$key" > "$built"
+    if [[ -f "$file" || $found == 200 ]]; then
+      temporaries+=("$file.part.$$" "$deps/unpacking-$name")
+      mkdir -p "$deps"
+      install_library "$name" "$version" "$package" "$file" "$url" "$key" > "$deps/installing-$name.log" 2>&1 &
+      installing+=("$name")
+      installing_pids+=($!)
       return
     fi
+    wait_for_libraries
     if [[ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "$sha256" ]]; then
       echo "$archive's SHA-256 is not $sha256, so it isn't the release build-mago names" >&2
       exit 1
@@ -657,6 +684,7 @@ build_engine() {
         --with-data-packaging=static --disable-tests --disable-samples --disable-extras \
         && make -j\$jobs && make install"
   fi
+  wait_for_libraries
   publish_packages libraries ${unpublished[@]+"${unpublished[@]}"}
 
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -973,15 +1001,10 @@ build_engine() {
       printf '%s\0' "${lookups[@]}" | xargs -0 -n2 -P"$("$root/sharp/bin/jobs")" bash -c 'package_status "$2" > "$1"' _
     fi
     # Each package's files take one moment, the first of the install, which is after their sources'.
-    reference="$engine/upstream-installed"
-    : > "$reference"
-    temporaries+=("$reference")
-    stage="$engine/upstream-stage"
-    local -a order=()
-    for index in "${!generated_folders[@]}"; do order+=("g$index"); done
-    for index in "${!upstream_folders[@]}"; do order+=("o$index"); done
-    for kind in "${order[@]}"; do
-      index=${kind:1}
+    # Downloads the package of kind, g<index> of the generated files or o<index> of the objects, and installs it,
+    # where one is published.
+    install_objects() {
+      local kind=$1 index=${1:1} package file url noun found
       if [[ $kind == g* ]]; then
         package=${generated_packages[index]} file=${generated_files[index]} url=${generated_urls[index]} noun='generated files'
       else
@@ -990,7 +1013,6 @@ build_engine() {
       if [[ ! -f $file ]]; then
         found="$(< "$status/${kind:0:1}$index")"
         if [[ $found == 200 ]]; then
-          temporaries+=("$file.part.$$")
           "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
           mv "$file.part.$$" "$file"
         elif [[ $found != 404 ]]; then
@@ -999,25 +1021,54 @@ build_engine() {
         fi
       fi
       if [[ -f $file ]]; then
-        rm -rf "$stage"
-        mkdir -p "$stage"
-        tar -xzf "$file" -C "$stage"
-        "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$stage"
+        mkdir -p "$stage/$kind"
+        tar -xzf "$file" -C "$stage/$kind"
+        "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$stage/$kind"
         if [[ $kind == g* ]]; then
-          (cd "$stage/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
-          (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
+          (cd "$stage/$kind/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
+          (cd "$stage/$kind/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
         else
-          (cd "$stage/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
-          (cd "$stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
+          (cd "$stage/$kind/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
+          (cd "$stage/$kind/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
         fi
-        rm -rf "$stage"
+        rm -rf "$stage/$kind"
+        : > "$status/$kind.installed"
         echo "The engine's $noun installed from their package $package"
-      elif [[ $kind == g* ]]; then
-        missing_generated+=("$index")
-      else
-        missing+=("$index")
+      fi
+    }
+    reference="$engine/upstream-installed"
+    : > "$reference"
+    temporaries+=("$reference")
+    stage="$engine/upstream-stage"
+    rm -rf "$stage"
+    local -a order=()
+    for index in "${!generated_folders[@]}"; do order+=("g$index"); done
+    for index in "${!upstream_folders[@]}"; do order+=("o$index"); done
+    local -a installing_objects=()
+    temporaries+=("$stage")
+    for kind in "${order[@]}"; do
+      while (($(jobs -rp | wc -l) >= $("$root/sharp/bin/jobs"))); do
+        wait -n || true
+      done
+      install_objects "$kind" > "$status/$kind.log" 2>&1 &
+      installing_objects+=($!)
+    done
+    local failed=false pid
+    for pid in ${installing_objects[@]+"${installing_objects[@]}"}; do
+      wait "$pid" || failed=true
+    done
+    for kind in "${order[@]}"; do
+      index=${kind:1}
+      cat "$status/$kind.log"
+      if [[ ! -f $status/$kind.installed ]]; then
+        if [[ $kind == g* ]]; then
+          missing_generated+=("$index")
+        else
+          missing+=("$index")
+        fi
       fi
     done
+    ! $failed || exit 1
     ((${#missing[@]} + ${#missing_generated[@]})) || printf '%s\n' "${upstream_packages[@]}" > "$upstream_marker"
   fi
 
@@ -1158,7 +1209,8 @@ build_engine() {
   installed="$install/installed"
   if [[ ! -f $installed || $stamp -nt $installed ]] || [[ -n "$(find "$root/Zend" "$root/main" "$root/TSRM" "$root/ext" \
     "$root/sapi/embed" "$engine/main" "$engine/Zend" -name '*.h' -newer "$installed" -print -quit)" ]]; then
-    "$record" "make install" -- make -C "$engine" "${install_root[@]}" install-headers install-programs install-build >/dev/null
+    "$record" "make install" -- make -C "$engine" "${install_root[@]}" "INSTALL_DATA=$(command -v install) -m 644" \
+      install-headers install-programs install-build >/dev/null
     touch "$installed"
   fi
   # A debug engine's shared zend_test builds and installs into the extension folder its php reads, where the phpt
