@@ -1281,7 +1281,27 @@ fn texts(left: &Text, right: &Text) -> Ordering {
     (**left).cmp(&**right)
 }
 
+/// The order of two keys that may be null, which a value of any type holds: null is before every other key.
+fn nullable(left: &Held, right: &Held) -> Ordering {
+    match (Mixed::of_slot(left.slot()), Mixed::of_slot(right.slot())) {
+        (Mixed::Null, Mixed::Null) => Ordering::Equal,
+        (Mixed::Null, _) => Ordering::Less,
+        (_, Mixed::Null) => Ordering::Greater,
+        (Mixed::Int(left), Mixed::Int(right)) => left.cmp(&right),
+        (Mixed::Float(left), Mixed::Float(right)) => floats(&left, &right),
+        (Mixed::String(left), Mixed::String(right)) => texts(&left, &right),
+        _ => unreachable!("the keys of one sort are of one type"),
+    }
+}
+
 list_sorted! {
+    sharp_list_sorted_words_by_nullables i64, Held, nullable;
+    sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
+    sharp_list_sorted_references_by_nullables Reference, Held, nullable;
+    sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
+    sharp_list_sorted_mixed_by_ints Held, i64, Ord::cmp;
+    sharp_list_sorted_mixed_by_floats Held, f64, floats;
+    sharp_list_sorted_mixed_by_texts Held, Text, texts;
     sharp_list_sorted_words_by_ints i64, i64, Ord::cmp;
     sharp_list_sorted_bytes_by_ints bool, i64, Ord::cmp;
     sharp_list_sorted_references_by_ints Reference, i64, Ord::cmp;

@@ -389,21 +389,31 @@ fn builtin_of(expression: &Expression<'_>) -> Option<builtins::Builtin> {
 
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
 fn sorting(element: Type, key: Type) -> Option<&'static str> {
-    let [words, bytes, references] = match key {
+    let [words, bytes, references, mixed] = match key {
         Type::Int => [
             "sharp_list_sorted_words_by_ints",
             "sharp_list_sorted_bytes_by_ints",
             "sharp_list_sorted_references_by_ints",
+            "sharp_list_sorted_mixed_by_ints",
         ],
         Type::Float => [
             "sharp_list_sorted_words_by_floats",
             "sharp_list_sorted_bytes_by_floats",
             "sharp_list_sorted_references_by_floats",
+            "sharp_list_sorted_mixed_by_floats",
         ],
         Type::Text => [
             "sharp_list_sorted_words_by_texts",
             "sharp_list_sorted_bytes_by_texts",
             "sharp_list_sorted_references_by_texts",
+            "sharp_list_sorted_mixed_by_texts",
+        ],
+        // A key that may be null is held as a value of any type.
+        Type::Mixed => [
+            "sharp_list_sorted_words_by_nullables",
+            "sharp_list_sorted_bytes_by_nullables",
+            "sharp_list_sorted_references_by_nullables",
+            "sharp_list_sorted_mixed_by_nullables",
         ],
         _ => return None,
     };
@@ -412,7 +422,7 @@ fn sorting(element: Type, key: Type) -> Option<&'static str> {
         mir::Element::Word => words,
         mir::Element::Byte => bytes,
         mir::Element::Counted => references,
-        mir::Element::Mixed => return None,
+        mir::Element::Mixed => mixed,
     })
 }
 
@@ -7643,6 +7653,17 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(object, Concrete::Object(_)).then_some(key)
     }
 
+    /// Whether the function a lambda or a value writes may give null.
+    fn gives_null(&self, body: &Body<'_>, function: &Expression<'_>) -> bool {
+        let found = self.checked.types().expression_type(function);
+        let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() else {
+            return false;
+        };
+        let returned = signature.get_return_type().and_then(|returned| self.concrete(returned, body.arguments));
+
+        matches!(returned, Some(Concrete::Nullable(_)))
+    }
+
     /// The elements of the tuple the key function of a `sortedBy` gives, when it gives one. A literal it gives is a
     /// tuple, since no other `List` has an order.
     fn tuple_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Vec<Concrete>> {
@@ -10956,6 +10977,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     | b"last"
                     | b"clear"
                     | b"removeAll"
+                    | b"sortedBy"
+                    | b"sortedByDescending"
             );
             if element == Type::Mixed && !kept && !lists::MEMBERS.contains(&name.value) {
                 return self.refuse(expression, "This method of a `List` of `Any?`");
@@ -11956,6 +11979,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 let Some((_, Some(mut given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
+                // A `sortedBy` takes a key that may be null as a value of any type.
+                if matches!(name, b"sortedBy" | b"sortedByDescending") && self.gives_null(body, argument) {
+                    given = Type::Mixed;
+                    kind = function_type((vec![element], Some(given)));
+                }
                 // A `map` to a `T?` gives each value as a value of any type, which its `List` holds.
                 if name == b"map" && self.element_of(body, expression).ok() == Some(Type::Mixed) {
                     given = Type::Mixed;
