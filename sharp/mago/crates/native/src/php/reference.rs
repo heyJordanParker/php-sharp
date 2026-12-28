@@ -2,7 +2,9 @@
 
 use crate::mir::Type;
 use mago_hash::HashSet;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
@@ -188,6 +190,9 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             (Expression::Variable(Variable::Direct(one)), Expression::Variable(Variable::Direct(other))) => {
                 names.extend([one.name, other.name]);
             }
+            (Expression::Access(Access::Property(_)), Expression::Variable(Variable::Direct(other))) => {
+                names.push(other.name);
+            }
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) => {
                 names.push(one.name);
             }
@@ -211,6 +216,20 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
         names.extend(declared.items.iter().map(|item| item.variable().name));
     }
     node.visit_children(&mut |child| referenced(child, names));
+}
+
+/// Adds the name of each property that `$object->name = &$value` binds, which holds a shared value.
+pub(super) fn bound_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
+    if let Node::Assignment(assignment) = node
+        && matches!(assignment.operator, AssignmentOperator::Assign(_))
+        && let Expression::UnaryPrefix(prefix) = assignment.rhs
+        && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+        && let Expression::Access(Access::Property(access)) = assignment.lhs
+        && let ClassLikeMemberSelector::Identifier(name) = &access.property
+    {
+        found.insert(name.value.to_vec());
+    }
+    node.visit_children(&mut |child| bound_properties(child, found));
 }
 
 /// The variable a loop's `&$value` names.
@@ -255,7 +274,7 @@ pub(super) fn part_of_shared<'arena>(body: &Body, mut held: &Expression<'arena>)
     }
 }
 
-fn calls(node: Node<'_, '_>) -> bool {
+pub(super) fn calls(node: Node<'_, '_>) -> bool {
     let mut found = matches!(node, Node::Call(_) | Node::Instantiation(_));
     node.visit_children(&mut |child| found = found || calls(child));
 
