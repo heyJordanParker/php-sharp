@@ -787,8 +787,8 @@ mod text {
     pub unsafe extern "C" fn sharp_any_to_text(value: *const Slot) -> Text {
         // SAFETY: the caller's contract above.
         match Mixed::of_slot(unsafe { &*value }) {
-            Mixed::Bool(value) => Text::new(if value { "true" } else { "false" }),
-            Mixed::Int(value) => Text::new(value.to_string()),
+            Mixed::Bool(value) => Text::new(if value { b"true".to_vec() } else { b"false".to_vec() }),
+            Mixed::Int(value) => Text::new(value.to_string().into_bytes()),
             Mixed::Float(value) => Text::new(number::float_text(value, Some(14))),
             Mixed::String(value) => value,
             _ => unreachable!("the checker takes a union of no other type here"),
