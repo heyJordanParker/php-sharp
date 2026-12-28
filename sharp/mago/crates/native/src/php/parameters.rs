@@ -466,6 +466,13 @@ impl Front<'_> {
                 Argument::Positional(_) => return self.refuse(argument, "A spread argument of no variadic parameter"),
             };
             let Some(place) = placed.get_mut(position) else {
+                // An argument no parameter takes is read by nothing, so only one that runs code is a call's to make.
+                if matches!(argument, Argument::Positional(_))
+                    && matches!(value, Expression::Literal(_) | Expression::Variable(_))
+                {
+                    continue;
+                }
+
                 return self.refuse(node, "A call with more arguments than parameters");
             };
             ordered &= position >= last;

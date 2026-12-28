@@ -12507,3 +12507,39 @@ class Line
 
     Ok(())
 }
+
+/// PHP takes a call with more arguments than the function has parameters, and ignores the ones left over.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_with_a_value_no_parameter_takes_runs_without_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Plain
+{
+    public function __construct()
+    {
+        echo \"made\\n\";
+    }
+
+    public static function make(string $word): static
+    {
+        return new static($word);
+    }
+
+    public static function start(int $none): int
+    {
+        self::make('x');
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Plain.php", source)], b"Plain", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "made\n0\n");
+
+    Ok(())
+}
