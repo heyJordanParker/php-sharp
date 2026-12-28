@@ -162,8 +162,8 @@ impl Front<'_, '_> {
         Ok(mir::Expression::Call(whole, vec![items, function]))
     }
 
-    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, or to run a
-    /// program, the requests a native program makes.
+    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, to run a
+    /// program, or to use the disk, the requests a native program makes.
     fn slept(
         &self,
         body: &mut Body<'_>,
@@ -218,6 +218,18 @@ impl Front<'_, '_> {
             }
         }
 
+        // `files\n…`, the request of `SystemFiles`, whose fields its code joins to the first lines. The disk answers it
+        // at once.
+        if let Expression::Binary(joined) = request.unparenthesized()
+            && let Expression::CompositeString(CompositeString::Interpolated(string)) = joined.lhs.unparenthesized()
+            && let [StringPart::Literal(kind), ..] = string.parts.as_slice()
+            && kind.value.is_some_and(|kind| kind.starts_with(b"files\n"))
+        {
+            let request = self.expression(body, request)?;
+
+            return Ok(mir::Expression::Runtime("sharp_files_call", Type::Text, vec![request]));
+        }
+
         // `process\n…`, the request of `Process.run`, whose fields its code joins to the first line.
         if let Expression::Binary(joined) = request.unparenthesized()
             && let Expression::CompositeString(CompositeString::Interpolated(string)) = joined.lhs.unparenthesized()
@@ -240,7 +252,7 @@ impl Front<'_, '_> {
             return Ok(mir::Expression::Around(before, Box::new(answer), Vec::new()));
         }
 
-        self.refuse(expression, "A wait for other than a time, a signal or a process")
+        self.refuse(expression, "A wait for other than a time, a signal, a process or the disk")
     }
 
     /// The kind of what each `Async` of the type gives.

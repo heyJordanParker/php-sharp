@@ -4405,6 +4405,60 @@ OUTPUT
 echo "The native program ran its processes as expected."
 }
 
+files() {
+# The disk through `Files`: what is written reads back byte for byte, and a missing file and a folder that can't be
+# written give what the engine's driver gives.
+cd "$project"
+"$sharp" new console files-app
+cd files-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+
+public class Commands
+{
+    public Commands(private Console console, private Files files) {}
+
+    public async void main()
+    {
+        const path = await this.files.temporaryFile();
+        const bytes = [97, 0, 98, 255, 13, 10, 108, 97, 115, 116].toBytes();
+        await this.files.writeBytes(path, bytes);
+        const read = await this.files.readBytes(path);
+        this.console.writeLine(`${read != null && read == bytes} ${await this.files.size(path) ?? -1}`);
+        await this.files.write(path, "one\ntwo");
+        await this.files.append(path, "\nthree");
+        this.console.writeLine(`${(await this.files.readLines(path))?.join("|") ?? ""} ${await this.files.exists(path)}`);
+        const copy = `${path}.copy`;
+        await this.files.copy(path, copy);
+        this.console.writeLine((await this.files.read(copy) ?? "").replace("\n", "/"));
+        await this.files.delete(copy);
+        await this.files.delete(path);
+        this.console.writeLine(`${await this.files.exists(path)} ${await this.files.read(path) ?? "missing"}`);
+        this.console.writeLine(`${await this.files.isDirectory(await this.files.temporaryDirectory())}`);
+        try {
+            await this.files.write("/no/such/folder/a.txt", "x");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/files-app" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/files-app") <(cat <<'OUTPUT'
+true 10
+one|two|three true
+one/two/three
+false missing
+true
+Files.write: "/no/such/folder/a.txt" cannot be written
+OUTPUT
+)
+echo "The native program read back what it wrote to disk."
+}
+
 text_parse() {
 cd "$project"
 "$sharp" new console text-parse-app
@@ -10784,7 +10838,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
