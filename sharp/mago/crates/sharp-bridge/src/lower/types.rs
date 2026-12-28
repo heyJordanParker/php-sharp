@@ -3282,8 +3282,9 @@ pub(crate) struct ValueParameter {
 /// such as whether a property is typed, may differ between the classes.
 pub(crate) fn agreed_kind(mut kinds: impl Iterator<Item = DeclarationKind>) -> DeclarationKind {
     let kind = kinds.next().unwrap_or_else(|| unreachable!("a receiver's type names at least one class"));
-    if kinds.any(|other| std::mem::discriminant(&other) != std::mem::discriminant(&kind)) {
-        unreachable!("the checker refuses a member whose kind differs across the receiver's classes");
+    let rest: Vec<DeclarationKind> = kinds.collect();
+    if rest.iter().any(|other| std::mem::discriminant(other) != std::mem::discriminant(&kind)) {
+        unreachable!("the checker refuses a member whose kind differs across the receiver's classes {kind:?} {rest:?}");
     }
 
     kind
