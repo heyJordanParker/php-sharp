@@ -417,7 +417,7 @@ impl<'context> Writer<'context, '_, '_> {
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop, visit, none, none, none, drop]);
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -564,7 +564,7 @@ impl<'context> Writer<'context, '_, '_> {
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop, visit, none, none, none, drop]);
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
