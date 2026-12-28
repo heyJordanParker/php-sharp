@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use crate::DEPRECATION;
 use crate::class_constants::CLASS_CONSTANTS;
@@ -2084,6 +2086,26 @@ pub fn has_method(class: &[u8], method: &[u8]) -> bool {
 
     // A PHP# class, declared with dots, names its methods in their own case.
     found.is_some_and(|held| !key.contains(&b'.') || held.name == method)
+}
+
+/// Whether a class the program compiled declares a `__destruct`.
+static COMPILED_DESTRUCTORS: AtomicBool = AtomicBool::new(false);
+
+/// Says that a class the program compiled declares a `__destruct`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_destructors() {
+    COMPILED_DESTRUCTORS.store(true, Ordering::Relaxed);
+}
+
+/// Whether some class of the program declares a `__destruct`.
+#[must_use]
+pub fn any_destructor() -> bool {
+    if COMPILED_DESTRUCTORS.load(Ordering::Relaxed) {
+        return true;
+    }
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.values().any(|held| held.methods.contains_key(b"__destruct".as_slice()))
 }
 
 /// How many parameters a function declares, as reflection counts them.

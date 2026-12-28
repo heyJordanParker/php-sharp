@@ -636,6 +636,11 @@ fn emit<'context>(
                 builder.build_call(declare_method, &arguments, "")?;
             }
         }
+        // A text the program runs lets go of what it holds as its statements end only where a class has a destructor.
+        if program.classes.iter().any(|class| class.destructs) {
+            let declare = module.add_function("sharp_declare_destructors", nothing.fn_type(&[], false), None);
+            builder.build_call(declare, &[], "")?;
+        }
         let three_pointers = [pointer.into(); 3];
         let declare_function = nothing.fn_type(&three_pointers, false);
         let declare_function = module.add_function("sharp_declare_free_function", declare_function, None);
