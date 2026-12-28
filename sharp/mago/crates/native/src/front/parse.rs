@@ -855,8 +855,6 @@ impl Front<'_, '_> {
         let shaped = written.local(Type::Int);
         let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
         written.body.push(mir::Statement::Set(shaped, asked));
-        let object = equal(Type::Int, local(shaped), number(2));
-        written.body.push(when(object, vec![give(not_compiled("an object", Type::Object))]));
         let mut refused = Written { locals: Vec::new(), body: Vec::new() };
         refused.refuse(errors, expected, mir::Expression::Null(Type::Object));
         written.body.push(when(equal(Type::Int, local(shaped), number(0)), refused.body));

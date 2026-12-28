@@ -407,6 +407,16 @@ fn field(value: *const Slot, name: &[u8]) -> Option<Mixed> {
 
             found.map(|(_, slot)| Mixed::of_slot(&[slot[0], slot[1]]))
         }
+        // An object's public properties, as a `Map`'s keys.
+        Mixed::Object(object) => {
+            let shape = crate::names::shape(&object)?;
+            let public = shape.properties.into_iter().filter(|property| property.name == name);
+
+            public
+                .filter(|property| crate::names::reaches(property.visibility, &property.declared_by, b""))
+                .map(|property| property.value)
+                .next()
+        }
         _ => None,
     }
 }
