@@ -304,6 +304,36 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// The function as one that throws where it runs, for what this program does not compile yet.
+    pub(super) fn refused_free_function(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        unsupported: Unsupported,
+    ) -> Result<mir::Function, Unsupported> {
+        let found = self.free.iter().find(|free| free.class == class && free.full.eq_ignore_ascii_case(name));
+        let Some(Free { full, function, .. }) = found.copied() else {
+            return Err(unsupported);
+        };
+        let (kinds, returns) = self.function_signature(class, function)?;
+        let mut body = Body { returns, ..Body::default() };
+        for kind in &kinds {
+            body.temporary(*kind);
+        }
+        let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", full, b"."].concat();
+        let thrown = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Text(message)));
+
+        Ok(mir::Function {
+            asynchronous: false,
+            name: [b"::", full].concat(),
+            parameters: kinds.len(),
+            locals: body.locals,
+            returns: returns.map(|kind| kind.0),
+            yields: None,
+            body: vec![mir::Statement::Throw(thrown)],
+        })
+    }
+
     /// The class that holds what each function takes of a call by name: one with no name, which no code asks for.
     pub(super) fn functions_taken(&mut self) -> Result<Option<mir::Class>, Unsupported> {
         let mut signatures = Vec::new();
@@ -319,7 +349,11 @@ impl<'program> Front<'program> {
             let written = self.classes[class].full.to_vec();
             let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
-            signatures.push((mir::FunctionId(self.first + held), taken?));
+            match taken {
+                Ok(found) => signatures.push((mir::FunctionId(self.first + held), found)),
+                Err(_) if self.stubs => {}
+                Err(unsupported) => return Err(unsupported),
+            }
         }
         if signatures.is_empty() {
             return Ok(None);
@@ -346,6 +380,7 @@ impl<'program> Front<'program> {
             interface: true,
             restricted: Vec::new(),
             signatures,
+            uses: Vec::new(),
         }))
     }
 }
