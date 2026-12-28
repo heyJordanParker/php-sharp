@@ -86,6 +86,12 @@ impl NativeCommand {
             .into_iter()
             .filter(|library| cfg!(target_os = "linux") && names_one_of(&database, library.functions()))
             .collect();
+        // The packages the project installs, which the PHP compiler writes for each class the program names.
+        let packages: Vec<(String, Vec<u8>)> = database
+            .files()
+            .filter(|file| file.file_type == FileType::Vendored && file.name.ends_with(b".php"))
+            .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
+            .collect();
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources =
@@ -108,10 +114,29 @@ impl NativeCommand {
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
         }
+        // A class of plain PHP that a class of the program extends gives its fields first to the objects of each below.
+        let mut plain = mago_hash::HashMap::default();
+        let parents = front::plain_bases(&declared);
+        if !parents.is_empty() {
+            let sources: Vec<(&str, &[u8])> =
+                packages.iter().map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+            let calls: Vec<(&[u8], &[u8])> = parents.iter().map(|parent| (parent.as_slice(), b"".as_slice())).collect();
+            let outside = front::plain_outside(&declared);
+            let lowered = match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
+                Ok(lowered) => lowered,
+                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
+            };
+            for parent in &parents {
+                let found = lowered.classes.iter().find(|class| class.name.eq_ignore_ascii_case(parent));
+                if let Some(found) = found {
+                    plain.insert(parent.clone(), front::Plain { name: parent.clone(), fields: found.fields.clone() });
+                }
+            }
+        }
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = loop {
+        let (program, plain, children) = loop {
             let tables = match front::Tables::new(
                 declared.clone(),
                 &used,
@@ -119,11 +144,13 @@ impl NativeCommand {
                 self.records.as_deref(),
                 &bindings,
                 self.tests,
+                plain.clone(),
             ) {
                 Ok(tables) => tables,
                 Err(message) => return Ok(refuse(&message)),
             };
             let mut functions = Vec::new();
+            let mut plain = BTreeSet::new();
             let mut found = used.clone();
             for file in
                 server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
@@ -132,13 +159,15 @@ impl NativeCommand {
                     Ok(Ok(lowered)) => {
                         functions.extend(lowered.functions);
                         found.extend(lowered.used);
+                        plain.extend(lowered.plain);
                     }
                     Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                     Err(issues) => return Ok(refuse_all(&issues)),
                 }
             }
             if found == used {
-                break tables.program(functions);
+                let children = tables.plain_children();
+                break (tables.program(functions), plain, children);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -146,6 +175,55 @@ impl NativeCommand {
             used = found;
         };
 
+        let program = if plain.is_empty() {
+            program
+        } else {
+            let sources: Vec<(&str, &[u8])> =
+                packages.iter().map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+            let calls: Vec<(&[u8], &[u8])> =
+                plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
+            let outside = front::plain_outside(&declared);
+            match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
+                Ok(linked) => {
+                    mago_native::package::join(program, linked.classes, linked.functions, &linked.slots, &children)
+                }
+                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
+            }
+        };
+
+        let _ = std::fs::write(
+            "/tmp/th_ika7yk3twbiz/dump.txt",
+            program
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(at, function)| {
+                    format!("{at} {}\n{:?}\n\n", String::from_utf8_lossy(&function.name), function.body)
+                })
+                .collect::<String>()
+                + &format!(
+                    "{:?}",
+                    program
+                        .classes
+                        .iter()
+                        .map(|class| (
+                            String::from_utf8_lossy(&class.name).to_string(),
+                            &class.fields,
+                            class
+                                .properties
+                                .iter()
+                                .map(|p| (
+                                    String::from_utf8_lossy(&p.name).to_string(),
+                                    String::from_utf8_lossy(&p.declared_by).to_string(),
+                                    p.visibility,
+                                    p.word.is_some()
+                                ))
+                                .collect::<Vec<_>>(),
+                            String::from_utf8_lossy(&class.parent).to_string()
+                        ))
+                        .collect::<Vec<_>>()
+                ),
+        );
         let system = if cfg!(target_os = "macos") {
             System::MacOs { sdk: self.system }
         } else {

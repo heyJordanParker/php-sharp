@@ -146,6 +146,9 @@ mod members;
 mod methods;
 mod number;
 mod parse;
+mod plain;
+pub use plain::PlainChild;
+pub use plain::plain_outside;
 mod reflect;
 mod request;
 mod tasks;
@@ -808,6 +811,8 @@ pub struct Declared {
     unset: Vec<Vec<u8>>,
     /// The properties it declares `abstract`, each held as a field a subclass's own takes the place of.
     abstract_fields: Vec<Vec<u8>>,
+    /// The properties it declares with `override`, which take the place of a property of the class it extends.
+    override_properties: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
@@ -821,6 +826,8 @@ pub struct Declared {
     constructs: bool,
     /// Whether it declares a constructor with no statement, which leaves a promoted parameter's value as it arrives.
     empty_constructor: bool,
+    /// Whether building an object of the class has an effect, because a plain class it extends constructs it.
+    impure_construction: bool,
     /// What `constructor()` gives of the constructor the class declares or inherits.
     reflected: Option<reflect::Reflected>,
     /// The properties and fields it declares, as reflection reads them.
@@ -942,6 +949,35 @@ pub struct Tables {
     facts: Vec<mir::Facts>,
     /// Whether the program runs the project's tests.
     tests: bool,
+    /// The classes of plain PHP that classes of the program extend, by their lowercase names.
+    plain: HashMap<Vec<u8>, Plain>,
+}
+
+/// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
+/// with, which the fields of each class below it follow.
+#[derive(Debug, Clone)]
+pub struct Plain {
+    pub name: Vec<u8>,
+    pub fields: Vec<Type>,
+}
+
+/// The lowercase names of the classes of plain PHP that `declared` extends: each base that no declaration of the
+/// program is.
+#[must_use]
+pub fn plain_bases(declared: &[Declared]) -> BTreeSet<Vec<u8>> {
+    let known: BTreeSet<&[u8]> = declared.iter().map(|class| class.key.as_slice()).collect();
+
+    declared
+        .iter()
+        .flat_map(|class| class.implements.iter())
+        .map(|(base, _)| base)
+        .filter(|base| {
+            !known.contains(base.as_slice())
+                && !base.eq_ignore_ascii_case(DISPOSABLE)
+                && !base.eq_ignore_ascii_case(JSON_SERIALIZABLE)
+        })
+        .cloned()
+        .collect()
 }
 
 /// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
@@ -1169,6 +1205,7 @@ pub fn bindings(
         received: HashSet::default(),
         effects: None,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
@@ -1613,6 +1650,7 @@ impl Tables {
         records: Option<&str>,
         bindings: &[Bound],
         tests: bool,
+        plain: HashMap<Vec<u8>, Plain>,
     ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
@@ -1621,6 +1659,18 @@ impl Tables {
             interfaces.into_iter().map(|interface| (interface.key.clone(), interface)).collect();
         let mut templates: HashMap<Vec<u8>, Declared> =
             declared.into_iter().map(|class| (class.key.clone(), class)).collect();
+        // The fields of a class of plain PHP come first in each class that extends it, as its own code reads them.
+        for template in templates.values_mut() {
+            let found = template.implements.iter().find_map(|(base, _)| plain.get(base));
+            if let Some(found) = found {
+                let named = found
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(at, kind)| (format!("#plain{at}").into_bytes(), Written::Value(*kind)));
+                template.fields.splice(0..0, named);
+            }
+        }
         inheritance::flatten(&mut templates)?;
         let mut instances: BTreeSet<Instance> = templates
             .values()
@@ -1745,8 +1795,12 @@ impl Tables {
                 }
             }
             // The engine declares `Disposable` and `JsonSerializable`, so no file of the program does.
-            let built_in =
-                |base: &[u8]| base == DISPOSABLE || base == JSON_SERIALIZABLE || interfaces.contains_key(base);
+            let built_in = |base: &[u8]| {
+                base == DISPOSABLE
+                    || base == JSON_SERIALIZABLE
+                    || interfaces.contains_key(base)
+                    || plain.contains_key(base)
+            };
             if let Some(base) = template.implements.iter().find(|(base, _)| !built_in(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
@@ -2365,6 +2419,7 @@ impl Tables {
             records,
             facts,
             tests,
+            plain,
         };
         tables.add_struct_equalities(&structs);
         tables.key_classes();
@@ -2535,6 +2590,13 @@ impl Tables {
             }
             _ => false,
         }
+    }
+
+    /// The class of plain PHP that the class extends, or one of the classes above it does.
+    fn plain_base(&self, class: &[u8]) -> Option<&Plain> {
+        let root = inheritance::lineage(&self.templates, class).pop()?;
+
+        root.implements.iter().find_map(|(base, _)| self.plain.get(base))
     }
 
     /// The program of the functions [`lower`] wrote for each file.
@@ -4011,6 +4073,7 @@ pub fn declare(
         received: HashSet::default(),
         effects,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
 
     let statements = checked.program().statements.as_slice();
@@ -4034,6 +4097,8 @@ pub struct Lowered {
     /// Each generic class and method the file's code uses. A function that uses one `tables` does not hold calls no
     /// real function, so the program is lowered again with it.
     pub used: BTreeSet<Specialization>,
+    /// Each class of plain PHP the file makes or calls, with each method it calls.
+    pub plain: BTreeSet<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The functions of the methods and constructors of the classes `checked` declares.
@@ -4057,6 +4122,7 @@ pub fn lower(
         received,
         effects: None,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
@@ -4153,7 +4219,7 @@ pub fn lower(
         }
     }
 
-    Ok(Lowered { functions, used: front.used.into_inner() })
+    Ok(Lowered { functions, used: front.used.into_inner(), plain: front.plain.into_inner() })
 }
 
 struct Front<'program, 'check> {
@@ -4172,6 +4238,9 @@ struct Front<'program, 'check> {
     effects: Option<&'check Effects>,
     /// Whether the next value `expression_as` lowers lands where an `Iterable` of values of any type is read.
     any_items: Cell<bool>,
+    /// Each class of plain PHP the code makes or calls, with each method it calls, where the method is empty for a
+    /// class it only makes.
+    plain: RefCell<BTreeSet<(Vec<u8>, Vec<u8>)>>,
 }
 
 fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
@@ -4672,6 +4741,7 @@ impl<'program, 'check> Front<'program, 'check> {
             static_constructor: false,
             unset: Vec::new(),
             abstract_fields: Vec::new(),
+            override_properties: Vec::new(),
             methods,
             defaults,
             late: Vec::new(),
@@ -4679,6 +4749,7 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs: false,
             empty_constructor: false,
+            impure_construction: false,
             reflected: None,
             members: Vec::new(),
             reflected_methods: Vec::new(),
@@ -5810,6 +5881,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut constructs = false;
         let mut empty_constructor = false;
         let mut abstract_fields = Vec::new();
+        let mut override_properties = Vec::new();
         // Each parameter of an event is a property of it.
         for parameter in class.event.into_iter().flat_map(|parameters| &parameters.parameters) {
             let written = self.parameter(parameter, &type_parameters)?;
@@ -5818,6 +5890,14 @@ impl<'program, 'check> Front<'program, 'check> {
             constructs = true;
         }
         for member in class.members {
+            if let ClassLikeMember::Property(property) = member
+                && !is_static_property(property)
+                && property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Override(_)))
+            {
+                for variable in property.variables() {
+                    override_properties.push(variable_name(variable.name));
+                }
+            }
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) if is_lazy(property) => {
                     if redispatches(&property.modifiers) {
@@ -6064,6 +6144,7 @@ impl<'program, 'check> Front<'program, 'check> {
             static_constructor,
             unset,
             abstract_fields,
+            override_properties,
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
@@ -6071,6 +6152,10 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs,
             empty_constructor,
+            impure_construction: mago_analyzer::effects::constructs_with_effect(
+                self.codebase,
+                self.codebase.class_key(word(self.checked.names().get(class.name))),
+            ),
             reflected,
             members,
             reflected_methods,
@@ -6342,6 +6427,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 static_constructor: false,
                 unset: Vec::new(),
                 abstract_fields: Vec::new(),
+                override_properties: Vec::new(),
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),
@@ -6350,6 +6436,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 base: None,
                 constructs: false,
                 empty_constructor: false,
+                impure_construction: false,
                 reflected: None,
                 members: Vec::new(),
                 reflected_methods: Vec::new(),
@@ -9754,6 +9841,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some((class.id, constructor))
                 });
                 let Some((class, constructor)) = found else {
+                    if let Some(made) = self.plain_new(body, expression, instantiation)? {
+                        return Ok(made);
+                    }
                     return self.refuse(expression, "A `new` of other than a class of the program");
                 };
                 if constructor.takes_console {
@@ -12556,6 +12646,9 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
+            if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
+                return Ok(called);
+            }
             return self.refuse(expression, "A call of a method that is not the program's");
         };
         let names_a_class = |object: &Expression<'_>| {
@@ -14241,6 +14334,7 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             declared_by: template.name.clone(),
             written: Vec::new(),
             word: None,
+            set: None,
             takes: Vec::new(),
             state: 0,
             writers,
