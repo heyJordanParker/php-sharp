@@ -54,6 +54,7 @@ use super::included::declare_assigned;
 use super::lambda;
 use super::reference::declare_shared;
 use super::reference::declare_shared_at_top;
+use super::scope::STATIC_PROPERTY;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -1255,6 +1256,76 @@ impl<'program> Front<'program> {
         let (called, kind) = self.named_call(body, "sharp_call_static", &[class, method.value], &arguments)?;
 
         Ok(Some((called, Some((kind, None)))))
+    }
+
+    /// The class and the accessor of a script's static property of a class it does not declare, which the program finds
+    /// by their names while it runs.
+    fn foreign_static_property(&self, access: &Access<'_>, set: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+        let Access::StaticProperty(access) = access else {
+            return None;
+        };
+        let (Expression::Identifier(class), Variable::Direct(variable)) = (access.class, &access.property) else {
+            return None;
+        };
+        if !self.script || self.class_at(class).is_some() || self.written_above(access.class).is_some() {
+            return None;
+        }
+        let unit = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))?;
+        let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+        let accessor = [STATIC_PROPERTY, name, if set { b"=" } else { b"" }].concat();
+
+        Some((full_name(unit, class).to_vec(), accessor))
+    }
+
+    /// A script's read of a static property of a class it does not declare.
+    pub(super) fn foreign_static_read(
+        &mut self,
+        body: &mut Body,
+        access: &Access<'_>,
+    ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
+        let Some((class, accessor)) = self.foreign_static_property(access, false) else {
+            return Ok(None);
+        };
+
+        Ok(Some(self.named_call(body, "sharp_call_static", &[&class, &accessor], &[])?))
+    }
+
+    /// A script's write to a static property of a class it does not declare: `=` where there is no operator, else the
+    /// operator over what the property holds and the value, or 1 where `++` and `--` write none.
+    pub(super) fn foreign_static_write(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        operator: Option<Option<mir::Binary>>,
+        value: Option<&Expression<'_>>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let Expression::Access(access) = target else {
+            return Ok(None);
+        };
+        let Some((class, accessor)) = self.foreign_static_property(access, true) else {
+            return Ok(None);
+        };
+        let operand = match value {
+            Some(value) => self.value(body, value)?,
+            None => (mir::Expression::Int(1), mir::Type::Int),
+        };
+        let written = match operator {
+            None => operand,
+            Some(operator) => {
+                let current = self.foreign_static_read(body, access)?;
+                let Some(current) = current else {
+                    return Ok(None);
+                };
+                self.combined(target, operator, current, operand)?
+            }
+        };
+        let given = [mir::Expression::Text(class), mir::Expression::Text(accessor), super::boxed(written.1, written.0)];
+
+        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime(
+            "sharp_call_static",
+            mir::Type::Mixed,
+            given.into(),
+        ))))
     }
 
     /// A call of what the script does not declare, which the program finds by its name while it runs.
