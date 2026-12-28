@@ -12134,3 +12134,63 @@ class Pair
 
     Ok(())
 }
+
+/// PHP lets a constructor call a method that sets the property it needs, and then goes on to call anything.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_constructor_calls_a_method_that_goes_on_once_the_properties_are_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    protected array $items;
+
+    public function put(string $key, string $value): void
+    {
+        $this->items[$key] = $value;
+    }
+
+    public function all(): string
+    {
+        return implode(',', $this->items);
+    }
+}
+
+class Files extends Bag
+{
+    public function __construct(array $items = [])
+    {
+        $this->fill($items);
+    }
+
+    public function fill(array $items): void
+    {
+        $this->items = [];
+        foreach ($items as $key => $value) {
+            $this->put($key, $value);
+        }
+    }
+
+    public function put(string $key, string $value): void
+    {
+        parent::put($key, strtoupper($value));
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Files(['a' => 'x', 'b' => 'y']))->all(), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Files.php", source)], b"Files", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "X,Y\n0\n");
+
+    Ok(())
+}

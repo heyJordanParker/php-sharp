@@ -177,12 +177,16 @@ impl Front<'_> {
         }
         let mut settled: Vec<usize> = Vec::new();
         for statement in block.statements.iter() {
+            let left: Vec<(usize, &[u8])> =
+                unset.iter().filter(|(index, _)| !settled.contains(index)).copied().collect();
+            // Once each property is set, nothing the rest of the method does can read one that holds nothing.
+            if left.is_empty() {
+                break;
+            }
             let node = Node::Statement(statement);
             if escapes(node) || (returns_this(node) && !discarded) {
                 return Ok(None);
             }
-            let left: Vec<(usize, &[u8])> =
-                unset.iter().filter(|(index, _)| !settled.contains(index)).copied().collect();
             let mut calls = Vec::new();
             calls_on_this(node, &mut calls);
             for name in calls {
