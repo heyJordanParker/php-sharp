@@ -3,6 +3,7 @@
 use std::cell::OnceCell;
 
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names;
 use sharp_runtime::statics;
 use sharp_runtime::value::Text;
 
@@ -41,7 +42,11 @@ pub(super) type Scope = Vec<(Text, Register)>;
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
     let mut scopes = Vec::new();
-    let functions = program.functions.iter().map(|function| code(program, function, &mut texts, &mut scopes));
+    // A class the program compiled may close an object that the text lets go of.
+    let destructs = program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct"))
+        || names::any_destructor();
+    let functions =
+        program.functions.iter().map(|function| code(program, function, destructs, &mut texts, &mut scopes));
     let mut functions: Vec<Code> = functions.collect::<Result<_, _>>()?;
     if let Some(main) = functions.get_mut(program.main.0) {
         main.listed.clear();
@@ -166,6 +171,7 @@ struct Writer<'program> {
 fn code(
     program: &Program,
     function: &Function,
+    destructs: bool,
     texts: &mut Vec<Text>,
     scopes: &mut Vec<Scope>,
 ) -> Result<Code, String> {
@@ -175,7 +181,7 @@ fn code(
         texts,
         scopes,
         locals,
-        destructs: program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct")),
+        destructs,
         instructions: Vec::new(),
         lines: Vec::new(),
         gave: Vec::new(),

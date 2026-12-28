@@ -12955,3 +12955,51 @@ class Bag
 
     Ok(())
 }
+
+/// PHP 8.5 gives the same: a plain function runs text in its own scope, and what the text holds is closed at its `unset`.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_text_in_a_plain_function() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, b"<?php $b = new Closing(); $c = (int) $b; unset($b); echo 'included ';")?;
+    let source = format!(
+        "<?php
+
+class Closing {{ public function __destruct() {{ echo 'closed '; }} }}
+
+function evaluated(string $code) {{ $x = 5; $y = eval($code); return $x . $y; }}
+function included() {{ include '{}'; return 'done'; }}
+
+class Made
+{{
+    public static function start(int $none): int
+    {{
+        $kept = new Closing();
+        unset($kept);
+        echo evaluated('$x = $x + 1; return 7;'), ' ';
+        echo evaluated('$a = new Closing(); $b = $a == $a; unset($a); echo \"evaluated \"; return 1;'), ' ';
+        echo included(), ' ';
+        echo evaluated('$a = new Closing(); unset($a); echo \"A \"; return 1;'), ' ';
+        echo evaluated('$a = new Closing(); $a = null; echo \"B \"; return 1;'), ' ';
+        echo evaluated('$a = new Closing(); $b = (int) $a; unset($a); echo \"C \"; return 1;'), ' ';
+        echo evaluated('$a = new Closing(); $b = $a === $a; unset($a); echo \"D \"; return 1;'), ' ';
+
+        return $none;
+    }}
+}}
+",
+        view.display()
+    );
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(
+        compiled(&program)?,
+        "closed 67 closed evaluated 51 closed included done closed A 51 closed B 51 closed C 51 closed D 51 0\n"
+    );
+
+    Ok(())
+}
