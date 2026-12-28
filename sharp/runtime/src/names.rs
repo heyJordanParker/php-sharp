@@ -2406,11 +2406,22 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
         return found.then(|| field(object, name)).flatten().unwrap_or(Mixed::Null);
     }
     let object = object.object();
+    let _ = std::fs::write(
+        "/tmp/th_ika7yk3twbiz/look.txt",
+        format!(
+            "{:#x} {:?} {:?}",
+            table(object),
+            names.tables.get(&table(object)).map(|held| String::from_utf8_lossy(held).to_string()),
+            names.tables.iter().map(|(at, held)| format!("{at:#x}={}", String::from_utf8_lossy(held))).collect::<Vec<_>>(),
+        ),
+    );
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let found =
-        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let found = class.fields.iter().rev().find(|field| {
+        let declared = folded(from) == folded(&field.declared_by);
+        field.name.as_slice() == &**name && (declared || readable(class, field.visibility))
+    });
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
