@@ -275,6 +275,14 @@ impl Front<'_> {
 
                 self.entry_written(body, place, key, value)
             }
+            // A property of an object whose class is found while the program runs.
+            Expression::Access(held @ Access::Property(access)) if self.found_by_name(body, access) => {
+                let Some([object, name]) = self.named_property(body, access)? else {
+                    return self.refuse(target, "This access");
+                };
+
+                mir::Statement::Evaluate(self.property_write(held, object, name, value))
+            }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
                 let value = match property.kind {
