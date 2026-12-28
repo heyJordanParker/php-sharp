@@ -134,6 +134,14 @@ pub(super) fn open(body: &mut Body, method: Node<'_, '_>, statements: &mut Vec<m
     body.scope = Some(Scope { held, slot });
 }
 
+/// The `static` variables of the method, each held in a shared place, in the order of their holders.
+fn held_statics(body: &Body) -> Vec<(mir::Local, Vec<u8>)> {
+    let mut statics: Vec<_> = body.shared.iter().map(|(name, holder)| (*holder, name.clone())).collect();
+    statics.sort_unstable_by_key(|(holder, _)| holder.0);
+
+    statics
+}
+
 /// Puts each variable that is set in the scope's array. A variable that not every path here has set holds null where
 /// none set it, so its null goes in only where the array has the name already.
 fn fill(body: &Body, scope: Scope) -> Vec<mir::Statement> {
@@ -148,7 +156,14 @@ fn fill(body: &Body, scope: Scope) -> Vec<mir::Statement> {
         mir::Statement::Set(scope.held, mir::Expression::Given("sharp_scope_put", Type::Array, held))
     };
 
-    held_variables(body).into_iter().map(entry).collect()
+    let shared = |(holder, name): (mir::Local, Vec<u8>)| {
+        let value = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![mir::Expression::Local(holder)]);
+
+        mir::Statement::ArraySet(mir::Place::Local(scope.held), key(&name), value)
+    };
+    let statics = held_statics(body).into_iter().filter(|(_, name)| body.set.contains(name)).map(shared);
+
+    held_variables(body).into_iter().map(entry).chain(statics).collect()
 }
 
 /// Reads each variable back from the scope's array, where a name that is not there is unset.
@@ -159,7 +174,16 @@ fn read_back(body: &Body, scope: Scope) -> Vec<mir::Statement> {
         mir::Statement::Set(local, mir::Expression::ArrayGet(held, Box::new(key(&name))))
     };
 
-    held_variables(body).into_iter().map(entry).collect()
+    let shared = |(holder, name): (mir::Local, Vec<u8>)| {
+        let held = Box::new(mir::Expression::Local(scope.held));
+        let value = mir::Expression::ArrayGet(held, Box::new(key(&name)));
+        let given = vec![mir::Expression::Local(holder), value];
+
+        mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
+    };
+    let statics = held_statics(body).into_iter().filter(|(_, name)| body.set.contains(name)).map(shared);
+
+    held_variables(body).into_iter().map(entry).chain(statics).collect()
 }
 
 /// After text ran, no variable is known to be set.

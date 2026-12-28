@@ -123,6 +123,34 @@ pub(super) fn declare_shared_at_top(
         .collect()
 }
 
+/// Gives each `static` variable the statements declare a shared place, in a method that runs text, whose other
+/// variables are plain locals.
+pub(super) fn declare_statics(body: &mut Body, statements: &[Statement<'_>], written: &mut Vec<mir::Statement>) {
+    let mut names = Vec::new();
+    for statement in statements {
+        statics_named(Node::Statement(statement), &mut names);
+    }
+    let mut unique: Vec<&[u8]> = Vec::with_capacity(names.len());
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    for name in unique {
+        declare_one(body, name, written);
+    }
+}
+
+fn statics_named<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
+    if matches!(node, Node::Closure(_)) {
+        return;
+    }
+    if let Node::Static(declared) = node {
+        names.extend(declared.items.iter().map(|item| item.variable().name));
+    }
+    node.visit_children(&mut |child| statics_named(child, names));
+}
+
 /// The names the statements hold by reference, or none where they run text or list their variables, which reads each
 /// from a plain local.
 fn shared_names<'arena>(statements: &[Statement<'arena>]) -> Vec<&'arena [u8]> {

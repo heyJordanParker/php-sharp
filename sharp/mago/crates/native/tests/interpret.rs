@@ -12240,3 +12240,41 @@ class Names
 
     Ok(())
 }
+
+/// PHP lets a method that runs text keep a `static` variable, which the text reads and writes as the method does.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_that_runs_text_keeps_a_static_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Loader
+{
+    public static function load(string $code): int
+    {
+        static $count = 0;
+        static $files = [];
+
+        $count++;
+        $files[$code] ??= strlen($code);
+        eval($code);
+
+        return $count * 100 + count($files);
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::load('$count += 10;'), ' ', self::load('$count += 10;'), ' ', self::load('$count = 0;'), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Loader.php", source)], b"Loader", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1101 2202 102\n0\n");
+
+    Ok(())
+}
