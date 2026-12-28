@@ -4181,8 +4181,8 @@ struct Body<'tables> {
     yields: Option<Type>,
     /// Whether the body gives an `Iterable` of values of any type.
     any_items: bool,
-    /// The name of the field `field` reads and writes, in an accessor.
-    field: Option<Vec<u8>>,
+    /// The name of the field `field` reads and writes, in an accessor, and the class of the static one.
+    field: Option<(Vec<u8>, Option<Instance>)>,
     /// The operands of the check being lowered, each already held by a local.
     captured: Vec<(Span, mir::Local)>,
 }
@@ -5588,9 +5588,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     let Some(accessors) = self.accessors(property) else {
                         return self.refuse(member, "A property that runs code");
                     };
-                    if is_static_property(read) {
-                        return self.refuse(member, "A static property with a body");
-                    }
+                    let is_static = is_static_property(read);
                     if accessors.set.is_some() && redispatches(&property.modifiers) {
                         return self.refuse(member, "A `virtual` or `override` property with a `set` body");
                     }
@@ -5606,16 +5604,25 @@ impl<'program, 'check> Front<'program, 'check> {
                     if let Some((_, body)) = accessors.set
                         && (body.is_some() || accessors.get.is_some() || accessors.observed)
                     {
-                        methods.push(declared_accessor(setter(&name), written.clone()));
+                        methods.push(declared_accessor(setter(&name), written.clone(), is_static));
                     }
                     if property.hook_list.hooks.iter().any(|hook| hook.name.value == b"willSet") {
-                        methods.push(declared_accessor(will_setter(&name), written.clone()));
+                        methods.push(declared_accessor(will_setter(&name), written.clone(), is_static));
                     }
-                    if accessors.observed && !fields.iter().any(|(field, _)| field == BUILT) {
+                    if accessors.observed && !is_static && !fields.iter().any(|(field, _)| field == BUILT) {
                         fields.push((BUILT.to_vec(), Written::Value(Type::Bool)));
                     }
                     if self.checked.names().has_storage(&property.hook_list) {
-                        fields.push((storage(&name, accessors.get.is_some()), written));
+                        let held = (storage(&name, accessors.get.is_some()), written);
+                        if !is_static {
+                            fields.push(held);
+                        } else {
+                            let parameters: Vec<&[u8]> = type_parameters.iter().map(Vec::as_slice).collect();
+                            if read.initial_value_runs_after_class(&parameters) {
+                                code_statics.push(held.0.clone());
+                            }
+                            statics.push(held);
+                        }
                     }
                 }
                 ClassLikeMember::Property(Property::Hooked(property)) if get_body(property).is_some() => {
@@ -7039,7 +7046,9 @@ impl<'program, 'check> Front<'program, 'check> {
             let local = body.declare(b"value", *kind);
             declared.push((b"value".to_vec(), offset, local));
         }
-        body.field = method.field.map(|gets| storage(method.name, gets));
+        body.field = method
+            .field
+            .map(|gets| (storage(method.name, gets), signature.is_static.then(|| instance.clone())));
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
         if matches!(method.body, Code::Body(_)) {
@@ -7156,24 +7165,32 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let name = [owner, b"::", method.name, method.suffix].concat();
         if method.watched {
-            let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
             let watcher = self.accessor(tables, instance, &will_setter(method.name));
             let (Some((watcher, ..)), Some((value, _))) = (watcher, body.read(b"value")) else {
                 return self.refuse(&method.name_span, "This `willSet`");
             };
-            let condition = mir::Expression::Field(Box::new(object.clone()), class, index);
-            let then = vec![mir::Statement::Evaluate(watcher.call(vec![object, value]))];
-            shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+            if signature.is_static {
+                shared.push(mir::Statement::Evaluate(watcher.call(vec![value])));
+            } else {
+                let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
+                let condition = mir::Expression::Field(Box::new(object.clone()), class, index);
+                let then = vec![mir::Statement::Evaluate(watcher.call(vec![object, value]))];
+                shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+            }
         }
         shared.extend(statements);
         if let Some(observer) = method.observer {
-            let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
             let then = match observer {
                 PropertyHookConcreteBody::Expression(observer) => vec![self.effect(&mut body, observer.expression)?],
                 PropertyHookConcreteBody::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             };
-            let condition = mir::Expression::Field(Box::new(object), class, index);
-            shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+            if signature.is_static {
+                shared.extend(then);
+            } else {
+                let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
+                let condition = mir::Expression::Field(Box::new(object), class, index);
+                shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+            }
         }
 
         let locals = body.locals;
@@ -7206,7 +7223,16 @@ impl<'program, 'check> Front<'program, 'check> {
         node: &impl HasSpan,
     ) -> Result<(mir::Expression, mir::ClassId, usize, Type), Unsupported> {
         match &body.field {
-            Some(name) => self.field_of_this(body, name, node),
+            Some((name, Some(instance))) => {
+                let statics = body.tables.classes.get(instance).and_then(|class| class.statics.as_ref());
+                match statics.and_then(|statics| Some((statics, *statics.fields.get(name)?))) {
+                    Some((statics, (index, kind))) => {
+                        Ok((mir::Expression::Call(statics.function, Vec::new()), statics.class, index, kind))
+                    }
+                    None => self.refuse(node, "A member that is no field"),
+                }
+            }
+            Some((name, None)) => self.field_of_this(body, name, node),
             None => self.refuse(node, "A `field` outside an accessor"),
         }
     }
@@ -10806,12 +10832,27 @@ impl<'program, 'check> Front<'program, 'check> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return Ok(None);
         };
-        let Some(instance) = self.class_of(body, access.object) else {
+        let named = self.named_class(body, access.object);
+        let Some(instance) = named.clone().or_else(|| self.class_of(body, access.object)) else {
             return Ok(None);
         };
         let Some((set, kind)) = self.setter_of(body.tables, &instance, name.value) else {
             return Ok(None);
         };
+        if named.is_some() {
+            let read = match self.accessor(body.tables, &instance, name.value) {
+                Some((get, ..)) => get.call(Vec::new()),
+                None => {
+                    let Some((object, class, index, _)) = self.static_field(body, access) else {
+                        return self.refuse(access.object, "A member that is no field");
+                    };
+
+                    mir::Expression::Field(Box::new(object), class, index)
+                }
+            };
+
+            return Ok(Some((Target::Indexed(set, Vec::new(), body.temporary(kind)), kind, read)));
+        }
         let held = body.temporary(Type::Object);
         let object = self.expression(body, access.object)?;
         let read = match self.accessor(body.tables, &instance, name.value) {
@@ -13817,14 +13858,14 @@ fn redispatches(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
 }
 
 /// A method a write runs, which takes the value it writes.
-fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
+fn declared_accessor(name: Vec<u8>, kind: Written, is_static: bool) -> DeclaredMethod {
     DeclaredMethod {
         name,
         type_parameters: Vec::new(),
         bounds: Vec::new(),
         parameters: vec![kind],
         returns: None,
-        is_static: false,
+        is_static,
         is_virtual: false,
         is_abstract: false,
         computed: false,
