@@ -451,6 +451,52 @@ land_run_that_cannot_merge_gives_up_the_mac() {
     fi
   done
 }
+# sharp/bin/mac-turn is the one line for the two Macs: it lets a run go on once fewer than 2 older runs still have their
+# Mac job to finish, and keeps it waiting until then. The fixture's gh answers from a file per run, and its sleep ends
+# the next job in the fixture's list, so a run that waits goes on as soon as an older one finishes.
+run_waits_for_a_mac_behind_older_runs() {
+  local folder="$TMPDIR/mac-turn" case name in_progress queued finishes expected waits status printed id
+  rm -rf "$folder"
+  mkdir -p "$folder/tools"
+  cat > "$folder/tools/gh" << 'GH'
+#!/bin/sh
+case "$*" in
+  *status=in_progress*) cat "$FAKE/in_progress" ;;
+  *status=queued*) cat "$FAKE/queued" ;;
+  */jobs*) id=${2#*actions/runs/}; cat "$FAKE/job-${id%%/*}" 2> /dev/null || true ;;
+  *) echo in_progress ;;
+esac
+GH
+  cat > "$folder/tools/sleep" << 'SLEEP'
+#!/bin/sh
+read -r next < "$FAKE/finishes" || exit 1
+sed -i.old 1d "$FAKE/finishes"
+echo completed > "$FAKE/job-$next"
+echo slept >> "$FAKE/slept"
+SLEEP
+  chmod +x "$folder/tools/gh" "$folder/tools/sleep"
+  # The name, the runs in progress, the queued runs, the order their Mac jobs finish in, and how often the run of
+  # number 50 waits.
+  for case in "first in line|50|||0" \
+    "one older run|40 50|||0" \
+    "two older runs|30 40 50 60||30|1" \
+    "three older runs|40 50|10 20|10 20|2" \
+    "newer runs|50 60 70|80||0"; do
+    IFS='|' read -r name in_progress queued finishes waits <<< "$case"
+    rm -f "$folder"/job-* "$folder/slept"
+    tr ' ' '\n' <<< "$in_progress" > "$folder/in_progress"
+    tr ' ' '\n' <<< "$queued" > "$folder/queued"
+    tr ' ' '\n' <<< "$finishes" > "$folder/finishes"
+    status=0
+    printed="$(PATH="$folder/tools:$PATH" FAKE="$folder" GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=50 \
+      "$root/sharp/bin/mac-turn" 2>&1)" || status=$?
+    expected="$(grep -c . "$folder/slept" 2> /dev/null || true)"
+    if [[ $status -ne 0 || ${expected:-0} -ne $waits ]]; then
+      echo "run_waits_for_a_mac_behind_older_runs: with $name it exited $status after ${expected:-0} waits, not $waits, and printed: $printed" >&2
+      return 1
+    fi
+  done
+}
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
 # `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
@@ -2177,6 +2223,7 @@ gate_workflows() {
   step checkouts_retry_once
   step release_ships_one_sharp
   step land_run_that_cannot_merge_gives_up_the_mac
+  step run_waits_for_a_mac_behind_older_runs
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
