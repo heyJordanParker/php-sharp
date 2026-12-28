@@ -351,6 +351,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named_reads: std::cell::Cell::new(false),
         discarded: false,
         unsets: HashSet::default(),
+        celled: HashSet::default(),
         raises: false,
         unserializes: false,
         writes: compiled.writes,

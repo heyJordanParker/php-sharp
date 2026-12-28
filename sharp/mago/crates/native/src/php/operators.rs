@@ -221,6 +221,13 @@ impl Front<'_> {
             Expression::Access(access @ Access::StaticProperty(_)) => {
                 return Ok(Some(self.field_quiet(body, access)?));
             }
+            // A property that holds a shared value is read through it, and is always there.
+            Expression::Access(Access::Property(access)) if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if self.celled.contains(name.value)) =>
+            {
+                let (value, kind) = self.value(body, expression)?;
+
+                return Ok(Some(super::boxed(kind, value)));
+            }
             Expression::ArrayAccess(access) => (access.array, None),
             Expression::Access(Access::Property(access)) => match &access.property {
                 ClassLikeMemberSelector::Identifier(name) => (access.object, Some(name.value)),
