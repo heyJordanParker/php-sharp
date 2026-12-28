@@ -2036,7 +2036,34 @@ impl<'program> Front<'program> {
                 let name = name.strip_prefix(b"$").unwrap_or(name);
                 // The word the field starts as. A value of any type starts as zero, which is null.
                 let typed = property.hint.as_ref().filter(|_| default.is_none());
+                let field = Rc::new(Field {
+                    name,
+                    kind,
+                    default,
+                    text: self.text,
+                    public,
+                    private: !public,
+                    writers: 0,
+                    declared_by,
+                    check: None,
+                    written: typed.map(type_written).unwrap_or_default(),
+                    classes: Vec::new(),
+                });
                 let (start, first) = match (default, kind.0) {
+                    // A property some `&` binds starts as a shared value of its default, made when it is first used.
+                    _ if self.celled(&field) => {
+                        let cell = match default {
+                            Some(default) => {
+                                let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                                self.stored(&field, value)
+                            }
+                            None => {
+                                let nothing = vec![mir::Expression::Null(Type::Mixed)];
+                                mir::Expression::Runtime("sharp_shared_new", Type::Object, nothing)
+                            }
+                        };
+                        (0, Some(cell))
+                    }
                     (None, Type::Mixed) if typed.is_some() => (0, Some(unset::unwritten())),
                     (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => (0, None),
                     (Some(Expression::Literal(Literal::False(_))), Type::Bool) => (0, None),
@@ -2053,19 +2080,6 @@ impl<'program> Front<'program> {
                     // Its place starts as null, which a read of it finds before the first write.
                     (None, _) => (0, None),
                 };
-                let field = Rc::new(Field {
-                    name,
-                    kind,
-                    default,
-                    text: self.text,
-                    public,
-                    private: !public,
-                    writers: 0,
-                    declared_by,
-                    check: None,
-                    written: typed.map(type_written).unwrap_or_default(),
-                    classes: Vec::new(),
-                });
                 fields.push((start, field, first));
             }
         }
@@ -2864,6 +2878,7 @@ impl<'program> Front<'program> {
                 None if property.default.is_none()
                     && !property.starts_null()
                     && !self.may_be_unset(&property)
+                    && !self.celled(&property)
                     && !self.starts_null(&property) =>
                 {
                     body.unset.insert(index);
@@ -3052,6 +3067,12 @@ impl<'program> Front<'program> {
                 expression => written.push(self.written_effect(body, expression)?),
             },
             Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),
+            Statement::Return(r#return)
+                if let Some(property) = r#return.value.and_then(|value| self.written_in_celled_part(value))
+                    && !body.held.contains_key(&assign::place_of(property)) =>
+            {
+                self.return_celled_part(body, property, statement, written)?;
+            }
             Statement::Return(r#return) => {
                 if !body.unset.is_empty() {
                     return self.refuse(statement, "A `return` before every property is set");
@@ -3714,7 +3735,7 @@ impl<'program> Front<'program> {
         Ok((place, key))
     }
 
-    /// `$object->name = &$one`, which makes the property hold the shared value `$one` holds.
+    /// `$object->name = &$one`, which makes the property hold the shared value a variable or a static property holds.
     fn bound_property(
         &mut self,
         body: &mut Body,
@@ -3722,17 +3743,24 @@ impl<'program> Front<'program> {
         access: &Access<'_>,
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
-        let holder = match source {
-            Expression::Variable(Variable::Direct(one)) => body.shared.get(one.name).copied().inspect(|_| {
-                body.set.insert(one.name.to_vec());
-            }),
+        let held = match source {
+            Expression::Variable(Variable::Direct(one)) => {
+                let holder = body.shared.get(one.name).copied().inspect(|_| {
+                    body.set.insert(one.name.to_vec());
+                });
+                holder.map(mir::Expression::Local)
+            }
+            Expression::Access(held @ Access::StaticProperty(_)) => {
+                let (statics, class, index, field) = self.property(body, held)?;
+                let cell = mir::Expression::Field(Box::new(statics), class, index);
+                self.celled(&field).then_some(cell)
+            }
             _ => None,
         };
         let (object, class, index, property) = self.property(body, access)?;
-        let Some(holder) = holder.filter(|_| self.celled(&property)) else {
+        let Some(held) = held.filter(|_| self.celled(&property)) else {
             return self.refuse(expression, "A reference of this form");
         };
-        let held = mir::Expression::Local(holder);
 
         Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, Box::new(held))))
     }

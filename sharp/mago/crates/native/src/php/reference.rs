@@ -228,6 +228,11 @@ pub(super) fn bound_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>)
         && let ClassLikeMemberSelector::Identifier(name) = &access.property
     {
         found.insert(name.value.to_vec());
+        if let Expression::Access(Access::StaticProperty(source)) = prefix.operand
+            && let Variable::Direct(source) = &source.property
+        {
+            found.insert(source.name.strip_prefix(b"$").unwrap_or(source.name).to_vec());
+        }
     }
     node.visit_children(&mut |child| bound_properties(child, found));
 }
