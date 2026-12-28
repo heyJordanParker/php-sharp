@@ -142,6 +142,18 @@ pub extern "C" fn sharp_array_share(array: &mut Array, word: u64, tag: u64) -> S
     array.share(&compiled::key(&borrowed(&[word, tag])))
 }
 
+/// `&$array[]` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_share_next(array: &mut Array) -> Shared {
+    array.share_next()
+}
+
+/// `&$array[]` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_share_next(slot: &mut Slot) -> Shared {
+    within(slot, Array::share_next)
+}
+
 /// What passing `...$array` by reference does: each entry comes to hold a shared value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_share_all(array: &mut Array) {

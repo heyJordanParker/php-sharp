@@ -3589,6 +3589,9 @@ impl<'program> Front<'program> {
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => {
                 (one.name, access.array, Some(access.index), false)
             }
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAppend(append)) => {
+                (one.name, append.array, None, false)
+            }
             (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => {
                 (one.name, access.array, Some(access.index), true)
             }
@@ -3600,6 +3603,11 @@ impl<'program> Front<'program> {
         let Some(&holder) = body.shared.get(name) else {
             return self.refuse(expression, "A reference of this form");
         };
+        if !body.held.contains_key(&assign::place_of(array))
+            && let Some(taken) = self.referenced_nested(body, expression, (target, source))?
+        {
+            return Ok(taken);
+        }
         // An array that a variable holds by reference is taken into a local of its own, which the entry's share or
         // bind changes, and which is set back before the variable holds another value.
         let held_array = match array {
@@ -3633,7 +3641,12 @@ impl<'program> Front<'program> {
             let given = key.into_iter().chain([mir::Expression::Local(holder)]).collect();
             ran.push(mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place.clone()), given, None)));
         } else {
-            let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+            let symbol = match (&key, any) {
+                (Some(_), true) => "sharp_mixed_share",
+                (Some(_), false) => "sharp_array_share",
+                (None, true) => "sharp_mixed_share_next",
+                (None, false) => "sharp_array_share_next",
+            };
             let given = key.into_iter().collect();
             let shared = mir::Expression::Mutate(symbol, Box::new(place.clone()), given, Some(Type::Object));
             // The variable that held the array lets go of it only after the array is set back into it.
