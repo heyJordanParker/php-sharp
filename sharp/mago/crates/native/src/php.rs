@@ -2542,6 +2542,7 @@ impl<'program> Front<'program> {
         self.unsettle_listed(Node::Method(method))?;
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
+            reference::declare_statics(&mut body, block.statements.as_slice(), &mut statements);
         }
         if self.script {
             included::declare_assigned(&mut body, block.statements.as_slice());
