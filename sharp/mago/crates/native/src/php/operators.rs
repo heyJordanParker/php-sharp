@@ -236,7 +236,7 @@ impl Front<'_> {
             (None, Expression::ArrayAccess(access)) => self.value_of(body, access.index, Type::Mixed)?,
             (name, _) => super::boxed(Type::Text, mir::Expression::Text(name.unwrap_or_default().to_vec())),
         };
-        let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+        let from = mir::Expression::Text(self.classes[self.class].full.to_vec());
         let passed = vec![held, mir::Expression::Bool(property.is_some()), key, from];
 
         Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))
