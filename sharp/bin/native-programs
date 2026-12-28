@@ -157,6 +157,85 @@ function closure(string $tests, array $prefixes, string $program): array
     return [array_keys($files), $used, $names];
 }
 
+/**
+ * The traits a package class uses, and those they use: PHP# code that reaches the class reaches them too, so each needs
+ * an `extern` line.
+ *
+ * @return list<string>
+ */
+function traits_of(string $tests, string $class, array $seen = []): array
+{
+    static $map = null;
+    $map ??= require "$tests/vendor/composer/autoload_psr4.php";
+    $best = null;
+    foreach (array_keys($map) as $prefix) {
+        if (str_starts_with($class, $prefix) && ($best === null || strlen($prefix) > strlen($best))) {
+            $best = $prefix;
+        }
+    }
+    if ($best === null) {
+        return [];
+    }
+    $rest = str_replace('\\', '/', substr($class, strlen($best))) . '.php';
+    $file = null;
+    foreach ($map[$best] as $folder) {
+        if (is_file("$folder/$rest")) {
+            $file = "$folder/$rest";
+        }
+    }
+    if ($file === null) {
+        return [];
+    }
+    $text = (string) file_get_contents($file);
+    $namespace = preg_match('/^namespace ([\w\\\\]+);/m', $text, $found) ? $found[1] : '';
+    preg_match_all('/^use ([\w\\\\]+)(?: as (\w+))?;/m', $text, $imports, PREG_SET_ORDER);
+    $imported = [];
+    foreach ($imports as $import) {
+        $imported[$import[2] ?? substr($import[1], (int) strrpos($import[1], '\\') + 1)] = $import[1];
+    }
+    $traits = [];
+    preg_match_all('/^    use ([^;{]+)[;{]/m', $text, $uses);
+    foreach ($uses[1] as $list) {
+        foreach (explode(',', $list) as $name) {
+            $name = trim($name);
+            $first = explode('\\', $name)[0];
+            $full = isset($imported[$first]) ? $imported[$first] . substr($name, strlen($first)) : $namespace . '\\' . $name;
+            if (!isset($seen[$full])) {
+                $seen[$full] = true;
+                $traits[] = $full;
+                foreach (traits_of($tests, $full, $seen) as $below) {
+                    $traits[] = $below;
+                }
+            }
+        }
+    }
+
+    return $traits;
+}
+
+/**
+ * What each `extern` line of the tests says a plain PHP class uses, by the class's short name: the engine runs the tests
+ * as one project, so each line holds for every program.
+ *
+ * @return array<string, string>
+ */
+function extern_lines(string $tests): array
+{
+    $found = [];
+    $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tests, FilesystemIterator::SKIP_DOTS));
+    foreach ($files as $file) {
+        if (!str_ends_with($file->getPathname(), '.sharp') || str_contains($file->getPathname(), '/vendor/')) {
+            continue;
+        }
+        preg_match_all('/^extern (\w+) uses ([^;]+);/m', (string) file_get_contents($file->getPathname()), $lines, PREG_SET_ORDER);
+        foreach ($lines as $line) {
+            $found[$line[1]] = $line[2];
+        }
+    }
+
+    return $found;
+}
+
 function first_error(string $output): string
 {
     $lines = [];
@@ -223,6 +302,7 @@ function programs(string $root, string $runtime, string $system, string $sharp):
 {
     $tests = "$root/Zend/tests/sharp";
     $prefixes = prefixes($tests);
+    $externs = extern_lines($tests);
     $work = build_folder($root) . '/native-programs-' . getmypid();
     remove($work);
     mkdir($work, 0777, true);
@@ -273,9 +353,14 @@ function programs(string $root, string $runtime, string $system, string $sharp):
             }
             $lines = [];
             foreach ($packages as $package) {
+                foreach (traits_of($tests, $package) as $trait) {
+                    $packages[] = $trait;
+                }
+            }
+            foreach (array_unique($packages) as $package) {
                 $short = substr($package, (int) strrpos($package, '\\') + 1);
                 if (!preg_match('/^extern ' . $short . '\b/m', $declared)) {
-                    $lines[$short] = 'import ' . str_replace('\\', '.', $package) . ";\nextern $short uses any;\n";
+                    $lines[$short] = 'import ' . str_replace('\\', '.', $package) . ";\nextern $short uses " . ($externs[$short] ?? 'any') . ";\n";
                 }
             }
             if ($lines !== []) {
@@ -288,7 +373,7 @@ function programs(string $root, string $runtime, string $system, string $sharp):
             JSON_THROW_ON_ERROR,
         ));
         [$stdout, $stderr, $status] = run(
-            [$sharp, '--no-version-check', '--colors', 'never', 'debug', 'native', "$project/native.out", '--runtime', $runtime, '--system', $system, '--program', "app/$entry"],
+            [$sharp, '--no-version-check', '--colors', 'never', 'debug', 'native', "$project/native.out", '--runtime', $packages === [] ? $runtime : dirname($runtime) . '/libmago_native.a', '--system', $system, '--program', "app/$entry"],
             $project,
             120,
         );

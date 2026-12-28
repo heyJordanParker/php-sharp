@@ -313,6 +313,12 @@ pub(crate) fn construction_effect(codebase: &CodebaseMetadata, class: Word) -> O
     summary::plain_php_effects(line).into_iter().next()
 }
 
+/// Whether building an object of `class` has an effect, as [`construction_effect`] gives it.
+#[must_use]
+pub fn constructs_with_effect(codebase: &CodebaseMetadata, class: Word) -> bool {
+    construction_effect(codebase, class).is_some()
+}
+
 /// Whether building an object of `class` has no effect, as [`construction_effect`] gives it.
 pub(crate) fn construction_is_pure(codebase: &CodebaseMetadata, class: Word) -> bool {
     construction_effect(codebase, class).is_none()
