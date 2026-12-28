@@ -572,6 +572,11 @@ impl<'program> Front<'program, '_> {
 
                 thrown(&message, gives)
             };
+            // An interface stores no field.
+            if fields && tables.interfaces.contains_key(&instance.class) {
+                arms.push((text, empty()));
+                continue;
+            }
             let Some((members, arguments)) = listed(tables, &instance) else {
                 arms.push((text, none()));
                 continue;
