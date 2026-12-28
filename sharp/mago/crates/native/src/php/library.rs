@@ -25,6 +25,7 @@ const FINDS: &[&[u8]] = &[
     b"class_exists",
     b"class_implements",
     b"class_parents",
+    b"class_uses",
     b"function_exists",
     b"interface_exists",
     b"method_exists",
