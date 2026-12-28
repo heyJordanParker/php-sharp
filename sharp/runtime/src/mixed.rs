@@ -78,6 +78,16 @@ fn word<T>(value: T) -> u64 {
     unsafe { std::mem::transmute_copy::<T, u64>(&value) }
 }
 
+/// The pointer a counted value is, which no holder is taken for.
+fn address<T>(value: &T) -> u64 {
+    const {
+        assert!(size_of::<T>() == size_of::<u64>(), "a slot holds one word");
+    }
+
+    // SAFETY: each counted value is one pointer.
+    unsafe { std::mem::transmute_copy::<T, u64>(value) }
+}
+
 /// Another holder of the counted value a slot's word is.
 ///
 /// # Safety
@@ -263,7 +273,7 @@ impl Mixed {
             (Mixed::Float(one), Mixed::Float(two)) => one == two,
             (Mixed::String(one), Mixed::String(two)) => **one == **two,
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, true),
-            (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
+            (Mixed::Object(one), Mixed::Object(two)) => address(one) == address(two),
             (Mixed::Resource(one), Mixed::Resource(two)) => one.same(two),
             (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
                 one.len() == two.len()

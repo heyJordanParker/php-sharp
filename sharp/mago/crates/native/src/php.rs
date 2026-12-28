@@ -5037,6 +5037,8 @@ impl<'program> Front<'program> {
         };
         let first = passed.len();
         let mut before = Vec::new();
+        // The temporaries that hold what the call read, which let go of it once the call is done, as PHP frees one.
+        let mut holders = Vec::new();
         for (place, argument) in arguments.iter().enumerate() {
             if writes(place) {
                 passed.push(mir::Expression::Null(Type::Mixed));
@@ -5045,6 +5047,7 @@ impl<'program> Front<'program> {
             let held = body.temporary((Type::Mixed, None));
             before.push(mir::Statement::Set(held, self.value_of(body, argument, Type::Mixed)?));
             passed.push(mir::Expression::Local(held));
+            holders.push(held);
         }
         for (place, argument) in arguments.iter().enumerate() {
             if !writes(place) {
@@ -5084,6 +5087,9 @@ impl<'program> Front<'program> {
             if writes(place) {
                 self.written_to(body, argument, entry(place + 1), &mut after)?;
             }
+        }
+        for held in holders.into_iter().chain([left]) {
+            after.push(mir::Statement::Set(held, mir::Expression::Null(Type::Mixed)));
         }
 
         Ok((mir::Expression::Around(before, Box::new(entry(0)), after), Type::Mixed))
