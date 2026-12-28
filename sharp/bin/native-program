@@ -2387,12 +2387,12 @@ expected='GET /:<!doctype html>
 
  200
 GET /shop/7:item 7, then 8 200
-GET /shop/x:400
+GET /shop/x:404
 POST /shop/7:405
 DELETE /shop/7:403
 GET /none:404'
-# A problem's body is the engine's, so only its status is compared here.
-if [[ $(sed 's|^GET /shop/x:{.*} 400$|GET /shop/x:400|; s|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; then
+# A segment that is no `int` matches no route, as the field's type is its constraint.
+if [[ $(sed 's|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; then
   echo "The native web app routed: $answers" >&2
   exit 1
 fi
