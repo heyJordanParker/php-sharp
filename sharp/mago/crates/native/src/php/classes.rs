@@ -473,6 +473,17 @@ impl Front<'_> {
         }
     }
 
+    /// Whether the expression is a variable that holds an object of an interface, which declares no property: the
+    /// object's own class does, so the program finds the property by name while it runs.
+    fn of_interface(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        let Expression::Variable(Variable::Direct(variable)) = expression else {
+            return false;
+        };
+        let class = body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten());
+
+        class.is_some_and(|class| self.is_interface(class))
+    }
+
     /// Whether the expression is a property that the program finds while it runs.
     pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Access(Access::Property(access)) if self.found_by_name(body, access))
@@ -606,7 +617,10 @@ impl Front<'_> {
     fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
             ClassLikeMemberSelector::Identifier(_) => {
-                self.loose(body, access.object) || self.hooked(access) || self.overloaded(body, access)
+                self.loose(body, access.object)
+                    || self.of_interface(body, access.object)
+                    || self.hooked(access)
+                    || self.overloaded(body, access)
             }
             ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => true,
             ClassLikeMemberSelector::Missing(_) => false,

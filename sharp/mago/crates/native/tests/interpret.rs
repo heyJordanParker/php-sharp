@@ -13417,3 +13417,51 @@ class Keeper
 
     Ok(())
 }
+
+/// A property of an object whose type is an interface is the property of its own class, found by its name.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_of_an_object_typed_by_an_interface_is_found_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Shape
+{
+    public function name(): string;
+}
+
+class Circle implements Shape
+{
+    public int $radius = 3;
+
+    public function name(): string
+    {
+        return 'circle';
+    }
+}
+
+class Report
+{
+    public static function describe(Shape $shape): string
+    {
+        $shape->radius = $shape->radius + 1;
+
+        return $shape->name() . $shape->radius;
+    }
+
+    public static function start(int $none): int
+    {
+        echo Report::describe(new Circle()), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Report.php", source)], b"Report", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "circle4\n0\n");
+
+    Ok(())
+}
