@@ -13344,3 +13344,76 @@ class Converter
 
     Ok(())
 }
+
+/// PHP lets one property hold the reference another holds, and a call keeps the reference a property is passed as.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_holds_the_reference_another_property_holds() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Pair
+{
+    private array $stream = [];
+
+    private array $in;
+
+    private array $out;
+
+    public function __construct()
+    {
+        $this->in = &$this->stream;
+        $this->out = &$this->stream;
+    }
+
+    public function send(string $line): void
+    {
+        $this->out[] = $line;
+    }
+
+    public function count(): int
+    {
+        return count($this->in);
+    }
+
+    public function share(): Keeper
+    {
+        return new Keeper($this->stream);
+    }
+
+    public static function start(int $none): int
+    {
+        $pair = new Pair();
+        $pair->send('a');
+        $pair->send('b');
+        $keeper = $pair->share();
+        $keeper->add('c');
+        echo $pair->count(), \"\\n\";
+
+        return $none;
+    }
+}
+
+class Keeper
+{
+    private array $lines;
+
+    public function __construct(array &$lines)
+    {
+        $this->lines = &$lines;
+    }
+
+    public function add(string $line): void
+    {
+        $this->lines[] = $line;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Pair.php", source)], b"Pair", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "3\n0\n");
+
+    Ok(())
+}

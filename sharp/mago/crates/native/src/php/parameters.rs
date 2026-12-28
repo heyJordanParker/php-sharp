@@ -168,6 +168,15 @@ impl Front<'_> {
         argument: &Expression<'_>,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Access(held @ Access::Property(_)) = argument {
+            // A property some call passes where the reference is kept holds a shared value, which the call takes.
+            let (object, class, index, field) = self.property(body, held)?;
+            if !self.celled(&field) {
+                return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
+            }
+
+            return Ok(mir::Expression::Field(Box::new(object), class, index));
+        }
         let Expression::ArrayAccess(access) = argument else {
             return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
         };
