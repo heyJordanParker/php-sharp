@@ -429,13 +429,15 @@ impl Encoder {
                 if array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64)) {
                     self.stored_list(array.entries().map(|(_, held)| InPlace(held)))
                 } else {
-                    self.stored_map(array.entries().map(|(key, held)| (InPlace(key), InPlace(held))))
+                    self.stored_map(array.entries().map(|(key, held)| (InPlace(key), InPlace(held))), false)
                 }
             }
-            Mixed::Map(table) => self.stored_map(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))),
+            Mixed::Map(table) => {
+                self.stored_map(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))), true)
+            }
             Mixed::Set(table) => self.stored_list(table.iter().map(|(_, slot)| Mixed::of_slot(slot))),
             Mixed::Object(held) => match std_class::properties(held) {
-                Some(properties) => self.stored_map(properties.iter()),
+                Some(properties) => self.stored_map(properties.iter(), false),
                 None => self.stored_object(held),
             },
             Mixed::Resource(_) => Err(JsonError::UnsupportedType),
@@ -456,7 +458,8 @@ impl Encoder {
         Ok(Mixed::Array(list))
     }
 
-    fn stored_map<K, V>(&mut self, entries: impl Iterator<Item = (K, V)>) -> Result<Mixed, JsonError>
+    /// A `Map` keeps its `int` keys, which a read back into a `Map` of `int` keys needs, where an array's become text.
+    fn stored_map<K, V>(&mut self, entries: impl Iterator<Item = (K, V)>, keeps: bool) -> Result<Mixed, JsonError>
     where
         K: Borrow<Key>,
         V: Borrow<Mixed>,
@@ -465,7 +468,9 @@ impl Encoder {
         let mut map = Keyed::of_mixed();
         for (key, value) in entries {
             let key = match key.borrow() {
-                Key::Word(word) => Key::Text(Text::new(itoa::Buffer::new().format(*word).as_bytes().to_vec())),
+                Key::Word(word) if !keeps => {
+                    Key::Text(Text::new(itoa::Buffer::new().format(*word).as_bytes().to_vec()))
+                }
                 text => text.clone(),
             };
             map.put(key, self.stored(value.borrow())?.into_slot());
@@ -499,7 +504,7 @@ impl Encoder {
             let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
             let sealed = self.sealed(&field_of(object, field)?)?;
 
-            return self.stored_map(std::iter::once(sealed));
+            return self.stored_map(std::iter::once(sealed), false);
         }
         if class.value != 0 {
             return match fields.first() {
