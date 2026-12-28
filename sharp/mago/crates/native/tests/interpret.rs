@@ -11476,3 +11476,78 @@ class Kept
 
     Ok(())
 }
+
+/// PHP makes an object of a `new class` that a method writes, which a check or a call written before it then meets.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_makes_an_object_of_an_anonymous_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    public function name(): string
+    {
+        return 'base';
+    }
+}
+
+class Made
+{
+    public static function unused(): object
+    {
+        return new class extends Base
+        {
+            use Gone;
+        };
+    }
+
+    private static function asked(Base $of): string
+    {
+        return ($of instanceof Base ? 'a ' : 'no ') . $of->name() . ', ';
+    }
+
+    private static function counted(int $from): object
+    {
+        return new class($from) implements Countable
+        {
+            public function __construct(private int $from)
+            {
+            }
+
+            public function count(): int
+            {
+                return $this->from + 1;
+            }
+        };
+    }
+
+    private static function sub(): Base
+    {
+        return new class extends Base
+        {
+            public function name(): string
+            {
+                return 'sub of ' . parent::name();
+            }
+        };
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::asked(new Base());
+        echo self::asked(self::sub());
+        echo count(self::counted(4)), count(self::counted(1)), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a base, a sub of base, 52\n0\n");
+
+    Ok(())
+}

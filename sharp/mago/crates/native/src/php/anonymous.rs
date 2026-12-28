@@ -1,10 +1,11 @@
-//! `new class {}` in a text.
+//! `new class {}`.
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
+use mago_hash::HashSet;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMember;
@@ -19,8 +20,10 @@ use super::Unit;
 use super::Value;
 use super::full_name;
 use crate::front::Unsupported;
+use crate::mir;
+use crate::mir::Type;
 
-/// How many anonymous classes the running program's texts have declared, which keeps their names apart.
+/// How many anonymous classes have been declared, which keeps their names apart.
 static DECLARED: AtomicUsize = AtomicUsize::new(0);
 
 /// Adds each anonymous class under the node to the classes. PHP names one after the class it extends, or the first
@@ -65,6 +68,20 @@ pub(super) fn find_anonymous<'program>(
     node.visit_children(&mut |child| find_anonymous(child, unit, arena, found));
 }
 
+/// Takes everything from each anonymous class of a file that no `new` has reached, so that no check of what it extends,
+/// and no call, brings it into the program.
+pub(super) fn leave_dormant(classes: &mut [Declared<'_>], reached: &HashSet<(usize, u32)>) {
+    for held in classes {
+        let Some(node) = held.anonymous else { continue };
+        if !reached.contains(&(held.unit, node.left_brace.start.offset)) {
+            held.parent = None;
+            held.implements = Vec::new();
+            held.traits = Vec::new();
+            held.members = &[];
+        }
+    }
+}
+
 impl Front<'_> {
     pub(super) fn anonymous_object(
         &mut self,
@@ -72,12 +89,20 @@ impl Front<'_> {
         expression: &Expression<'_>,
         node: &AnonymousClass<'_>,
     ) -> Result<Value, Unsupported> {
+        // A text's own classes are those of unit 0, and a file's are found by where they are written.
         let found = self.classes.iter().position(|declared| {
-            declared.anonymous.is_some_and(|held| held.left_brace == node.left_brace && declared.unit == 0)
+            let here = declared.anonymous.is_some_and(|held| held.left_brace == node.left_brace);
+            here && (!self.script || declared.unit == 0)
         });
         let Some(class) = found else {
             return self.refuse(expression, "An anonymous class outside a text");
         };
+        let site = (self.classes[class].unit, node.left_brace.start.offset);
+        if !self.script && !self.reached.contains(&site) {
+            self.asked.push(site);
+            // The program is lowered again with the class in it, which drops what this pass makes of the `new`.
+            return Ok((mir::Expression::Null(Type::Mixed), Type::Mixed));
+        }
         let mut written = Vec::new();
         for argument in node.argument_list.iter().flat_map(|list| list.arguments.iter()) {
             match argument {
