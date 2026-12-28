@@ -2064,9 +2064,15 @@ jobs:
       - name: Test PHP# and mago's workspace
         # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
         # whose file event FSEvents lost (#1042), fails the step at 20 (#1387).
-        timeout-minutes: 20
+        # --install runs mago from Composer on plain PHP, and the checks of an install laid out from this job's debug
+        # build, started with a PATH that holds no Homebrew PHP or Composer, as ARCHIVE starts it on a clean Debian.
+        # --native runs sharp/bin/native-program. Both join the one pool, since each needs only the engine and Mago,
+        # which the steps above built, and as steps of their own they waited for every test.
+        timeout-minutes: 30
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           TEST_PARTS: |
             composer install in sharp/mago, and the pinned Lean
             the list of each test binary's tests
@@ -2076,9 +2082,12 @@ jobs:
             mago's workspace tests, slice 2 of 2
             the PHP# suite
             the code examples
+            plain PHP
+            the install
+            the native compiler
         run: |
           status=0
-          sharp/bin/test --no-build --mago --census --spec --differential --projects || status=$?
+          sharp/bin/test --no-build --mago --census --spec --differential --projects --install --native || status=$?
           echo "The test step took $SECONDS s."
           exit "$status"
       # Each suite's time and each test's, which the timeline shows as the one step above (#855).
@@ -2089,46 +2098,6 @@ jobs:
           name: test-report
           path: sharp/build/test-report.xml
           if-no-files-found: warn
-      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
-      # reads the release sharp from.
-      - name: Run mago from Composer on plain PHP
-        run: |
-          mkdir -p "$RUNNER_TEMP/target/release"
-          while read -r name; do
-            cp -R "sharp/build/darwin-arm64/mago/debug/$name" "$RUNNER_TEMP/target/release/$name"
-          done < sharp/build/darwin-arm64/mago/debug/layout
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
-      # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
-      # Composer, as ARCHIVE starts it on a clean Debian.
-      - name: Lay out the install
-        uses: ./.github/actions/archive
-        with:
-          sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
-          php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
-          folder: ${{ runner.temp }}/install
-      - name: Restore, build and serve a project with the install alone
-        run: |
-          mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
-          git archive HEAD sharp/composer | tar --ignore-zeros -x -C "$RUNNER_TEMP/library" --strip-components 2
-          cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
-          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
-            .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
-      - name: Install the archive through the Composer package's vendor/bin/sharp
-        run: |
-          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
-            .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
-      - name: Install the archive with the README's install script
-        run: |
-          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
-            .github/actions/archive/installer "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE"
-      # Last, since it builds the native compiler's libraries and its tests, which take features no step above does.
-      - name: Compile a program with the native compiler
-        timeout-minutes: 25
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
-          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
-        run: sharp/bin/native-program
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
