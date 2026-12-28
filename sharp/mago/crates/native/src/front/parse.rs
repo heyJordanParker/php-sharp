@@ -396,7 +396,9 @@ impl Front<'_, '_> {
         let parent = bound.as_ref().and_then(|class| tables.templates.get(class)).map(keyed);
         let mut found = Vec::new();
         for (key, template) in &tables.templates {
-            if !template.type_parameters.is_empty() || template.is_abstract || template.variant.is_some() {
+            // A family's variant is read by its tag, so a bound that is a class leaves it to its family.
+            let by_tag = bound.is_some() && template.variant.is_some();
+            if !template.type_parameters.is_empty() || template.is_abstract || by_tag {
                 continue;
             }
             // A `parse` that takes more than the value, as `Int.parse` does, reads a number and builds no object.
