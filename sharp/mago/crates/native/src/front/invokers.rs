@@ -98,11 +98,19 @@ impl<'program> Front<'program, '_> {
         expression: &Expression<'program>,
         instance: &Instance,
         name: &[u8],
+        awaited: bool,
     ) -> Option<mir::Expression> {
         let tables = body.tables;
         let methods = listed(tables, instance)?;
         let (_, method) = methods.iter().find(|(_, method)| method.name == name && method.is_static())?;
         let found = self.concrete(self.checked.types().expression_type(expression), body.arguments)?;
+        // A method read where its value is an `Async` of it takes its response as one.
+        let found = match found {
+            Concrete::Function(Some(returns), parameters, effects) if awaited && returns.kind() != Type::Async => {
+                Concrete::Function(Some(Box::new(Concrete::Async(Some(returns)))), parameters, effects)
+            }
+            found => found,
+        };
         let Concrete::Function(returns, parameters, effects) = &found else {
             return None;
         };
@@ -421,7 +429,7 @@ impl<'program> Front<'program, '_> {
             Some(gives) if gives == own => mir::Statement::Return(Some(call)),
             Some(_) => mir::Statement::Return(Some(mir::Expression::Boxed(own, Box::new(call)))),
         });
-        let function = written_invoker(tables, taken_by_function, locals, returned, statements);
+        let function = written_invoker(tables, taken_by_function, locals, returned, false, statements);
         let class = tables.add_class(b"lambda", Vec::new(), Some(function));
 
         Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, Vec::new()))
@@ -588,6 +596,8 @@ impl<'program> Front<'program, '_> {
             (Some(Concrete::Object(own)), Some(Concrete::Object(taken))) if taken.arguments.is_empty() => {
                 inheritance::is_a(&tables.templates, &own.class, &taken.class)
             }
+            // A method that gives its value runs as an `async` one where an `Async` of it is read.
+            (Some(own), Some(Concrete::Async(Some(taken)))) if own == taken.as_ref() => true,
             (Some(own), Some(taken)) => own == taken || is_any(taken),
             (None, Some(taken)) => is_any(taken),
         };
@@ -779,7 +789,7 @@ impl<'program> Front<'program, '_> {
         let taken = receiver.map(mir::Expression::Local).into_iter().chain(values).collect();
         statements.push(self.calls(tables, instance, method, wanted, types, taken)?);
 
-        Some(written_invoker(tables, taken_by_function, locals, gives, statements))
+        Some(written_invoker(tables, taken_by_function, locals, gives, false, statements))
     }
 
     /// The function a delegate runs: it takes the receiver, where the method has one, and each value the function type
@@ -838,7 +848,12 @@ impl<'program> Front<'program, '_> {
         let taken = receiver.map(mir::Expression::Local).into_iter().chain(values).collect();
         statements.push(self.calls(tables, instance, method, wanted, types, taken)?);
 
-        Some(written_invoker(tables, taken_by_function, locals, gives, statements))
+        let own = declared.returns.as_ref().and_then(|written| Some(written.with(&type_arguments)?.kind()));
+        if gives == Some(Type::Async) && own.is_some_and(|own| own != Type::Async) {
+            return Some(written_invoker(tables, taken_by_function, locals, own, true, statements));
+        }
+
+        Some(written_invoker(tables, taken_by_function, locals, gives, false, statements))
     }
 
     /// The test a receiver of another class fails, with what it then throws.
@@ -883,6 +898,8 @@ impl<'program> Front<'program, '_> {
         Some(match (wanted.returns.as_ref().map(Concrete::kind), own) {
             (None, _) => mir::Statement::Evaluate(made),
             (Some(gives), Some(own)) if gives == own => mir::Statement::Return(Some(made)),
+            // A method that gives its value where an `Async` of it is read runs as an `async` one.
+            (Some(Type::Async), Some(_)) => mir::Statement::Return(Some(made)),
             (Some(Type::Mixed), Some(own)) => mir::Statement::Return(Some(mir::Expression::Boxed(own, Box::new(made)))),
             // A `void` method gives null where the type takes any value.
             (Some(Type::Mixed), None) => {
@@ -995,11 +1012,12 @@ fn written_invoker(
     parameters: usize,
     locals: Vec<Type>,
     returns: Option<Type>,
+    asynchronous: bool,
     body: Vec<mir::Statement>,
 ) -> mir::FunctionId {
     let number = tables.number_function();
     let name = format!("invoker${}", number.0).into_bytes();
-    let function = mir::Function { name, parameters, locals, returns, asynchronous: false, yields: None, body };
+    let function = mir::Function { name, parameters, locals, returns, asynchronous, yields: None, body };
     tables.write_function(number, function);
 
     number
