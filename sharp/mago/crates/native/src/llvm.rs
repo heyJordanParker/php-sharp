@@ -692,19 +692,19 @@ fn emit<'context>(
         other.replace_all_uses_with(read);
     }
     // One function compares the objects of every class that takes one `==`, so the runtime sees they compare.
-    let mut adapters: HashMap<(FunctionId, bool), PointerValue<'context>> = HashMap::default();
+    let mut adapters: mago_hash::HashMap<(usize, bool), PointerValue<'context>> = mago_hash::HashMap::default();
     for (class, described) in program.classes.iter().zip(&mut described) {
         let Some((equals, hash)) = class.keyed else {
             continue;
         };
         // A thread of a run compares shared objects, so it counts their holders atomically.
         let mut adapter = |id: FunctionId, compares: bool| -> Result<_, Failure> {
-            if let Some(written) = adapters.get(&(id, compares)) {
+            if let Some(written) = adapters.get(&(id.0, compares)) {
                 return Ok(*written);
             }
             let function = if shares { copies.function(id) } else { functions[id.0] };
             let written = keys::adapter(context, module, function, compares)?;
-            adapters.insert((id, compares), written);
+            adapters.insert((id.0, compares), written);
 
             Ok(written)
         };

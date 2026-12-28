@@ -8,7 +8,7 @@ use inkwell::values::BasicValueEnum;
 use inkwell::values::FunctionValue;
 use inkwell::values::PointerValue;
 
-use crate::Failure;
+use super::Failure;
 
 /// The C function over `function`, which compares two objects when `compares`, and hashes one otherwise, and leaves
 /// what it throws for the code that asked for the key.
