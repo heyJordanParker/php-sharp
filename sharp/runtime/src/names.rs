@@ -2410,7 +2410,10 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
         return Mixed::Null;
     };
     let found =
-        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+        class.fields.iter().rev().find(|field| {
+            let declared = folded(from) == folded(&field.declared_by);
+            field.name.as_slice() == &**name && (declared || readable(class, field.visibility))
+        });
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
