@@ -313,7 +313,7 @@ pub extern "C" fn sharp_extracted(data: Array, held: Array, skip: bool) -> Array
 pub extern "C" fn sharp_array_merge(arrays: Array) -> Array {
     let arrays: Vec<Array> = arrays
         .iter()
-        .map(|(_, value)| match value {
+        .map(|(_, value)| match value.received() {
             Mixed::Array(array) => array,
             _ => panic!("array_merge(): an argument is no array"),
         })

@@ -77,6 +77,8 @@ pub(super) struct Wrapper {
     pub place: usize,
     /// Whether it takes its object first.
     pub instance: bool,
+    /// Whether it makes an object, which has no object to take first.
+    pub makes: bool,
     /// One for each count of arguments a call may give, the fewest first. The last takes them all.
     pub functions: Vec<Function>,
     /// What `sharp_arguments` reads a call's arguments by, for a method whose parameters are known.
@@ -240,6 +242,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             method: method.to_vec(),
             place,
             instance: signature.is_some() && !makes && first == 1,
+            makes,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
         })
@@ -302,6 +305,19 @@ fn reader(held: &Class, at: usize, value: Expression) -> Function {
 /// What writes a property of a class, the value given as one of any type, for the property at the place.
 pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
     let held = program.classes.get(class)?;
+    if let Some(set) = held.properties.get(at).and_then(|property| property.set) {
+        let call = Expression::Call(set, vec![Expression::Local(Local(0)), Expression::Local(Local(1))]);
+
+        return Some(Function {
+            yields: None,
+            name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+            parameters: 2,
+            locals: vec![Type::Object, Type::Mixed],
+            returns: Some(Type::Mixed),
+            asynchronous: false,
+            body: vec![Statement::Return(Some(call))],
+        });
+    }
     // A property no field holds, as an enum case's, is never written.
     let set = held.fields.get(at).map(|kind| {
         let value = Box::new(Expression::Local(Local(1)));
@@ -343,6 +359,7 @@ pub(super) fn called<'context>(
     wrappers: &[FunctionValue<'context>],
     signature: Option<(PointerValue<'context>, usize)>,
     taken: &[Type],
+    makes: bool,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -410,6 +427,12 @@ pub(super) fn called<'context>(
         let word = builder.build_extract_value(value, 0, "")?.into_int_value();
         let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
         let is = builder.build_int_compare(IntPredicate::EQ, tag, integer.const_int(OBJECT_TAG, false), "")?;
+        if makes {
+            // A constructor has no object to take first: its first parameter holds an object, or null where it has none.
+            let held = builder.build_select(is, word, integer.const_zero(), "")?.into_int_value();
+            values.push(builder.build_int_to_ptr(held, pointer, "")?.into());
+            continue;
+        }
         let object = context.append_basic_block(function, "object");
         let other = context.append_basic_block(function, "other");
         builder.build_conditional_branch(is, object, other)?;

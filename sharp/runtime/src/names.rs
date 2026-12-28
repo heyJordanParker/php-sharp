@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -1060,7 +1061,7 @@ pub(crate) struct ReflectedProperty {
 /// one.
 pub(crate) fn properties_declared(class: &[u8]) -> Vec<ReflectedProperty> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let key = folded(class);
+    let key = names.named(class);
     let Some(held) = names.classes.get(&key) else {
         return Vec::new();
     };
@@ -2173,6 +2174,34 @@ pub(crate) fn method_declared(class: &[u8], method: &[u8]) -> Option<Reflected> 
     })
 }
 
+/// The methods reflection lists for the class: its own first, then those it takes from above it, none of them a
+/// parent's private one, each group by name.
+pub(crate) fn methods_declared(class: &[u8]) -> Vec<Reflected> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let key = names.named(class);
+    let Some(held) = names.classes.get(&key) else {
+        return Vec::new();
+    };
+    let mut listed: Vec<Reflected> = held
+        .methods
+        .values()
+        .map(|method| Reflected {
+            name: method.name.clone(),
+            declared_by: method.declared_by.clone(),
+            visibility: method.visibility,
+            instance: method.instance,
+        })
+        .filter(|method| folded(&method.declared_by) == key || method.visibility != Visibility::Private)
+        .collect();
+    listed.sort_by(|left, right| {
+        let own = |method: &Reflected| folded(&method.declared_by) != key;
+
+        own(left).cmp(&own(right)).then_with(|| left.name.cmp(&right.name))
+    });
+
+    listed
+}
+
 /// Whether `call_value` of it would call something where the running call is made, as PHP's `is_callable` asks.
 #[must_use]
 pub fn is_callable(value: &Mixed) -> bool {
@@ -2396,23 +2425,33 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     if let Some(found) = object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
         return found.unwrap_or(Mixed::Null);
     }
+    declared_property(object, name, from).unwrap_or_else(|| {
+        // A property the class does not give is what its `__isset` and `__get` answer for, as `??` asks them.
+        let set = overloaded::call(object, b"__isset", name, None).is_none_or(|set| set.to_bool());
+
+        set.then(|| overloaded::call(object, b"__get", name, None)).flatten().unwrap_or(Mixed::Null)
+    })
+}
+
+/// The property of the name that the class declares, where the code of `from` may read it.
+fn declared_property(object: &Reference, name: &Text, from: &[u8]) -> Option<Mixed> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let readable =
-        |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
+    let from = names.named(from);
+    let readable = |class: &Class, visibility| from == folded(&class.name) || matches!(visibility, Visibility::Public);
     if let Some((_, class)) = names.interpreted_class(object) {
         let found = class.slots.iter().any(|slot| slot.name == **name && readable(class, slot.visibility));
         drop(names);
 
-        return found.then(|| field(object, name)).flatten().unwrap_or(Mixed::Null);
+        return if found { field(object, name) } else { None };
     }
     let object = object.object();
-    let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
-        return Mixed::Null;
-    };
-    let found =
-        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let class = names.tables.get(&table(object)).and_then(|held| names.classes.get(held))?;
+    let found = class.fields.iter().rev().find(|field| {
+        let declared = from == folded(&field.declared_by);
+        field.name.as_slice() == &**name && (declared || readable(class, field.visibility))
+    });
 
-    found.map_or(Mixed::Null, |field| read(field.read, object))
+    found.map(|field| read(field.read, object))
 }
 
 /// The value with the entry the keys lead to removed, which is what PHP's `unset` of it leaves.
@@ -3098,6 +3137,24 @@ unsafe fn given<'call>(arguments: *const Words, count: usize) -> &'call [Words] 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const c_void) {
     declare_function(&std::mem::ManuallyDrop::new(name), call, context);
+}
+
+/// The traits each class or trait uses itself, by the folded name, as `class_uses` gives them.
+static USES: RwLock<BTreeMap<Vec<u8>, Vec<Vec<u8>>>> = RwLock::new(BTreeMap::new());
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_uses(name: Text, traits: Text) {
+    let (name, traits) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(traits));
+
+    USES.write().unwrap_or_else(PoisonError::into_inner).insert(folded(&name), parted(&traits));
+}
+
+/// The traits the class or trait of the name uses itself, as each declares its name.
+#[must_use]
+pub fn uses_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let uses = USES.read().unwrap_or_else(PoisonError::into_inner);
+
+    uses.get(&folded(class)).cloned().unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
