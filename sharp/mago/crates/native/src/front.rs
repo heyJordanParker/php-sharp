@@ -5024,6 +5024,41 @@ impl<'program, 'check> Front<'program, 'check> {
             })
     }
 
+    /// A read of a constant of this file whose value is a string put together from other constants: it is put
+    /// together where it is read.
+    fn built_constant(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(read)) =
+            (access.object, &access.property)
+        else {
+            return Ok(None);
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+            || self.constant(body, expression, access).is_some()
+        {
+            return Ok(None);
+        }
+        let class = self.checked.names().get(&name.name);
+        let classes = self.classes(self.checked.program().statements.as_slice())?;
+        let members = classes.iter().filter(|item| self.checked.names().get(item.name) == class);
+        let value = members.flat_map(|item| item.members.iter()).find_map(|member| {
+            let ClassLikeMember::Constant(constant) = member else {
+                return None;
+            };
+            let item = constant.items.iter().find(|item| item.name.value == read.value)?;
+
+            matches!(item.value, Expression::CompositeString(_) | Expression::Binary(_)).then_some(item.value)
+        });
+        match value {
+            Some(value) if self.type_of(body, value)? == Type::Text => self.expression(body, value).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
         let mut constants = Vec::new();
@@ -8694,6 +8729,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     && let Some(named) = self.named_class(body, access.object)
                     && let Some(value) = self.static_reference(body, expression, &named, name.value)
                 {
+                    return Ok(value);
+                }
+                if let Some(value) = self.built_constant(body, expression, access)? {
                     return Ok(value);
                 }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
