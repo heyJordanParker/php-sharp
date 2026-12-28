@@ -165,6 +165,34 @@ impl Front<'_> {
         Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
     }
 
+    /// A reference to an entry of an array that another array holds, which is taken into a local, changed, and put
+    /// back. None where the entry is not one of an array on the way.
+    pub(super) fn referenced_nested(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        (target, source): (&Expression<'_>, &Expression<'_>),
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let entry =
+            if matches!(target, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) { target } else { source };
+        let found = levels(entry).filter(|(levels, _)| !self.script && !levels.is_empty());
+        let Some((levels, key)) = found else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        let keys = levels.iter().map(|level| level.2).chain(key);
+        let mut held = self.held_first(body, keys, &mut ran)?;
+        let taken = self.take(body, &levels, &mut ran, &mut held)?;
+        self.null_taken(body, &taken, &mut ran)?;
+        ran.push(self.referenced_entry(body, expression, target, source)?);
+        self.put_back(body, taken, &mut ran);
+        for place in held {
+            body.held.remove(&place);
+        }
+
+        Ok(Some(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() }))
+    }
+
     /// `unset` of an entry of an array that another array holds, which does nothing where the way to it is not there.
     /// None for any other `unset`.
     pub(super) fn nested_unset(
