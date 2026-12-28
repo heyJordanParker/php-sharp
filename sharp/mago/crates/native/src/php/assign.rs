@@ -212,6 +212,16 @@ impl Front<'_> {
         for place in held {
             body.held.remove(&place);
         }
+        // The property holds a value after it, whether it held one before or took the value.
+        if let Expression::Access(Access::Property(access)) = target
+            && is_this(access.object)
+            && let ClassLikeMemberSelector::Identifier(name) = &access.property
+        {
+            let id = self.use_class(self.class)?;
+            if let Some(index) = self.property_at(id, name.value) {
+                body.unset.remove(&index);
+            }
+        }
         ran.push(mir::Statement::If { condition: missing, then, otherwise: Vec::new() });
 
         Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
