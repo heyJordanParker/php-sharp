@@ -12543,3 +12543,41 @@ class Plain
 
     Ok(())
 }
+
+/// PHP's `??=` gives an uninitialized typed property its value, which a constructor may count on.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constructor_sets_a_typed_property_with_a_coalescing_assignment() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Held
+{
+    protected string $value;
+
+    public function __construct(?string $value = null, string $message = 'none')
+    {
+        $this->value ??= $value ?? $message;
+    }
+
+    public function value(): string
+    {
+        return $this->value;
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Held('a'))->value(), (new Held(null, 'b'))->value(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "ab\n0\n");
+
+    Ok(())
+}
