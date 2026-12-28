@@ -11,6 +11,7 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::value::Key;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 /// The parts of a URL, as `parse_url` answers them. Each control character of a part reads as `_`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -412,6 +413,7 @@ impl Query<'_, '_> {
                     self.text.extend_from_slice(numeric_prefix);
                     self.text.extend_from_slice(itoa::Buffer::new().format(word).as_bytes());
                 }
+                Key::Object(_) => no_object_key(),
             }
             if let Mixed::Array(deeper) = &value {
                 if prefix.is_some() {

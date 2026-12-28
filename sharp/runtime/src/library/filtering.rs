@@ -1,5 +1,6 @@
 //! The rows of ext/filter's functions, and what ext/filter/filter.c does around each filter.
 
+use crate::value::no_object_key;
 use std::borrow::Cow;
 
 use super::Function;
@@ -447,6 +448,7 @@ fn filter_var_array(a: &[Mixed]) -> Given {
             Key::Word(_) => return refused(b"TypeError", "must contain only string keys"),
             Key::Text(name) if name.is_empty() => return refused(b"ValueError", "cannot contain empty keys"),
             Key::Text(_) => {}
+            Key::Object(_) => no_object_key(),
         }
         let Some(value) = values.get(&key) else {
             if add_empty {

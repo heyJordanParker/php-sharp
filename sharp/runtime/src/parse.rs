@@ -16,6 +16,7 @@ use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::value::no_object_key;
 
 /// The bytes of a `string` a problem quotes.
 const QUOTED: usize = 40;
@@ -159,6 +160,7 @@ impl Reader {
                             self.refuse(&Mixed::Int(*word), b"s", &at);
                             None
                         }
+                        Key::Object(_) => no_object_key(),
                     };
                     let Some(name) = name else { continue };
                     let at = format!("{path}[\"{}\"]", String::from_utf8_lossy(&name));
@@ -270,6 +272,7 @@ fn word(key: &Key) -> i64 {
     match key {
         Key::Word(word) => *word,
         Key::Text(_) => -1,
+        Key::Object(_) => no_object_key(),
     }
 }
 
@@ -277,6 +280,7 @@ fn of_key(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(_) => no_object_key(),
     }
 }
 
@@ -530,6 +534,7 @@ pub unsafe extern "C" fn sharp_parse_keys(value: *const Slot) -> List<Reference>
         .map(|(key, _)| match key {
             Key::Text(text) => text,
             Key::Word(word) => Text::new(word.to_string().into_bytes()),
+            Key::Object(_) => no_object_key(),
         })
         .collect();
     // SAFETY: a `List` is one pointer, whatever it holds.

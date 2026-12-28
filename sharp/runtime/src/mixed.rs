@@ -28,6 +28,7 @@ use crate::value::Slot;
 use crate::value::Tables;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::value::no_object_key;
 
 /// PHP's `mixed`.
 ///
@@ -681,6 +682,7 @@ impl Array {
             let key = match &*key {
                 Key::Text(text) => key_of(text),
                 Key::Word(word) => Key::Word(*word),
+                Key::Object(_) => no_object_key(),
             };
             array.insert(key, Mixed::of_slot(slot));
         }
@@ -886,7 +888,7 @@ impl Array {
     pub fn get(&self, key: &Key) -> Option<Mixed> {
         match (self.store(), key) {
             (Store::List(values), Key::Word(word)) => values.get(usize::try_from(*word).ok()?).cloned(),
-            (Store::List(_), Key::Text(_)) => None,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => None,
             (Store::Table(table), _) => table.find(key).map(Mixed::of_slot),
         }
     }
@@ -931,7 +933,7 @@ impl Array {
                 .ok()
                 .and_then(|at| values.get(at))
                 .is_some_and(|value| !matches!(value, Mixed::Null)),
-            (Store::List(_), Key::Text(_)) => false,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some_and(|slot| through(*slot)[1] != NULL),
         }
     }
@@ -974,7 +976,7 @@ impl Array {
     pub(crate) fn holds(&self, key: &Key) -> bool {
         match (self.store(), key) {
             (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
-            (Store::List(_), Key::Text(_)) => false,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some(),
         }
     }
@@ -1169,6 +1171,7 @@ impl Array {
                 *key_out = match &*key {
                     Key::Word(word) => [word.cast_unsigned(), INT],
                     Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+                    Key::Object(object) => Mixed::Object(object.clone()).into_slot(),
                 };
                 let slot = through(*slot);
                 value::hold(slot);

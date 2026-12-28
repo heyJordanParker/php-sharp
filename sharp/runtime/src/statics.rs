@@ -15,6 +15,7 @@ use crate::mixed::key_of;
 use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 thread_local! {
     static HELD: RefCell<HashMap<Vec<u8>, Shared>> = RefCell::default();
@@ -115,6 +116,7 @@ fn give_back_all(all: &Array) {
         let name = match key {
             Key::Word(word) => word.to_string().into_bytes(),
             Key::Text(text) => text.to_vec(),
+            Key::Object(_) => no_object_key(),
         };
         // A key may be `GLOBALS` itself, which names no global.
         let place = place(&name);

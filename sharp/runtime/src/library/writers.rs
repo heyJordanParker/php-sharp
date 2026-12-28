@@ -14,6 +14,7 @@ use super::value_error;
 use super::written;
 use crate::ValueError;
 use crate::array;
+use crate::value::no_object_key;
 use std::os::fd::RawFd;
 use std::time::Duration;
 
@@ -244,6 +245,7 @@ fn proc_open(arguments: &mut [Mixed]) -> Given {
             Some(match name {
                 Key::Text(name) => [&*name, b"=", &value].concat(),
                 Key::Word(_) => value,
+                Key::Object(_) => no_object_key(),
             })
         });
         setting.environment = Some(lines.collect());

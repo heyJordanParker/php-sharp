@@ -3,6 +3,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use crate::value::no_object_key;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
@@ -61,6 +62,7 @@ pub fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
@@ -973,6 +975,7 @@ pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
         Key::Text(name) => name,
         // PHP keys a name such as `1` by its number.
         Key::Word(word) => Text::new(word.to_string().into_bytes()),
+        Key::Object(_) => no_object_key(),
     });
 
     List::new(names.collect())

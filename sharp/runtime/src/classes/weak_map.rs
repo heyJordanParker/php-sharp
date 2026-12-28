@@ -62,6 +62,7 @@ fn number(key: &Key) -> Option<u32> {
     match key {
         Key::Word(word) => u32::try_from(*word).ok(),
         Key::Text(_) => None,
+        Key::Object(_) => None,
     }
 }
 

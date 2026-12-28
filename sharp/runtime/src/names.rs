@@ -51,6 +51,7 @@ use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 /// A value of any type as a slot holds it, with its holder.
 #[repr(C)]
@@ -1354,6 +1355,7 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
         let key = match key {
             Key::Text(text) => text.to_vec(),
             Key::Word(word) => word.to_string().into_bytes(),
+            Key::Object(_) => no_object_key(),
         };
         // A key names a property as the data was written, or by its plain name.
         let at = (0..2).find_map(|form| keys.iter().rposition(|forms| forms[form] == key));
@@ -1448,6 +1450,7 @@ fn dynamic_shape(properties: &Array) -> Shape {
         name: match key {
             Key::Text(name) => name.to_vec(),
             Key::Word(word) => word.to_string().into_bytes(),
+            Key::Object(_) => no_object_key(),
         },
         visibility: Visibility::Public,
         declared_by: Vec::new(),
@@ -2305,6 +2308,7 @@ fn entry_of(held: &Mixed, key: &Mixed) -> Mixed {
             let at = with_key(key, |key| match key {
                 Key::Word(word) => Some(*word),
                 Key::Text(_) => None,
+                Key::Object(_) => no_object_key(),
             });
             let length = i64::try_from(text.len()).unwrap_or(i64::MAX);
             let at = at.map(|at| if at < 0 { at + length } else { at });

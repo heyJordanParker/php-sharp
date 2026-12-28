@@ -1,6 +1,7 @@
 //! Zend/zend_builtin_functions.stub.php's `stdClass`, whose objects hold the properties the program gives them, in the
 //! order it gave them, each under its name as text.
 
+use crate::value::no_object_key;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
@@ -44,6 +45,7 @@ pub fn to_object(value: &Mixed) -> Mixed {
                 let name = match &key {
                     Key::Text(name) => name.clone(),
                     Key::Word(word) => Text::new(word.to_string().into_bytes()),
+                    Key::Object(_) => no_object_key(),
                 };
                 set_property(&object, &name, value);
             }
@@ -186,6 +188,7 @@ pub fn to_array(value: &Mixed) -> Array {
                 let key = match &key {
                     Key::Text(name) => key_of(name),
                     Key::Word(word) => Key::Word(*word),
+                    Key::Object(_) => no_object_key(),
                 };
                 array.insert(key, value);
             }

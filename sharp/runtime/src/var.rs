@@ -20,6 +20,7 @@ use crate::number::float_text;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 /// PHP's `serialize`. An object with no stored form throws.
 #[must_use]
@@ -347,6 +348,7 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
             match key {
                 Key::Word(key) => store_int(key, written),
                 Key::Text(key) => store_text(&key, written),
+                Key::Object(_) => no_object_key(),
             }
             let Some(shared) = reference else {
                 store(&value, once && sole(&value, 1), stored, written);
@@ -555,6 +557,7 @@ fn dump_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, written
                 written.extend_from_slice(key);
                 written.push(b'"');
             }
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b"]=>\n");
         dump(&value, indent + 2, open, written);
@@ -602,6 +605,7 @@ fn print_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, writte
         match &*key {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(*key).as_bytes()),
             Key::Text(key) => written.extend_from_slice(key),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b"] => ");
         print(&value, indent + 8, open, written);
@@ -744,6 +748,7 @@ fn export_object(object: &Reference, level: usize, open: &mut Vec<Reference>, wr
         match key_of(&Text::new(property.name.clone())) {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
             Key::Text(key) => export_text(&key, written),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b" => ");
         export(&property.value, level + 2, open, written);
@@ -780,6 +785,7 @@ fn export_array(array: &Array, level: usize, open: &mut Vec<Reference>, written:
         match key {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
             Key::Text(key) => export_text(&key, written),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b" => ");
         export(&value, level + 2, open, written);

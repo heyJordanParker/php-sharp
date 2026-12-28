@@ -1,5 +1,6 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use crate::value::no_object_key;
 use std::borrow::Borrow;
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
@@ -176,6 +177,7 @@ where
         let key = match key {
             Key::Word(word) => word.to_string().into_bytes(),
             Key::Text(text) => text.to_vec(),
+            Key::Object(_) => no_object_key(),
         };
         // Read only once a part is found, so a value JSON holds costs one walk.
         let list = entries().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
@@ -227,6 +229,7 @@ impl Encoder {
                 let fields = array.iter().map(|(key, held)| match key {
                     Key::Word(word) => (word.to_string().into_bytes(), held),
                     Key::Text(text) => (text.to_vec(), held),
+                    Key::Object(_) => no_object_key(),
                 });
                 self.canonical_object(fields.collect());
             }
@@ -236,6 +239,7 @@ impl Encoder {
                     .map(|(key, slot)| match &*key {
                         Key::Text(text) => Some((text.to_vec(), Mixed::of_slot(slot))),
                         Key::Word(_) => None,
+                        Key::Object(_) => no_object_key(),
                     })
                     .collect();
                 match fields {
@@ -783,6 +787,7 @@ impl Encoder {
                         self.out.push(b'"');
                     }
                     Key::Text(text) => self.string(text)?,
+                    Key::Object(_) => no_object_key(),
                 }
                 self.out.push(b':');
                 if self.indent > 0 {

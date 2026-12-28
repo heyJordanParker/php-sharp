@@ -113,6 +113,7 @@ unsafe fn boxed_key(entry: &Key, shape: &[u8]) -> Mixed {
     let held = match entry {
         Key::Word(word) => std::ptr::from_ref(word).cast::<u8>(),
         Key::Text(text) => std::ptr::from_ref(text).cast(),
+        Key::Object(object) => std::ptr::from_ref(object).cast(),
     };
 
     // SAFETY: the caller's contract above.

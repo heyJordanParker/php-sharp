@@ -2,6 +2,7 @@
 
 mod options;
 
+use crate::value::no_object_key;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -539,6 +540,7 @@ fn post(held: &Held, value: &Mixed) -> Result<bool, Refused> {
                 let name = match key {
                     Key::Word(word) => word.to_string().into_bytes(),
                     Key::Text(text) => text.to_vec(),
+                    Key::Object(_) => no_object_key(),
                 };
                 let name = CString::new(name).unwrap_or_default();
                 let data = bytes(&value);

@@ -19,6 +19,7 @@ pub use traces::Interpreted;
 pub use traces::Running;
 pub use traces::interpreting;
 
+use crate::value::no_object_key;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -2220,6 +2221,7 @@ fn strtr(arguments: &[Mixed]) -> Given {
             let from = match from {
                 Key::Word(word) => word.to_string().into_bytes(),
                 Key::Text(name) => name.to_vec(),
+                Key::Object(_) => no_object_key(),
             };
 
             (from, bytes(&to))

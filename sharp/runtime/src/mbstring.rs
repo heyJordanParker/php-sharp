@@ -1,5 +1,6 @@
 //! ext/mbstring: PHP's functions of text in an encoding, over PHP's own libmbfl, which converts every encoding.
 
+use crate::value::no_object_key;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -1685,6 +1686,7 @@ fn all_valid(array: &Array, encoding: &Encoding) -> bool {
         (match &key {
             Key::Text(text) => valid(text, encoding),
             Key::Word(_) => true,
+            Key::Object(_) => no_object_key(),
         }) && match &value.received() {
             Mixed::String(text) => valid(text, encoding),
             Mixed::Array(deeper) => all_valid(deeper, encoding),
@@ -2131,6 +2133,7 @@ fn converted_all(array: &Array, to: &Encoding, from: &[&'static Encoding], warn:
                 None => continue,
             },
             word @ Key::Word(_) => word,
+            Key::Object(_) => no_object_key(),
         };
         let value = match value.received() {
             Mixed::String(text) => match converted(&text, to, from, warn) {

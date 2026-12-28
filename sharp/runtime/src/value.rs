@@ -109,6 +109,8 @@ pub(crate) struct Table {
     pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
+    /// How the object is compared as a key, or none for one that is its own key alone.
+    pub(crate) keyed: Option<&'static Keying>,
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
     /// for an object of no class of the program.
     pub(crate) value: usize,
@@ -119,7 +121,7 @@ pub(crate) struct Table {
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
     pub(crate) const NOTHING: Self =
-        Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0, shared: Self::keep };
+        Self { free: Self::keep, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: Self::keep };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -137,6 +139,7 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, visit),
         offset_of!(Table, numbered),
         offset_of!(Table, json),
+        offset_of!(Table, keyed),
         offset_of!(Table, value),
         offset_of!(Table, shared),
     ],
@@ -165,6 +168,7 @@ impl Tables {
                 visit: None,
                 numbered: 0,
                 json: None,
+                keyed: None,
                 value: 0,
                 shared: Object::<T>::drop_box,
             },
@@ -173,6 +177,7 @@ impl Tables {
                 visit: Some(visit),
                 numbered: 0,
                 json: None,
+                keyed: None,
                 value: 0,
                 shared: Object::<T>::free,
             },
@@ -181,6 +186,7 @@ impl Tables {
                 visit: None,
                 numbered: 0,
                 json: None,
+                keyed: None,
                 value: 0,
                 shared: Object::<T>::free,
             },
@@ -242,8 +248,15 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table =
-        &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0, shared: Self::free };
+    const TABLE: &'static Table = &Table {
+        free: Self::free,
+        visit: T::VISIT,
+        numbered: 0,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::free,
+    };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -295,6 +308,7 @@ impl Table {
             visit: None,
             numbered: 1,
             json: None,
+            keyed: None,
             value: 0,
             shared: Object::<Numbered<T>>::free,
         }
@@ -455,6 +469,28 @@ impl Reference {
     fn header(&self) -> &Header {
         // SAFETY: the object lives while it has a holder, as `self` is.
         unsafe { self.0.as_ref() }
+    }
+
+    /// Whether the two are one key: one object, or two of one class whose `==` says so.
+    fn same_key(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        let (Some(one), Some(two)) = (self.header().table.get().keyed, other.header().table.get().keyed) else {
+            return false;
+        };
+
+        // SAFETY: both live while they have a holder, and the two are of the class whose `==` this is.
+        std::ptr::eq(one, two) && unsafe { (one.equals)(self.0, other.0) }
+    }
+
+    /// The object's `hash()`, or its address where its class has no `==`.
+    fn key_hash(&self) -> i64 {
+        match self.header().table.get().keyed {
+            // SAFETY: the object lives while it has a holder, and is of the class whose `hash()` this is.
+            Some(keying) => unsafe { (keying.hash)(self.0) },
+            None => self.0.as_ptr() as i64,
+        }
     }
 
     /// What `Json.encode` writes for the object.
@@ -1160,11 +1196,27 @@ pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: us
     list.set(index, value);
 }
 
-/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, and any other by its one word.
+/// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
+/// functions the runtime calls.
+pub struct Keying {
+    pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> bool,
+    pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
+}
+
+/// What a reader of PHP arrays does with a key that is an object: only a `Map` or a `Set` of a PHP# program holds one,
+/// and the checker gives none of those readers one.
+#[cold]
+pub(crate) fn no_object_key() -> ! {
+    unreachable!("a key that is an object is held by a `Map` or a `Set` of the program alone")
+}
+
+/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, an object of a class with `==` by that and its
+/// `hash()`, and any other by its one word.
 #[derive(Debug, Clone)]
 pub enum Key {
     Word(i64),
     Text(Text),
+    Object(Reference),
 }
 
 impl PartialEq for Key {
@@ -1172,6 +1224,7 @@ impl PartialEq for Key {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
             (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
+            (Key::Object(left), Key::Object(right)) => left.same_key(right),
             _ => false,
         }
     }
@@ -1187,6 +1240,7 @@ impl std::hash::Hash for Key {
         match self {
             Key::Word(word) => word.hash(state),
             Key::Text(text) => (**text).hash(state),
+            Key::Object(object) => object.key_hash().hash(state),
         }
     }
 }
@@ -1219,6 +1273,10 @@ const _: () = assert!(size_of::<Entry>() == 32, "an entry is as large as PHP's")
 
 /// The bit of an entry's mark that says its key is a `string`.
 const TEXT_KEY: u32 = 1 << 31;
+
+/// The bit of an entry's mark that says its key is an object compared by its class's `==`, set where [`TEXT_KEY`] is
+/// not.
+const OBJECT_KEY: u32 = 1 << 30;
 
 /// The `next` of an entry that was removed, whose place stays until the table makes room again.
 const GONE: u32 = u32::MAX - 1;
@@ -1263,9 +1321,20 @@ impl Entry {
 
                 (text.0.0.as_ptr() as u64, mark)
             }
+            Key::Object(object) => {
+                let object = ManuallyDrop::new(object);
+
+                (object.0.as_ptr() as u64, hash as u32)
+            }
         };
 
         Self { value, word, mark, next }
+    }
+
+    /// Whether the entry's key is an object, which the entry holds.
+    #[inline]
+    fn holds_object(&self) -> bool {
+        self.mark != 0 && self.mark & TEXT_KEY == 0
     }
 
     /// The place an entry that was removed leaves.
@@ -1281,7 +1350,8 @@ impl Entry {
     #[inline]
     fn key(&self) -> KeyRef<'_> {
         let key = match NonNull::new(self.word as *mut Header) {
-            Some(object) if self.mark != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark & TEXT_KEY != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark != 0 => Key::Object(Reference(object)),
             _ => Key::Word(self.word.cast_signed()),
         };
 
@@ -1308,6 +1378,9 @@ impl Entry {
                 self.mark == ((hash as u32) | TEXT_KEY)
                     && (self.word == text.0.0.as_ptr() as u64
                         || matches!(&*self.key(), Key::Text(held) if **held == **text))
+            }
+            Key::Object(object) => {
+                self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
             }
         }
     }
@@ -1383,6 +1456,7 @@ impl Entries {
         match key {
             Key::Word(word) => word.cast_unsigned(),
             Key::Text(text) => u64::from(text.key_hash() as u32 | TEXT_KEY),
+            Key::Object(object) => u64::from(object.key_hash() as u32 & (OBJECT_KEY - 1) | OBJECT_KEY),
         }
     }
 
@@ -1507,9 +1581,15 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
     // SAFETY: only a `Map` or a `Set` has this visit in its table, and only the collector reads it now.
     let entries = unsafe { &mut object.cast::<Object<Entries>>().as_mut().body };
     let (counted, mixed) = (entries.counted, entries.mixed);
-    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone() && counts(counted, mixed, entry.value)) {
-        // SAFETY: the first word of a counted value's slot is its object or null.
-        unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone()) {
+        if counts(counted, mixed, entry.value) {
+            // SAFETY: the first word of a counted value's slot is its object or null.
+            unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+        }
+        if entry.holds_object() {
+            // SAFETY: the word of an entry keyed by an object is that object.
+            unsafe { each(std::ptr::from_mut(&mut entry.word).cast::<*mut Header>(), context) };
+        }
     }
 }
 
@@ -1709,11 +1789,25 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
+static DYNAMIC: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
 
-static FIELDS: Table =
-    Table { free: free_fields, visit: Some(visit_fields), numbered: 1, json: None, value: 0, shared: free_fields };
+static FIELDS: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
 
 /// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
 unsafe extern "C" fn free_fields(object: NonNull<Header>) {
@@ -1779,6 +1873,7 @@ static OWN: Table = Table {
     visit: Some(visit_own),
     numbered: 1,
     json: None,
+    keyed: None,
     value: 0,
     shared: Object::<Own>::free,
 };
@@ -2123,6 +2218,7 @@ impl Keyed {
                 ManuallyDrop::into_inner(held(*value)).map(|value| (name.clone(), Text(value)))
             }
             Key::Word(_) => None,
+            Key::Object(_) => None,
         })
     }
 
@@ -2186,7 +2282,7 @@ impl Keyed {
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
         // Past the tag of a `string` come an array and an object.
-        let cyclic = entries.mixed && value[1] > COUNTED_TAG;
+        let cyclic = entries.mixed && value[1] > COUNTED_TAG || matches!(key, Key::Object(_));
         let new = entries.put(key, value);
         if cyclic {
             self.0.colour_as(&ENTRIES);
@@ -2257,6 +2353,7 @@ pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
         .map(|(key, _)| match &*key {
             Key::Word(word) => format!("{word};").into_bytes(),
             Key::Text(text) => [format!("{}:", text.len()).as_bytes(), &**text].concat(),
+            Key::Object(_) => no_object_key(),
         })
         .collect();
     elements.sort_unstable();
@@ -2355,6 +2452,7 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
         let keys = table.iter().filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
+            Key::Object(_) => None,
         });
 
         return List::new(keys.collect::<Vec<_>>()).0;
@@ -2362,6 +2460,7 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
+        Key::Object(_) => None,
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
     List::new(keys.collect::<Vec<_>>()).0
@@ -2375,6 +2474,7 @@ pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference 
         Held(match &*key {
             Key::Word(word) => Mixed::Int(*word).into_slot(),
             Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+            Key::Object(object) => Mixed::Object(object.clone()).into_slot(),
         })
     });
 
