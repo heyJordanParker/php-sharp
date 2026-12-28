@@ -598,7 +598,10 @@ impl Front<'_> {
     fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
             ClassLikeMemberSelector::Identifier(_) => {
-                self.loose(body, access.object) || self.hooked(access) || self.overloaded(body, access)
+                self.loose(body, access.object)
+                    || self.hooked(access)
+                    || self.overloaded(body, access)
+                    || self.outside_property(body, access)
             }
             ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => true,
             ClassLikeMemberSelector::Missing(_) => false,

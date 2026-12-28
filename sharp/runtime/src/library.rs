@@ -1463,6 +1463,8 @@ const READ_CALLER: &[&str] = &[
     "get_called_class",
     "get_class_methods",
     "get_object_vars",
+    "preg_replace_callback",
+    "preg_replace_callback_array",
     "property_exists",
     "get_parent_class",
     "is_callable",
