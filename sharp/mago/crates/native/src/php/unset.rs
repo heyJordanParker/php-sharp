@@ -82,7 +82,12 @@ impl<'program> Front<'program> {
             return false;
         };
 
-        self.left_unset_by(class, CONSTRUCTOR, field) || self.restored_without(class, field)
+        // A class below may have a constructor of its own that leaves a property of its parent unset.
+        let below = |held: usize| held != class && self.find_method(held, CONSTRUCTOR).is_some();
+        let by_a_class_below =
+            self.below(class).into_iter().any(|held| below(held) && self.left_unset_by(held, CONSTRUCTOR, field));
+
+        self.left_unset_by(class, CONSTRUCTOR, field) || by_a_class_below || self.restored_without(class, field)
     }
 
     /// Whether a property with no type is one some `unset` of the program removes, which then holds nothing until its
@@ -120,12 +125,23 @@ impl<'program> Front<'program> {
         // A parent's constructor that hands out `$this` may reach a method that reads the property.
         let parent = self.parent_of(class).ok().flatten().and_then(|parent| self.method_of(parent, CONSTRUCTOR));
         let parent_hands_out = parent.is_some_and(|(_, parent)| hands_out_this(Node::Method(parent)));
+        // A property of a class above is left to the constructor `parent::__construct` runs, unless this one writes it.
+        let inherited = self.classes.get(class).is_some_and(|held| held.full != field.declared_by);
         for statement in block.statements.iter() {
             if let Statement::Expression(written) = statement
                 && let Expression::Assignment(assignment) = written.expression
                 && of_this(assignment.lhs) == Some(field.name)
             {
                 return hands_out_this(Node::Expression(assignment.rhs));
+            }
+            if inherited
+                && let Statement::Expression(called) = statement
+                && let Expression::Call(Call::StaticMethod(call)) = called.expression
+                && matches!(call.class, Expression::Parent(_))
+                && calls_constructor(&call.method)
+            {
+                // What the parent's constructor writes is written before anything it hands `$this` to runs.
+                return parent.is_none_or(|(held, _)| self.left_unset_by(held, CONSTRUCTOR, field));
             }
             // A call of the parent's class is judged where it is called: most constructors keep `$this` to themselves.
             let above = matches!(statement, Statement::Expression(called)
