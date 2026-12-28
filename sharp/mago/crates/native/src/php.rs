@@ -1007,6 +1007,15 @@ fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
 }
 
+/// The visibility a declaration's modifiers give it, where not every code may reach it.
+fn visibility_of(modifiers: &[Modifier<'_>]) -> Option<u8> {
+    modifiers.iter().find_map(|modifier| match modifier {
+        Modifier::Private(_) => Some(2),
+        Modifier::Protected(_) => Some(1),
+        _ => None,
+    })
+}
+
 /// The method's name, of the name a function of it goes by.
 fn body_of(name: &[u8]) -> &[u8] {
     if name.starts_with(YIELDS) { name.rsplit(|byte| *byte == 3).next().unwrap_or(name) } else { name }
@@ -1175,18 +1184,63 @@ impl<'program> Front<'program> {
         Ok((classes, functions))
     }
 
+    /// The static properties the class declares or takes from a class above it, each with the class that declares it.
+    fn static_properties(&self, declared: usize) -> Vec<(usize, &'program [u8])> {
+        let mut found = Vec::new();
+        for held in self.closure(declared) {
+            for (_, member) in self.members_of(held) {
+                let ClassLikeMember::Property(Property::Plain(property)) = member else {
+                    continue;
+                };
+                if !property.modifiers.iter().any(Modifier::is_static) {
+                    continue;
+                }
+                for item in property.items.iter() {
+                    let name = match item {
+                        PropertyItem::Abstract(item) => item.variable.name,
+                        PropertyItem::Concrete(item) => item.variable.name,
+                    };
+                    found.push((held, name.strip_prefix(b"$").unwrap_or(name)));
+                }
+            }
+        }
+
+        found
+    }
+
+    /// The visibility of the static property that the function of the name reads or writes.
+    fn static_visibility(&self, class: usize, name: &[u8]) -> Option<u8> {
+        let written = name.strip_prefix(scope::STATIC_PROPERTY)?;
+        let written = written.strip_suffix(b"=").unwrap_or(written);
+        for (_, member) in self.members_of(class) {
+            let ClassLikeMember::Property(Property::Plain(property)) = member else {
+                continue;
+            };
+            let named = property.items.iter().any(|item| {
+                let name = match item {
+                    PropertyItem::Abstract(item) => item.variable.name,
+                    PropertyItem::Concrete(item) => item.variable.name,
+                };
+                name.strip_prefix(b"$").unwrap_or(name) == written
+            });
+            if named && let Some(visibility) = visibility_of(property.modifiers.as_slice()) {
+                return Some(visibility);
+            }
+        }
+
+        None
+    }
+
     /// Each method function written for the class or one above it that not every code may call.
     fn restricted(&self, declared: usize) -> Vec<(mir::FunctionId, u8)> {
         let classes = self.closure(declared);
         let written = self.called.iter().enumerate().filter(|(_, (class, ..))| classes.contains(class));
         written
             .filter_map(|(place, (class, name, _))| {
-                let modifiers = &self.find_method(*class, name)?.modifiers;
-                let visibility = modifiers.iter().find_map(|modifier| match modifier {
-                    Modifier::Private(_) => Some(2),
-                    Modifier::Protected(_) => Some(1),
-                    _ => None,
-                })?;
+                let Some(method) = self.find_method(*class, name) else {
+                    return Some((mir::FunctionId(self.first + place), self.static_visibility(*class, name)?));
+                };
+                let visibility = visibility_of(method.modifiers.as_slice())?;
 
                 Some((mir::FunctionId(self.first + place), visibility))
             })
@@ -1389,6 +1443,26 @@ impl<'program> Front<'program> {
                 for (_, member) in self.members_of(held) {
                     if let ClassLikeMember::Method(method) = member {
                         names.push(method.name.value);
+                    }
+                }
+            }
+            // Text may read and write each static property of the class by its name.
+            if self.runs_text {
+                for (held, property) in self.static_properties(declared) {
+                    // A class that holds a static property the program cannot write is left to the refusal of its use.
+                    let before = self.enter((held, held));
+                    let writable = self.use_statics(held).is_ok();
+                    self.enter(before);
+                    if !writable {
+                        continue;
+                    }
+                    for set in [false, true] {
+                        let accessor = [scope::STATIC_PROPERTY, property, if set { b"=" } else { b"" }].concat();
+                        let function = self.function_bound(held, &accessor, declared);
+                        let inherited = &mut self.used[place].inherited;
+                        if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
+                            inherited.push((accessor, function));
+                        }
                     }
                 }
             }
@@ -2458,6 +2532,9 @@ impl<'program> Front<'program> {
         }
         if name == scope::STATICS {
             return self.statics_start(class);
+        }
+        if name.starts_with(scope::STATIC_PROPERTY) {
+            return self.static_property_function(class, name);
         }
         if name.starts_with(b"$") {
             return self.hook_function(class, name);
@@ -3799,6 +3876,9 @@ impl<'program> Front<'program> {
             },
             _ => return self.dropped(body, expression),
         };
+        if let Some(written) = self.foreign_static_write(body, target, operator, value)? {
+            return Ok(written);
+        }
         if let Some(written) = self.loose_write(body, target, operator, value)? {
             return Ok(written);
         }
@@ -4325,6 +4405,9 @@ impl<'program> Front<'program> {
             },
             Expression::Access(Access::NullSafeProperty(access)) => self.safe_read(body, access),
             Expression::Access(access) => {
+                if let Some(read) = self.foreign_static_read(body, access)? {
+                    return Ok(read);
+                }
                 if let Some(read) = self.loose_read(body, access)? {
                     return Ok(read);
                 }

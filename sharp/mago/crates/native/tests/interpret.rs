@@ -13004,6 +13004,45 @@ class Made
     Ok(())
 }
 
+/// What PHP 8.5 prints: text that a plain function runs reads and writes a static property of a class the program
+/// compiled, also one a class below it names, and a destructor the text runs writes one too.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_text_reads_and_writes_a_static_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Log { public static $said = 'x'; public static int $count = 2; }
+class Sub extends Log {}
+class Seen { public static $said = ''; }
+class Closing { public function __destruct() { Seen::$said .= 'closed '; } }
+
+function evaluated(string $code) { $x = 5; $y = eval($code); return $x . $y; }
+
+class Made
+{
+    public static function start(int $none): int
+    {
+        echo evaluated('Log::$said .= \"a\"; Log::$count++; Sub::$count += 5; Sub::$said = Sub::$said . \"b\"; return Log::$said . Log::$count;'), ' ';
+        $sub = new Sub();
+        $kept = new Closing();
+        unset($kept);
+        echo Log::$said, Log::$count, ' ', Sub::$said, ' ';
+        echo evaluated('$a = new Closing(); unset($a); return Seen::$said;'), ' ';
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "5xab8 xab8 xab 5closed closed  0\n");
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function, a method and a constructor a text calls by name take the defaults they leave out.
 #[cfg(feature = "llvm")]
 #[test]

@@ -7,9 +7,12 @@
 
 use std::rc::Rc;
 
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
 
 use super::ARRAY;
 use super::Body;
@@ -24,6 +27,10 @@ use crate::mir::Type;
 /// The function that gives the object of a class's static properties, setting their first values before the first read.
 /// No method has the name.
 pub(super) const STATICS: &[u8] = b"static properties";
+
+/// The start of the name of the function that reads a static property, or writes it where `=` follows the property's
+/// name, for the text that runs and finds the class by its name. No method has the name.
+pub(super) const STATIC_PROPERTY: &[u8] = b"static$";
 
 /// The field of that object that says whether the first values are set. No property has the name.
 pub(super) fn started(declared_by: &[u8]) -> Rc<Field<'_>> {
@@ -227,6 +234,39 @@ impl Front<'_> {
         ];
 
         Ok(self.written(class, STATICS, 0, Body::default(), Some((Type::Object, None)), body))
+    }
+
+    /// The function `STATIC_PROPERTY` starts the name of: the read of a static property, or its write.
+    pub(super) fn static_property_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let written = name.strip_prefix(STATIC_PROPERTY).unwrap_or(name);
+        let (property, set) = written.strip_suffix(b"=").map_or((written, false), |property| (property, true));
+        let id = self.use_statics(class)?;
+        let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == property) else {
+            return Err(self.unsupported("A static property the class does not declare"));
+        };
+        let field = Rc::clone(&self.used[id.0].properties[index]);
+        let object = self.statics(class, id);
+        if !set {
+            let at = self.members_of(class).into_iter().find_map(|(_, member)| match member {
+                ClassLikeMember::Property(Property::Plain(held)) if held.modifiers.iter().any(Modifier::is_static) => {
+                    Some(held)
+                }
+                _ => None,
+            });
+            let Some(at) = at else {
+                return Err(self.unsupported("A static property the class does not declare"));
+            };
+            let mut body = Body::default();
+            let read = self.field_read(&mut body, object, (id, index), &field, at)?;
+            let statements = vec![mir::Statement::Return(Some(read))];
+
+            return Ok(self.written(class, name, 0, body, Some(field.kind), statements));
+        }
+        let mut body = Body::default();
+        let given = mir::Expression::Local(body.temporary(field.kind));
+        let write = self.property_written(object, id, index, &field, given);
+
+        Ok(self.written(class, name, 1, body, None, vec![write]))
     }
 
     /// A call of the runtime that runs text, with what it runs first, then the scope, `$this`, the class the code is
