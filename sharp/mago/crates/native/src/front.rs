@@ -8175,15 +8175,17 @@ impl<'program, 'check> Front<'program, 'check> {
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
             Concrete::Object(held) if tables.hashes.contains_key(held) || tables.compared_by_class(held) => true,
-            // A library class's `hash` is compiled where it is called, so a key notes it, and the program is lowered
-            // again with it.
+            // A library class's `==` and `hash` are compiled where they are called, so a key notes them, and the program
+            // is lowered again with them.
             Concrete::Object(held)
                 if tables.templates.get(&held.class).is_some_and(|template| {
                     template.methods.iter().any(|method| method.name == HASH && method.when_used)
                 }) =>
             {
                 self.info(tables, held);
-                self.used.borrow_mut().insert(Specialization(Use::Method(held.clone(), HASH.to_vec(), Vec::new())));
+                for name in [EQUALITY, HASH] {
+                    self.used.borrow_mut().insert(Specialization(Use::Method(held.clone(), name.to_vec(), Vec::new())));
+                }
                 true
             }
             key => is_case_key(tables, key),

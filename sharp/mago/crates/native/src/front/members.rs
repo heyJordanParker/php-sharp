@@ -109,7 +109,7 @@ struct Declaration<'declaration, 'arena> {
     name: Vec<u8>,
     modifiers: &'declaration Sequence<'arena, Modifier<'arena>>,
     hint: Option<&'declaration Hint<'arena>>,
-    pub(super) is_field: bool,
+    is_field: bool,
     runs_accessor: bool,
     /// Whether it runs a `get` and a `set`.
     hooks: [bool; 2],
