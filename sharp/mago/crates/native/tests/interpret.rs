@@ -11684,3 +11684,57 @@ class Walked
 
     Ok(())
 }
+
+/// PHP calls a static method on a class that a value names, with a method that a variable names.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_static_call_on_a_class_a_value_names_runs_that_class_s_method() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function double(int $of): int
+    {
+        return $of * 2;
+    }
+
+    public static function greet(string $to): string
+    {
+        return 'hello ' . $to;
+    }
+}
+
+class Factory
+{
+    private string $className = Made::class;
+
+    public function call(string $name, array $arguments): mixed
+    {
+        return $this->className::$name(...$arguments);
+    }
+
+    public function direct(string $of): string
+    {
+        $class = $this->className;
+
+        return $class::greet($of);
+    }
+
+    public static function start(int $none): int
+    {
+        $factory = new Factory();
+        echo $factory->call('double', [21]), ' ', $factory->call('greet', ['you']), ' ', $factory->direct('me'), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Factory.php", source)], b"Factory", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "42 hello you hello me\n0\n");
+
+    Ok(())
+}
