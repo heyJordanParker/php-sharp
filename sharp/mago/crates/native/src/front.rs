@@ -8845,7 +8845,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 self.value_of(body, expression),
                 self.checked.types().expression_type(expression)
             );
-            if !matches!(expression.unparenthesized(), Expression::Conditional(_)) {
+            if matches!(self.value_of(body, expression), Some(Concrete::List(_) | Concrete::Map(..))) {
                 return self.refuse(expression, Box::leak(seen.into_boxed_str()));
             }
             match self.value_of(body, expression) {
