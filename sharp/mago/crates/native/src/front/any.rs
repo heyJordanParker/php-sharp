@@ -268,6 +268,15 @@ impl<'program> Front<'program, '_> {
                 return Ok((test, mir::Expression::Local(read), kind));
             }
             Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
+            // A type argument that takes null takes it beside what its type takes.
+            Some(Concrete::Nullable(taken))
+                if matches!(*taken, Concrete::Value(Type::Bool | Type::Int | Type::Float | Type::Text)) =>
+            {
+                let null = mir::Expression::IsNull(value.clone());
+                let of_it = mir::Expression::IsKind(taken.kind(), value.clone());
+
+                (mir::Expression::Or(Box::new(null), Box::new(of_it)), taken.kind().maybe())
+            }
             _ => return self.refuse(hint, "A type test of an `Any` for this type"),
         };
 
