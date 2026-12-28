@@ -25,6 +25,7 @@ const FINDS: &[&[u8]] = &[
     b"class_exists",
     b"class_implements",
     b"class_parents",
+    b"class_uses",
     b"function_exists",
     b"interface_exists",
     b"method_exists",
@@ -149,7 +150,7 @@ impl Front<'_> {
     ) -> Result<Value, Unsupported> {
         // The class `static` names, which a method that asks for it is written once for.
         if name == b"get_called_class" && arguments.is_empty() && !self.classes[self.class].name.is_empty() {
-            let called = self.classes[self.class_named_by_static()].full.to_vec();
+            let called = self.shown_class(self.class_named_by_static());
 
             return Ok((mir::Expression::Text(called), mir::Type::Text));
         }
