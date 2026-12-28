@@ -93,6 +93,16 @@ impl<'program> Front<'program, '_> {
         if declared.is_abstract {
             return Some(refused(vec![said(b"it is abstract")]));
         }
+        if declared.impure_construction {
+            let words = [
+                declared.name.as_slice(),
+                b"'s constructor has an effect, so createInstance can't build it".as_slice(),
+            ]
+            .concat();
+            let error = mir::Expression::Exception(mir::Exception::Argument, Box::new(mir::Expression::Text(words)));
+
+            return Some(mir::Expression::Throw(Box::new(error), Type::Object));
+        }
         let reflected = declared.reflected.as_ref();
         // The caller reaches the constructor as a direct `new` would, which is not followed for a narrower one.
         if !declared.type_parameters.is_empty() || reflected.is_some_and(|reflected| !reflected.reached()) {
