@@ -140,6 +140,7 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
         above(a, "class_implements", names::interfaces_of)
     }),
     ("class_parents(mixed $object_or_class, bool $autoload=)", |a| above(a, "class_parents", names::parents_of)),
+    ("class_uses(mixed $object_or_class, bool $autoload=)", |a| above(a, "class_uses", names::uses_of)),
     ("extension_loaded(string $extension)", |a| Ok(Mixed::Bool(ini::extension_loaded(&bytes(at(a, 0)))))),
     ("ini_get_all(?string $extension=, bool $details=)", |a| {
         let extension = super::given(a, 0).map(bytes);
@@ -226,7 +227,7 @@ fn above(a: &[Mixed], function: &str, listed: fn(&[u8]) -> Vec<Vec<u8>>) -> Give
 
         return Err((b"TypeError", why));
     };
-    if !names::knows(&class) {
+    if !names::knows(&class) && listed(&class).is_empty() {
         let loaded = if load { " and could not be loaded" } else { "" };
         names::warn(&format!("{function}(): Class {} does not exist{loaded}", String::from_utf8_lossy(&class)));
 

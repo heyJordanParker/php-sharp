@@ -257,7 +257,7 @@ impl<'program> Front<'_, 'program> {
     ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let unknown = "A `new` of a class value of this class";
-        let Some(base) = self.class_of(body, expression).filter(|base| base.arguments.is_empty()) else {
+        let Some(base) = self.class_of(body, expression) else {
             return self.refuse(expression, unknown);
         };
         if !tables.templates.contains_key(&base.class) || instantiation.initializer.is_some() {
@@ -289,17 +289,23 @@ impl<'program> Front<'_, 'program> {
         let message = Box::new(message);
         let error = self.at(expression, mir::Expression::Exception(mir::Exception::Error, message));
         let mut found = mir::Expression::Throw(Box::new(error), Type::Object);
-        let mut candidates: Vec<&Declared> = tables
-            .templates
-            .values()
-            .filter(|class| !class.is_abstract && is_a(&tables.templates, &class.key, &base.class))
+        let mut candidates: Vec<&Instance> = tables
+            .classes
+            .keys()
+            .filter(|candidate| {
+                let class = tables.templates.get(&candidate.class);
+                let same = candidate.class == base.class;
+                class.is_some_and(|class| !class.is_abstract)
+                    && is_a(&tables.templates, &candidate.class, &base.class)
+                    && if same { candidate.arguments == base.arguments } else { candidate.arguments.is_empty() }
+            })
             .collect();
-        candidates.sort_by(|left, right| left.key.cmp(&right.key));
+        candidates.sort_by(|left, right| left.class.cmp(&right.class));
         for candidate in candidates {
-            let instance = Instance { class: candidate.key.clone(), arguments: Vec::new() };
+            let instance = candidate.clone();
             let made = constructor(&instance).filter(|(_, made)| made.parameters == taken.parameters);
             let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance));
-            let (Some((class, made)), Some(text), true) = (made, text, candidate.type_parameters.is_empty()) else {
+            let (Some((class, made)), Some(text)) = (made, text) else {
                 return self.refuse(expression, "A `new` of a class value whose classes are made differently");
             };
             let same = mir::Expression::Binary(
