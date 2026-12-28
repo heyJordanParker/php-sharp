@@ -13003,3 +13003,119 @@ class Made
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: a function, a method and a constructor a text calls by name take the defaults they leave out.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_fills_the_defaults_of_what_a_text_calls_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+function helper($a, $b = 5) { return $a . '-' . $b; }
+
+class Box
+{
+    public function __construct(public $size = 7, public $tag = 'plain') {}
+
+    public function show($prefix, $suffix = '!') { return $prefix . $this->size . $this->tag . $suffix; }
+
+    public static function build($n = 2) { return new Box($n); }
+
+    public function warn() { return $this->missing['key'] ?? @$undefined; }
+}
+
+class Made
+{
+    public static function start(int $none): int
+    {
+        $box = new Box();
+        echo helper(1), ' ', $box->show('a'), ' ', Box::build()->show('b'), ' ';
+        echo eval('$f = \"helper\"; $m = \"show\"; $c = \"Box\"; $s = \"build\";
+            $made = new $c();
+            return $f(1) . \" \" . $made->$m(\"x\") . \" \" . (new $c(3))->$m(\"y\") . \" \" . $c::$s()->$m(\"z\") . \" \" . call_user_func(\"helper\", 2) . \" \" . call_user_func([$made, \"show\"], \"w\");');
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1-5 a7plain! b2plain! 1-5 x7plain! y3plain! z2plain! 2-5 w7plain!0\n");
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints: a warning a method of a text raises names the file and the line of the statement that raised it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_warning_from_a_method_names_its_line() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Warns
+{
+    public function plain()
+    {
+        $list = [1.5];
+
+        return array_flip($list);
+    }
+
+    public static function fixed()
+    {
+        $list = [2.5];
+
+        return array_flip($list);
+    }
+
+    public function __construct()
+    {
+        $list = [3.5];
+        array_flip($list);
+    }
+}
+$warns = new Warns();
+$warns->plain();
+Warns::fixed();
+function free()
+{
+    $list = [4.5];
+
+    return array_flip($list);
+}
+free();
+",
+    )?;
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+
+        return 0;
+    }
+}
+";
+    let path = main_file.canonicalize()?;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path.as_os_str().as_encoded_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    let file = path.display();
+    let warning = |line: u32| {
+        format!(
+            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {file} on line {line}\n"
+        )
+    };
+    let expected = [warning(21), warning(8), warning(15), warning(32)];
+    assert_eq!(compiled(&program)?, format!("{}0\n", expected.concat()));
+
+    Ok(())
+}
