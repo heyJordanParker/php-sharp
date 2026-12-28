@@ -43,6 +43,7 @@ use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
+use mago_hash::HashMap;
 
 use crate::link::MACOS;
 use crate::mir::Binary;
@@ -148,14 +149,20 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let started = std::time::Instant::now();
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    let _ = std::fs::write("/tmp/th_ika7yk3twbiz/emit.log", format!("{:?}", started.elapsed()));
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
-        module.verify().map_err(|message| message.to_string())?;
+        module.verify().map_err(|message| {
+            let _ = std::fs::write("/tmp/th_ika7yk3twbiz/verify.log", message.to_string());
+            message.to_string()
+        })?;
     }
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
+    let _ = std::fs::write("/tmp/th_ika7yk3twbiz/passes.log", format!("{:?}", started.elapsed()));
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
@@ -561,6 +568,14 @@ fn emit<'context>(
             }
             methods.push((wrapper, held));
         }
+        let by_place: HashMap<usize, usize> =
+            methods.iter().enumerate().map(|(at, (wrapper, _))| (wrapper.place, at)).collect();
+        let by_class: HashMap<&[u8], usize> = methods
+            .iter()
+            .enumerate()
+            .filter(|(_, (wrapper, _))| wrapper.method == declared::MAKES)
+            .map(|(at, (wrapper, _))| (wrapper.class.as_slice(), at))
+            .collect();
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
@@ -570,9 +585,8 @@ fn emit<'context>(
                 builder.build_call(declare_interfaces, &[name.into(), above.into()], "")?;
                 continue;
             }
-            let makes =
-                methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
-            let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
+            let made = by_class.get(class.name.as_slice()).map(|at| &methods[*at]);
+            let make = made.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
             let above = names.literal(&class.above.join(&b'|'));
             let none = pointer.const_null().into();
@@ -620,7 +634,7 @@ fn emit<'context>(
         }
         for class in &program.classes {
             for (method, function) in &class.inherited {
-                let found = methods.iter().find(|(wrapper, _)| wrapper.place == function.0);
+                let found = by_place.get(&function.0).map(|at| &methods[*at]);
                 let Some((wrapper, called)) = found else {
                     continue;
                 };
@@ -1727,7 +1741,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
         self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
-        let goes_on = self.statements(&function.body)?;
+        let goes_on = self.statements(&function.body).map_err(|failure| {
+            Failure::new(&format!("{}, in {}", failure.0, String::from_utf8_lossy(&function.name)))
+        })?;
         if self.jumps.blocks.keys().any(|name| !self.jumps.placed.contains(name)) {
             return Err(Failure::new("A label only a statement no run reaches holds"));
         }
