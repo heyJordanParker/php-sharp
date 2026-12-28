@@ -51,7 +51,10 @@ impl<'program> Front<'program, '_> {
                     let ArrayElement::KeyValue(element) = element else {
                         return self.refuse(expression, "A literal that spreads");
                     };
-                    let held = self.expression_as(body, element.key, Some(key))?;
+                    let held = match self.backed_key(body, element.key)? {
+                        Some((_, value)) => value,
+                        None => self.expression_as(body, element.key, Some(key))?,
+                    };
                     entries.push((held, Some(self.expression_as(body, element.value, any)?)));
                 }
 
@@ -67,7 +70,7 @@ impl<'program> Front<'program, '_> {
                 }
                 let (inner, shape): (_, &[u8]) = match array.elements.iter().next() {
                     _ if !keyed => (Type::List(mir::Element::Mixed), b"La"),
-                    Some(ArrayElement::KeyValue(first)) if self.type_of(body, first.key)? == Type::Int => {
+                    Some(ArrayElement::KeyValue(first)) if self.written_key(body, first.key)? == Type::Int => {
                         (Type::Table { text: false, values: mir::Element::Mixed }, b"Mia")
                     }
                     _ => (Type::Table { text: true, values: mir::Element::Mixed }, b"Msa"),
@@ -78,6 +81,46 @@ impl<'program> Front<'program, '_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The type of the key a value of any type holds for `expression`.
+    fn written_key(&self, body: &mut Body<'_>, expression: &Expression<'program>) -> Result<Type, Unsupported> {
+        match self.backed_key(body, expression)? {
+            Some((kind, _)) => Ok(kind),
+            None => self.type_of(body, expression),
+        }
+    }
+
+    /// The `value` of the backed struct `expression` gives, which is its text as a key of a value of any type, spec
+    /// section 10, or none where it gives another.
+    fn backed_key(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+    ) -> Result<Option<(Type, mir::Expression)>, Unsupported> {
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let Some(Concrete::Object(instance)) = found else {
+            return Ok(None);
+        };
+        let backed =
+            body.tables.templates.get(&instance.class).is_some_and(|held| held.kind == Kind::Struct && held.backed);
+        let Some(class) = self.info(body.tables, &instance).filter(|_| backed) else {
+            return Ok(None);
+        };
+        if let Some(&(index, kind)) = class.fields.get(b"value".as_slice()) {
+            let object = self.expression(body, expression)?;
+
+            return Ok(Some((kind, mir::Expression::Field(Box::new(object), class.id, index))));
+        }
+        let Some(getter) = self.method_of(body.tables, &instance, b"value", Vec::new()) else {
+            return Ok(None);
+        };
+        let Some(kind) = getter.returns else {
+            return Ok(None);
+        };
+        let object = self.expression(body, expression)?;
+
+        Ok(Some((kind, mir::Expression::Call(getter.id, vec![object]))))
     }
 
     /// `expression` as a value of any type.
