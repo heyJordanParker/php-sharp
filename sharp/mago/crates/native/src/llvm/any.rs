@@ -55,6 +55,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Int => 2,
             Type::Float => 3,
             Type::Text => COUNTED_TAG,
+            Type::Object => COUNTED_TAG + 2,
             _ => return Err(Failure::new("a value of any type has no test for this type")),
         };
         let value = self.value(value)?;

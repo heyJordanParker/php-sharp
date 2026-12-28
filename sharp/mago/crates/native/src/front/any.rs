@@ -231,7 +231,7 @@ impl<'program> Front<'program, '_> {
         }
         // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
-            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)))
+            Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text | Type::Object)))
                 if !class_value || self.checked.file().is_standard_library =>
             {
                 (mir::Expression::IsKind(kind, value.clone()), kind)
