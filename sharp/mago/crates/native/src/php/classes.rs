@@ -583,7 +583,9 @@ impl Front<'_> {
         {
             return self.refuse(access.object, "A property that holds a reference, reached by its name");
         }
-        self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        let computed = !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        self.computed |= computed;
+        self.computed_names |= computed;
         self.named_reads.set(true);
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {
