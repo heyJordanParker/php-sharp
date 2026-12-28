@@ -144,7 +144,7 @@ impl<'program> Front<'program> {
 
             return Ok(Some((call, returns)));
         }
-        let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
+        let (arguments, hoisted) = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut passed = Vec::with_capacity(kinds.len());
         let from = body.back.len();
@@ -185,6 +185,11 @@ impl<'program> Front<'program> {
             passed.push(rest?);
         }
 
+        if !hoisted.is_empty() {
+            let referenced =
+                |position: usize| parameters.iter().nth(position).is_some_and(|one| one.ampersand.is_some());
+            self.hoisted(body, expression, &mut passed, &hoisted, &kinds, referenced)?;
+        }
         let told = if counts {
             let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
             Some(self.telling(body, &mut passed, &kinds, given + past.len(), past, variadic.is_some())?)
