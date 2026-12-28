@@ -33,6 +33,7 @@ pub mod destructors;
 mod email;
 pub mod ending;
 pub mod file;
+pub mod files;
 pub mod filter;
 pub mod format;
 pub mod functions;
