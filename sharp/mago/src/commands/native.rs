@@ -86,6 +86,12 @@ impl NativeCommand {
             .into_iter()
             .filter(|library| cfg!(target_os = "linux") && names_one_of(&database, library.functions()))
             .collect();
+        // The packages the project installs, which the PHP compiler writes for each class the program names.
+        let packages: Vec<(String, Vec<u8>)> = database
+            .files()
+            .filter(|file| file.file_type == FileType::Vendored && file.name.ends_with(b".php"))
+            .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
+            .collect();
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources =
@@ -111,7 +117,7 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = loop {
+        let (program, plain) = loop {
             let tables = match front::Tables::new(
                 declared.clone(),
                 &used,
@@ -124,6 +130,7 @@ impl NativeCommand {
                 Err(message) => return Ok(refuse(&message)),
             };
             let mut functions = Vec::new();
+            let mut plain = BTreeSet::new();
             let mut found = used.clone();
             for file in
                 server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
@@ -132,18 +139,32 @@ impl NativeCommand {
                     Ok(Ok(lowered)) => {
                         functions.extend(lowered.functions);
                         found.extend(lowered.used);
+                        plain.extend(lowered.plain);
                     }
                     Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                     Err(issues) => return Ok(refuse_all(&issues)),
                 }
             }
             if found == used {
-                break tables.program(functions);
+                break (tables.program(functions), plain);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
             }
             used = found;
+        };
+
+        let program = if plain.is_empty() {
+            program
+        } else {
+            let sources: Vec<(&str, &[u8])> =
+                packages.iter().map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+            let calls: Vec<(&[u8], &[u8])> =
+                plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
+            match mago_native::php::lower_linked(&sources, &[], &calls, 0) {
+                Ok((classes, functions)) => mago_native::package::join(program, classes, functions),
+                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
+            }
         };
 
         let system = if cfg!(target_os = "macos") {

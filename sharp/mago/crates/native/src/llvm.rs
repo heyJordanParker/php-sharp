@@ -1727,7 +1727,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
         self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
-        let goes_on = self.statements(&function.body)?;
+        let goes_on = self.statements(&function.body).map_err(|failure| {
+            Failure::new(&format!("{}, in {}", failure.0, String::from_utf8_lossy(&function.name)))
+        })?;
         if self.jumps.blocks.keys().any(|name| !self.jumps.placed.contains(name)) {
             return Err(Failure::new("A label only a statement no run reaches holds"));
         }

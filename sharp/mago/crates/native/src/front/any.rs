@@ -700,7 +700,11 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
 /// `string`s, or a `Set` of `int`s or `string`s.
 fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
-    let held = |kind: &Concrete| built_in(kind) || matches!(kind, Concrete::Value(Type::Mixed));
+    let held = |kind: &Concrete| {
+        built_in(kind)
+            || matches!(kind, Concrete::Value(Type::Mixed))
+            || matches!(kind, Concrete::List(_) | Concrete::Map(..)) && is_built_in(kind)
+    };
     match kind {
         Concrete::List(element) => held(element),
         Concrete::Map(key, value) => built_in(key) && held(value),
