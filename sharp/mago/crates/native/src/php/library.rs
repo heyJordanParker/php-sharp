@@ -49,6 +49,19 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
     })
 }
 
+/// The number of the row that answers a call of `name` with `arguments` arguments from what it is passed alone, where
+/// its answer doesn't depend on the class that calls it, and a bit for each argument it writes. A row that writes one
+/// gives a list of its answer and then each argument as it left it.
+pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<(i64, u32)> {
+    // A compiled class does not list its methods, and `get_class()` alone asks which class it stands in.
+    let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments == 0);
+    let (place, (written, _), _) = row(name).filter(|(.., reads_caller)| !reads_caller && !unanswered)?;
+    let written = if arguments > written.trailing_zeros() as usize { written } else { 0 };
+
+    // A row's number is twice its place, and one more for what it wrote.
+    Some((place * 2 + i64::from(written != 0), written))
+}
+
 impl Front<'_> {
     /// A call of one of PHP's functions that names an argument, or nothing for a call this does not place: one that
     /// names a parameter the function writes, or names the arguments out of the order of its parameters.

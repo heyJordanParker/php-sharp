@@ -342,22 +342,6 @@ struct Class {
     interpreted: bool,
 }
 
-/// PHP's interfaces, as each declares its name.
-const INTERFACES: [&str; 12] = [
-    "ArrayAccess",
-    "BackedEnum",
-    "Countable",
-    "DateTimeInterface",
-    "Iterator",
-    "IteratorAggregate",
-    "JsonSerializable",
-    "Serializable",
-    "Stringable",
-    "Throwable",
-    "Traversable",
-    "UnitEnum",
-];
-
 /// A compiled declaration of a class: the name it binds, its own key and the key of its parent, all folded.
 #[derive(Clone)]
 struct Variant {
@@ -414,8 +398,37 @@ unsafe extern "C" fn constant_text(context: *const c_void, _: *const Words, _: u
     Words::new(Mixed::String(Text::new(value.as_bytes().to_vec())))
 }
 
+/// PHP's own interfaces that no class of the runtime declares, each with the ones it extends.
+const BUILT_IN_INTERFACES: [(&str, &[&str]); 18] = [
+    ("ArrayAccess", &[]),
+    ("BackedEnum", &["UnitEnum"]),
+    ("Countable", &[]),
+    ("DateTimeInterface", &[]),
+    ("Iterator", &["Traversable"]),
+    ("IteratorAggregate", &["Traversable"]),
+    ("JsonSerializable", &[]),
+    ("OuterIterator", &["Iterator", "Traversable"]),
+    ("RecursiveIterator", &["Iterator", "Traversable"]),
+    ("Reflector", &["Stringable"]),
+    ("SeekableIterator", &["Iterator", "Traversable"]),
+    ("Serializable", &[]),
+    ("SplObserver", &[]),
+    ("SplSubject", &[]),
+    ("Stringable", &[]),
+    ("Throwable", &["Stringable"]),
+    ("Traversable", &[]),
+    ("UnitEnum", &[]),
+];
+
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
+    for (name, extends) in BUILT_IN_INTERFACES {
+        let above = names.listed(&extends.iter().map(|above| above.as_bytes().to_vec()).collect::<Vec<_>>());
+        let held = names.classes.entry(folded(name.as_bytes())).or_default();
+        held.name = name.as_bytes().to_vec();
+        held.declares = Declares::Interface;
+        held.above = above;
+    }
     for class in [&date_time::CLASS, &date_time::IMMUTABLE_CLASS] {
         names.declare_built_in(class);
         let above = names.listed(&[b"DateTimeInterface".to_vec()]);
@@ -1557,10 +1570,8 @@ impl Names {
 
     fn declared_name(&self, key: &[u8]) -> Vec<u8> {
         let declared = self.classes.get(key).filter(|class| !class.name.is_empty()).map(|class| class.name.clone());
-        // PHP's own interfaces are declared by no program.
-        let own = || INTERFACES.iter().find(|name| name.as_bytes().eq_ignore_ascii_case(key));
 
-        declared.or_else(|| own().map(|name| name.as_bytes().to_vec())).unwrap_or_else(|| key.to_vec())
+        declared.unwrap_or_else(|| key.to_vec())
     }
 
     /// Whether the class is the ancestor or extends it. Both names are folded.
@@ -2045,7 +2056,11 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
 pub fn has_method(class: &[u8], method: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.get(&names.named(class)).is_some_and(|held| held.methods.contains_key(&folded(method)))
+    let key = names.named(class);
+    let found = names.classes.get(&key).and_then(|held| held.methods.get(&folded(method)));
+
+    // A PHP# class, declared with dots, names its methods in their own case.
+    found.is_some_and(|held| !key.contains(&b'.') || held.name == method)
 }
 
 /// How many parameters a function declares, as reflection counts them.
@@ -2695,11 +2710,21 @@ pub fn makes(class: &[u8]) -> bool {
 }
 
 impl Names {
-    /// The folded name of the class that the name stands for.
+    /// The folded name of the class that the name stands for. A PHP# class is declared by its name with dots, and PHP
+    /// writes it with backslashes.
     fn named(&self, class: &[u8]) -> Vec<u8> {
         let key = folded(class);
+        if let Some(named) = self.aliases.get(&key) {
+            return named.clone();
+        }
+        if key.contains(&b'\\') && !self.classes.contains_key(&key) {
+            let dotted: Vec<u8> = key.iter().map(|&byte| if byte == b'\\' { b'.' } else { byte }).collect();
+            if self.classes.contains_key(&dotted) {
+                return dotted;
+            }
+        }
 
-        self.aliases.get(&key).cloned().unwrap_or(key)
+        key
     }
 
     /// The closest class at or above the one of the folded name that is compiled, where PHP throws it.

@@ -1793,6 +1793,7 @@ import Sharp.Data.Database;
 import PDOException;
 import Sharp.InvalidOperationException;
 import Sharp.IO.Console;
+import Sharp.Text.Regex;
 
 public class Commands
 {
@@ -1839,6 +1840,10 @@ public class Commands
         for (const sale of await shop.sales.filter(s => s.cents > least).toList()) {
             this.console.writeLine(`${sale.id} ${sale.customer} ${sale.cents} sold`);
         }
+        const named = Regex.parse("/^B$/i").unwrap();
+        for (const order of await shop.orders.filter(o => named.matches(o.customer)).toList()) {
+            this.console.writeLine(`${order.id} ${order.customer} matched`);
+        }
         try {
             this.console.writeLine(`${new Order().id}`);
         } catch (InvalidOperationException unset) {
@@ -1869,6 +1874,7 @@ true
 SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 2 b 2
 2 b 2 sold
+2 b matched
 App.Order.id is read before its first write.
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
@@ -4028,6 +4034,174 @@ echo "The native program's parsed collections ran as expected."
 
 # `Query.parse` reads numbers and bools from text, a generic struct parses with its type arguments, and a `parse` takes
 # its value by name. Each line is what PHP's engine prints.
+text_calls() {
+cd "$project"
+"$sharp" new console text-calls-app
+cd text-calls-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Bool;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+import Sharp.Interop.Import;
+import Sharp.Text.Html;
+
+public class Commands
+{
+    public Commands(private Console console { get; }) {}
+
+    public void main()
+    {
+        for (const text of ["<a href='x'>Tom & \"Jerry\"</a>", "plain", "", "&amp; &copy; <b>bold</b>"]) {
+            this.console.writeLine(Html.escape(text));
+            this.console.writeLine(Html.unescape(text));
+            this.console.writeLine(Html.decodeEntities(text));
+            this.console.writeLine(Html.stripTags(text));
+        }
+        for (const path of ["/srv/app/report.tar.gz", "/srv/app/", "plain", "/", ""]) {
+            this.console.writeLine(`[${Path.fileName(path)}]`);
+            this.console.writeLine(`[${Path.directory(path)}] [${Path.extension(path)}]`);
+        }
+        List<Any?> values = [" Yes ", "off", "1", "", "2", 1, 0, 1.0, true, false, null, [1]];
+        for (const value of values) {
+            match (Bool.parse(value)) {
+                Result.Ok(bool read) => this.console.writeLine(`${read}|`),
+                Result.Err(ParseError error) => this.console.writeLine(error.message),
+            }
+        }
+        for (const json of ["{\"a\": 1}", "\"x\"", "nope", "3"]) {
+            Any? value = Commands.decode(json, true);
+            Map<string, int>? map = value as Map<string, int>;
+            List<Any?>? list = value as List<Any?>;
+            const names = map == null ? "not a map" : map.keys().join(",");
+            this.console.writeLine(`${names} ${list != null} ${value == null}`);
+        }
+    }
+
+    [Import("json_decode")]
+    private static Any? decode(string json, bool associative);
+}
+SHARP
+"$sharp" debug native "$project/text-calls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/text-calls") <(cat <<'OUTPUT'
+&lt;a href=&#039;x&#039;&gt;Tom &amp; &quot;Jerry&quot;&lt;/a&gt;
+<a href='x'>Tom & "Jerry"</a>
+<a href='x'>Tom & "Jerry"</a>
+Tom & "Jerry"
+plain
+plain
+plain
+plain
+
+
+
+
+&amp;amp; &amp;copy; &lt;b&gt;bold&lt;/b&gt;
+& &copy; <b>bold</b>
+& © <b>bold</b>
+&amp; &copy; bold
+[report.tar.gz]
+[/srv/app] [gz]
+[app]
+[/srv] []
+[plain]
+[.] []
+[]
+[/] []
+[]
+[] []
+true|
+false|
+true|
+false|
+Bool.parse: the value is not a bool, such as "true" or "false"
+true|
+false|
+true|
+true|
+false|
+false|
+Bool.parse: the value is not a bool, such as "true" or "false"
+a false false
+not a map false false
+not a map false true
+not a map false false
+OUTPUT
+)
+echo "The native calls of the text functions ran as expected."
+}
+
+# `Process` runs, starts and ends programs and waits for a signal. Each line is what PHP's engine prints.
+processes() {
+cd "$project"
+"$sharp" new console processes-app
+cd processes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.System.PosixSignal;
+import Sharp.System.Process;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Console console, private Process process) {}
+
+    public async void main()
+    {
+        const ran = await this.process.run("sh", ["-c", "printf out; printf err >&2; exit 2"]);
+        this.console.writeLine(`${ran.exitCode} ${ran.output} ${ran.errorOutput}`);
+        try {
+            await this.process.run("sleep", ["5"], Duration.ofMilliseconds(50));
+        } catch (IOException late) {
+            this.console.writeLine(late.getMessage());
+        }
+        const cat = this.process.start("cat");
+        await cat.writeInput("one\ntwo\n");
+        await cat.closeInput();
+        this.console.writeLine(await cat.readOutputLine() ?? "-");
+        this.console.writeLine(await cat.readOutput());
+        this.console.writeLine(`${await cat.wait()}`);
+        const fails = this.process.start("sh", ["-c", "echo no >&2; exit 3"]);
+        this.console.writeLine(`${await fails.wait()} ${await fails.readError()}`);
+        const seen = await Async.parallel(this.signalled(), this.signal());
+        this.console.writeLine(seen.join(" "));
+    }
+
+    private async string signalled()
+    {
+        await this.process.waitForSignal(PosixSignal.SIGHUP);
+
+        return "signalled";
+    }
+
+    private async string signal()
+    {
+        const sent = await this.process.run("sh", ["-c", "kill -HUP $PPID"]);
+
+        return `sent ${sent.exitCode}`;
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/processes") <(cat <<'OUTPUT'
+2 out err
+Process.run: sleep ran past its timeout
+one
+two
+
+0
+3 no
+
+signalled sent 0
+OUTPUT
+)
+echo "The native program ran its processes as expected."
+}
+
 text_parse() {
 cd "$project"
 "$sharp" new console text-parse-app
@@ -10402,7 +10576,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
