@@ -171,33 +171,43 @@ impl<'program> Front<'program> {
         self.may_be_unset(field) && !self.removed(field) && (self.script || self.storage(field) == Type::Mixed)
     }
 
-    /// Whether the property holds a shared value, which `$object->name = &$value` makes some other variable hold too.
-    pub(super) fn celled(&self, field: &Field<'_>) -> bool {
-        if self.script || field.name.is_empty() || !self.bound_in.contains_key(field.name) {
-            return false;
-        }
-        let celled = self.celled.get_or_init(|| {
+    /// Each property name some `&` binds or a call passes where the function keeps the reference, with the classes
+    /// that declare such a property: the classes a binder stands in, and those above them.
+    fn cells(&self) -> &HashMap<Vec<u8>, HashSet<Vec<u8>>> {
+        self.celled.get_or_init(|| {
             let mut found: HashMap<Vec<u8>, HashSet<Vec<u8>>> = HashMap::default();
-            for (name, binders) in &self.bound_in {
-                for binder in binders {
-                    let Some(binder) = self.class_named(binder) else {
-                        continue;
-                    };
-                    // The binder's own property, or one its ancestors declare.
-                    for above in self.closure(binder) {
-                        found.entry(name.clone()).or_default().insert(self.classes[above].full.to_vec());
-                    }
+            let mut binders: Vec<(Vec<u8>, usize)> = Vec::new();
+            for (name, classes) in &self.bound_in {
+                binders.extend(classes.iter().filter_map(|class| Some((name.clone(), self.class_named(class)?))));
+            }
+            if !self.script {
+                for class in 0..self.classes.len() {
+                    binders.extend(self.kept_properties(class).into_iter().map(|name| (name.to_vec(), class)));
                 }
             }
-            found
-        });
+            for (name, binder) in binders {
+                // The binder's own property, or one its ancestors declare.
+                for above in self.closure(binder) {
+                    found.entry(name.clone()).or_default().insert(self.classes[above].full.to_vec());
+                }
+            }
 
-        celled.get(field.name).is_some_and(|declared| declared.contains(field.declared_by))
+            found
+        })
+    }
+
+    /// Whether the property holds a shared value, which `$object->name = &$value` makes some other variable hold too.
+    pub(super) fn celled(&self, field: &Field<'_>) -> bool {
+        if self.script || field.name.is_empty() {
+            return false;
+        }
+
+        self.cells().get(field.name).is_some_and(|declared| declared.contains(field.declared_by))
     }
 
     /// Whether any class binds a property of the name, so a read of the name may reach a shared value.
     pub(super) fn bound_named(&self, name: &[u8]) -> bool {
-        !self.script && self.bound_in.contains_key(name)
+        !self.script && self.cells().contains_key(name)
     }
 
     /// The type of the property's place in an object.
