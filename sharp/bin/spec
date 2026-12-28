@@ -1717,6 +1717,10 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     foreach ($differ as $id => $problems) {
         echo "differs: $id: " . implode('; ', $problems) . "\n";
     }
+    ksort($refused);
+    foreach ($refused as $id => $error) {
+        echo "refused: $id: " . native_refusal($error) . "\n";
+    }
     echo count($same) . " of $total examples that run give the same on the native build.\n";
     echo count($refused) . ' are refused by the compiler, ' . ($total - count($examples)) . ' are left out by the runner, and '
         . count($differ) . " compile and give a different result.\n";
@@ -1727,6 +1731,19 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     }
 
     return $lost === [] ? 0 : 1;
+}
+
+/** The first line of what the native compiler said that is an error, or its first line. */
+function native_refusal(string $output): string
+{
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $output)), static fn (string $line): bool => $line !== ''));
+    foreach ($lines as $line) {
+        if (preg_match('/^(error|Error)\b|: error/', $line)) {
+            return $line;
+        }
+    }
+
+    return $lines[0] ?? 'no output';
 }
 
 /**
