@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
@@ -68,7 +69,7 @@ impl<'program> Front<'program> {
     /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
-        if field.name.is_empty() {
+        if field.name.is_empty() || self.celled(field) {
             return false;
         }
         // A property with no type starts as null, and holds nothing once an `unset` removes it.
@@ -170,14 +171,55 @@ impl<'program> Front<'program> {
         self.may_be_unset(field) && !self.removed(field) && (self.script || self.storage(field) == Type::Mixed)
     }
 
-    /// The type of the property's place in an object.
-    pub(super) fn storage(&self, field: &Field<'_>) -> Type {
-        if self.boxed_unset(field) { Type::Mixed } else { field.kind.0 }
+    /// Whether the property holds a shared value, which `$object->name = &$value` makes some other variable hold too.
+    pub(super) fn celled(&self, field: &Field<'_>) -> bool {
+        if self.script || field.name.is_empty() || !self.bound_in.contains_key(field.name) {
+            return false;
+        }
+        let celled = self.celled.get_or_init(|| {
+            let mut found: HashMap<Vec<u8>, HashSet<Vec<u8>>> = HashMap::default();
+            for (name, binders) in &self.bound_in {
+                for binder in binders {
+                    let Some(binder) = self.class_named(binder) else {
+                        continue;
+                    };
+                    // The binder's own property, or one its ancestors declare.
+                    for above in self.closure(binder) {
+                        found.entry(name.clone()).or_default().insert(self.classes[above].full.to_vec());
+                    }
+                }
+            }
+            found
+        });
+
+        celled.get(field.name).is_some_and(|declared| declared.contains(field.declared_by))
     }
 
-    /// The value of the property's type as its place holds it.
+    /// Whether any class binds a property of the name, so a read of the name may reach a shared value.
+    pub(super) fn bound_named(&self, name: &[u8]) -> bool {
+        !self.script && self.bound_in.contains_key(name)
+    }
+
+    /// The type of the property's place in an object.
+    pub(super) fn storage(&self, field: &Field<'_>) -> Type {
+        if self.celled(field) {
+            Type::Object
+        } else if self.boxed_unset(field) {
+            Type::Mixed
+        } else {
+            field.kind.0
+        }
+    }
+
+    /// The value of the property's type as its place holds it, which a shared value holds for a property of one.
     pub(super) fn stored(&self, field: &Field<'_>, value: mir::Expression) -> mir::Expression {
-        if self.boxed_unset(field) { boxed(field.kind.0, value) } else { value }
+        if self.celled(field) {
+            mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![boxed(field.kind.0, value)])
+        } else if self.boxed_unset(field) {
+            boxed(field.kind.0, value)
+        } else {
+            value
+        }
     }
 
     /// What a read of each property that is a null pointer while unset throws, by its place.
@@ -211,6 +253,12 @@ impl<'program> Front<'program> {
         at: &impl HasSpan,
     ) -> Result<mir::Expression, Unsupported> {
         let read = |object| mir::Expression::Field(Box::new(object), class, index);
+        if self.celled(field) {
+            let given = vec![read(object)];
+            let value = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, given);
+
+            return Ok(mir::Expression::Cast(field.kind.0, Box::new(value)));
+        }
         if !self.may_be_unset(field) {
             return Ok(read(object));
         }

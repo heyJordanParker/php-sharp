@@ -15,6 +15,7 @@ use super::Field;
 use super::Front;
 use super::UNTOLD;
 use super::Unsupported;
+use super::boxed;
 use crate::mir;
 use crate::mir::Type;
 
@@ -100,6 +101,12 @@ impl<'program> Front<'program> {
                 let function = self.function_of(declared, &[SET_HOOK, property.name].concat());
 
                 mir::Statement::Evaluate(mir::Expression::Call(function, vec![object, value]))
+            }
+            None if self.celled(property) => {
+                let field = mir::Expression::Field(Box::new(object), id, index);
+                let given = vec![field, boxed(property.kind.0, value)];
+
+                mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
             }
             None => {
                 let value = Box::new(self.stored(property, value));

@@ -13,7 +13,7 @@ use crate::mir;
 use crate::mir::Type;
 
 /// The property under the entry the expression writes, at any depth.
-fn property_written<'held, 'tree>(expression: &'held Expression<'tree>) -> Option<&'held Expression<'tree>> {
+pub(super) fn property_written<'held, 'tree>(expression: &'held Expression<'tree>) -> Option<&'held Expression<'tree>> {
     let mut held = match expression {
         Expression::Assignment(assignment) => assignment.lhs,
         Expression::UnaryPostfix(unary) => unary.operand,
