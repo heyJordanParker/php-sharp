@@ -8528,7 +8528,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                 }
                 _ => {
-                    let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+                    let found = self.checked.types().expression_type(expression).types.iter().map(|a| a.get_id().to_string()).collect::<Vec<_>>();
                     self.refuse(expression, Box::leak(format!("DIAG {found:?}").into_boxed_str()))
                 }
             },
