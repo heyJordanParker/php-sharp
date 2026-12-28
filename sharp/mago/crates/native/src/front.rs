@@ -5017,7 +5017,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 (None, Some(items)) => {
                     let keys: Vec<TUnion> = items.keys().map(ArrayKey::to_union).collect();
 
-                    let value = one(items.values().map(|(_, value)| value).collect());
+                    // Items of one type and `null`s hold a `T?`.
+                    let given: Vec<&TUnion> =
+                        items.values().map(|(_, value)| value).filter(|value| !value.is_null()).collect();
+                    let nulls = given.len() < items.len();
+                    let value = one(given).map(|value| if nulls { nullable(value) } else { value });
 
                     // A shape whose items differ is a `Map` of values of any type.
                     (one(keys.iter().collect())?, value.unwrap_or(Concrete::Value(Type::Mixed)))
