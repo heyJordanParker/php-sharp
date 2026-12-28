@@ -155,6 +155,7 @@ impl<'program> Front<'program, '_> {
                 returns: Some(Type::Mixed),
                 yields: None,
                 any_items: false,
+                copies: Vec::new(),
                 field: None,
             };
             let held = info.fields.get(name).or_else(|| info.statics.as_ref()?.fields.get(name));

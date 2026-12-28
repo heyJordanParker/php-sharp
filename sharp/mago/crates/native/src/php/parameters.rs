@@ -232,19 +232,6 @@ impl Front<'_> {
         mir::Expression::Around(Vec::new(), Box::new(call), body.back.split_off(from))
     }
 
-    /// The array a call spreads into a variadic parameter, each of its values checked against the parameter's type.
-    fn spread(
-        &mut self,
-        body: &mut Body,
-        parameter: &FunctionLikeParameter<'_>,
-        source: &Expression<'_>,
-        told: &[u8],
-    ) -> Result<mir::Expression, Unsupported> {
-        let source = self.value_of(body, source, Type::Mixed)?;
-
-        self.spread_checked(body, parameter, source, told)
-    }
-
     /// The array, each of its values checked against the parameter's type.
     fn spread_checked(
         &mut self,
@@ -494,6 +481,7 @@ impl Front<'_> {
     pub(super) fn variadic(
         &mut self,
         body: &mut Body,
+        names: (usize, usize),
         parameter: &FunctionLikeParameter<'_>,
         arguments: &[Argument<'_>],
         told: impl Fn(usize) -> Vec<u8>,
@@ -501,7 +489,11 @@ impl Front<'_> {
         if parameter.ampersand.is_some() {
             return self.referenced_variadic(body, parameter, arguments, told);
         }
-        let element = self.kind(parameter, parameter.hint.as_ref())?;
+        // The parameter's type reads the names of the function's own file, and each argument those of the call.
+        let outer = self.enter(names);
+        let element = self.kind(parameter, parameter.hint.as_ref());
+        self.enter(outer);
+        let element = element?;
         let mut items = Vec::with_capacity(arguments.len());
         for (position, argument) in arguments.iter().enumerate() {
             items.push(match argument {
@@ -510,7 +502,12 @@ impl Front<'_> {
                     mir::Item::Next(boxed(element.0, value))
                 }
                 Argument::Positional(one) => {
-                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position))?)
+                    let source = self.value_of(body, one.value, Type::Mixed)?;
+                    let outer = self.enter(names);
+                    let checked = self.spread_checked(body, parameter, source, &told(position));
+                    self.enter(outer);
+
+                    mir::Item::Spread(checked?)
                 }
                 Argument::Named(_) => return self.refuse(argument, "A named argument of a variadic parameter"),
             });
