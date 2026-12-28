@@ -12685,3 +12685,45 @@ class Sized extends Base
 
     Ok(())
 }
+
+/// PHP lets a class read and write a protected property of an object of a sibling class, which both inherit.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_class_reaches_a_protected_property_of_a_sibling_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+abstract class Id
+{
+    protected string $uid = '';
+
+    public function uid(): string
+    {
+        return $this->uid;
+    }
+}
+
+class Plain extends Id
+{
+}
+
+class Maker extends Id
+{
+    public static function start(int $none): int
+    {
+        $plain = new Plain();
+        $plain->uid = 'abc';
+        echo $plain->uid, $plain->uid(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Maker.php", source)], b"Maker", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "abcabc\n0\n");
+
+    Ok(())
+}

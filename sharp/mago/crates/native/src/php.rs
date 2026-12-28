@@ -3404,7 +3404,13 @@ impl<'program> Front<'program> {
         };
         let property = Rc::clone(&self.used[id.0].properties[index]);
         let below = self.closure(class).contains(&self.class) || self.closure(self.class).contains(&class);
-        if !property.public && !below {
+        // A protected property is reached from a class that shares the class declaring it, as a sibling's object is.
+        let declared = self.class_named(property.declared_by);
+        let shared = !property.private
+            && declared.is_some_and(|declared| {
+                self.closure(declared).contains(&self.class) || self.closure(self.class).contains(&declared)
+            });
+        if !property.public && !below && !shared {
             return self.refuse(access.object, "A property PHP lets no other class reach");
         }
 
