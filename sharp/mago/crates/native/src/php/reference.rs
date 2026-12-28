@@ -333,17 +333,14 @@ impl Front<'_> {
         // The array, where no place holds it: read each turn, and written back with the entry's reference in it.
         let mut copied = None;
         let (place, named) = match each.expression {
+            // A property of an object whose class is found while the program runs is read, and written back.
+            Expression::Access(Access::Property(access)) if self.found_by_name(body, access) => {
+                (self.read_into_local(body, each.expression, &mut turn, &mut copied)?, None)
+            }
             Expression::Variable(Variable::Direct(_)) | Expression::Access(_) => {
                 (self.array_place(body, each.expression)?, None)
             }
-            Expression::ArrayAccess(_) => {
-                let array = body.temporary((Type::Mixed, None));
-                let read = self.value_of(body, each.expression, Type::Mixed)?;
-                turn.push(mir::Statement::Set(array, read));
-                copied = Some(array);
-
-                (mir::Place::Local(array), None)
-            }
+            Expression::ArrayAccess(_) => (self.read_into_local(body, each.expression, &mut turn, &mut copied)?, None),
             Expression::Variable(variable) if body.named_variables.is_some() => {
                 let array = body.temporary((Type::Mixed, None));
                 let (read, _) = self.named_read(body, each.expression, variable)?;
@@ -364,6 +361,23 @@ impl Front<'_> {
         }
 
         Ok(turn)
+    }
+
+    /// The place of a local that takes the array the expression reads, which a loop by reference then shares the
+    /// entries of.
+    fn read_into_local(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        turn: &mut Vec<mir::Statement>,
+        copied: &mut Option<mir::Local>,
+    ) -> Result<mir::Place, Unsupported> {
+        let array = body.temporary((mir::Type::Mixed, None));
+        let read = self.value_of(body, expression, mir::Type::Mixed)?;
+        turn.push(mir::Statement::Set(array, read));
+        *copied = Some(array);
+
+        Ok(mir::Place::Local(array))
     }
 
     /// A write of a part of a shared variable, which a local of its own takes, holds the write and gives back.

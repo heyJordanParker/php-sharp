@@ -13447,6 +13447,10 @@ class Report
     {
         $shape->radius = $shape->radius + 1;
         sort($shape->sizes);
+        foreach ($shape->sizes as &$size) {
+            $size = $size * 2;
+        }
+        unset($size);
 
         return $shape->name() . $shape->radius . implode(',', $shape->sizes);
     }
@@ -13464,7 +13468,7 @@ class Report
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "circle41,2,3\n0\n");
+    assert_eq!(compiled(&program)?, "circle42,4,6\n0\n");
 
     Ok(())
 }
