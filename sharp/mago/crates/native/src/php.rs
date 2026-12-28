@@ -182,6 +182,7 @@ fn lower_reached(
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
     let mut traced = false;
+    let mut unsets = HashSet::default();
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
@@ -205,6 +206,7 @@ fn lower_reached(
         anonymous::leave_dormant(&mut classes, reached);
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
+        unset::names(Node::Program(program), &mut unsets);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
@@ -255,6 +257,7 @@ fn lower_reached(
         clones_any: false,
         reflects: false,
         discarded: false,
+        unsets,
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -605,6 +608,8 @@ struct Front<'program> {
     reflects: bool,
     /// Whether the call being written has its result dropped, as a statement of that call alone does.
     discarded: bool,
+    /// The names of the properties an `unset` somewhere in the program removes.
+    unsets: HashSet<Vec<u8>>,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -2860,11 +2865,8 @@ impl<'program> Front<'program> {
                     written.extend(self.loose_unset(body, value)?);
                 }
             }
-            Statement::Unset(unset)
-                if let [value] = unset.values.as_slice()
-                    && let Some(unset) = self.field_unset(body, value)? =>
-            {
-                written.push(unset);
+            Statement::Unset(unset) if let Some(unset) = self.field_unsets(body, unset.values.as_slice())? => {
+                written.extend(unset);
             }
             Statement::Unset(unset)
                 if !self.script
@@ -3840,7 +3842,7 @@ impl<'program> Front<'program> {
                         if !again || body.unset.contains(&index) {
                             return self.refuse(expression, "This write to a property");
                         }
-                        let read = self.field_read(body, object.clone(), class, index, &property)?;
+                        let read = self.field_read(body, object.clone(), (class, index), &property, expression)?;
                         let operand = match value {
                             Some(value) => self.value(body, value)?,
                             None => one,
@@ -4313,7 +4315,7 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "A property read before it is set");
                 }
 
-                Ok((self.field_read(body, object, class, index, &property)?, property.kind.0))
+                Ok((self.field_read(body, object, (class, index), &property, expression)?, property.kind.0))
             }
             _ => self.refuse(expression, "This expression"),
         }
