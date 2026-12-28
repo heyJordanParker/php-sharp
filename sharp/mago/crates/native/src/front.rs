@@ -4890,7 +4890,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let made = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new());
         let value = ok.fields.get(b"value".as_slice()).copied();
         let error = err.fields.get(b"error".as_slice()).copied();
-        let (Some(thrown), Some(made), Some((value, _)), Some((error, kind))) = (thrown, made, value, error) else {
+        let (Some(thrown), Some(made), Some((value, gives)), Some((error, kind))) = (thrown, made, value, error) else {
             return self.refuse(expression, REFUSED);
         };
         let held = body.temporary(Type::Object);
@@ -4902,14 +4902,14 @@ impl<'program, 'check> Front<'program, 'check> {
             _ => return self.refuse(expression, REFUSED),
         };
         let set = mir::Statement::Set(held, self.expression(body, operand)?);
-        let returns = mir::Statement::If {
-            condition: is_case(held, err.id, tag),
-            then: vec![mir::Statement::Return(Some(mir::Expression::New(thrown.id, made.id, vec![error])))],
-            otherwise: Vec::new(),
-        };
+        let thrown = mir::Expression::New(thrown.id, made.id, vec![error]);
+        // The return ends what the statement holds so far, as it does after a `??`.
         let value = read(ok.id, value);
+        let returned = mir::Expression::Leave(Box::new(mir::Statement::Return(Some(thrown))), gives);
+        let value =
+            mir::Expression::Conditional(Box::new(is_case(held, err.id, tag)), Box::new(returned), Box::new(value));
 
-        Ok(mir::Expression::Around(vec![set, returns], Box::new(value), Vec::new()))
+        Ok(mir::Expression::Around(vec![set], Box::new(value), Vec::new()))
     }
 
     /// The call that works out the computed property `property` of `object`, when it reads one. `receiver` is the
