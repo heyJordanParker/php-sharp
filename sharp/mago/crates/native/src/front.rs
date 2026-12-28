@@ -146,6 +146,10 @@ mod members;
 mod methods;
 mod number;
 mod parse;
+mod plain;
+pub use plain::PlainChild;
+pub use plain::plain_outside;
+pub use plain::stub_name;
 mod reflect;
 mod request;
 mod tasks;
@@ -162,6 +166,8 @@ const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
 const DISPOSABLE: &[u8] = b"sharp\\disposable";
+/// The interface the engine declares for a type that states what `==` means.
+const EQUATABLE: &[u8] = b"sharp\\equatable";
 
 /// What the front end does not compile yet, and the file and offset that write it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +217,8 @@ const SET: &[u8] = b"[set]";
 const BUILT: &[u8] = b"#built";
 /// What follows a property's name in the name of the method its `set` or its `willSet` runs as.
 const SETS: &[u8] = b"#set";
+/// What follows the name of an `extern` property in the name of the method that reads it by name.
+const READS: &[u8] = b"#read";
 const WILL_SETS: &[u8] = b"#will";
 const LAZY: &[u8] = b"#lazy";
 
@@ -808,6 +816,8 @@ pub struct Declared {
     unset: Vec<Vec<u8>>,
     /// The properties it declares `abstract`, each held as a field a subclass's own takes the place of.
     abstract_fields: Vec<Vec<u8>>,
+    /// The properties it declares with `override`, which take the place of a property of the class it extends.
+    override_properties: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
@@ -821,6 +831,8 @@ pub struct Declared {
     constructs: bool,
     /// Whether it declares a constructor with no statement, which leaves a promoted parameter's value as it arrives.
     empty_constructor: bool,
+    /// Whether building an object of the class has an effect, because a plain class it extends constructs it.
+    impure_construction: bool,
     /// What `constructor()` gives of the constructor the class declares or inherits.
     reflected: Option<reflect::Reflected>,
     /// The properties and fields it declares, as reflection reads them.
@@ -942,6 +954,36 @@ pub struct Tables {
     facts: Vec<mir::Facts>,
     /// Whether the program runs the project's tests.
     tests: bool,
+    /// The classes of plain PHP that classes of the program extend, by their lowercase names.
+    plain: HashMap<Vec<u8>, Plain>,
+}
+
+/// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
+/// with, which the fields of each class below it follow.
+#[derive(Debug, Clone)]
+pub struct Plain {
+    pub name: Vec<u8>,
+    pub fields: Vec<Type>,
+}
+
+/// The lowercase names of the classes of plain PHP that `declared` extends: each base that no declaration of the
+/// program is.
+#[must_use]
+pub fn plain_bases(declared: &[Declared]) -> BTreeSet<Vec<u8>> {
+    let known: BTreeSet<&[u8]> = declared.iter().map(|class| class.key.as_slice()).collect();
+
+    declared
+        .iter()
+        .flat_map(|class| class.implements.iter())
+        .map(|(base, _)| base)
+        .filter(|base| {
+            !known.contains(base.as_slice())
+                && !base.eq_ignore_ascii_case(DISPOSABLE)
+                && !base.eq_ignore_ascii_case(EQUATABLE)
+                && !base.eq_ignore_ascii_case(JSON_SERIALIZABLE)
+        })
+        .cloned()
+        .collect()
 }
 
 /// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
@@ -1169,6 +1211,7 @@ pub fn bindings(
         received: HashSet::default(),
         effects: None,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
@@ -1613,6 +1656,7 @@ impl Tables {
         records: Option<&str>,
         bindings: &[Bound],
         tests: bool,
+        plain: HashMap<Vec<u8>, Plain>,
     ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
@@ -1621,6 +1665,18 @@ impl Tables {
             interfaces.into_iter().map(|interface| (interface.key.clone(), interface)).collect();
         let mut templates: HashMap<Vec<u8>, Declared> =
             declared.into_iter().map(|class| (class.key.clone(), class)).collect();
+        // The fields of a class of plain PHP come first in each class that extends it, as its own code reads them.
+        for template in templates.values_mut() {
+            let found = template.implements.iter().find_map(|(base, _)| plain.get(base));
+            if let Some(found) = found {
+                let named = found
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(at, kind)| (format!("#plain{at}").into_bytes(), Written::Value(*kind)));
+                template.fields.splice(0..0, named);
+            }
+        }
         inheritance::flatten(&mut templates)?;
         let mut instances: BTreeSet<Instance> = templates
             .values()
@@ -1745,8 +1801,12 @@ impl Tables {
                 }
             }
             // The engine declares `Disposable` and `JsonSerializable`, so no file of the program does.
-            let built_in =
-                |base: &[u8]| base == DISPOSABLE || base == JSON_SERIALIZABLE || interfaces.contains_key(base);
+            let built_in = |base: &[u8]| {
+                base == DISPOSABLE
+                    || base == JSON_SERIALIZABLE
+                    || interfaces.contains_key(base)
+                    || plain.contains_key(base)
+            };
             if let Some(base) = template.implements.iter().find(|(base, _)| !built_in(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
@@ -1791,6 +1851,7 @@ impl Tables {
                 interface: false,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
+                uses: Vec::new(),
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
@@ -2010,6 +2071,7 @@ impl Tables {
                     interface: false,
                     restricted: Vec::new(),
                     signatures: Vec::new(),
+                    uses: Vec::new(),
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
@@ -2225,6 +2287,7 @@ impl Tables {
                 interface: false,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
+                uses: Vec::new(),
             };
 
             (class, building, ending)
@@ -2365,6 +2428,7 @@ impl Tables {
             records,
             facts,
             tests,
+            plain,
         };
         tables.add_struct_equalities(&structs);
         tables.key_classes();
@@ -2537,6 +2601,13 @@ impl Tables {
         }
     }
 
+    /// The class of plain PHP that the class extends, or one of the classes above it does.
+    fn plain_base(&self, class: &[u8]) -> Option<&Plain> {
+        let root = inheritance::lineage(&self.templates, class).pop()?;
+
+        root.implements.iter().find_map(|(base, _)| self.plain.get(base))
+    }
+
     /// The program of the functions [`lower`] wrote for each file.
     #[must_use]
     pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
@@ -2607,6 +2678,7 @@ impl Tables {
                 interface: false,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
+                uses: Vec::new(),
                 json: None,
                 writes: None,
                 keyed: None,
@@ -4011,6 +4083,7 @@ pub fn declare(
         received: HashSet::default(),
         effects,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
 
     let statements = checked.program().statements.as_slice();
@@ -4034,6 +4107,8 @@ pub struct Lowered {
     /// Each generic class and method the file's code uses. A function that uses one `tables` does not hold calls no
     /// real function, so the program is lowered again with it.
     pub used: BTreeSet<Specialization>,
+    /// Each class of plain PHP the file makes or calls, with each method it calls.
+    pub plain: BTreeSet<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The functions of the methods and constructors of the classes `checked` declares.
@@ -4057,6 +4132,7 @@ pub fn lower(
         received,
         effects: None,
         any_items: Cell::default(),
+        plain: RefCell::default(),
     };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
@@ -4153,7 +4229,7 @@ pub fn lower(
         }
     }
 
-    Ok(Lowered { functions, used: front.used.into_inner() })
+    Ok(Lowered { functions, used: front.used.into_inner(), plain: front.plain.into_inner() })
 }
 
 struct Front<'program, 'check> {
@@ -4172,6 +4248,9 @@ struct Front<'program, 'check> {
     effects: Option<&'check Effects>,
     /// Whether the next value `expression_as` lowers lands where an `Iterable` of values of any type is read.
     any_items: Cell<bool>,
+    /// Each class of plain PHP the code makes or calls, with each method it calls, where the method is empty for a
+    /// class it only makes.
+    plain: RefCell<BTreeSet<(Vec<u8>, Vec<u8>)>>,
 }
 
 fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
@@ -4267,6 +4346,9 @@ struct Body<'tables> {
     yields: Option<Type>,
     /// Whether the body gives an `Iterable` of values of any type.
     any_items: bool,
+    /// The copies of the `extern` collections a statement changes in place: what reads each before the statement, and
+    /// what writes it back after.
+    copies: Vec<(mir::Statement, mir::Statement)>,
     /// The name of the field `field` reads and writes, in an accessor, and the class of the static one.
     field: Option<(Vec<u8>, Option<Instance>)>,
     /// The operands of the check being lowered, each already held by a local.
@@ -4672,6 +4754,7 @@ impl<'program, 'check> Front<'program, 'check> {
             static_constructor: false,
             unset: Vec::new(),
             abstract_fields: Vec::new(),
+            override_properties: Vec::new(),
             methods,
             defaults,
             late: Vec::new(),
@@ -4679,6 +4762,7 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs: false,
             empty_constructor: false,
+            impure_construction: false,
             reflected: None,
             members: Vec::new(),
             reflected_methods: Vec::new(),
@@ -5116,6 +5200,21 @@ impl<'program, 'check> Front<'program, 'check> {
             };
 
             return Some(Concrete::Map(Box::new(key), Box::new(value)));
+        }
+        // The array a test of a value narrows to, beside the `Map` object `new` makes, is the one `Map` they both are.
+        if let [left, right] = found.types.as_ref() {
+            for (array, object) in [(left, right), (right, left)] {
+                if let TAtomic::Object(TObject::Named(held)) = object
+                    && held.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Map")
+                    && let Some([key, value]) = held.type_parameters.as_deref()
+                    && let Some(Concrete::Map(of_key, of_value)) =
+                        self.concrete(&TUnion::from_atomic(array.clone()), arguments)
+                    && self.concrete(key, arguments).as_ref() == Some(&*of_key)
+                    && self.concrete(value, arguments).as_ref() == Some(&*of_value)
+                {
+                    return Some(Concrete::Map(of_key, of_value));
+                }
+            }
         }
         // `T|Async<T>` is held as its `Async`.
         if let [left, right] = found.types.as_ref() {
@@ -5810,6 +5909,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut constructs = false;
         let mut empty_constructor = false;
         let mut abstract_fields = Vec::new();
+        let mut override_properties = Vec::new();
         // Each parameter of an event is a property of it.
         for parameter in class.event.into_iter().flat_map(|parameters| &parameters.parameters) {
             let written = self.parameter(parameter, &type_parameters)?;
@@ -5818,6 +5918,14 @@ impl<'program, 'check> Front<'program, 'check> {
             constructs = true;
         }
         for member in class.members {
+            if let ClassLikeMember::Property(property) = member
+                && !is_static_property(property)
+                && property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Override(_)))
+            {
+                for variable in property.variables() {
+                    override_properties.push(variable_name(variable.name));
+                }
+            }
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) if is_lazy(property) => {
                     if redispatches(&property.modifiers) {
@@ -5837,6 +5945,20 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 ClassLikeMember::Property(Property::Computed(property)) => {
                     methods.push(self.computed_property(property, &type_parameters)?);
+                }
+                ClassLikeMember::Property(Property::Hooked(property)) if is_extern(property) => {
+                    let Some(hint) = &property.hint else {
+                        return self.refuse(member, "A property with no type");
+                    };
+                    let variable = property.item.variable().name;
+                    let name = variable_name(variable);
+                    let mut read = self.run_property(&property.modifiers, variable, hint, &type_parameters)?;
+                    read.name = [name.as_slice(), READS].concat();
+                    read.computed = false;
+                    methods.push(read);
+                    if property.hook_list.hooks.iter().any(writes) {
+                        methods.push(declared_accessor(setter(&name), self.written(hint, &type_parameters)?, false));
+                    }
                 }
                 ClassLikeMember::Property(read @ Property::Hooked(property)) if self.accessors(property).is_some() => {
                     let Some(accessors) = self.accessors(property) else {
@@ -6064,6 +6186,7 @@ impl<'program, 'check> Front<'program, 'check> {
             static_constructor,
             unset,
             abstract_fields,
+            override_properties,
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
@@ -6071,6 +6194,10 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs,
             empty_constructor,
+            impure_construction: mago_analyzer::effects::constructs_with_effect(
+                self.codebase,
+                self.codebase.class_key(word(self.checked.names().get(class.name))),
+            ),
             reflected,
             members,
             reflected_methods,
@@ -6342,6 +6469,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 static_constructor: false,
                 unset: Vec::new(),
                 abstract_fields: Vec::new(),
+                override_properties: Vec::new(),
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),
@@ -6350,6 +6478,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 base: None,
                 constructs: false,
                 empty_constructor: false,
+                impure_construction: false,
                 reflected: None,
                 members: Vec::new(),
                 reflected_methods: Vec::new(),
@@ -6500,6 +6629,7 @@ impl<'program, 'check> Front<'program, 'check> {
     /// Whether an object holds a value for the property.
     fn has_slot(&self, property: &'program Property<'program>) -> bool {
         match property {
+            Property::Hooked(hooked) if is_extern(hooked) => false,
             Property::Hooked(hooked) => {
                 self.accessors(hooked).is_none() || self.checked.names().has_storage(&hooked.hook_list)
             }
@@ -6917,7 +7047,8 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
         // A class that declares no constructor takes its base's parameters and passes them on.
-        let extends = tables.templates.get(&instance.class).is_some_and(|template| template.base.is_some());
+        let extends = tables.templates.get(&instance.class).is_some_and(|template| template.base.is_some())
+            || tables.plain_base(&instance.class).is_some();
         let passed: Vec<mir::Local> = if declared.is_none() && extends {
             signature.parameters.iter().map(|kind| body.temporary(*kind)).collect()
         } else {
@@ -7059,6 +7190,7 @@ impl<'program, 'check> Front<'program, 'check> {
             returns: Some(Type::Object),
             yields: None,
             any_items: false,
+            copies: Vec::new(),
             field: None,
         };
         let object = || Box::new(mir::Expression::Statics(statics.class));
@@ -7146,6 +7278,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 returns: None,
                 yields: None,
                 any_items: false,
+                copies: Vec::new(),
                 field: None,
             };
             let MethodBody::Concrete(block) = &method.body else {
@@ -7261,6 +7394,7 @@ impl<'program, 'check> Front<'program, 'check> {
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
             yields: signature.yields,
             any_items: signature.any_items,
+            copies: Vec::new(),
             field: None,
         };
         if !signature.is_static {
@@ -7429,6 +7563,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     mir::Statement::Return(Some(read)),
                 ]
             }
+            Code::Extern(key) => self.extern_body(&mut body, instance, signature, &method, key)?,
             Code::Store => {
                 let (object, class, index, _) = self.own_field(&body, &method.name_span)?;
                 let Some((value, _)) = body.read(b"value") else {
@@ -7727,7 +7862,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let (tested, held) = self.tested(body, object)?;
         let kind = self.type_of(body, expression)?;
         let receiver = mir::Expression::Local(held);
-        let value = match self.computed(body, expression, object, property, Some(receiver.clone()))? {
+        let extern_read = self
+            .class_of(body, object)
+            .and_then(|instance| self.accessor(body.tables, &instance, &[name.value, READS].concat()));
+        let computed = match extern_read {
+            Some((get, ..)) => Some(get.call(vec![receiver.clone()])),
+            None => self.computed(body, expression, object, property, Some(receiver.clone()))?,
+        };
+        let value = match computed {
             Some(value) if kind.is_maybe() && !gives_maybe(body, &value) => mir::Expression::Some(Box::new(value)),
             Some(value) => value,
             None => {
@@ -7836,6 +7978,12 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(found) = self.concrete(union, body.arguments) else {
             return (Type::Mixed, TableAnswer::Any);
         };
+
+        Self::answer_of(&found)
+    }
+
+    /// What a value of any type is read as, where it is a value of `found`.
+    fn answer_of(found: &Concrete) -> (Type, TableAnswer) {
         let nullable = matches!(found, Concrete::Nullable(_));
         match found.kind() {
             kind @ (Type::Bool
@@ -7845,7 +7993,7 @@ impl<'program, 'check> Front<'program, 'check> {
             | Type::MaybeBool
             | Type::MaybeInt
             | Type::MaybeFloat) => (kind, TableAnswer::Scalar { nullable }),
-            kind @ (Type::List(_) | Type::Table { .. }) => match any_shape(&found) {
+            kind @ (Type::List(_) | Type::Table { .. }) => match any_shape(found) {
                 Some(shape) => (kind, TableAnswer::Collection(shape)),
                 None => (Type::Mixed, TableAnswer::Any),
             },
@@ -7957,6 +8105,19 @@ impl<'program, 'check> Front<'program, 'check> {
                 Expression::ConstantAccess(name) if let Some((_, Type::Mixed)) = body.read(name.name.value()) => {
                     Ok(Type::Mixed)
                 }
+                _ if self.is_plain_call(body, expression) => Ok(Type::Mixed),
+                // The two branches of a `?:` the checker joins into several types are one type when they agree, and a
+                // branch that reads a variable the test binds is the type of the other.
+                Expression::Conditional(conditional) if binds_branch(conditional) => {
+                    self.type_of(body, conditional.r#else)
+                }
+                Expression::Conditional(conditional)
+                    if let Some(then) = conditional.then
+                        && let Ok(right) = self.type_of(body, conditional.r#else)
+                        && self.type_of(body, then).is_ok_and(|left| left == right) =>
+                {
+                    Ok(right)
+                }
                 _ => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
             },
         }
@@ -8000,7 +8161,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(());
                 }
                 Some(Err(unsupported)) => Err(unsupported),
-                None => self.statement(body, statement, written),
+                None => self.copied_statement(body, statement, written),
             };
             match lowered {
                 Ok(()) => {}
@@ -8014,6 +8175,28 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 Err(unsupported) => return Err(unsupported),
             }
+        }
+
+        Ok(())
+    }
+
+    /// Writes the statement, with the copies of the `extern` collections it changes in place read before it and
+    /// written back after it.
+    fn copied_statement(
+        &self,
+        body: &mut Body<'_>,
+        statement: &Statement<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        let (mark, start) = (body.copies.len(), written.len());
+        self.statement(body, statement, written)?;
+        if body.copies.len() > mark {
+            let copies = body.copies.split_off(mark);
+            let after: Vec<mir::Statement> = copies.iter().map(|(_, after)| after.clone()).collect();
+            let tail = written.split_off(start);
+            written.extend(copies.into_iter().map(|(before, _)| before));
+            written.extend(tail);
+            written.extend(after);
         }
 
         Ok(())
@@ -8734,6 +8917,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 None => return self.refuse(expression, "A write of other than a local or a field"),
             },
             Expression::Access(Access::Property(access)) => {
+                if let Some(local) = self.extern_copy(body, access)? {
+                    return Ok(mir::Place::Local(local));
+                }
                 if self.written_through(body, access)?.is_some() {
                     return self.refuse(expression, "A change in place of a property with a `set` body");
                 }
@@ -9010,6 +9196,45 @@ impl<'program, 'check> Front<'program, 'check> {
         };
 
         Ok(mir::Statement::Evaluate(written))
+    }
+
+    /// The empty `Map` or `Set` that `new` of one with no values makes, or none for any other `new`.
+    fn new_empty(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        instantiation: &mago_syntax::cst::Instantiation<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        if instantiation.argument_list.as_ref().is_some_and(|list| !list.arguments.is_empty()) {
+            return Ok(None);
+        }
+        let name = match instantiation.class {
+            Expression::ConstantAccess(name) => &name.name,
+            Expression::Identifier(name) => name,
+            _ => return Ok(None),
+        };
+        let Some(list) = &instantiation.type_arguments else {
+            return Ok(None);
+        };
+        let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+        let mut held = Vec::new();
+        for hint in list.arguments.iter() {
+            let Some(found) = self.written(hint, &scope)?.with(body.arguments) else {
+                return Ok(None);
+            };
+            held.push(Box::new(found));
+        }
+        let found = match (name.value(), held.pop(), held.pop()) {
+            (b"Map", Some(value), Some(key)) => Concrete::Map(key, value),
+            (b"Set", Some(element), None) => Concrete::Set(element),
+            _ => return Ok(None),
+        };
+        let Some((key, value)) = self.table_types(body.tables, &found, expression)? else {
+            return Ok(None);
+        };
+        let values = value.map_or(mir::Element::Word, Type::element);
+
+        Ok(Some(mir::Expression::Table { key, values, entries: Vec::new() }))
     }
 
     /// What a `throw` throws.
@@ -9722,6 +9947,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some(_) => None,
                     None => self.constant(body, expression, access),
                 });
+                if value.is_none()
+                    && let Some(read) = self.plain_property(body, expression, access)?
+                {
+                    return Ok(read);
+                }
                 match value {
                     Some(found) => found,
                     None => {
@@ -9743,6 +9973,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 if self.is_weak_map(expression) {
                     return Ok(mir::Expression::Runtime("sharp_weak_map", Type::Object, Vec::new()));
                 }
+                // A `new Map<K, V>()` or `new Set<T>()` with no values is the empty one.
+                if let Some(empty) = self.new_empty(body, expression, instantiation)? {
+                    return Ok(empty);
+                }
                 let sharps = |instance: Instance| exception_of(&instance.class).is_some();
                 if self.class_of(body, expression).is_some_and(sharps) {
                     return self.thrown(body, expression);
@@ -9754,6 +9988,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some((class.id, constructor))
                 });
                 let Some((class, constructor)) = found else {
+                    if let Some(made) = self.plain_new(body, expression, instantiation)? {
+                        return Ok(made);
+                    }
                     return self.refuse(expression, "A `new` of other than a class of the program");
                 };
                 if constructor.takes_console {
@@ -11211,7 +11448,8 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let held = body.temporary(Type::Object);
         let object = self.expression(body, access.object)?;
-        let read = match self.accessor(body.tables, &instance, name.value) {
+        let reads = self.accessor(body.tables, &instance, &[name.value, READS].concat());
+        let read = match reads.or_else(|| self.accessor(body.tables, &instance, name.value)) {
             Some((get, ..)) => get.call(vec![mir::Expression::Local(held)]),
             None => {
                 let (class, index, _) = self.member(body, access.object, name.value)?;
@@ -12556,6 +12794,9 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
+            if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
+                return Ok(called);
+            }
             return self.refuse(expression, "A call of a method that is not the program's");
         };
         let names_a_class = |object: &Expression<'_>| {
@@ -13241,6 +13482,7 @@ impl<'program, 'check> Front<'program, 'check> {
             returns: Some(Type::Object),
             yields: None,
             any_items: false,
+            copies: Vec::new(),
             field: None,
             loops: Vec::new(),
         };
@@ -13405,6 +13647,7 @@ impl<'program, 'check> Front<'program, 'check> {
             returns,
             yields: None,
             any_items: false,
+            copies: Vec::new(),
             // A lambda holds no `field` of its accessor yet, so one that writes it is refused.
             field: None,
         };
@@ -14189,6 +14432,8 @@ enum Code<'program> {
     Store,
     /// The value of a `lazy` property, which its first read computes and keeps.
     Lazy(&'program Expression<'program>),
+    /// The read or the write of an `extern` property by the key, which the class above answers for.
+    Extern(&'program [u8]),
 }
 
 /// The accessors of a property that uses `field` or has a `set` body.
@@ -14202,6 +14447,30 @@ struct Accessors<'program> {
 }
 
 /// Whether the hook writes its property: a `set` or an `init`.
+/// Whether the property is `extern`, which holds no value: its class above reads and writes it by name.
+fn is_extern(property: &HookedProperty<'_>) -> bool {
+    property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_)))
+}
+
+/// The key the `extern` property is read and written under: the one `[Key]` names, else its own name.
+fn extern_key<'program>(property: &'program HookedProperty<'program>, name: &'program [u8]) -> &'program [u8] {
+    let attributes = property.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+    for attribute in attributes {
+        let written = attribute.name.value();
+        if written.rsplit(|byte| *byte == b'\\').next().is_none_or(|last| last != b"Key") {
+            continue;
+        }
+        let first = attribute.argument_list.as_ref().and_then(|list| list.arguments.first());
+        if let Some(Expression::Literal(Literal::String(key))) = first.and_then(|argument| argument.value())
+            && let Some(key) = key.value
+        {
+            return key;
+        }
+    }
+
+    name
+}
+
 fn writes(hook: &PropertyHook<'_>) -> bool {
     matches!(hook.name.value, b"set" | b"init")
 }
@@ -14241,6 +14510,7 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             declared_by: template.name.clone(),
             written: Vec::new(),
             word: None,
+            set: None,
             takes: Vec::new(),
             state: 0,
             writers,
@@ -14555,6 +14825,33 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
 fn accessor_runs<'program>(property: &'program HookedProperty<'program>) -> Vec<Runs<'program>> {
     let variable = property.item.variable();
     let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+    if is_extern(property) {
+        let key = extern_key(property, name);
+
+        return property
+            .hook_list
+            .hooks
+            .iter()
+            .filter(|hook| hook.name.value == b"get" || writes(hook))
+            .map(|hook| {
+                let sets = writes(hook);
+
+                Runs {
+                    name,
+                    receiver: None,
+                    parameters: None,
+                    condition: None,
+                    body: Code::Extern(key),
+                    assigned: sets.then_some(hook.name.span.start.offset),
+                    field: None,
+                    suffix: if sets { SETS } else { READS },
+                    name_span: hook.name.span,
+                    watched: false,
+                    observer: None,
+                }
+            })
+            .collect();
+    }
     let hooks = &property.hook_list.hooks;
     let gets = hooks.iter().any(|hook| hook.name.value == b"get" && hook_body(hook).is_some());
     let will = hooks.iter().any(|hook| hook.name.value == b"willSet");
@@ -14671,4 +14968,13 @@ fn gives_maybe(body: &Body<'_>, value: &mir::Expression) -> bool {
             .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
         _ => false,
     }
+}
+
+/// Whether the `?:` has a test that binds a variable, and takes that variable as its first branch.
+fn binds_branch(conditional: &mago_syntax::cst::Conditional<'_>) -> bool {
+    let Expression::Is(test) = conditional.condition.unparenthesized() else { return false };
+    let Pattern::Type(TypePattern { variable: Some(bound), .. }) = test.pattern else { return false };
+
+    matches!(conditional.then.map(Expression::unparenthesized),
+        Some(Expression::ConstantAccess(name)) if name.name.value() == bound.value)
 }

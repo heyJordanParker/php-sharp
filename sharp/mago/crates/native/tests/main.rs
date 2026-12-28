@@ -2773,6 +2773,100 @@ class Guard
 }
 
 #[test]
+fn a_package_s_trait_names_the_class_it_imports_by_its_full_name() -> Result<(), Box<dyn std::error::Error>> {
+    let tags = br"<?php
+
+namespace Lib\Concerns;
+
+use Lib\Attributes\Tag;
+
+trait Tags
+{
+    public static function tagName(): string
+    {
+        $names = [Tag::class];
+        $reflection = new \ReflectionClass(static::class);
+        foreach ([1] as $each) {
+            array_push($names, ...$reflection->getAttributes(Tag::class, \ReflectionAttribute::IS_INSTANCEOF));
+        }
+
+        $box = (new \Lib\Box($reflection->getAttributes(Tag::class, \ReflectionAttribute::IS_INSTANCEOF)));
+
+        foreach ([1] as $each) {
+            $box->push(...$reflection->getAttributes(Tag::class, \ReflectionAttribute::IS_INSTANCEOF));
+        }
+
+        return implode(',', $names) . count($box->items);
+    }
+}
+";
+    let tag = br"<?php
+
+namespace Lib\Attributes;
+
+class Tag
+{
+    public function __construct(public string $name = '')
+    {
+    }
+}
+";
+    let boxed = b"<?php
+
+namespace Lib;
+
+class Box
+{
+    public $items;
+
+    public function __construct($items = [])
+    {
+        $this->items = is_array($items) ? $items : [];
+    }
+
+    public function push(...$values)
+    {
+        foreach ($values as $value) {
+            $this->items[] = $value;
+        }
+
+        return $this;
+    }
+}
+";
+    let item = br"<?php
+
+namespace Lib;
+
+class Item
+{
+    use \Lib\Concerns\Tags;
+
+    public static function run(int $n): string
+    {
+        return static::tagName();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(
+        &[("Tags.php", &tags[..]), ("Item.php", &item[..]), ("Tag.php", &tag[..]), ("Box.php", &boxed[..])],
+        b"Lib\\Item",
+        b"run",
+        1,
+    )?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "Lib\\Attributes\\Tag0\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_constants_and_static_properties_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

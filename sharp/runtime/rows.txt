@@ -443,6 +443,7 @@ is_a 0 0
 is_subclass_of 0 0
 class_implements 0 0
 class_parents 0 0
+class_uses 0 0
 extension_loaded 0 0
 ini_get_all 0 0
 array_find 0 0
@@ -625,5 +626,5 @@ str_ireplace 8 0
 preg_match 4 0
 preg_match_all 4 0
 preg_replace 16 0
-preg_replace_callback 16 0
-preg_replace_callback_array 8 0
+preg_replace_callback 16 0 caller
+preg_replace_callback_array 8 0 caller
