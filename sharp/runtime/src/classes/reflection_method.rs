@@ -40,6 +40,11 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
+/// The object that describes the method as it was declared.
+pub(super) fn mirror(found: Reflected) -> Mixed {
+    Mixed::Object(Reference::built_in(&TABLE, found))
+}
+
 /// The object that describes the class's method of the name, or PHP's `ReflectionException` when it has none.
 pub(super) fn described(class: &[u8], method: &[u8]) -> Words {
     let Some(found) = names::method_declared(class, method) else {

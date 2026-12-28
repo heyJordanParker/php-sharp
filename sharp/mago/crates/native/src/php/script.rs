@@ -368,6 +368,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         later_functions: Vec::new(),
         reached: HashSet::default(),
         asked: Vec::new(),
+        stubs: false,
+        outside: super::Outside::default(),
     };
     front.find_functions_within(statements)?;
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
@@ -558,6 +560,7 @@ impl<'program> Front<'program> {
                 state: 0,
                 writers: 0,
                 word: None,
+                set: None,
             }
         };
         let mut fields = vec![mir::Type::Text];

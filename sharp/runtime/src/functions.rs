@@ -315,7 +315,7 @@ pub extern "C" fn sharp_array_merge(arrays: Array) -> Array {
         .iter()
         .map(|(_, value)| match value {
             Mixed::Array(array) => array,
-            _ => panic!("array_merge(): an argument is no array"),
+            other => panic!("array_merge(): an argument is no array: {:.200}", format!("{other:?}")),
         })
         .collect();
 
