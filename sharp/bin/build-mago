@@ -390,7 +390,7 @@ engine_crates() {
   fi
   mkdir -p "$target_dir"
   "$record" "install the engine's third-party crates package" -- bash -o pipefail -c \
-    'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target_dir"
+    'zstd -q -d --long=30 -c "$1" | tar --ignore-zeros -xf - -C "$2"' bash "$file" "$target_dir"
   printf '%s\n' "$package" > "$target_dir/$profile/engine-crates"
 }
 
@@ -514,7 +514,7 @@ build_engine() {
     rm -rf "$stage"
     mkdir -p "$stage" "$(dirname "$file")"
     (cd "$deps/install" && find . \( -type f -o -type l \) -cnewer "$marker" -print0 | tar --null -T - -cf -) \
-      | tar -xf - -C "$stage"
+      | tar --ignore-zeros -xf - -C "$stage"
     "$root/sharp/bin/relocate" out @@PREFIX@@ "$deps/install" "$stage"
     temporaries+=("$file.part.$$")
     tar -czf "$file.part.$$" -C "$stage" .
@@ -783,8 +783,8 @@ build_engine() {
       mkdir -p "$configured_stage"
       tar -xzf "$configured_file" -C "$configured_stage"
       "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$configured_stage"
-      (cd "$configured_stage/source" && tar -cf - .) | tar -xf - -C "$root"
-      (cd "$configured_stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+      (cd "$configured_stage/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
+      (cd "$configured_stage/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
       (cd "$configured_stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$configured_reference")
       (cd "$configured_stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$configured_reference")
       rm -rf "$configured_stage"
@@ -799,9 +799,9 @@ build_engine() {
       (cd "$root" && "$record" buildconf -- ./buildconf --force)
       (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
       mkdir -p "$configured_stage/source" "$configured_stage/engine"
-      (cd "$root" && tar -cf - configure main/php_config.h.in) | tar -xf - -C "$configured_stage/source"
+      (cd "$root" && tar -cf - configure main/php_config.h.in) | tar --ignore-zeros -xf - -C "$configured_stage/source"
       (cd "$engine" && find . ! -path . ! -path ./config.log \( -type f -o -type l -o -type d \) -newer "$configured_marker" -print0) > "$configured_list"
-      (cd "$engine" && tar --null --no-recursion -T "$configured_list" -cf -) | tar -xf - -C "$configured_stage/engine"
+      (cd "$engine" && tar --null --no-recursion -T "$configured_list" -cf -) | tar --ignore-zeros -xf - -C "$configured_stage/engine"
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$configured_stage"
       tar -czf "$configured_file.part.$$" -C "$configured_stage" .
       mv "$configured_file.part.$$" "$configured_file"
@@ -862,7 +862,7 @@ build_engine() {
   # build compile every object. Raise it whenever what a package holds or how it is installed changes. A raise that is
   # forgotten fails the staging run, since the clean copy publish_packages builds installs each package and compiles the
   # first object it still lacks (#2138). A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
-  objects_format=6
+  objects_format=7
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
@@ -1025,10 +1025,10 @@ build_engine() {
         tar -xzf "$file" -C "$stage"
         "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$stage"
         if [[ $kind == g* ]]; then
-          (cd "$stage/source" && tar -cf - .) | tar -xf - -C "$root"
+          (cd "$stage/source" && tar -cf - .) | tar --ignore-zeros -xf - -C "$root"
           (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
         else
-          (cd "$stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+          (cd "$stage/engine" && tar -cf - .) | tar --ignore-zeros -xf - -C "$engine"
           (cd "$stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
         fi
         rm -rf "$stage"
@@ -1140,7 +1140,7 @@ build_engine() {
           fi
         done
       } | LC_ALL=C sort -z -u) > "$list"
-      [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/source"
+      [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar --ignore-zeros -xf - -C "$stage/source"
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
       tar -czf "${generated_files[index]}.part.$$" -C "$stage" .
       rm -rf "$stage"
@@ -1159,7 +1159,7 @@ build_engine() {
       mkdir -p "$stage/engine"
       if [[ -d "$engine/$folder" ]]; then
         (cd "$engine" && find "$folder" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0) > "$list"
-        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/engine"
+        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar --ignore-zeros -xf - -C "$stage/engine"
       fi
       "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
       tar -czf "${upstream_files[index]}.part.$$" -C "$stage" .
@@ -1633,7 +1633,7 @@ third_party_crates() {
       "The third-party crates of cargo $(printf '%s, ' "${commands[@]}" | sed 's/, $//'), built by sharp/bin/build-mago for $built_for."
   fi
   mkdir -p "$target"
-  "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target"
+  "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar --ignore-zeros -xf - -C "$2"' bash "$file" "$target"
   printf '%s\n' "$package" > "$built"
 }
 # Every git a test starts reads no system or global git config, as sharp/bin/test runs the tests (#1067).
@@ -1749,7 +1749,7 @@ lay_out_standard_library() {
   published="$target/standard-library.$$"
   temporaries+=("$published")
   mkdir -p "$published"
-  tar -C "$root/sharp" -cf - composer harness | tar -C "$published" -xf -
+  tar -C "$root/sharp" -cf - composer harness | tar --ignore-zeros -C "$published" -xf -
   (cd "$published/composer" \
     && "$record" "sharp publish of the standard library" -- "$built" --no-version-check --threads "$jobs" publish)
   for folder in "$(dirname "$built")/library-code" "${MAGO_ENGINE:-$install}/bin/library-code"; do
@@ -1763,7 +1763,7 @@ lay_out_standard_library() {
   temporaries+=("$library.$$")
   mkdir -p "$library.$$"
   (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library .sharp) \
-    | tar -C "$library.$$" -xf -
+    | tar --ignore-zeros -C "$library.$$" -xf -
   rm -rf "$library"
   mv "$library.$$" "$library"
   # The engine finds the library beside its library-code, so each library-code above has a library beside it.
