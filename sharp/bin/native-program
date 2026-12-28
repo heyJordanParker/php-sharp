@@ -59,10 +59,30 @@ build_library() {
   cp "$target/$profile/$archive" "$build/native-libraries/$archive"
 }
 
-if [[ ${1:-} == --library ]]; then
-  build_library "$2" "$build/native-library"
-  exit
-fi
+# One section of the run a function each, which run beside each other.
+sections=(interpreter spec modules defaults tested causes commands tasks cycles inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving web timeouts budgets closed kept)
+tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
+
+# --sections prints the sections' names, --build builds what every section runs on, and --section <name> runs one of
+# them on what --build built, so sharp/bin/test runs each as a unit of its pool. With no option the script does all.
+mode=all
+case ${1:-} in
+  '') ;;
+  --library)
+    build_library "$2" "$build/native-library"
+    exit
+    ;;
+  --sections)
+    printf '%s\n' "${sections[@]}"
+    exit
+    ;;
+  --build) mode=build ;;
+  --section) mode=section section=${2:?--section names one of the sections --sections prints} ;;
+  *)
+    echo "usage: sharp/bin/native-program [--library <name> | --sections | --build | --section <name>]" >&2
+    exit 2
+    ;;
+esac
 
 libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
 export SHARP_RUNTIME_ARCHIVE="$libraries/libsharp_runtime.a"
@@ -76,11 +96,13 @@ else
 fi
 export SHARP_SYSTEM_LIBRARIES
 
-"$root/sharp/llvm/build"
+if [[ $mode != section ]]; then
+  "$root/sharp/llvm/build"
+fi
 export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
 # A program that names a function ICU answers links it from the folder `intl` beside its runtime, on Linux.
-if [[ "$(uname -s)" == Linux ]]; then
+if [[ "$(uname -s)" == Linux && $mode != section ]]; then
   "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
   "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
 fi
@@ -93,16 +115,22 @@ fi
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
-(cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
-# The libraries build into the compiler's folder, from the same place and for the same macOS as the bin, so each crate
-# the bin's build holds compiles once.
-if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
-  # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
-  sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
-  for library in runtime interpreter web; do
-    (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
-      SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
-  done
+if [[ $mode != section ]]; then
+  (cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
+  # The libraries build into the compiler's folder, from the same place and for the same macOS as the bin, so each crate
+  # the bin's build holds compiles once.
+  if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
+    # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
+    sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
+    for library in runtime interpreter web; do
+      (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
+        SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
+    done
+  fi
+fi
+if [[ $mode == build ]]; then
+  (cd "$root/sharp/mago" && "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}" --no-run)
+  exit
 fi
 sharp="$build/mago-native/debug/sharp"
 cd "$project"
@@ -6855,7 +6883,6 @@ echo "The native program's leaving on null ran as expected."
 interpreter() {
 # The compiler's tests and the interpreter's, built from the folder the compiler's build runs cargo in.
 cd "$root/sharp/mago"
-local tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}" --no-run
 # cargo test runs a package's test programs one after the other, so each runs here, beside the other.
 local line number programs=() pids=() failed=0
@@ -7264,11 +7291,15 @@ cd "$root"
 
 # Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
 # each said prints in the order below.
+if [[ $mode == section ]]; then
+  "$section"
+  exit
+fi
+
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks cycles inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

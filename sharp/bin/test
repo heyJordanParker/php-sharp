@@ -9,6 +9,7 @@ usage() {
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--census] [--spec] [--differential] [--projects]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --examples [--shard <i>/<n>]" >&2
+  echo "       sharp/bin/test [--no-build] [--mago] [--census] [--spec] [--differential] [--projects] --install --native" >&2
   exit 2
 }
 
@@ -26,6 +27,10 @@ projects=false
 upstream=false
 mago=false
 examples=false
+# --install runs mago from Composer on plain PHP and the checks on a laid out install, and --native the native
+# compiler's, both of which CI's Mac job runs in this pool.
+install=false
+native=false
 # --bless writes each PHP# test program's stdout from the run without opcache into its .run.stdout, as a snapshot tool
 # accepts a new snapshot, and the modes after it compare with what it wrote.
 bless=false
@@ -46,6 +51,8 @@ for ((a = 0; a < ${#args[@]}; a++)); do
     --upstream) upstream=true ;;
     --mago) mago=true ;;
     --examples) examples=true ;;
+    --install) install=true ;;
+    --native) native=true ;;
     --bless) bless=true ;;
     -*) usage ;;
     *) tests+=("$arg") ;;
@@ -74,6 +81,14 @@ if $examples && { $mago || $upstream || $census || $spec || $differential || $pr
 fi
 if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
   usage
+fi
+if { $install || $native; } && { $linux || $upstream || $examples || $bless || ((${#tests[@]})) || [[ -n $shard ]]; }; then
+  usage
+fi
+# With none of the suite's options, --install and --native run their checks alone.
+checks_only=false
+if { $install || $native; } && ! $mago && ! $census && ! $spec && ! $differential && ! $projects; then
+  checks_only=true
 fi
 named=("${tests[@]}")
 # A run of every test is four parts, each of which a run of its own runs alone, on the same units: sharp's
@@ -220,6 +235,7 @@ unit_part=()
 unit_junit=()
 unit_results=()
 unit_mode=()
+unit_slots=()
 queued=()
 sorted=true
 # The part of the run the units added next belong to: its name, a tab, and the command that runs it alone.
@@ -254,11 +270,17 @@ add_unit() {
   unit_junit[unit]=''
   unit_results[unit]=''
   unit_mode[unit]=''
+  unit_slots[unit]=1
   unit_count=$((unit_count + 1))
 }
 # A failed step of the unit, with the part the unit belongs to and the command that runs that part alone.
 in_part() {
   printf '%s, in %s, which %s runs alone' "$1" "${unit_part[$2]%%$'\t'*}" "${unit_part[$2]#*$'\t'}"
+}
+# Has the unit take that many of the pool's slots while it runs, as many as the processes or threads it keeps busy, and
+# never more than the pool has.
+hold_slots() {
+  unit_slots[$1]=$(($2 < jobs ? $2 : jobs))
 }
 # Gives the unit the conflict keys its tests hold, as run-tests.php reads them: while a unit holds a key, no unit that
 # holds it starts, and a unit that holds all runs alone. Each unit runs run-tests.php on one thread, which runs its own
@@ -323,40 +345,43 @@ start_unit() {
 # units' lines never mix. A unit's failed steps join the run's, and a unit that stops before it ends fails as its
 # heading.
 run_pool() {
-  local pid u q status next reported step peak=0
+  local pid u q status next reported step peak=0 held=0
   part
   if ((unit_count == 0)); then
     return
   fi
   echo "== $unit_count units on $jobs slots"
   while ((${#queued[@]} || ${#running[@]})); do
-    if ((${#queued[@]} && ${#running[@]} < jobs)); then
+    if ((${#queued[@]} && held < jobs)); then
       if ! $sorted; then
         mapfile -t queued < <(for u in "${queued[@]}"; do printf '%s %s\n' "${unit_weight[u]}" "$u"; done \
           | LC_ALL=C sort -k1,1nr -k2,2n | cut -d ' ' -f 2)
         sorted=true
       fi
       # The heaviest queued unit that no running unit's keys hold back starts.
-      while ((${#queued[@]} && ${#running[@]} < jobs)); do
+      while ((${#queued[@]} && held < jobs)); do
         for ((q = 0; q < ${#queued[@]}; q++)); do
           if unit_free "${queued[q]}"; then
             break
           fi
         done
-        if ((q == ${#queued[@]})); then
+        # The heaviest one waits for its slots, so lighter units never keep it from starting.
+        if ((q == ${#queued[@]} || held + unit_slots[${queued[q]:-0}] > jobs)); then
           break
         fi
+        held=$((held + unit_slots[${queued[q]}]))
         start_unit "${queued[q]}"
         queued=("${queued[@]:0:q}" "${queued[@]:q+1}")
       done
     fi
-    if ((${#running[@]} > peak)); then
-      peak=${#running[@]}
+    if ((held > peak)); then
+      peak=$held
     fi
     status=0
     wait -n -p pid "${!running[@]}" || status=$?
     u=${running[$pid]}
     unset "running[$pid]"
+    held=$((held - unit_slots[u]))
     cat "$TMPDIR/unit-$u"
     reported=()
     if [[ -f $TMPDIR/unit-$u.failed ]]; then
@@ -384,7 +409,7 @@ run_pool() {
       ready_unit "$next"
     done
   done
-  echo "The pool ran $unit_count units, at most $peak at once, on $jobs slots."
+  echo "The pool ran $unit_count units, which held at most $peak of its $jobs slots at once."
   unit_count=0
   unit_weight=()
   unit_heading=()
@@ -397,6 +422,7 @@ run_pool() {
   unit_junit=()
   unit_results=()
   unit_mode=()
+  unit_slots=()
 }
 
 # The run's report, sharp/build/test-report.xml in the JUnit XML format, which CI's test jobs upload, so each suite's and
@@ -643,6 +669,84 @@ finish() {
   exit 0
 }
 
+# mago as Composer installs it on a machine with plain PHP, from the build's mago and the files its layout lists.
+check_plain_php() {
+  local target="$TMPDIR/plain-php" name
+  mkdir -p "$target/release"
+  while read -r name; do
+    cp -R "$build_dir/mago/debug/$name" "$target/release/$name"
+  done < "$build_dir/mago/debug/layout"
+  run_step "mago from Composer on plain PHP" "$root" env CARGO_TARGET_DIR="$target" sharp/bin/check plain-php
+}
+# The install one archive unpacks, laid out from the build, with the standard library and a project the checks use. Its
+# checks' runs see no more of the machine than a user's shell gives them.
+lay_out_install() {
+  mkdir -p "$TMPDIR/library" "$TMPDIR/project"
+  git -C "$root" archive HEAD sharp/composer | tar --ignore-zeros -x -C "$TMPDIR/library" --strip-components 2
+  cp -R "$root/.github/actions/archive/project/." "$TMPDIR/project/"
+  run_step "the install's layout" "$root" env SHARP="$build_dir/mago/debug/sharp" \
+    PHP_HTTP="$build_dir/install/bin/php-http" FOLDER="$TMPDIR/install" .github/actions/archive/lay-out
+}
+check_install() {
+  local step=$1
+  shift
+  run_step "$step" "$root" env -i HOME="$HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-}" \
+    PATH="$HOME/.elan/bin:/usr/bin:/bin" ".github/actions/archive/$step" "$TMPDIR/install" "$root" "$@"
+}
+# The units of --install and --native. Each weighs about the seconds it took when added. The layout and the native
+# compiler's build write sharp and the files beside it, so no unit that copies them runs while either does.
+add_check_units() {
+  local folders=("$TMPDIR/library" "$TMPDIR/project") layout section weight
+  if $install; then
+    adding_part "plain PHP" --install
+    add_unit 5 "mago from Composer on plain PHP" '' "$root" check_plain_php
+    hold_keys "$unit" sharp
+    ready_unit "$unit"
+    adding_part "the install" --install
+    add_unit 90 "the install's layout" '' "$root" lay_out_install
+    hold_keys "$unit" sharp
+    ready_unit "$unit"
+    layout=$unit
+    add_unit 35 "an install through the README's install script" '' "$root" check_install installer
+    then_unit "$layout" "$unit"
+    add_unit 12 "a project restored, built and served by the install" '' "$root" check_install check "${folders[@]}"
+    then_unit "$layout" "$unit"
+    add_unit 36 "an install through vendor/bin/sharp" '' "$root" check_install launcher "${folders[@]}"
+    then_unit "$((unit - 1))" "$unit"
+  fi
+  if $native; then
+    adding_part "the native compiler" --native
+    # cargo runs two jobs, and holds a slot for each.
+    add_unit 100 "the native compiler's build" "the native compiler's build" "$root" \
+      env CARGO_BUILD_JOBS=2 sharp/bin/native-program --build
+    hold_slots "$unit" 2
+    hold_keys "$unit" sharp
+    ready_unit "$unit"
+    layout=$unit
+    while read -r section; do
+      case $section in
+        # Its two test programs run two tests at a time each, and hold a slot for each test.
+        interpreter)
+          add_unit 90 "the native compiler's tests" "the native compiler's tests" "$root" \
+            env RUST_TEST_THREADS=2 sharp/bin/native-program --section interpreter
+          hold_slots "$unit" 4
+          ;;
+        # sharp/bin/spec compiles as many examples at a time as CARGO_BUILD_JOBS says.
+        spec)
+          add_unit 80 "the spec's examples compiled natively" "the native spec examples" "$root" \
+            env CARGO_BUILD_JOBS=2 sharp/bin/native-program --section spec
+          hold_slots "$unit" 2
+          ;;
+        *)
+          add_unit 5 "the native program of $section" "the native program of $section" "$root" \
+            sharp/bin/native-program --section "$section"
+          ;;
+      esac
+      then_unit "$layout" "$unit"
+    done < <("$root/sharp/bin/native-program" --sections)
+  fi
+}
+
 # sharp/mago's workspace tests: every test binary the build.json of sharp/bin/build-mago names, run from its package's
 # folder, as cargo's test runner runs it. With --shard, the i-th of n slices of all the binaries' tests,
 # which balance by the seconds sharp/baseline/seconds lists, as the split below explains. A test binary runs the tests
@@ -837,7 +941,13 @@ if $mago; then
     failed+=("mago's workspace tests")
   fi
 fi
-if $mago && ! $suite; then
+if { $mago && ! $suite; } || $checks_only; then
+  # The checks run on the build's sharp, which --mago's run has built.
+  if $build && $checks_only; then
+    part "sharp/bin/build-mago --bin"
+    "$root/sharp/bin/build-mago" --bin
+  fi
+  add_check_units
   run_pool
   finish
 fi
@@ -1769,6 +1879,7 @@ if $spec; then
   add_examples
 fi
 
+add_check_units
 run_pool
 for ((m = 0; m < ${#modes[@]}; m++)); do
   mode_results "$m"
