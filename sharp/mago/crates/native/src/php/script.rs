@@ -361,6 +361,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         never: HashSet::default(),
         later: nested,
         later_functions: Vec::new(),
+        reached: HashSet::default(),
+        asked: Vec::new(),
     };
     front.find_functions_within(statements)?;
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
