@@ -8288,6 +8288,19 @@ impl<'program, 'check> Front<'program, 'check> {
                             let held = vec![self.expression(body, value)?];
                             mir::Part::Value(mir::Expression::Runtime("sharp_float_to_text", Type::Text, held))
                         }
+                        // A union of built-in types shows what the one it holds shows.
+                        Type::Mixed
+                            if self
+                                .checked
+                                .types()
+                                .expression_type(value)
+                                .types
+                                .iter()
+                                .all(|atomic| matches!(atomic, TAtomic::Scalar(_))) =>
+                        {
+                            let held = vec![self.expression(body, value)?];
+                            mir::Part::Value(mir::Expression::Runtime("sharp_any_to_text", Type::Text, held))
+                        }
                         Type::Array
                         | Type::Mixed
                         | Type::Async

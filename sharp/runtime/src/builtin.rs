@@ -778,6 +778,23 @@ mod text {
         Words::new(library::filtered(value, filter, flags))
     }
 
+    /// What a value of a union of `int`, `float`, `bool` and `string` shows in an interpolated string.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_any_to_text(value: *const Slot) -> Text {
+        // SAFETY: the caller's contract above.
+        match Mixed::of_slot(unsafe { &*value }) {
+            Mixed::Bool(value) => Text::new(if value { "true" } else { "false" }),
+            Mixed::Int(value) => Text::new(value.to_string()),
+            Mixed::Float(value) => Text::new(number::float_text(value, Some(14))),
+            Mixed::String(value) => value,
+            _ => unreachable!("the checker takes a union of no other type here"),
+        }
+    }
+
     /// The text of a `float`, to 14 significant digits.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_float_to_text(value: f64) -> Text {
