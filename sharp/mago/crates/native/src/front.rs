@@ -9795,6 +9795,24 @@ impl<'program, 'check> Front<'program, 'check> {
         let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = inner else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
+        // An `Iterable` made of a `List` or a `Map` is asked as the one it was made of, and any other is none of them.
+        if kind == Type::Async && !self.may_be_null(body, value) {
+            let origin = body.temporary(Type::Object);
+            let held = body.temporary(Type::Mixed);
+            let source = self.expression(body, value)?;
+            let assigned = mir::Expression::Assign(origin, Box::new(mir::Expression::Origin(Box::new(source))));
+            let read = Box::new(mir::Expression::Local(origin));
+            let boxed = mir::Expression::Invoke(0, Some(Type::Mixed), vec![*read.clone()]);
+            let gets = mir::Expression::Assign(held, Box::new(boxed));
+            let test = self.any_pattern(body, held, expression, inner)?;
+            let made = mir::Expression::And(
+                Box::new(mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(read)))),
+                Box::new(mir::Expression::Then(Box::new(gets), Box::new(test))),
+            );
+            let found = if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(made)) } else { made };
+
+            return Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)));
+        }
         // A class value is its class's name, and `is Class<Object>` asks whether it names a class of the program.
         if kind == Type::Text
             && let Hint::Generic(generic) = hint
