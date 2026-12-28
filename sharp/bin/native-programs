@@ -294,6 +294,9 @@ function programs(string $root, string $runtime, string $system, string $sharp):
     foreach ($problems as $program => [$kind, $text]) {
         echo "$kind $program: $text\n";
     }
+    foreach ($needing as $program => $packages) {
+        echo "needs $program: " . implode(', ', $packages) . "\n";
+    }
 
     return $problems === [] ? 0 : 1;
 }
