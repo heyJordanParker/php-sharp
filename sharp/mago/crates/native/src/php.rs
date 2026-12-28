@@ -64,6 +64,7 @@ mod anonymous;
 mod arguments;
 mod assign;
 mod attributes;
+mod bridged;
 mod callable;
 mod classes;
 mod cloning;
@@ -1767,8 +1768,12 @@ impl<'program> Front<'program> {
                 let Some((held, _)) = found else {
                     return Err(self.unsupported("A method an object's class does not have"));
                 };
-                self.same_signature(declaring, held, &name)?;
-                table.push(Some(self.function_bound(held, &name, class)));
+                let function = if self.same_signature(declaring, held, &name)? {
+                    self.bridge_of(declaring, held, &name, class)
+                } else {
+                    self.function_bound(held, &name, class)
+                };
+                table.push(Some(function));
             }
             tables.push(table);
         }
@@ -1776,8 +1781,9 @@ impl<'program> Front<'program> {
         Ok(tables)
     }
 
-    /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes.
-    fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<(), Unsupported> {
+    /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes. A
+    /// method may take more parameters, each with a default, and then a bridge calls it. Says whether one does.
+    fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<bool, Unsupported> {
         self.file = self.classes[class].file;
         let found = (self.method_of(interface, name), self.find_method(class, name));
         let (Some((interface, declared)), Some(method)) = found else {
@@ -1788,11 +1794,18 @@ impl<'program> Front<'program> {
             let parameters: Vec<Type> = signature.0.iter().map(|kind| kind.0).collect();
             (parameters, signature.1.map(|kind| kind.0))
         };
-        if held(&wanted) != held(&given) {
+        let (wanted, given) = (held(&wanted), held(&given));
+        let extra = given.0.len().saturating_sub(wanted.0.len());
+        let leaves_out = method.parameter_list.parameters.iter().skip(wanted.0.len());
+        if wanted.1 != given.1
+            || given.0.len() < wanted.0.len()
+            || given.0[..wanted.0.len()] != wanted.0[..]
+            || leaves_out.clone().any(|parameter| parameter.default_value.is_none())
+        {
             return Err(self.unsupported("A method whose signature differs from its interface's"));
         }
 
-        Ok(())
+        Ok(extra > 0)
     }
 
     /// The method the class declares by the name.
@@ -2418,6 +2431,9 @@ impl<'program> Front<'program> {
         self.scoped = false;
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
+        }
+        if name.starts_with(bridged::THROUGH) {
+            return self.bridge_function(class, name);
         }
         if name.starts_with(set_hook::SET_HOOK) {
             return self.set_hook_function(class, name);

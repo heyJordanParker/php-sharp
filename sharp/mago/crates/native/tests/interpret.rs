@@ -11843,3 +11843,50 @@ class Start
 
     Ok(())
 }
+
+/// PHP lets a method take more parameters than the interface's, when each has a default.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_method_takes_a_default_parameter_past_the_interface_s() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Comparator
+{
+    public function check(int $left, int $right): string;
+}
+
+class Narrow implements Comparator
+{
+    public function check(int $left, int $right, array &$seen = [], string $unit = 'units'): string
+    {
+        $seen[] = $left;
+
+        return $left < $right ? 'less by ' . ($right - $left) . ' ' . $unit . ' after ' . count($seen) : 'not less';
+    }
+}
+
+class Start
+{
+    public static function through(Comparator $comparator, int $left): string
+    {
+        return $comparator->check($left, 4);
+    }
+
+    public static function start(int $none): int
+    {
+        $comparator = new Narrow();
+        echo self::through($comparator, 1), ', ', self::through($comparator, 5), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Start.php", source)], b"Start", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "less by 3 units after 1, not less\n0\n");
+
+    Ok(())
+}
