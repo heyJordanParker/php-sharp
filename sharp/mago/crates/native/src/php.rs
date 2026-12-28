@@ -3426,6 +3426,10 @@ impl<'program> Front<'program> {
                 };
                 match found {
                     Some(local) => Ok(mir::Place::Local(local)),
+                    // A write into a variable that may hold nothing makes the array.
+                    None if !self.script && self.written_unset(body, variable.name) => {
+                        self.unsettle(array, variable.name)
+                    }
                     None => self.refuse(array, "A write into what may not be an array"),
                 }
             }
