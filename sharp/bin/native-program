@@ -1395,7 +1395,7 @@ public class Commands
     {
         const hidden = typeof(Commands).method("hidden") ?? throw new ArgumentOutOfRangeException("name", "hidden");
         const call = hidden.createInvoker<Function<string(Object, List<Any?>)>>();
-        this.console.writeLine(call(this, ["private"]));
+        this.console.writeLine(call(this, ["private"]) == this.hidden("private") ? this.hidden("private") : "no");
         this.console.writeLine(new Vault().opened());
         const other = typeof(Vault).method("peek") ?? throw new ArgumentOutOfRangeException("name", "peek");
         const opened = other.createInvoker<Function<string(Object, List<Any?>)>>();
