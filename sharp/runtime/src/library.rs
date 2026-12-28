@@ -2231,6 +2231,11 @@ fn strtr(arguments: &[Mixed]) -> Given {
     Ok(written(string::strtr_pairs(&text, &pairs, &mut names::warn)))
 }
 
+/// PHP's `parse_url` of the whole URL, as compiled code calls it.
+pub(crate) fn parsed_url(url: &Text) -> Mixed {
+    parse_url(&[Mixed::String(url.clone())]).unwrap_or(Mixed::Bool(false))
+}
+
 fn parse_url(arguments: &[Mixed]) -> Given {
     const PARTS: [&[u8]; 8] = [b"scheme", b"host", b"port", b"user", b"pass", b"path", b"query", b"fragment"];
     let component = arguments.get(1).map_or(-1, int);

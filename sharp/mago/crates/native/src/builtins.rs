@@ -170,6 +170,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"addcslashes" => ("sharp_addcslashes", &[TEXT, TEXT], TEXT, false),
         b"strtr" if arguments == 3 => ("sharp_strtr", &[TEXT, TEXT, TEXT], TEXT, false),
         b"base64_decode" if arguments == 2 => ("sharp_base64_decode", &[TEXT, Type::Bool], TEXT, false),
+        b"parse_url" if arguments == 1 => ("sharp_parse_url", &[TEXT], Type::Mixed, false),
         b"filter_var" if arguments == 2 => ("sharp_filter_var", &[TEXT, INT], TEXT, false),
         // Its values follow the format, however many there are.
         b"filter_var" if arguments == 3 => ("sharp_filter_value", &[Type::Mixed, INT, INT], Type::Mixed, false),

@@ -753,6 +753,12 @@ mod text {
         strict.then(|| base64::base64_decode(&text)).flatten().map(Text::new)
     }
 
+    /// PHP's `parse_url`: the array of the URL's parts, or `false` for one it can't read.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_parse_url(url: Taken) -> Words {
+        Words::new(library::parsed_url(&url))
+    }
+
     /// PHP's `filter_var` with `FILTER_VALIDATE_IP`, `_EMAIL` or `_URL`: the text, or null where it gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_filter_var(text: Taken, filter: i64) -> Option<Text> {

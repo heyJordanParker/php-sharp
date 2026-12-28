@@ -29,7 +29,7 @@ public struct Url : string
             ]));
 
     private static bool runsScript(string scheme) =>
-        global.in_array(global.strtolower(scheme), ["javascript", "data", "vbscript"], true);
+        ["javascript", "data", "vbscript"].contains(global.strtolower(scheme));
 
     private static Url? read(string text)
     {
