@@ -11645,3 +11645,42 @@ class Sorted
 
     Ok(())
 }
+
+/// PHP walks down a tree by taking a reference to an entry of the array the walker already holds by reference.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_reference_into_an_array_held_by_reference_walks_down_a_tree() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Walked
+{
+    private static function put(array &$tree, string $path, string $value): void
+    {
+        $node = &$tree;
+        foreach (explode('.', $path) as $key) {
+            $node = &$node[$key];
+        }
+        $node = $value;
+    }
+
+    public static function start(int $none): int
+    {
+        $tree = [];
+        self::put($tree, 'a.b', 'x');
+        self::put($tree, 'a.c', 'y');
+        self::put($tree, 'd', 'z');
+        echo json_encode($tree), PHP_EOL;
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walked.php", source)], b"Walked", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "{\"a\":{\"b\":\"x\",\"c\":\"y\"},\"d\":\"z\"}\n0\n");
+
+    Ok(())
+}
