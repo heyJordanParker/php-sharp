@@ -1,11 +1,10 @@
-//! `new class {}`.
+//! `new class {}` in a text.
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
-use mago_hash::HashSet;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMember;
@@ -21,7 +20,7 @@ use super::Value;
 use super::full_name;
 use crate::front::Unsupported;
 
-/// How many anonymous classes have been declared, which keeps their names apart.
+/// How many anonymous classes the running program's texts have declared, which keeps their names apart.
 static DECLARED: AtomicUsize = AtomicUsize::new(0);
 
 /// Adds each anonymous class under the node to the classes. PHP names one after the class it extends, or the first
@@ -66,24 +65,6 @@ pub(super) fn find_anonymous<'program>(
     node.visit_children(&mut |child| find_anonymous(child, unit, arena, found));
 }
 
-/// Leaves out each anonymous class whose parent or trait no file declares, so that only its own `new` is refused, and
-/// not every use of what it extends.
-pub(super) fn leave_out_unbuildable(classes: &mut [Declared<'_>]) {
-    let declared: HashSet<Vec<u8>> = classes.iter().map(|held| held.full.to_ascii_lowercase()).collect();
-    let missing = |name: &&[u8]| {
-        !declared.contains(&name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
-    };
-    for held in classes.iter_mut().filter(|held| held.anonymous.is_some()) {
-        if held.parent.iter().any(missing) || held.traits.iter().any(missing) {
-            held.anonymous = None;
-            held.parent = None;
-            held.implements = Vec::new();
-            held.traits = Vec::new();
-            held.members = &[];
-        }
-    }
-}
-
 impl Front<'_> {
     pub(super) fn anonymous_object(
         &mut self,
@@ -91,10 +72,8 @@ impl Front<'_> {
         expression: &Expression<'_>,
         node: &AnonymousClass<'_>,
     ) -> Result<Value, Unsupported> {
-        // A text's own classes are those of unit 0, and a file's are found by where they are written.
         let found = self.classes.iter().position(|declared| {
-            let here = declared.anonymous.is_some_and(|held| held.left_brace == node.left_brace);
-            here && (!self.script || declared.unit == 0)
+            declared.anonymous.is_some_and(|held| held.left_brace == node.left_brace && declared.unit == 0)
         });
         let Some(class) = found else {
             return self.refuse(expression, "An anonymous class outside a text");
