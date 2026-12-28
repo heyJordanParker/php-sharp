@@ -5343,7 +5343,15 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return false;
         }
-        if matches!(expression, Expression::Identifier(_) | Expression::GenericClass(_)) || names_global(expression) {
+        let named = matches!(
+            expression,
+            Expression::Identifier(_)
+                | Expression::GenericClass(_)
+                | Expression::SuperOf(_)
+                | Expression::Parent(_)
+                | Expression::Self_(_)
+        );
+        if named || names_global(expression) {
             return false;
         }
         let found = self.checked.types().expression_type(expression);
