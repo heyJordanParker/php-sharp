@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -2409,8 +2410,10 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let found =
-        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let found = class.fields.iter().rev().find(|field| {
+        let declared = folded(from) == folded(&field.declared_by);
+        field.name.as_slice() == &**name && (declared || readable(class, field.visibility))
+    });
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
@@ -3098,6 +3101,24 @@ unsafe fn given<'call>(arguments: *const Words, count: usize) -> &'call [Words] 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const c_void) {
     declare_function(&std::mem::ManuallyDrop::new(name), call, context);
+}
+
+/// The traits each class or trait uses itself, by the folded name, as `class_uses` gives them.
+static USES: RwLock<BTreeMap<Vec<u8>, Vec<Vec<u8>>>> = RwLock::new(BTreeMap::new());
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_uses(name: Text, traits: Text) {
+    let (name, traits) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(traits));
+
+    USES.write().unwrap_or_else(PoisonError::into_inner).insert(folded(&name), parted(&traits));
+}
+
+/// The traits the class or trait of the name uses itself, as each declares its name.
+#[must_use]
+pub fn uses_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let uses = USES.read().unwrap_or_else(PoisonError::into_inner);
+
+    uses.get(&folded(class)).cloned().unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
