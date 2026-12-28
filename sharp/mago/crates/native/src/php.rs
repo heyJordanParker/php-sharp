@@ -157,7 +157,8 @@ pub fn lower_package(
     let mut reached = HashSet::default();
     loop {
         let mut asked = Vec::new();
-        let lowered = lower_reached(sources, loaded, class, method, first, &reached, &mut asked);
+        let entry = Entry::Method(class, method);
+        let lowered = lower_reached(sources, loaded, &entry, first, &reached, &mut asked);
         if asked.is_empty() {
             return lowered;
         }
@@ -165,15 +166,50 @@ pub fn lower_package(
     }
 }
 
+/// The package's classes a program of PHP# makes, and the methods of each it calls.
+///
+/// Each function that is not compiled yet is written as one that throws where it runs, and the functions are written
+/// from `first`.
+///
+/// # Errors
+///
+/// Returns the first construct that stops a class from being made.
+pub fn lower_linked(
+    sources: &[(&str, &[u8])],
+    loaded: &[&str],
+    calls: &[(&[u8], &[u8])],
+    first: usize,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let mut reached = HashSet::default();
+    loop {
+        let mut asked = Vec::new();
+        let entry = Entry::Calls(calls);
+        let lowered = lower_reached(sources, loaded, &entry, first, &reached, &mut asked);
+        if asked.is_empty() {
+            return lowered;
+        }
+        reached.extend(asked);
+    }
+}
+
+/// What the program starts from.
+enum Entry<'entry> {
+    /// The method of the class, as a test of the package runs it.
+    Method(&'entry [u8], &'entry [u8]),
+    /// The classes a program of PHP# makes, and the methods of each that it calls, which is all it asks of a class it
+    /// calls none of.
+    Calls(&'entry [(&'entry [u8], &'entry [u8])]),
+}
+
 fn lower_reached(
     sources: &[(&str, &[u8])],
     loaded: &[&str],
-    class: &[u8],
-    method: &[u8],
+    entry: &Entry<'_>,
     first: usize,
     reached: &HashSet<(usize, u32)>,
     asked: &mut Vec<(usize, u32)>,
 ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let link = matches!(entry, Entry::Calls(_)).then_some(());
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
@@ -274,15 +310,40 @@ fn lower_reached(
         never,
         reached: reached.clone(),
         asked: Vec::new(),
+        stubs: link.is_some(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
-    let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
-    let by_shown =
-        || front.classes.iter().position(|declared| guarded::shown(declared.full).eq_ignore_ascii_case(class));
-    let Some(class) = front.class_named(class).or_else(by_shown).or_else(by_last) else {
-        return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
+    let find = |front: &Front<'_>, class: &[u8]| {
+        let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
+        let by_shown =
+            || front.classes.iter().position(|declared| guarded::shown(declared.full).eq_ignore_ascii_case(class));
+        front.class_named(class).or_else(by_shown).or_else(by_last)
     };
-    front.called.push((class, method.to_vec(), class));
+    match entry {
+        Entry::Method(class, method) => {
+            let Some(class) = find(&front, class) else {
+                return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
+            };
+            front.called.push((class, method.to_vec(), class));
+        }
+        Entry::Calls(calls) => {
+            for (class, method) in *calls {
+                let Some(class) = find(&front, class) else {
+                    return Err(Unsupported {
+                        file: String::new(),
+                        offset: 0,
+                        construct: "A class that no file declares",
+                    });
+                };
+                front.use_class(class)?;
+                front.made.insert(class);
+                front.function_of(class, NEW);
+                if !method.is_empty() {
+                    front.function_of(class, method);
+                }
+            }
+        }
+    }
     let lowered = front.program(Vec::new());
     asked.append(&mut front.asked);
 
@@ -645,6 +706,9 @@ struct Front<'program> {
     reached: HashSet<(usize, u32)>,
     /// The anonymous classes a `new` asked for that the program does not hold.
     asked: Vec<(usize, u32)>,
+    /// Whether a method that is not compiled yet is written as one that throws where it runs, which a program of PHP#
+    /// that calls the package by name needs, since no call may stop the build of the others.
+    stubs: bool,
 }
 
 /// The locals of the function being written.
@@ -1035,7 +1099,17 @@ impl<'program> Front<'program> {
                     Some(function) => function,
                     None => {
                         self.bound = bound;
-                        let mut function = self.retyped(class, &name)?;
+                        let before = (self.called.len(), self.lambdas.len());
+                        let mut function = match self.retyped(class, &name) {
+                            Err(unsupported) if self.stubs => {
+                                // What the refused body reached is no part of the program.
+                                self.called.truncate(before.0);
+                                self.lambdas.truncate(before.1);
+                                self.closures.retain(|at, _| *at < self.called.len());
+                                self.refused_function(class, &name, unsupported)?
+                            }
+                            written => written?,
+                        };
                         if bound != class {
                             function.name = self.bound_name(class, &name, bound);
                         }
@@ -1274,7 +1348,12 @@ impl<'program> Front<'program> {
                 let Some((held, method)) = held else {
                     continue;
                 };
-                taken.push((function, self.taken(held, method)?));
+                match self.taken(held, method) {
+                    Ok(found) => taken.push((function, found)),
+                    // What a call by name gives a parameter is left out where a default names a class no file declares.
+                    Err(_) if self.stubs => {}
+                    Err(unsupported) => return Err(unsupported),
+                }
             }
             signatures.insert(declared, taken);
         }
@@ -1607,6 +1686,8 @@ impl<'program> Front<'program> {
             None => Ok(None),
             Some(name) => match self.class_named(name) {
                 Some(parent) => Ok(Some(parent)),
+                // A program of PHP# names a class a package declares, whose parent another package may leave out.
+                None if self.stubs => Ok(None),
                 None => Err(self.unsupported("A class that extends one no file declares")),
             },
         }
@@ -1855,9 +1936,21 @@ impl<'program> Front<'program> {
                 }
                 let found = self.method_of(class, &name).filter(|(_, method)| !method.is_abstract());
                 let Some((held, _)) = found else {
+                    // A class the program names may be one a call never makes, which has no such method.
+                    if self.stubs {
+                        table.push(None);
+                        continue;
+                    }
                     return Err(self.unsupported("A method an object's class does not have"));
                 };
-                let function = if self.same_signature(declaring, held, &name)? {
+                let bridged = match self.same_signature(declaring, held, &name) {
+                    Err(_) if self.stubs => {
+                        table.push(None);
+                        continue;
+                    }
+                    bridged => bridged?,
+                };
+                let function = if bridged {
                     self.bridge_of(declaring, held, &name, class)
                 } else {
                     self.function_bound(held, &name, class)
@@ -2324,7 +2417,9 @@ impl<'program> Front<'program> {
             self.enter((declared, text));
             match member {
                 ClassLikeMember::TraitUse(used) => {
-                    if used.trait_names.iter().any(|name| self.class_at(name).is_none()) {
+                    if used.trait_names.iter().any(|name| self.class_at(name).is_none())
+                        && self.unloadable(declared).is_none()
+                    {
                         return self.refuse(member, "A trait no file declares");
                     }
                 }
@@ -2513,6 +2608,50 @@ impl<'program> Front<'program> {
 
             self.uses_static(held, called, seen)
         })
+    }
+
+    /// The method as a function that throws where it runs, for what this program does not compile yet. What makes an
+    /// object is no such function, since a program needs the object it asks for.
+    fn refused_function(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        unsupported: Unsupported,
+    ) -> Result<mir::Function, Unsupported> {
+        if self.classes[class].name.is_empty() {
+            return self.refused_free_function(class, name, unsupported);
+        }
+        let written = body_of(name);
+        if name.starts_with(NEW) || name == BARE {
+            return Err(unsupported);
+        }
+        let Some(method) = self.find_method(class, written) else {
+            return Err(unsupported);
+        };
+        self.enter((class, class));
+        let (kinds, returns) = self.signature(class, method)?;
+        let mut body = Body { returns, ..Body::default() };
+        let instance = !method.modifiers.iter().any(Modifier::is_static);
+        if instance {
+            body.temporary((Type::Object, Some(class)));
+        }
+        for kind in &kinds {
+            body.temporary(*kind);
+        }
+        let message = [
+            unsupported.construct.as_bytes(),
+            b" is not compiled yet, in ",
+            self.classes[class].full,
+            b"::",
+            written,
+            b".",
+        ]
+        .concat();
+        let message = Box::new(mir::Expression::Text(message));
+        let thrown = mir::Expression::Exception(mir::Exception::Error, message);
+        let parameters = body.locals.len();
+
+        Ok(self.written(class, name, parameters, body, returns, vec![mir::Statement::Throw(thrown)]))
     }
 
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {

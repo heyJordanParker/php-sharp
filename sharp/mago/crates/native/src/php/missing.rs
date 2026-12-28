@@ -36,7 +36,7 @@ impl<'program> Front<'program> {
     pub(super) fn unloadable(&self, declared: usize) -> Option<&'program [u8]> {
         self.closure(declared).into_iter().find_map(|at| {
             let held = &self.classes[at];
-            let mut above = held.parent.iter().chain(&held.implements);
+            let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
 
             above.find(|name| self.class_named(name).is_none()).and_then(|name| of_a_package(name))
         })
