@@ -321,6 +321,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         bound: top,
         script: true,
         widened: HashSet::default(),
+        ending: HashMap::default(),
         kept: HashSet::default(),
         counting: HashMap::default(),
         traced: false,

@@ -697,9 +697,10 @@ impl Front<'_> {
         )?;
         let name = mir::Expression::Text(name.value.to_vec());
         let read = self.property_read(mir::Expression::Local(held), name, &plain);
+        let skipped = self.skipped(access.span());
         let chosen = mir::Expression::Conditional(
             Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
-            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(skipped),
             Box::new(read),
         );
         let before = vec![mir::Statement::Set(held, object)];
