@@ -7285,13 +7285,18 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Statement::For(r#for) => {
                 body.scopes.push(HashMap::default());
+                // A counter a lambda captures is a new variable in each pass, which the step then moves on.
+                let mut renewed = None;
                 if let Some(declaration) = &r#for.declaration {
+                    written.push(self.declaration(body, declaration)?);
                     if let LocalTarget::Name(name) = &declaration.target
                         && self.changing.contains(&name.span.start.offset)
+                        && let Some(local) = body.local(&variable_name(name.value))
+                        && let Some((class, _)) = body.cells.get(&local).copied()
                     {
-                        return self.refuse(statement, "A `for` counter a lambda captures");
+                        let held = mir::Expression::Field(Box::new(mir::Expression::Local(local)), class, 0);
+                        renewed = Some(mir::Statement::Set(local, cell_of(class, held)));
                     }
-                    written.push(self.declaration(body, declaration)?);
                 }
                 for initialization in r#for.initializations.iter() {
                     written.push(self.effect(body, initialization)?);
@@ -7302,11 +7307,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     (Some(condition), None) => self.condition_of(body, r#for.label.as_ref(), condition)?,
                     _ => return self.refuse(statement, "A `for` with several conditions"),
                 };
-                let step = r#for
-                    .increments
-                    .iter()
-                    .map(|increment| self.effect(body, increment))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let step = r#for.increments.iter().map(|increment| self.effect(body, increment));
+                let step = renewed.into_iter().map(Ok).chain(step).collect::<Result<Vec<_>, _>>()?;
                 let turn = self.turn(body, r#for.label.as_ref(), r#for.body.statements())?;
                 body.scopes.pop();
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
