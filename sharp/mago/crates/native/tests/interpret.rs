@@ -13206,3 +13206,76 @@ class Queue
 
     Ok(())
 }
+
+fn php_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            php_files(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "php") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+#[ignore = "reads the packages of the folder PACKAGE_PROBE names"]
+fn probe_the_php_front_on_packages() -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(folder) = std::env::var("PACKAGE_PROBE") else {
+        return Ok(());
+    };
+    let mut found = Vec::new();
+    php_files(std::path::Path::new(&folder), &mut found);
+    found.sort();
+    let skip = std::env::var("PACKAGE_SKIP").unwrap_or_default();
+    let skip: Vec<&str> = skip.split(',').filter(|part| !part.is_empty()).collect();
+    found.retain(|path| !skip.iter().any(|part| path.display().to_string().contains(part)));
+    let texts: Vec<(String, Vec<u8>)> =
+        found.iter().filter_map(|path| Some((path.display().to_string(), std::fs::read(path).ok()?))).collect();
+    let mut said = String::new();
+    for entry in std::env::var("PACKAGE_ENTRIES")?.split(',') {
+        let (class, method) = entry.split_once("::").unwrap_or((entry, ""));
+        let mut dropped = Vec::new();
+        loop {
+            let sources: Vec<(&str, &[u8])> = texts
+                .iter()
+                .filter(|(file, _)| !dropped.contains(file))
+                .map(|(file, text)| (file.as_str(), text.as_slice()))
+                .collect();
+            let loaded: Vec<&str> = Vec::new();
+            let lowered = if method.is_empty() {
+                mago_native::php::lower_linked(&sources, &loaded, &[class.as_bytes()], 0)
+            } else {
+                mago_native::php::lower_package(&sources, &loaded, class.as_bytes(), method.as_bytes(), 0)
+            };
+            match lowered {
+                Ok((classes, functions)) => {
+                    said.push_str(&format!(
+                        "{entry}: {} classes, {} functions, {} files left out\n",
+                        classes.len(),
+                        functions.len(),
+                        dropped.len()
+                    ));
+                    break;
+                }
+                Err(unsupported) => {
+                    let left_out = unsupported.construct.contains("no file declares")
+                        && texts.iter().any(|(file, _)| *file == unsupported.file)
+                        && !dropped.contains(&unsupported.file);
+                    if left_out {
+                        dropped.push(unsupported.file);
+                        continue;
+                    }
+                    said.push_str(&format!("{entry}: {unsupported} ({} files left out)\n", dropped.len()));
+                    break;
+                }
+            }
+        }
+    }
+    std::fs::write("/tmp/th_ika7yk3twbiz/probe.log", said)?;
+
+    Ok(())
+}
