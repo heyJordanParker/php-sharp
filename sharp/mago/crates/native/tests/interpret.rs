@@ -12581,3 +12581,47 @@ class Held
 
     Ok(())
 }
+
+/// PHP calls the static method that a variable or an expression names after `self::` or `static::`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_static_method_calls_a_static_method_of_its_class_by_a_computed_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Match_
+{
+    public static function exact(string $a, string $b): bool
+    {
+        return $a === $b;
+    }
+
+    public static function prefix(string $a, string $b): bool
+    {
+        return str_starts_with($a, $b);
+    }
+
+    public static function check(string $kind, string $a, string $b): bool
+    {
+        $method = $kind;
+
+        return self::$method($a, $b) || static::{'pre' . 'fix'}($a, $b);
+    }
+
+    public static function start(int $none): int
+    {
+        echo var_export(self::check('exact', 'ab', 'ab'), true), var_export(self::check('exact', 'ab', 'a'), true);
+        echo \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Match.php", source)], b"Match_", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "truetrue\n0\n");
+
+    Ok(())
+}

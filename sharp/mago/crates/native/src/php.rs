@@ -4388,7 +4388,11 @@ impl<'program> Front<'program> {
         let ClassLikeMemberSelector::Identifier(name) = selector else {
             return match receiver {
                 Some(object) => self.named(body, boxed(Type::Object, object), selector, list),
-                None => self.refuse(expression, "A call of a computed method"),
+                None => {
+                    let called = self.computed_self_call(body, expression, class, selector, list)?;
+
+                    Ok((called, Some((Type::Mixed, None))))
+                }
             };
         };
         if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
