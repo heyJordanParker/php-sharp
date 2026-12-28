@@ -11801,3 +11801,45 @@ class Line extends Base
 
     Ok(())
 }
+
+/// PHP lets a class that extends a built-in exception implement an interface that extends `Throwable`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_exception_of_a_namespace_extends_a_built_in_one_and_implements_an_interface()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+namespace Shop\\Event;
+
+interface Exception extends \\Throwable
+{
+}
+
+final class InvalidArgumentException extends \\InvalidArgumentException implements Exception
+{
+}
+
+class Start
+{
+    public static function start(int $none): int
+    {
+        try {
+            throw new InvalidArgumentException('bad');
+        } catch (\\Throwable $caught) {
+            echo $caught->getMessage(), ' ', $caught instanceof Exception ? 'ours' : 'plain', PHP_EOL;
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Start.php", source)], b"Shop\\Event\\Start", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "bad ours\n0\n");
+
+    Ok(())
+}

@@ -1726,10 +1726,11 @@ impl<'program> Front<'program> {
 
     /// The method a class or interface has by the name, its own or one it inherits, and which declares it.
     fn method_of(&self, declared: usize, name: &[u8]) -> Option<(usize, &'program Method<'program>)> {
-        self.closure(declared).into_iter().find_map(|at| {
-            // A class's own concrete method comes before an interface's declaration of it.
-            self.find_method(at, name).map(|method| (at, method))
-        })
+        let found = || self.closure(declared).into_iter().filter_map(|at| Some((at, self.find_method(at, name)?)));
+
+        // A class's method, its own or one it extends, comes before an interface's declaration of it, wherever the
+        // interface stands among what the class has.
+        found().find(|(at, _)| !self.is_interface(*at)).or_else(|| found().next())
     }
 
     /// Whether a class below this one declares the method again, so the object's class picks which runs.
