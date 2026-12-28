@@ -579,6 +579,7 @@ impl Front<'_> {
             return Ok(None);
         }
         self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        self.named_reads.set(true);
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {
             ClassLikeMemberSelector::Identifier(name) => mir::Expression::Text(name.value.to_vec()),
@@ -633,6 +634,7 @@ impl Front<'_> {
     ) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
+        self.named_reads.set(true);
 
         self.located(access, mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line]))
     }

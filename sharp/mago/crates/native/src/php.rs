@@ -256,6 +256,7 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        named_reads: std::cell::Cell::new(false),
         discarded: false,
         unsets,
         writes: |_| (0, 0),
@@ -606,6 +607,9 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether a property is read by its name, as of an object whose class is not known, which throws for one nothing
+    /// has written.
+    named_reads: std::cell::Cell<bool>,
     /// Whether the call being written has its result dropped, as a statement of that call alone does.
     discarded: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
@@ -1306,7 +1310,10 @@ impl<'program> Front<'program> {
         self.name_overloading();
         // A read by name throws PHP's `Error` for a property nothing has written.
         let mut held = self.used.iter().flat_map(|used| &used.properties);
-        self.raises |= !self.script && held.any(|property| self.may_be_unset(property));
+        let reads = self.named_reads.get() || self.computed || self.runs_text || self.reflects || self.unserializes;
+        // A property with no type that an `unset` removes is read through the runtime wherever it is read.
+        self.raises |=
+            !self.script && held.any(|property| (reads || property.written.is_empty()) && self.may_be_unset(property));
         let asked = self.computed || self.runs_text || self.raises || self.unserializes;
         if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
