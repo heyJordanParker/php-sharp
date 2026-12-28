@@ -162,7 +162,10 @@ pub extern "C" fn sharp_response_status(code: i64) {
 ///
 /// `name` and `value` are `string`s compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_response_header(name: std::mem::ManuallyDrop<Text>, value: std::mem::ManuallyDrop<Text>) {
+pub unsafe extern "C" fn sharp_response_header(
+    name: std::mem::ManuallyDrop<Text>,
+    value: std::mem::ManuallyDrop<Text>,
+) {
     HEAD.with_borrow_mut(|head| {
         if name.eq_ignore_ascii_case(b"content-type") {
             let mut kept = Vec::new();
