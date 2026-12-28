@@ -10910,6 +10910,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     mir::Expression::Values(table, value)
                 }
+                // A `Map`'s values of a `T?` sort as values of any type, which is how it holds them.
+                (walked @ (b"sortedBy" | b"sortedByDescending"), Some(value), [argument])
+                    if value.is_maybe() && value.element() == mir::Element::Mixed =>
+                {
+                    let source = mir::Expression::Values(table, value);
+                    return self.walked(body, expression, walked, source, Type::Mixed, Some(argument));
+                }
                 // A `Map`'s members read its values, and a `Set`'s its values, which are its keys.
                 (
                     walked @ (b"map" | b"sumOf" | b"any" | b"first" | b"firstOrNull" | b"sortedBy" | b"associateBy"
