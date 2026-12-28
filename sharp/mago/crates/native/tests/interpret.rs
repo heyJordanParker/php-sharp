@@ -12625,3 +12625,63 @@ class Match_
 
     Ok(())
 }
+
+/// PHP leaves a typed property of a parent unset where the constructor of a child class does not run the parent's.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_child_constructor_may_leave_a_property_of_its_parent_unset() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected int $size;
+
+    public function __construct(int $size)
+    {
+        $this->size = $size;
+    }
+
+    public function size(): int
+    {
+        return $this->size;
+    }
+}
+
+class Empty_ extends Base
+{
+    public function __construct()
+    {
+    }
+}
+
+class Sized extends Base
+{
+    public function __construct()
+    {
+        parent::__construct(7);
+    }
+
+    public static function start(int $none): int
+    {
+        $empty = new Empty_();
+        $sized = new Sized();
+        echo $sized->size(), \"\\n\";
+        try {
+            echo $empty->size();
+        } catch (\\Error $error) {
+            echo $error->getMessage(), \"\\n\";
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Sized.php", source)], b"Sized", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "7\nTyped property Base::$size must not be accessed before initialization\n0\n");
+
+    Ok(())
+}
