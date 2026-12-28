@@ -8527,7 +8527,10 @@ impl<'program, 'check> Front<'program, 'check> {
                         None => self.refuse(expression, "A collection other than a `List`"),
                     }
                 }
-                _ => self.refuse(expression, "A collection other than a `List`"),
+                _ => {
+                    let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+                    self.refuse(expression, Box::leak(format!("DIAG {found:?}").into_boxed_str()))
+                }
             },
         }
     }
