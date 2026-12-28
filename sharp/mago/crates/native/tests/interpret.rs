@@ -12813,10 +12813,12 @@ fn a_variable_read_by_an_operator_is_closed_at_its_unset() -> Result<(), Box<dyn
     for read in reads {
         let text = format!(
             "
-class T {{ public function __destruct() {{ echo 'closed '; }} }}
-function once() {{ $a = new T(); $x = {read}; unset($a); echo 'unset '; }}
+class Log {{ public static $said = ''; }}
+class T {{ public function __destruct() {{ Log::$said .= 'closed '; }} }}
+function once() {{ $a = new T(); $x = {read}; unset($a); Log::$said .= 'unset '; }}
 once();
-for ($i = 0; $i < 2; $i++) {{ $a = new T(); $x = {read}; unset($a); echo 'unset '; }}
+for ($i = 0; $i < 2; $i++) {{ $a = new T(); $x = {read}; unset($a); Log::$said .= 'unset '; }}
+echo Log::$said;
 "
         );
         let mut output = Vec::new();
@@ -12833,13 +12835,15 @@ for ($i = 0; $i < 2; $i++) {{ $a = new T(); $x = {read}; unset($a); echo 'unset 
 #[test]
 fn a_popped_object_is_closed_where_the_result_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
+class Log { public static $said = ''; }
 class T {
     public function __construct(public string $n) {}
-    public function __destruct() { echo \"closed {$this->n}\\n\"; }
+    public function __destruct() { Log::$said .= \"closed {$this->n}\\n\"; }
 }
 $l = [new T('one'), new T('two')];
-array_pop($l); echo \"popped\\n\";
-unset($l[0]);  echo \"unset\\n\";
+array_pop($l); Log::$said .= \"popped\\n\";
+unset($l[0]);  Log::$said .= \"unset\\n\";
+echo Log::$said;
 ";
     let mut output = Vec::new();
 
