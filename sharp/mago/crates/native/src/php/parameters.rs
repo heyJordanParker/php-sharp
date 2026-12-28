@@ -18,6 +18,10 @@ use super::reference;
 use crate::mir;
 use crate::mir::Type;
 
+/// The expression each parameter takes, none where the call leaves it to its default, and the positions of those that
+/// run code, in the order the call wrote them, where it wrote them out of order.
+type Placed<'argument> = (Vec<Option<&'argument Expression<'argument>>>, Vec<usize>);
+
 impl Front<'_> {
     /// What the function holds the parameter as: an array of the arguments left over, for a variadic one.
     pub(super) fn parameter_kind(&self, parameter: &FunctionLikeParameter<'_>) -> Result<Kind, Unsupported> {
@@ -400,6 +404,37 @@ impl Front<'_> {
         Ok(values)
     }
 
+    /// Works out each argument that runs code in the order the call wrote them, where it wrote them out of order, and
+    /// gives the parameters their values from what that held.
+    pub(super) fn hoisted(
+        &self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        values: &mut [mir::Expression],
+        order: &[usize],
+        kinds: &[Kind],
+        referenced: impl Fn(usize) -> bool,
+    ) -> Result<(), Unsupported> {
+        let mut setup = Vec::with_capacity(order.len());
+        for &position in order {
+            if referenced(position) {
+                return self.refuse(node, "A named argument by reference, out of order");
+            }
+            let (Some(value), Some(&kind)) = (values.get_mut(position), kinds.get(position)) else {
+                continue;
+            };
+            let held = body.temporary(kind);
+            setup.push(mir::Statement::Set(held, std::mem::replace(value, mir::Expression::Local(held))));
+        }
+        let Some(first) = values.first_mut() else {
+            return Ok(());
+        };
+        let value = std::mem::replace(first, mir::Expression::Int(0));
+        *first = mir::Expression::Around(setup, Box::new(value), Vec::new());
+
+        Ok(())
+    }
+
     /// The expression a call gives each of the parameters, in their order, or none where it leaves one to its default.
     /// An argument written out of order is taken only where its value is what it was at any other moment of the call.
     pub(super) fn placed<'argument>(
@@ -408,10 +443,11 @@ impl Front<'_> {
         parameters: Option<&FunctionLikeParameterList<'_>>,
         count: usize,
         arguments: &'argument [Argument<'argument>],
-    ) -> Result<Vec<Option<&'argument Expression<'argument>>>, Unsupported> {
+    ) -> Result<Placed<'argument>, Unsupported> {
         let mut placed = vec![None; count];
         let mut last = 0;
         let mut ordered = true;
+        let mut written_at = Vec::with_capacity(arguments.len());
         for (written, argument) in arguments.iter().enumerate() {
             let (position, value) = match argument {
                 Argument::Positional(one) if one.ellipsis.is_none() => (written, one.value),
@@ -430,20 +466,27 @@ impl Front<'_> {
                 Argument::Positional(_) => return self.refuse(argument, "A spread argument of no variadic parameter"),
             };
             let Some(place) = placed.get_mut(position) else {
+                // An argument no parameter takes is read by nothing, so only one that runs code is a call's to make.
+                if matches!(argument, Argument::Positional(_))
+                    && matches!(value, Expression::Literal(_) | Expression::Variable(_))
+                {
+                    continue;
+                }
+
                 return self.refuse(node, "A call with more arguments than parameters");
             };
             ordered &= position >= last;
             last = position;
+            written_at.push(position);
             *place = Some(value);
         }
         let steady = |value: Option<&Expression<'_>>| {
             value.is_none_or(|value| matches!(value, Expression::Literal(_) | Expression::Variable(_)))
         };
-        if !ordered && !placed.iter().all(|value| steady(*value)) {
-            return self.refuse(node, "A named argument out of order whose value runs code");
-        }
+        // Values that run code are worked out in the order the call wrote them, and then placed.
+        let hoisted = if ordered || placed.iter().all(|value| steady(*value)) { Vec::new() } else { written_at };
 
-        Ok(placed)
+        Ok((placed, hoisted))
     }
 
     /// The array a variadic parameter takes: each argument left over as the parameter's type, and each array the call

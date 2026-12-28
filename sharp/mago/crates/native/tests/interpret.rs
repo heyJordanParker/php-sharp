@@ -12463,3 +12463,83 @@ class Shop
 
     Ok(())
 }
+
+/// PHP works out the arguments of a call in the order it writes them, whatever order their parameters stand in.
+#[cfg(feature = "llvm")]
+#[test]
+fn named_arguments_out_of_order_run_in_the_order_they_are_written() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Line
+{
+    public function __construct(public readonly string $first, public readonly string $second)
+    {
+    }
+
+    public static function say(string $word): string
+    {
+        echo $word, ' ';
+
+        return $word;
+    }
+
+    public static function start(int $none): int
+    {
+        $line = new Line(second: self::say('b'), first: self::say('a'));
+        echo $line->first, $line->second, \"\\n\";
+        echo self::join(second: self::say('d'), first: self::say('c')), \"\\n\";
+
+        return $none;
+    }
+
+    private static function join(string $first, string $second): string
+    {
+        return $first . $second;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Line.php", source)], b"Line", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "b a ab\nd c cd\n0\n");
+
+    Ok(())
+}
+
+/// PHP takes a call with more arguments than the function has parameters, and ignores the ones left over.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_with_a_value_no_parameter_takes_runs_without_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Plain
+{
+    public function __construct()
+    {
+        echo \"made\\n\";
+    }
+
+    public static function make(string $word): static
+    {
+        return new static($word);
+    }
+
+    public static function start(int $none): int
+    {
+        self::make('x');
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Plain.php", source)], b"Plain", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "made\n0\n");
+
+    Ok(())
+}

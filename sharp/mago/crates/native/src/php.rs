@@ -4686,7 +4686,7 @@ impl<'program> Front<'program> {
         let past = if counts { arguments.get(parameters.len()..).unwrap_or_default() } else { &[] };
         let arguments = self.without_unread(body, &arguments[..arguments.len() - past.len()], parameters.len());
         let declared = method.map(|(_, method)| &method.parameter_list);
-        let arguments = self.placed(node, declared, parameters.len(), arguments)?;
+        let (arguments, hoisted) = self.placed(node, declared, parameters.len(), arguments)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut values = Vec::with_capacity(parameters.len());
         for (position, (argument, kind)) in arguments.into_iter().zip(parameters).enumerate() {
@@ -4724,6 +4724,14 @@ impl<'program> Front<'program> {
             };
             self.enter(outer);
             values.push(value?);
+        }
+        if !hoisted.is_empty() {
+            let referenced = |position: usize| {
+                method.is_some_and(|(_, method)| {
+                    method.parameter_list.parameters.iter().nth(position).is_some_and(|one| one.ampersand.is_some())
+                })
+            };
+            self.hoisted(body, node, &mut values, &hoisted, parameters, referenced)?;
         }
         let told = if counts {
             let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
