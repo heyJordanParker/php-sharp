@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it, and sharp/bin/native-programs the programs of Zend/tests/sharp/Tests. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 #
 # --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
@@ -10569,6 +10569,11 @@ cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
 }
 
+programs() {
+cd "$root"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/native-programs "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+}
+
 # Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
 # each said prints in the order below.
 jobs="$("$root/sharp/bin/jobs")"
@@ -10576,7 +10581,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse text_parse text_calls processes getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
