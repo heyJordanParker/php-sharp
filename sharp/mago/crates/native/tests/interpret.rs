@@ -13510,3 +13510,42 @@ class Keys
 
     Ok(())
 }
+
+/// A property bound to an entry of an array shares the entry's value in both directions.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_holds_the_reference_of_an_entry() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Pipes
+{
+    private $in = null;
+
+    public function open(): int
+    {
+        $pipes = [3, 4];
+        $this->in = &$pipes[0];
+        $this->in = 9;
+        $pipes[1] = 5;
+
+        return (int) $pipes[0] * 10 + (int) $pipes[1];
+    }
+
+    public static function start(int $none): int
+    {
+        $one = new Pipes();
+        echo $one->open(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Pipes.php", source)], b"Pipes", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "95\n0\n");
+
+    Ok(())
+}

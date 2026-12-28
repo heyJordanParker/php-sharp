@@ -3770,6 +3770,28 @@ impl<'program> Front<'program> {
         access: &Access<'_>,
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
+        // An entry of an array is shared, and the property takes the shared value.
+        if let Expression::ArrayAccess(_) | Expression::ArrayAppend(_) = source {
+            let (object, class, index, property) = self.property(body, access)?;
+            if !self.celled(&property) {
+                return self.refuse(expression, "A reference of this form");
+            }
+            let (array, key) = match source {
+                Expression::ArrayAccess(entry) => (entry.array, Some(entry.index)),
+                Expression::ArrayAppend(append) => (append.array, None),
+                _ => return self.refuse(expression, "A reference of this form"),
+            };
+            let holder = body.temporary((Type::Object, None));
+            let shared = self.entry_bound(body, (None, holder), array, key, false)?;
+            let set =
+                mir::Expression::SetField(Box::new(object), class, index, Box::new(mir::Expression::Local(holder)));
+
+            return Ok(mir::Statement::If {
+                condition: mir::Expression::Bool(true),
+                then: vec![shared, mir::Statement::Evaluate(set)],
+                otherwise: Vec::new(),
+            });
+        }
         let held = match source {
             Expression::Variable(Variable::Direct(one)) => {
                 let holder = body.shared.get(one.name).copied().inspect(|_| {
@@ -3824,6 +3846,20 @@ impl<'program> Front<'program> {
         {
             return Ok(taken);
         }
+
+        self.entry_bound(body, (Some(name), holder), array, index, binds)
+    }
+
+    /// Makes the entry of the array hold the shared value the holder has (`binds`), or the holder hold the shared
+    /// value the entry has.
+    fn entry_bound(
+        &mut self,
+        body: &mut Body,
+        (name, holder): (Option<&[u8]>, mir::Local),
+        array: &Expression<'_>,
+        index: Option<&Expression<'_>>,
+        binds: bool,
+    ) -> Result<mir::Statement, Unsupported> {
         // An array that a variable holds by reference is taken into a local of its own, which the entry's share or
         // bind changes, and which is set back before the variable holds another value.
         let held_array = match array {
@@ -3844,7 +3880,7 @@ impl<'program> Front<'program> {
         };
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
         let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
-        body.set.insert(name.to_vec());
+        body.set.extend(name.map(<[u8]>::to_vec));
 
         let mut ran = before;
         if binds {
