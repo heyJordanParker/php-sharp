@@ -16,12 +16,14 @@ use super::Concrete;
 use super::Front;
 use super::Instance;
 use super::Kind;
+use super::Tables;
 use super::Unsupported;
 use super::attributes::answers_to;
 use super::inheritance;
 use super::members::classes;
 use super::reflect::by_text;
 use super::shape_of;
+use super::stored;
 use super::tuple_type;
 use super::type_of::type_text;
 use crate::mir;
@@ -108,25 +110,83 @@ impl<'program> Front<'program, '_> {
         let Some(Concrete::Object(instance)) = found else {
             return Ok(None);
         };
-        let backed =
-            body.tables.templates.get(&instance.class).is_some_and(|held| held.kind == Kind::Struct && held.backed);
-        let Some(class) = self.info(body.tables, &instance).filter(|_| backed) else {
+        if self.backed_value(body.tables, &instance, mir::Expression::Null(Type::Object)).is_none() {
             return Ok(None);
-        };
-        if let Some(&(index, kind)) = class.fields.get(b"value".as_slice()) {
-            let object = self.expression(body, expression)?;
-
-            return Ok(Some((kind, mir::Expression::Field(Box::new(object), class.id, index))));
         }
-        let Some(getter) = self.method_of(body.tables, &instance, b"value", Vec::new()) else {
-            return Ok(None);
-        };
-        let Some(kind) = getter.returns else {
-            return Ok(None);
-        };
         let object = self.expression(body, expression)?;
 
-        Ok(Some((kind, mir::Expression::Call(getter.id, vec![object]))))
+        Ok(self.backed_value(body.tables, &instance, object))
+    }
+
+    /// The `value` of the object of the backed struct `instance` that `object` gives, and its type.
+    fn backed_value(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        object: mir::Expression,
+    ) -> Option<(Type, mir::Expression)> {
+        let backed = tables.templates.get(&instance.class).is_some_and(|held| held.kind == Kind::Struct && held.backed);
+        let class = self.info(tables, instance).filter(|_| backed)?;
+        if let Some(&(index, kind)) = class.fields.get(b"value".as_slice()) {
+            return Some((kind, mir::Expression::Field(Box::new(object), class.id, index)));
+        }
+        let getter = self.method_of(tables, instance, b"value", Vec::new())?;
+
+        Some((getter.returns?, mir::Expression::Call(getter.id, vec![object])))
+    }
+
+    /// The `Map` a `Map` keyed by a backed struct is as a value of any type: keyed by each key's value, as an array is.
+    fn backed_map(
+        &self,
+        body: &Body<'_>,
+        found: &Concrete,
+        kind: Type,
+        written: mir::Expression,
+    ) -> Option<mir::Expression> {
+        let Concrete::Map(key, value) = found else {
+            return None;
+        };
+        let Concrete::Object(instance) = key.as_ref() else {
+            return None;
+        };
+        let [map, keys, index, held, result] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let (given, backing) = self.backed_value(body.tables, instance, *read(held))?;
+        if !matches!(given, Type::Int | Type::Text) {
+            return None;
+        }
+        let converted = Concrete::Map(Box::new(Concrete::Value(given)), value.clone());
+        let shape = any_shape(&converted)?;
+        let slot = value.kind();
+        let table = Type::Table { text: given == Type::Text, values: slot.element() };
+        let put = mir::Statement::Evaluate(mir::Expression::Put(
+            Box::new(mir::Place::Local(result)),
+            Box::new(backing),
+            Some(Box::new(stored(*read(map), *read(held), Type::Object, slot))),
+            given,
+        ));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let count = Box::new(mir::Expression::Count(read(keys)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::Set(held, mir::Expression::Index(read(keys), read(index), Type::Object)), put],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let locals = vec![kind, Type::List(Type::Object.element()), Type::Int, Type::Object, table];
+        let function = vec![
+            mir::Statement::Set(keys, mir::Expression::Keys(read(map), Type::Object)),
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            mir::Statement::Set(
+                result,
+                mir::Expression::Table { key: given, values: slot.element(), entries: Vec::new() },
+            ),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+        let function = body.tables.written("backed", 1, locals, table, function);
+
+        Some(mir::Expression::Collected(shape, Box::new(mir::Expression::Call(function, vec![written]))))
     }
 
     /// `expression` as a value of any type.
@@ -166,6 +226,12 @@ impl<'program> Front<'program, '_> {
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
                 let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+                if found.as_ref().is_some_and(|found| any_shape(found).is_none())
+                    && let Some(found) = found.as_ref()
+                    && let Some(converted) = self.backed_map(body, found, kind, written.clone())
+                {
+                    return Ok(converted);
+                }
                 let Some(shape) = found.as_ref().and_then(any_shape) else {
                     return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
