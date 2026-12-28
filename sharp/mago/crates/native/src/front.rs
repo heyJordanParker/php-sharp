@@ -10912,7 +10912,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 // A `Map`'s values of a `T?` sort as values of any type, which is how it holds them.
                 (walked @ (b"sortedBy" | b"sortedByDescending"), Some(value), [argument])
-                    if value.is_maybe() && value.element() == mir::Element::Mixed =>
+                    if value.element() == mir::Element::Mixed && self.holds_null(body, object) =>
                 {
                     let source = mir::Expression::Values(table, value);
                     return self.walked(body, expression, walked, source, Type::Mixed, Some(argument));
