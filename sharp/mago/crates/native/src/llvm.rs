@@ -43,6 +43,7 @@ use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
+use mago_hash::HashMap;
 
 use crate::link::MACOS;
 use crate::mir::Binary;
@@ -497,6 +498,7 @@ fn emit<'context>(
         "sharp_unpack",
         "sharp_library_row",
         "sharp_variable",
+        "sharp_look_step",
     ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
         let held = module.get_function(name);
@@ -561,8 +563,17 @@ fn emit<'context>(
             }
             methods.push((wrapper, held));
         }
+        let by_place: HashMap<usize, usize> =
+            methods.iter().enumerate().map(|(at, (wrapper, _))| (wrapper.place, at)).collect();
+        let by_class: HashMap<&[u8], usize> = methods
+            .iter()
+            .enumerate()
+            .filter(|(_, (wrapper, _))| wrapper.method == declared::MAKES)
+            .map(|(at, (wrapper, _))| (wrapper.class.as_slice(), at))
+            .collect();
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
+        let declare_uses = module.add_function("sharp_declare_uses", nothing.fn_type(&two, false), None);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
             if class.interface {
@@ -570,14 +581,17 @@ fn emit<'context>(
                 builder.build_call(declare_interfaces, &[name.into(), above.into()], "")?;
                 continue;
             }
-            let makes =
-                methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
-            let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
+            let builder_of = by_class.get(class.name.as_slice()).map(|at| &methods[*at]);
+            let make = builder_of.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
             let above = names.literal(&class.above.join(&b'|'));
             let none = pointer.const_null().into();
             let arguments = [name.into(), layout.table.into(), make.into(), none, parent.into(), above.into()];
             builder.build_call(declare_class, &arguments, "")?;
+            for (used, traits) in &class.uses {
+                let arguments = [names.literal(used).into(), names.literal(&traits.join(&b'|')).into()];
+                builder.build_call(declare_uses, &arguments, "")?;
+            }
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
                 let Some(property) = class.properties.get(*at).filter(|property| !property.name.is_empty()) else {
@@ -620,7 +634,7 @@ fn emit<'context>(
         }
         for class in &program.classes {
             for (method, function) in &class.inherited {
-                let found = methods.iter().find(|(wrapper, _)| wrapper.place == function.0);
+                let found = by_place.get(&function.0).map(|at| &methods[*at]);
                 let Some((wrapper, called)) = found else {
                     continue;
                 };
@@ -1727,7 +1741,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
         self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
-        let goes_on = self.statements(&function.body)?;
+        let goes_on = self.statements(&function.body).map_err(|failure| {
+            Failure::new(&format!("{}, in {}", failure.0, String::from_utf8_lossy(&function.name)))
+        })?;
         if self.jumps.blocks.keys().any(|name| !self.jumps.placed.contains(name)) {
             return Err(Failure::new("A label only a statement no run reaches holds"));
         }
