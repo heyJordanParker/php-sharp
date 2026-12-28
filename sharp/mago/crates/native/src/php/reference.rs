@@ -193,6 +193,12 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             (Expression::Access(Access::Property(_)), Expression::Variable(Variable::Direct(other))) => {
                 names.push(other.name);
             }
+            (
+                Expression::Variable(Variable::Direct(one)),
+                Expression::Access(Access::StaticProperty(_) | Access::Property(_)),
+            ) => {
+                names.push(one.name);
+            }
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) => {
                 names.push(one.name);
             }
@@ -228,6 +234,13 @@ pub(super) fn bound_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>)
         && let ClassLikeMemberSelector::Identifier(name) = &access.property
     {
         found.insert(name.value.to_vec());
+    }
+    // A property a variable is bound to, or that is bound to another, holds a shared value.
+    if let Node::Assignment(assignment) = node
+        && matches!(assignment.operator, AssignmentOperator::Assign(_))
+        && let Expression::UnaryPrefix(prefix) = assignment.rhs
+        && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+    {
         if let Expression::Access(Access::StaticProperty(source)) = prefix.operand
             && let Variable::Direct(source) = &source.property
         {

@@ -13472,3 +13472,41 @@ class Report
 
     Ok(())
 }
+
+/// A variable bound to a property shares the property's value in both directions.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_variable_holds_the_reference_of_a_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Keys
+{
+    private array $keys = [];
+
+    public function add(string $name): int
+    {
+        $keys = &$this->keys;
+        $keys[$name] = count($keys);
+        $keys[$name . '2'] = count($keys);
+
+        return count($this->keys);
+    }
+
+    public static function start(int $none): int
+    {
+        $one = new Keys();
+        echo $one->add('a'), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Keys.php", source)], b"Keys", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "2\n0\n");
+
+    Ok(())
+}
