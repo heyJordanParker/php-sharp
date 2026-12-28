@@ -11688,7 +11688,8 @@ class Walked
 /// PHP calls a static method on a class that a value names, with a method that a variable names.
 #[cfg(feature = "llvm")]
 #[test]
-fn a_compiled_static_call_on_a_class_a_value_names_runs_that_class_s_method() -> Result<(), Box<dyn std::error::Error>> {
+fn a_compiled_static_call_on_a_class_a_value_names_runs_that_class_s_method() -> Result<(), Box<dyn std::error::Error>>
+{
     let source = b"<?php
 
 class Made
