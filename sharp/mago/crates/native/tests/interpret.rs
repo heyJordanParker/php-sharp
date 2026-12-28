@@ -12727,3 +12727,44 @@ class Maker extends Id
 
     Ok(())
 }
+
+/// PHP gives a function that takes a string the text of an object that has `__toString`, where the file is not strict.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_string_parameter_takes_an_object_with_a_to_string_method() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Path
+{
+    public function __toString(): string
+    {
+        return '*/a';
+    }
+}
+
+class Check
+{
+    public static function start(int $none): int
+    {
+        $path = new Path();
+        echo str_starts_with($path, '*/') ? 'yes' : 'no', \"\\n\";
+        echo self::length($path), \"\\n\";
+
+        return $none;
+    }
+
+    private static function length(string $text): int
+    {
+        return strlen($text);
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Check.php", source)], b"Check", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "yes\n3\n0\n");
+
+    Ok(())
+}

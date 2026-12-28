@@ -3927,6 +3927,10 @@ impl<'program> Front<'program> {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
+            // A text place takes the text of an object that has `__toString`, as PHP's coercion gives it.
+            (value, Type::Object) if kind == Type::Text && self.classes[self.text].strict == 0 => {
+                Ok(self.text_of_object(value))
+            }
             (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
                 Some(mask) => {
                     let checked = self.check(mask, boxed(found, value), told);
