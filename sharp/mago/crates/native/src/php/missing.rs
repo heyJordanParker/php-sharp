@@ -3,7 +3,9 @@
 
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
+use mago_syntax::cst::Modifier;
 
+use super::Body;
 use super::Front;
 use super::Unsupported;
 use super::full_name;
@@ -36,7 +38,7 @@ impl<'program> Front<'program> {
     pub(super) fn unloadable(&self, declared: usize) -> Option<&'program [u8]> {
         self.closure(declared).into_iter().find_map(|at| {
             let held = &self.classes[at];
-            let mut above = held.parent.iter().chain(&held.implements);
+            let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
 
             above.find(|name| self.class_named(name).is_none()).and_then(|name| of_a_package(name))
         })
@@ -51,6 +53,22 @@ impl<'program> Front<'program> {
     ) -> Result<mir::Function, Unsupported> {
         self.enter((class, class));
         let statements = vec![self.not_found(missing)?];
+        // A call through an interface passes what the method takes, and reads what it gives.
+        let method = self.find_method(class, super::body_of(name));
+        if let Some((method, (kinds, returns))) =
+            method.and_then(|method| Some((method, self.signature(class, method).ok()?)))
+        {
+            let mut body = Body { returns, ..Body::default() };
+            if !method.modifiers.iter().any(Modifier::is_static) {
+                body.temporary((Type::Object, Some(class)));
+            }
+            for kind in &kinds {
+                body.temporary(*kind);
+            }
+            let parameters = body.locals.len();
+
+            return Ok(self.written(class, name, parameters, body, returns, statements));
+        }
 
         Ok(mir::Function {
             asynchronous: false,
