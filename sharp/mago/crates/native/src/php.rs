@@ -3554,12 +3554,30 @@ impl<'program> Front<'program> {
         let Some(&holder) = body.shared.get(name) else {
             return self.refuse(expression, "A reference of this form");
         };
-        let place = self.array_place(body, array)?;
+        // An array that a variable holds by reference is taken into a local of its own, which the entry's share or
+        // bind changes, and which is set back before the variable holds another value.
+        let held_array = match array {
+            Expression::Variable(Variable::Direct(one)) => body.shared.get(one.name).copied(),
+            _ => None,
+        };
+        let mut before = Vec::new();
+        let place = match held_array {
+            Some(held) => {
+                let local = body.temporary((Type::Mixed, None));
+                let given = vec![mir::Expression::Local(held)];
+                let read = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, given);
+                before.push(mir::Statement::Set(local, read));
+
+                mir::Place::Local(local)
+            }
+            None => self.array_place(body, array)?,
+        };
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
         let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
         body.set.insert(name.to_vec());
 
-        Ok(if binds {
+        let mut ran = before;
+        if binds {
             let symbol = match (&key, any) {
                 (Some(_), true) => "sharp_mixed_bind",
                 (Some(_), false) => "sharp_array_bind",
@@ -3567,13 +3585,29 @@ impl<'program> Front<'program> {
                 (None, false) => "sharp_array_bind_next",
             };
             let given = key.into_iter().chain([mir::Expression::Local(holder)]).collect();
-            mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), given, None))
+            ran.push(mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place.clone()), given, None)));
         } else {
             let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
             let given = key.into_iter().collect();
-            let shared = mir::Expression::Mutate(symbol, Box::new(place), given, Some(Type::Object));
-            mir::Statement::Set(holder, shared)
-        })
+            let shared = mir::Expression::Mutate(symbol, Box::new(place.clone()), given, Some(Type::Object));
+            // The variable that held the array lets go of it only after the array is set back into it.
+            let bound = body.temporary((Type::Object, None));
+            ran.push(mir::Statement::Set(bound, shared));
+            if let (Some(held), mir::Place::Local(local)) = (held_array, &place) {
+                let given = vec![mir::Expression::Local(held), mir::Expression::Local(*local)];
+                let set = mir::Expression::Runtime("sharp_shared_set", Type::Bool, given);
+                ran.push(mir::Statement::Evaluate(set));
+            }
+            ran.push(mir::Statement::Set(holder, mir::Expression::Local(bound)));
+
+            return Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() });
+        }
+        if let (Some(held), mir::Place::Local(local)) = (held_array, &place) {
+            let given = vec![mir::Expression::Local(held), mir::Expression::Local(*local)];
+            ran.push(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given)));
+        }
+
+        Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
     }
 
     /// What `+=` and its like write: the current value with the operand, or with `.` for none.
