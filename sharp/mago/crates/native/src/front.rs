@@ -7046,9 +7046,8 @@ impl<'program, 'check> Front<'program, 'check> {
             let local = body.declare(b"value", *kind);
             declared.push((b"value".to_vec(), offset, local));
         }
-        body.field = method
-            .field
-            .map(|gets| (storage(method.name, gets), signature.is_static.then(|| instance.clone())));
+        body.field =
+            method.field.map(|gets| (storage(method.name, gets), signature.is_static.then(|| instance.clone())));
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
         if matches!(method.body, Code::Body(_)) {
@@ -12118,6 +12117,22 @@ impl<'program, 'check> Front<'program, 'check> {
                 .collect();
 
             return self.field_of_app(body, expression, object, &read);
+        }
+        if target.as_deref() == Some(b"sharp\\property")
+            && matches!(name.value, b"get" | b"set")
+            && !self.checked.file().is_standard_library
+            && let Some(object) = object
+        {
+            let read: Vec<_> = arguments
+                .arguments
+                .iter()
+                .filter_map(|argument| match argument {
+                    Argument::Positional(value) => Some(value.value),
+                    Argument::Named(_) => None,
+                })
+                .collect();
+
+            return self.property_of_app(body, expression, object, &read);
         }
         let slot = target.as_ref().and_then(|class| self.called_slot(body, class, object, name.value));
         if let Some(slot) = slot {

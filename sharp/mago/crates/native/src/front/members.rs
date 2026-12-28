@@ -296,7 +296,7 @@ impl<'program> Front<'program, '_> {
         let names = declared.hint.map_or_else(Vec::new, element_names);
 
         // Which accessors the other kinds run is not followed.
-        let accessors = (!is_abstract && !is_static && !is_extern).then_some(declared.hooks);
+        let accessors = (!is_abstract && !is_extern).then_some(declared.hooks);
 
         let initial = declared.initial.map(|value| self.written_value(value).ok());
 
