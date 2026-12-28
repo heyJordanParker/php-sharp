@@ -1,4 +1,4 @@
-# A large project proves its laws in 2 to 3 processor seconds, not 135
+# A large project proves its laws in under 2 processor seconds, not 135
 
 ## Request
 
@@ -14,7 +14,8 @@
 
 > we also need processor count
 
-- The laws use 2.27 processor seconds on the Mac, the median of 3 with each proof asked the other way round, today 135.5. The rest of the build gets under 1 by its own design.
+- The laws used 2.27 processor seconds on the Mac test host's 20 cores, the median of 3, today 135.5. 0.57 of it asked each proof the other way round, which goes in this revision. The laws get at most 2 of the 3, and the rest of the build 1, by the first build's own design.
+- A whole first build of a new web project took 0.34 processor seconds on those 20 cores with the prototype, the median of 3. The frozen project's whole build is timed once it builds without errors, as Done when 1 says.
 - The Mac ran at a load of about 20, Linux on 3 to 4 of 32 cores.
 
 > explore ALL of those libraries AND a prototype on php#
@@ -63,7 +64,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws witho
 
 | | Lean, as today | `grind`, `lean-smt`, Lean-blaster | cvc5 | Z3 |
 | --- | --- | --- | --- | --- |
-| "3s max", in processor seconds | no: 135.5 | no: over 2,000 | no: 5.9 | yes: 2 to 3 |
+| "3s max", in processor seconds | no: 135.5 | no: over 2,000 | no: 5.9 | yes: 2.27, and 0.57 of it goes |
 | "absurdly fast" | no | no | no: three times Z3 | yes |
 | each of the 830 laws ends as today | yes | no: at most 720 proven | yes | yes |
 | a false law shows its value | not always | no | yes: 727 of 830 | yes: 727 of 830 |
@@ -74,14 +75,14 @@ The other 103 false laws take no value.
 
 ## User's perspective
 
-- **They get** a large project's laws proven in 2 to 3 processor seconds, and the value that breaks a false law, also where today's build finds none.
+- **They get** a large project's laws proven in under 2 processor seconds, and the value that breaks a false law, also where today's build finds none.
 - **A save** that changes one true law spends at most 0.11 processor seconds on it, today 0.76.
 - **A false law** is refused in at most 0.65 processor seconds, and never over 1.
 - **Memory falls a little:** a first build peaks at 2.4 GB, today 2.5.
 - **They download** about 90 MB less.
 - **Stays:** every law, proof body and error text.
 - **Every law ends as it does today.** The prototype proves every true law and refuses each one turned false. The 212 law tests and the spec's 492 examples pass. 1 of 720 false laws loses its values and stays refused.
-- **A question `sharp` writes wrong can't prove a law.** Each proof is asked once more the other way round, and only values Z3 finds for its facts let it stand, so a contradiction stops the build however hard it is to find, and twins catch one that drops part of a claim, as `questions.md` says.
+- **A question's facts can't contradict each other.** Each method reaches Z3 as definitions alone, written one way in each question, and a definition has values whatever else holds. The prototype once wrote two methods that call each other two ways in one question, and proved `n == 7` for every `n`. Twins catch a question that drops part of a claim, and a test in `sharp`'s CI each fixed fact, as `questions.md` says.
 - **A fault in Z3 itself** could pass a false law, as in Dafny. cvc5 gave the same answers on every law and false twin, and is asked once more before this ships. Asking it in every build would add 5.9 processor seconds.
 
 ## UX
@@ -104,15 +105,7 @@ error[law-form-untested]: law sortedStaysSorted uses a form sharp can't prove ye
   help: write the claim with `if` and comparisons
 ```
 
-4. `sharp` writes a question whose facts it can't show agree:
-
-```text title="sharp build"
-error[law-question-unchecked]: law timesIsZero has a question sharp could not check
-  no values were found for its facts in 1,000 steps
-  help: this is a fault of sharp, not of the law; report it
-```
-
-He approved `fails for` on 12-24. UX.md of `sharp/mago` gains one section, "A law sharp can't prove", for steps 3 and 4.
+He approved `fails for` on 12-24. UX.md of `sharp/mago` gains one section, "A law sharp can't prove", for step 3.
 
 ## Architecture
 
@@ -126,9 +119,9 @@ He approved `fails for` on 12-24. UX.md of `sharp/mago` gains one section, "A la
 -     check the proof with Lean's kernel
 +     refuse a law or a method that calls itself on a value that isn't smaller
 +     translate each case of a law to one question
++     give it each method as definitions alone, one way in it
 +     ask Z3, a library inside sharp, on every core
 +     no: proven.  yes, with values: false.  unknown: not proven
-+     ask each proof the other way round: refused both ways stops the build
     refuse the files whose law isn't proven       <- as today
     keep each outcome in .sharp/proofs.json       <- as today
 ```
@@ -143,9 +136,9 @@ A question asks for values that break one case of a law. "No such value" means p
 
 A changed law gets a short check, a search for a value that breaks it, and a long check. The limits count Z3's steps, never the time, so a law ends the same on every machine. Together they hold one core for at most 1 processor second. `questions.md` holds the rounds.
 
-### Each proof asked the other way round
+### A method is given as definitions alone
 
-A proven question is asked once more with its whole case held true. Unless Z3 finds values for that within 1,000 steps, its facts may contradict each other, so the build stops with an error of the checker. `questions.md` holds the rule.
+Z3 proves any claim from facts that contradict each other. A question's facts are the case's own conditions, the claims of the laws it calls, each proven, and definitions: each method as one function, defined by its body. A definition holds for some values whatever else holds, so definitions can't contradict. A method is written out a few calls deep, or as Z3's own recursive definition where the analyzer sees its recursion get smaller, and the methods of a cycle are written together. The few fixed facts a form adds, such as a joined list's first item, each have a test in `sharp`'s CI that Z3 finds values for them. `questions.md` holds the rule.
 
 `how-it-is-built.md` holds what goes, where Z3 comes from, and the other provers.
 
@@ -161,7 +154,7 @@ A proven question is asked once more with its whole case held true. Unless Z3 fi
 
 `docs/decisions/116-a-solver-proves-the-laws.md` replaces 109, whose file goes, and the parts of 057 on Lean:
 
-> A law is a claim over every value, and nobody writes its proof but in PHP#. So a solver proves it, as in Dafny, and its answer is final. Lean was refused, because a person writes its proofs, and it took over 60 times the work. cvc5 was refused, because it proves the same in three times the work. Asking a second solver each time was refused, because it adds 5.9 processor seconds. Each proof is asked the other way round, which catches a question `sharp` wrote wrong.
+> A law is a claim over every value, and nobody writes its proof but in PHP#. So a solver proves it, as in Dafny, and its answer is final. Lean was refused, because a person writes its proofs, and it took over 60 times the work. cvc5 was refused, because it proves the same in three times the work. Asking a second solver each time was refused, because it adds 5.9 processor seconds. A method reaches the solver as definitions alone, so a question's facts can't contradict each other. Asking each proof the other way round was refused, because it only caught a method written two ways.
 
 ## sharp, `sharp/mago`
 
@@ -324,14 +317,16 @@ Other projects: none.
 
 On the `sharp` that CI built, on the Mac test host:
 
-1. A first build of the frozen project takes at most 3 processor seconds in all, the median of 3, and its log names the processors it used. Its laws today: 135.5.
+1. A first build of the frozen project takes at most 3 processor seconds in all, and its laws at most 2, the median of 3, and its log names the processors it used. Its laws today: 135.5.
 2. By the build's log, a save spends at most 0.2 processor seconds on each true law, and under 1 on each of them turned false.
 3. That first build and all its processes peak at no more memory than 0.24.201's, today 2.5 GB. `ps` shows no process of a solver.
 4. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing.
 5. The archive is at least 90 MB smaller than 0.24.201's.
+6. The two methods `isEven` and `isOdd`, which call each other, leave `alwaysEven`, `neverEven` and `nonsense` refused, each with the value that breaks it.
 
 ## Revisions
 
+- 11: each method given as definitions alone, one way in a question, in place of asking each proof the other way round; the laws at most 2 of the 3 processor seconds, with the processor count; the whole first build of a new web project measured. Refused in 10: no measured first build, a contradiction harder than 1,000 steps, and a refusal the UX lacked.
 - 10: each proven question asked the other way round in 1,000 steps, which keeps the laws at 2.27 processor seconds on the Mac. Measured in 9: 25,000 steps took the laws to 3.41, and the filter it named asks 708 questions, not 179.
 - 9: a whole first build in 3 processor seconds with its processor count, a twin for each part of a claim, and the counterexample Capability marked built. Refused in 8: laws alone in 3, no check of a question that drops part of a claim.
 - 8: limits in processor seconds, and each proof asked the other way round. Refused in 7: a clock-time limit, and no check of a question `sharp` writes wrong.

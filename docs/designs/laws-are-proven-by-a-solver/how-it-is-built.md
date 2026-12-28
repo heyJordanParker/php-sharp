@@ -9,7 +9,7 @@
 
 ## Time and load
 
-**The Mac, with these limits and the second ask,** a release build that translates the laws itself, on the large project's 823 laws of its copy, at a load of about 20:
+**The Mac test host's 20 cores, with these limits and the second ask that revision 11 removes,** a release build that translates the laws itself, on the large project's 823 laws of its copy, at a load of about 20:
 
 - **First build:** 2.91, 2.96 and 3.17 processor seconds, median 2.96. About 0.13 is translation.
 - **A save:** the slowest true law 0.11 processor seconds, the slowest false one 0.65. None is over 1.
@@ -52,4 +52,4 @@ PHP#'s build makes Z3 5.5.0 from its source, pinned by SHA-256, and keeps the st
 
 ## A second solver
 
-cvc5 got the same 830 laws and their false twins, and gave the same answers as Z3. Asking it in every build would add 5.9 processor seconds, and it gets the same question, so it misses a question `sharp` writes wrong. `questions.md` holds the check that catches that.
+cvc5 got the same 830 laws and their false twins, and gave the same answers as Z3. Asking it in every build would add 5.9 processor seconds, and it gets the same question, so it misses a question `sharp` writes wrong. `questions.md` holds how a question is built so that its facts agree.

@@ -64,22 +64,21 @@ Dafny stops a proof the same way, after 30 seconds by default. The sum comes fro
 - The limit counts Z3's steps, never the time, and the last round starts from nothing. So the order never decides how a law ends.
 - A value from round 2 counts only when a last question confirms it, with every method written out in full for that value.
 
-## Each proof asked the other way round
+## A method is given as definitions alone
 
-A question `sharp` writes wrong can hold facts that contradict each other, and then Z3 proves any claim from them. The prototype did that for two methods that call each other, and proved `n == 7` for every `n`. So each proven question is asked once more:
+Facts that contradict each other let Z3 prove any claim. The prototype once wrote two methods that call each other two ways in one question, as Z3's own recursive functions and as copies written out by hand, and proved `n == 7` for every `n`. A question is built so that it can't hold such facts:
 
-- **The same facts, with the whole case held true:** its conditions together with its claim. A refusal means the facts contradict each other.
-- **Only values let the proof stand.** Z3 gets 1,000 steps to find values for which the facts and the whole case hold. A refusal, or no answer within the steps, stops the build. So a contradiction proves no law however many steps it would take to find, and a true law whose values Z3 can't find in 1,000 steps stops the build with the same error. How many of the 874 questions get values within 1,000 steps is measured before this revision goes to review.
-- **Every proven question,** 874 for 830 laws, 0.57 processor seconds together on the Mac. A filter for questions that state a fact of their own would still ask 708 of them and save about 0.06, so it is not built.
-- **The case's tests stand before its claim,** so holding the claim true turns the right line, wherever it stands. With the tests after it, 4 true laws went unproven.
-- **A law's proof only, never an invariant's trace question.** There a refusal means "no run of this length", from facts false by design.
-- **Conditions belong to the case, not to the facts,** so a law whose `when` nothing can meet stays proven, as today.
+- **Its facts are of three kinds only:** the case's own conditions, the claims of the laws it calls, each proven or the law itself on a smaller value, and definitions.
+- **Each method is one function, defined by its body,** in one way in each question. A definition holds for some values whatever else holds, so definitions never contradict each other or the other facts.
+- **Written out or recursive:** a method is written out a few calls deep, the last call a function nothing is known of, or given as Z3's own recursive definition where the analyzer sees its recursion get smaller. A recursion that doesn't get smaller is refused before any question, as today.
+- **The methods of a cycle are written together,** the same way, as Dafny writes a cluster of functions that call each other.
+- **A fixed fact a form adds,** such as a joined list's first item and rest, or the keys a filter keeps, has a test in `sharp`'s CI that Z3 finds values for it. That catches a fixed fact written wrong once, for every project.
 
-No values for the other way round stops the build with an error of the checker that names the law: "the facts of its question contradict each other". It is a fault of `sharp`, never of the law. On the prototype at the fault it refused `alwaysEven`, `neverEven` and `nonsense`, and with the check cut to 1 step all three were proven. On today's prototype it refuses no true law, no law test and no spec example.
+On today's prototype, `isEven` and `isOdd`, which call each other, leave `alwaysEven`, `neverEven` and `nonsense` refused with values: `n = 1`, `n = -9223372036854775805` and `n = -9223372036854775807`, in 0.037 processor seconds.
 
 ## Each part of a claim turned false
 
-A question that drops or weakens part of a claim keeps facts that agree, so asking it the other way round passes, and the false law is proven. That fault lives in the translation of one form of claim, such as `&&`, `||`, a comparison, `foreach` over a list, or a call to another law's method. So `sharp`'s own tests catch it there:
+A question that drops or weakens part of a claim keeps facts that agree, and the false law is proven. That fault lives in the translation of one form of claim, such as `&&`, `||`, a comparison, `foreach` over a list, or a call to another law's method. So `sharp`'s own tests catch it there:
 
 - **One twin for each part:** for every law of the spec, the library and `sharp/mago/tests/laws.rs`, each comparison and each call of its claim is turned false in a twin of its own, and every twin must be refused. A question that dropped that part still proves its twin, and the test fails.
 - **Every form has twins:** the tests list each form the translation knows. A law in a project whose claim uses a form outside that list is refused by the build with `error[law-form-untested]`, naming the form, so no law an agent writes later reaches a translation no twin has tested.
