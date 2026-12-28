@@ -64,7 +64,7 @@ pub(super) struct Member {
     is_virtual: bool,
     is_abstract: bool,
     is_override: bool,
-    is_field: bool,
+    pub(super) is_field: bool,
     /// Whether it is storage a `Field` reads.
     pub(super) stored: bool,
     /// The text of the class value of its type, where its type names no type parameter.
@@ -109,7 +109,7 @@ struct Declaration<'declaration, 'arena> {
     name: Vec<u8>,
     modifiers: &'declaration Sequence<'arena, Modifier<'arena>>,
     hint: Option<&'declaration Hint<'arena>>,
-    is_field: bool,
+    pub(super) is_field: bool,
     runs_accessor: bool,
     /// Whether it runs a `get` and a `set`.
     hooks: [bool; 2],
