@@ -13278,3 +13278,63 @@ class Bag
 
     Ok(())
 }
+
+/// PHP lets a property hold the reference a static property holds, so every object of the class shares its entries.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_holds_the_reference_of_a_static_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Converter
+{
+    private static array $cache = ['seed' => 'a'];
+
+    private array $entries;
+
+    public function __construct()
+    {
+        $this->entries = &self::$cache;
+    }
+
+    public function remember(string $key, string $value): void
+    {
+        $this->entries[$key] = $value;
+    }
+
+    public function recall(string $key): string
+    {
+        return $this->entries[$key] ?? 'none';
+    }
+
+    public static function size(): int
+    {
+        return count(self::$cache);
+    }
+
+    public static function reset(): void
+    {
+        self::$cache = [];
+    }
+
+    public static function start(int $none): int
+    {
+        $one = new Converter();
+        $two = new Converter();
+        $one->remember('k', 'v');
+        echo $two->recall('k'), $two->recall('seed'), Converter::size(), \"\\n\";
+        Converter::reset();
+        echo $one->recall('k'), Converter::size(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Converter.php", source)], b"Converter", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "va2\nnone0\n0\n");
+
+    Ok(())
+}

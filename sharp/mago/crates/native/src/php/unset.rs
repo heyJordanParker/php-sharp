@@ -333,6 +333,9 @@ impl<'program> Front<'program> {
     pub(super) fn field_quiet(&mut self, body: &mut Body, access: &Access<'_>) -> Result<mir::Expression, Unsupported> {
         let (object, class, index, field) = self.property(body, access)?;
         let read = |object| mir::Expression::Field(Box::new(object), class, index);
+        if self.celled(&field) {
+            return Ok(mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![read(object)]));
+        }
         if !self.may_be_unset(&field) {
             return Ok(boxed(field.kind.0, read(object)));
         }
