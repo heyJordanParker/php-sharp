@@ -66,6 +66,7 @@ mod assign;
 mod attributes;
 mod bridged;
 mod callable;
+mod celled;
 mod classes;
 mod cloning;
 mod closures;
@@ -220,6 +221,17 @@ fn lower_reached(
     let running = guarded::running(&classes, &read, &runs);
     extended::adopt(&mut classes);
     traits::adapt(&arena, &mut classes)?;
+    // The classes whose methods bind a property by name, which the classes it may be declared by are found from.
+    let mut bound_in: HashMap<Vec<u8>, HashSet<Vec<u8>>> = HashMap::default();
+    for declared in &classes {
+        let mut names = HashSet::default();
+        for member in declared.members {
+            reference::bound_properties(Node::ClassLikeMember(member), &mut names);
+        }
+        for name in names {
+            bound_in.entry(name).or_default().insert(declared.full.to_vec());
+        }
+    }
     let mut front = Front {
         file: "",
         class: 0,
@@ -260,6 +272,8 @@ fn lower_reached(
         named_reads: std::cell::Cell::new(false),
         discarded: false,
         unsets,
+        bound_in,
+        celled: std::cell::OnceCell::new(),
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -617,6 +631,11 @@ struct Front<'program> {
     discarded: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
     unsets: HashSet<Vec<u8>>,
+    /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
+    bound_in: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
+    /// For each name, the classes that declare a property of it that holds a shared value: those some method of a class
+    /// they are in binds by name.
+    celled: std::cell::OnceCell<HashMap<Vec<u8>, HashSet<Vec<u8>>>>,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -1372,6 +1391,10 @@ impl<'program> Front<'program> {
         self.raises |=
             !self.script && held.any(|property| (reads || property.written.is_empty()) && self.may_be_unset(property));
         let asked = self.computed || self.runs_text || self.raises || self.unserializes;
+        let by_name = self.computed || self.runs_text || self.reflects || self.unserializes;
+        if by_name && self.used.iter().flat_map(|used| &used.properties).any(|property| self.celled(property)) {
+            return Err(self.unsupported("A property that holds a reference, reached by its name"));
+        }
         if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
         }
@@ -2716,6 +2739,29 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
+            if self.celled(&property) {
+                // A property that holds a shared value starts with one, which its default or null is in.
+                let value = match property.default {
+                    Some(default) => {
+                        let outer = self.enter((self.class, property.text));
+                        let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD);
+                        self.enter(outer);
+                        self.stored(&property, value?)
+                    }
+                    None => {
+                        let nothing = vec![mir::Expression::Null(Type::Mixed)];
+                        mir::Expression::Runtime("sharp_shared_new", Type::Object, nothing)
+                    }
+                };
+                let object = Box::new(mir::Expression::Local(this));
+                statements.push(mir::Statement::Evaluate(mir::Expression::SetField(
+                    object,
+                    id,
+                    index,
+                    Box::new(value),
+                )));
+                continue;
+            }
             let Some(default) = property.default else {
                 if self.holds_unwritten(&property) {
                     let object = Box::new(mir::Expression::Local(this));
@@ -2811,7 +2857,7 @@ impl<'program> Front<'program> {
             match promoted.and_then(|parameter| body.names.get(parameter.variable.name)) {
                 Some(local) => {
                     let object = Box::new(mir::Expression::Local(mir::Local(0)));
-                    let value = Box::new(mir::Expression::Local(*local));
+                    let value = Box::new(self.stored(&property, mir::Expression::Local(*local)));
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
@@ -2975,7 +3021,16 @@ impl<'program> Front<'program> {
                         Some(name) => self.with_shared(body, name, false, written, |front, body, written| {
                             front.entry_unset(body, value, written)
                         })?,
-                        None => self.entry_unset(body, value, written)?,
+                        None => match self.unset_in_celled_part(value) {
+                            Some(property) => {
+                                let node = Node::Expression(value);
+                                let calls = reference::calls(node);
+                                self.with_celled(body, property, node, calls, written, |front, body, written| {
+                                    front.entry_unset(body, value, written)
+                                })?;
+                            }
+                            None => self.entry_unset(body, value, written)?,
+                        },
                     }
                 }
             }
@@ -2987,6 +3042,9 @@ impl<'program> Front<'program> {
                 }
                 expression if let Some(name) = reference::written_in_part(body, expression) => {
                     self.write_shared_part(body, name, expression, written)?;
+                }
+                expression if let Some(property) = self.written_in_celled_part(expression) => {
+                    self.write_celled_part(body, property, expression, written)?;
                 }
                 expression if let Some(property) = self.written_in_loose_part(body, expression) => {
                     self.write_loose_part(body, property, expression, written)?;
@@ -3564,6 +3622,9 @@ impl<'program> Front<'program> {
                 if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
                     return self.refuse(array, "A write into what may not be an array");
                 }
+                if self.celled(&property) {
+                    return self.refuse(array, "A write into an array that a reference holds");
+                }
 
                 Ok(mir::Place::Field(object, class, index))
             }
@@ -3651,6 +3712,29 @@ impl<'program> Front<'program> {
         let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
 
         Ok((place, key))
+    }
+
+    /// `$object->name = &$one`, which makes the property hold the shared value `$one` holds.
+    fn bound_property(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        access: &Access<'_>,
+        source: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let holder = match source {
+            Expression::Variable(Variable::Direct(one)) => body.shared.get(one.name).copied().inspect(|_| {
+                body.set.insert(one.name.to_vec());
+            }),
+            _ => None,
+        };
+        let (object, class, index, property) = self.property(body, access)?;
+        let Some(holder) = holder.filter(|_| self.celled(&property)) else {
+            return self.refuse(expression, "A reference of this form");
+        };
+        let held = mir::Expression::Local(holder);
+
+        Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, Box::new(held))))
     }
 
     /// `$one = &$array[$key]`, which makes the entry hold a shared value and gives it to `$one`, and
@@ -3841,6 +3925,14 @@ impl<'program> Front<'program> {
             {
                 body.set.extend([one.name.to_vec(), other.name.to_vec()]);
                 return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Access(access @ Access::Property(_)) = assignment.lhs =>
+            {
+                return self.bound_property(body, expression, access, prefix.operand);
             }
             Expression::Assignment(assignment)
                 if assignment.operator.is_assign()

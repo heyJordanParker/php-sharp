@@ -13206,3 +13206,75 @@ class Queue
 
     Ok(())
 }
+
+/// PHP lets a property hold the reference a variable holds, so a change either makes shows in the other.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_holds_the_reference_of_a_by_reference_parameter() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    private array $attributes = [];
+
+    public function initialize(array &$attributes): void
+    {
+        $this->attributes = &$attributes;
+    }
+
+    public function get(string $key): string
+    {
+        return $this->attributes[$key] ?? 'none';
+    }
+
+    public function size(): int
+    {
+        return count($this->attributes);
+    }
+
+    public function replace(array $values): void
+    {
+        $this->attributes = $values;
+    }
+
+    public function stamp(string $a, string $b): void
+    {
+        $this->attributes[$a] = $this->attributes[$b] = 'z';
+    }
+
+    public function take(string $key): string
+    {
+        return $this->attributes[$key];
+    }
+
+    public function drop(string $key): void
+    {
+        unset($this->attributes[$key]);
+    }
+
+    public static function start(int $none): int
+    {
+        $data = ['a' => 'x'];
+        $bag = new Bag();
+        $bag->initialize($data);
+        echo $bag->get('a'), $bag->size(), \"\\n\";
+        $bag->replace(['a' => 'y', 'b' => 'z']);
+        echo $data['a'], count($data), \"\\n\";
+        $bag->stamp('p', 'q');
+        echo $data['p'], $data['q'], $bag->take('p'), count($data), \"\\n\";
+        $bag->drop('p');
+        echo count($data), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "x1\ny2\nzzz4\n3\n0\n");
+
+    Ok(())
+}
