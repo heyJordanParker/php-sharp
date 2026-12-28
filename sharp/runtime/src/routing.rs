@@ -23,6 +23,8 @@ struct Endpoint {
     filters: Vec<Reference>,
     handler: Option<Reference>,
     argument: Mixed,
+    /// Whether the handler gives its response itself, where a lambda gives an `Async` of it.
+    plain: bool,
 }
 
 thread_local! {
@@ -50,7 +52,11 @@ pub fn end() {
 ///
 /// `argument` points at a value of any type compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_route_endpoint(handler: ManuallyDrop<Option<Reference>>, argument: *const Slot) -> bool {
+pub unsafe extern "C" fn sharp_route_endpoint(
+    handler: ManuallyDrop<Option<Reference>>,
+    argument: *const Slot,
+    plain: bool,
+) -> bool {
     // SAFETY: the caller's contract above.
     let argument = Mixed::of_slot(unsafe { &*argument });
     let handler = Option::clone(&handler);
@@ -58,7 +64,7 @@ pub unsafe extern "C" fn sharp_route_endpoint(handler: ManuallyDrop<Option<Refer
     let before = ROUTED.with_borrow_mut(|routed| {
         let filters = routed.open.clone();
 
-        routed.matched.replace(Endpoint { filters, handler, argument })
+        routed.matched.replace(Endpoint { filters, handler, argument, plain })
     });
     drop(before);
 
@@ -93,6 +99,12 @@ pub extern "C" fn sharp_route_filter(depth: i64) -> Option<Reference> {
 
         usize::try_from(depth).ok().and_then(|depth| filters.get(depth)).cloned()
     })
+}
+
+/// Whether the matched route's handler gives its response itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_route_plain() -> bool {
+    ROUTED.with_borrow(|routed| routed.matched.as_ref().is_some_and(|matched| matched.plain))
 }
 
 #[unsafe(no_mangle)]
