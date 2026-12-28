@@ -211,6 +211,12 @@ impl<T: Pooled> Pool<T> {
     }
 }
 
+impl<T: Pooled> Default for Pool<T> {
+    fn default() -> Self {
+        Pool::new()
+    }
+}
+
 impl<T: Pooled, C: Clock> Pool<T, C> {
     pub const fn timed_by(clock: C) -> Self {
         Pool {

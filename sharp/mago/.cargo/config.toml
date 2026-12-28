@@ -1,0 +1,4 @@
+# The HTTP server's runtime takes tokio's unstable settings, so every crate of the workspace builds with them: a crate
+# built once for the web library and once without them would compile twice.
+[build]
+rustflags = ["--cfg", "tokio_unstable"]
