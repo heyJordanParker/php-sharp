@@ -8760,6 +8760,24 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.refuse(expression, "A function value where one of another type is read");
             }
         }
+        // A literal of objects of different classes that lands where a `List` is read is that `List`, not a tuple.
+        if let Some(Type::List(mir::Element::Counted)) = kind
+            && let Expression::Array(array) = expression.unparenthesized()
+            && array.colon.is_none()
+            && matches!(self.type_of(body, expression), Ok(Type::Tuple(_)))
+        {
+            let mut items = Vec::new();
+            for element in array.elements.iter() {
+                match element {
+                    ArrayElement::Value(value) if self.type_of(body, value.value)? == Type::Object => {
+                        items.push((false, value.value));
+                    }
+                    _ => return self.refuse(expression, "A `List` of values of different types"),
+                }
+            }
+
+            return self.listed(body, expression, Type::Object, &items);
+        }
         // A literal that lands where a tuple is read is that tuple.
         if let Some(kind @ Type::Tuple(_)) = kind
             && let Expression::Array(array) = expression.unparenthesized()
