@@ -122,6 +122,10 @@ pub(crate) struct Builder {
     lists: HashSet<Ptr>,
     /// Each list sort: an array and a length.
     listed: HashMap<Ptr, ListSort>,
+    /// The function that puts a value of a sort into the sort `Unknown`.
+    injections: HashMap<Ptr, Ptr>,
+    /// Whether `int.text` is the digits `str.from_int` writes.
+    exact_text: bool,
     /// The list sort of each element sort.
     list_of: HashMap<Ptr, Ptr>,
     /// A value of each element sort that stands where a list holds nothing.
@@ -190,6 +194,8 @@ impl Builder {
                 pending: Vec::new(),
                 lists: HashSet::new(),
                 listed: HashMap::new(),
+                injections: HashMap::new(),
+                exact_text: std::env::var_os("SHARP_Z3_EXACT").is_some(),
                 list_of: HashMap::new(),
                 junk: HashMap::new(),
                 merged: HashMap::new(),
@@ -422,6 +428,52 @@ impl Builder {
         self.open.clear();
 
         Ok(())
+    }
+
+    pub(crate) fn is_exact_text(&self) -> bool {
+        self.exact_text
+    }
+
+    /// Makes `int.text` the digits of the int, for the definitions it is given next.
+    pub(crate) fn exact_text(&mut self) {
+        self.exact_text = true;
+    }
+
+    /// `function` called with `arguments`, each one put into the sort `Unknown` where the function takes that sort, as
+    /// a program passes any value where an `object` is taken.
+    fn apply(&mut self, function: Ptr, arguments: &[Ptr]) -> Result<Ptr, String> {
+        let Some(unknown) = self.sorts.get("Unknown").copied() else {
+            return self.app(function, arguments);
+        };
+        let mut passed = Vec::with_capacity(arguments.len());
+        for (place, argument) in arguments.iter().enumerate() {
+            // SAFETY: a function of this context and a place of its domain.
+            let taken = unsafe {
+                if place < Z3_get_domain_size(self.c, function) as usize {
+                    Z3_get_domain(self.c, function, place as u32)
+                } else {
+                    unknown
+                }
+            };
+            let sort = self.sort_of(*argument);
+            if taken == unknown && sort != unknown {
+                let inject = match self.injections.get(&sort) {
+                    Some(inject) => *inject,
+                    None => {
+                        let name = self.symbol(&format!("inject.{}", sort as usize));
+                        // SAFETY: sorts of this context.
+                        let inject = unsafe { Z3_mk_func_decl(self.c, name, 1, [sort].as_ptr(), unknown) };
+                        self.injections.insert(sort, inject);
+                        inject
+                    }
+                };
+                passed.push(self.app(inject, &[*argument])?);
+            } else {
+                passed.push(*argument);
+            }
+        }
+
+        self.app(function, &passed)
     }
 
     fn app(&mut self, function: Ptr, arguments: &[Ptr]) -> Result<Ptr, String> {
@@ -781,7 +833,7 @@ impl Builder {
             };
             return match found {
                 Global::Written(..) => Err(format!("{head} is not built")),
-                Global::Function(function) => self.app(function, arguments),
+                Global::Function(function) => self.apply(function, arguments),
                 Global::Macro(parameters, body) => {
                     let n = count(&parameters);
                     // SAFETY: one argument of the parameter's sort for each parameter.
@@ -1353,6 +1405,15 @@ impl Builder {
                 let function = unsafe { Z3_mk_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
                 self.globals.insert(name.to_owned(), Global::Function(function));
             }
+            // The text of an int, until a question needs its digits: a function of the int, which is all most laws
+            // over a class with an int in its hash need and which the solver proves in a few steps.
+            "define-fun" if name == "int.text" && !self.exact_text => {
+                let int = self.sorts["Int"];
+                let string = self.sorts["String"];
+                // SAFETY: sorts of this context.
+                let function = unsafe { Z3_mk_func_decl(self.c, self.symbol(name), 1, [int].as_ptr(), string) };
+                self.globals.insert(name.to_owned(), Global::Function(function));
+            }
             "define-fun" => {
                 self.globals.insert(name.to_owned(), Global::Written(items[2].clone(), items[4].clone(), self.written.len()));
                 if std::env::var_os("SHARP_Z3_EAGER").is_some() {
@@ -1804,7 +1865,8 @@ impl Builder {
     pub(crate) fn check(&mut self) -> Answer {
         // SAFETY: the solver of this context, its model while this call reads it.
         unsafe {
-            match Z3_solver_check(self.c, self.solver) {
+            let asked = Z3_solver_check(self.c, self.solver);
+            match asked {
                 UNSAT => Answer::Proven,
                 SAT => {
                     let model = Z3_solver_get_model(self.c, self.solver);

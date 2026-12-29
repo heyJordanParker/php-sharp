@@ -30,6 +30,8 @@ unsafe extern "C" {
     pub(crate) fn Z3_mk_seq_sort(c: Ptr, element: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_array_sort(c: Ptr, domain: Ptr, range: Ptr) -> Ptr;
     pub(crate) fn Z3_get_array_sort_domain(c: Ptr, sort: Ptr) -> Ptr;
+    pub(crate) fn Z3_get_domain(c: Ptr, function: Ptr, at: c_uint) -> Ptr;
+    pub(crate) fn Z3_get_domain_size(c: Ptr, function: Ptr) -> c_uint;
     pub(crate) fn Z3_get_array_sort_range(c: Ptr, sort: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_tuple_sort(
         c: Ptr,
@@ -156,6 +158,7 @@ unsafe extern "C" {
     pub(crate) fn Z3_solver_pop(c: Ptr, s: Ptr, count: c_uint);
     pub(crate) fn Z3_solver_assert(c: Ptr, s: Ptr, term: Ptr);
     pub(crate) fn Z3_solver_check(c: Ptr, s: Ptr) -> c_int;
+    pub(crate) fn Z3_solver_check_assumptions(c: Ptr, s: Ptr, count: c_uint, assumptions: *const Ptr) -> c_int;
     pub(crate) fn Z3_solver_get_model(c: Ptr, s: Ptr) -> Ptr;
     pub(crate) fn Z3_solver_get_reason_unknown(c: Ptr, s: Ptr) -> *const c_char;
     pub(crate) fn Z3_model_inc_ref(c: Ptr, m: Ptr);

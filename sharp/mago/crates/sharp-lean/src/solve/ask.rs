@@ -414,6 +414,27 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], firsts: &[u32], proofs: bo
             let began = spent();
             let mut answer = builder.check();
             let used = builder.used();
+            let mut used = used;
+            if !matches!(answer, build::Answer::Proven) && !builder.is_exact_text() {
+                // A question that reads the digits of an int is asked again with them.
+                let text = |command: &&Term| {
+                    command.items().and_then(|items| items.get(1)).and_then(Term::name) != Some("int.text")
+                        && command.to_string().contains("(int.text ")
+                };
+                let open = open_at(&commands[..at]);
+                if open.iter().any(text) {
+                    drop(builder);
+                    context = build::Context::new();
+                    builder = build::Builder::new(&context);
+                    builder.exact_text();
+                    for command in &open {
+                        builder.command(command)?;
+                    }
+                    builder.limit(if unlimited { 0 } else { firsts.get(answers.len()).copied().unwrap_or(BUILD_STEPS) });
+                    answer = builder.check();
+                    used += builder.used();
+                }
+            }
             if probe {
                 let verdict = match &answer {
                     build::Answer::Proven => "proven".to_owned(),
