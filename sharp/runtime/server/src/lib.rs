@@ -2877,6 +2877,14 @@ mod tests {
         }
     }
 
+    /// Copies `from` to `to` in a child process, as a deploy writes a new file. The test process never opens `to` for
+    /// writing, so no thread of a sibling test can fork a child that inherits that descriptor, which would make
+    /// starting `to` fail with "Text file busy" until the child execs.
+    fn copied(from: &Path, to: &Path) {
+        let status = std::process::Command::new("cp").arg(from).arg(to).status().expect("cp starts");
+        assert!(status.success(), "cp copies {} to {}", from.display(), to.display());
+    }
+
     #[test]
     fn a_replaced_file_keeps_every_request() {
         // 1,000 connections are past the 256 files macOS lets a process open by default, which its children inherit.
@@ -2891,7 +2899,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the app's folder");
         let file = folder.join("app");
         let binary = std::env::current_exe().expect("this binary");
-        std::fs::copy(&binary, &file).expect("the app's file");
+        copied(&binary, &file);
         let (mut app, _output, address) =
             serving(&file, "tests::serves_as_a_replaceable_app", (REPLACEABLE, "1".as_ref()));
         let (status, before, first) = get(&address);
@@ -2904,7 +2912,7 @@ mod tests {
         // The kernel hands connections out in order, so once this one is answered the worker holds all 1,000.
         assert_eq!(get(&address).1, before);
 
-        std::fs::copy(&binary, folder.join("new")).expect("the new file");
+        copied(&binary, &folder.join("new"));
         std::fs::rename(folder.join("new"), &file).expect("the file is replaced");
         let ceiling = Instant::now() + Duration::from_secs(30);
         let after = loop {
