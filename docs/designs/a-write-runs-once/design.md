@@ -92,7 +92,7 @@ routes.post(
 );
 ```
 
-A form rendered by `Sharp.Text` carries a hidden `__idempotency` field beside the antiforgery field, filled once per render, so both clicks send one key. An API client sends the `Idempotency-Key` header.
+`Sharp.Text` stamps each `<form method="post">` with hidden `__RequestVerificationToken` and `__idempotency` fields, as ASP.NET Core's form tag helper does, so both clicks send one key. An API client sends the `Idempotency-Key` header.
 
 What the second request gets:
 
@@ -224,7 +224,13 @@ The module has no Module.md. Its route calls, with the change:
 
 `Mail.send` and `Http.send` keep their signatures. Inside a gated request or a job, a send with a write method enqueues a job in the same transaction, and that job sends after the commit with `Idempotency-Key: <scope>:<key>:<n>` on HTTP and the same value in the mail's `Message-ID`.
 
-`Sharp.Text` forms stamp `__idempotency` as they stamp the antiforgery field.
+`Sharp.Text` stamps `__RequestVerificationToken` and `__idempotency` into each `<form method="post">` a view renders for a request.
+
+```diff
+- AntiforgeryTokens.field()
+```
+
+The stamp writes a quoted `value` attribute, which today serves its source text (the fault the data lane filed beside this thread); that fault is fixed first.
 
 ### Depends on
 
@@ -339,3 +345,4 @@ none
 ## Revisions
 
 - Revision 1: the first.
+- Revision 2: no form stamped an antiforgery field, so `Sharp.Text` now stamps both fields itself, and `AntiforgeryTokens.field()` goes.
