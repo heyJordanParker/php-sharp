@@ -25,7 +25,8 @@ set -euo pipefail
 # publishes it when MAGO_DEPS_PUBLISH is set, then stops: BUILD_LINUX_PACKAGES runs it on arm64, where nothing reads the
 # mago the build after the package compiles. `--crate <package>` builds and runs the package's integration test, as
 # `--test` names it, then the package's clippy, so a builder's loop on one crate is in the build record and keeps its
-# units.
+# units. `--crates native-libraries` does the same for the three libraries a native program links, which sharp/bin/native-program
+# builds in a folder of their own, and stops.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each step's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/build-mago ]] || exec "$root/sharp/bin/record" sharp/bin/build-mago -- "$0" "$@"
@@ -46,6 +47,10 @@ case ${1:-} in
   --crates)
     crates_only=true
     shift
+    if [[ ${1:-} == native-libraries ]]; then
+      mode=native-libraries
+      shift
+    fi
     ;;
   --crate)
     mode=crate
@@ -76,6 +81,8 @@ target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/m
 # The native compiler's crates take a package of their own, and one build folder takes one package: a package installed
 # over another replaces units that crates built there can then no longer load (#1986).
 [[ $features != *native* ]] || target+=-native
+# The native libraries build in the folder sharp/bin/native-program builds them in, all three beside each other.
+[[ $mode != native-libraries ]] || target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/native-library"
 # Every file a rename publishes is written under a name with this process's id first, so two builds in one checkout
 # never rename each other's: two builders writing build.json.part both renamed it, and the second rename failed with
 # "No such file or directory". Every temporary path joins `temporaries` before the run writes it, and the one trap removes
@@ -1355,6 +1362,8 @@ build_engine() {
 # A --crate build takes no engine when its package's tree holds neither mago-engine, which links the engine, nor
 # libsqlite3-sys, which links the engine's SQLite: sharp-runtime's holds neither, and the engine was most of its build.
 links_engine=true
+# The native libraries' crates take no engine: sharp/bin/native-program builds them as a CI job does, with none.
+[[ $mode != native-libraries ]] || links_engine=false
 if [[ $mode == crate ]]; then
   # shellcheck disable=SC2086 # $features holds cargo's own words.
   tree="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
@@ -1498,17 +1507,31 @@ messages_to_file() {
 # compiled against one copy can't load the other, so a mode's package installed over the other's ended
 # `--quiet`, `--bin`, `--crate mago-analyzer`, `--bin` and `--test syntax` in E0463 for a crate that existed (#1986).
 crates_commands() {
+  # The folders of the target folder the package holds: the profile folder, and with --target the host's too, where the
+  # build scripts and procedural macros the target's crates need build.
+  folders=()
   case $1 in
     tests | bin)
       profile=debug
       commands=("build --workspace --exclude sharp-web --exclude sharp-server --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --exclude sharp-web --exclude sharp-server --test suite$features")
       ;;
     release) profile=release commands=("build --profile release --bin sharp$features") ;;
+    native-libraries)
+      # The three cargo builds of sharp/bin/native-program's build_library, for the musl target a native program links.
+      # Each resolves its own features, so each is a command of its own.
+      local triple
+      triple="$(uname -m)-unknown-linux-musl"
+      profile=$triple/debug
+      folders=("$profile" debug)
+      commands=("rustc -p sharp-runtime --lib --crate-type staticlib --target $triple"
+        "rustc -p mago-native --features interpret --lib --crate-type staticlib --target $triple"
+        "build -p sharp-web --target $triple")
+      ;;
   esac
 }
 third_party_crates() {
   local mode=$1 profile built folder name path recipe target_name built_for shared
-  local -a commands=() command=() members=() configs=() recipes=()
+  local -a commands=() command=() members=() configs=() recipes=() folders=()
   local metadata packages line
   crates_commands "$mode"
   built="$target/$profile/third-party-crates.built"
@@ -1562,7 +1585,7 @@ third_party_crates() {
       printf x
     })"
   shared=${shared%x}
-  for name in tests bin release; do
+  for name in tests bin release native-libraries; do
     crates_commands "$name"
     recipes+=("$({ printf '%s' "$shared"; printf 'cargo %s\n' "${commands[@]}"; } | shasum -a 256 | cut -c1-12)")
     if [[ $name == "$mode" ]]; then
@@ -1570,6 +1593,7 @@ third_party_crates() {
     fi
   done
   crates_commands "$mode"
+  ((${#folders[@]})) || folders=("$profile")
   local platform
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -1657,7 +1681,7 @@ third_party_crates() {
     # On every core, with sharp.yml's zstd options for BUILD_LINUX's test binaries. tar pipes through zstd, since GNU
     # tar splits -I's argument into words and macOS's bsdtar opens it as one program name (#2041).
     temporaries+=("$file.part.$$")
-    (cd "$staging" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
+    (cd "$staging" && tar -cf - "${folders[@]}") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
     echo "The third-party crates built and packed into their package $package"
     package_build_notice "$package" "$started_wall" "$started_cpu"
@@ -1680,6 +1704,21 @@ for built in "$target"/{debug,release,profiling}/sharp; do
 done
 
 case $mode in
+  native-libraries)
+    third_party_crates native-libraries
+    # The package's clean-copy check reads from these messages which unit the build made, as the tests mode's does.
+    crates_commands native-libraries
+    refuse_workspace_members "$target/refuse-workspace-members.$$"
+    temporaries+=("$target/refuse-workspace-members.$$")
+    : > "$messages.part.$$"
+    for line in "${commands[@]}"; do
+      read -ra command <<< "$line"
+      RUSTC_WORKSPACE_WRAPPER="$target/refuse-workspace-members.$$" cargo_in_target "${command[@]}" --keep-going \
+        >> "$messages.part.$$" 2> /dev/null || true
+    done
+    mv "$messages.part.$$" "$messages"
+    exit 0
+    ;;
   tests)
     # The build of the tests lints the workspace as it compiles, so CI compiles it once for both (#1758): clippy-driver
     # compiles each workspace crate as rustc does and runs the lints the workspace's [lints] tables and clippy.toml
