@@ -53,14 +53,15 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **One count of 720,000 Z3 steps serves the whole law,** all its cases, rounds and smaller values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says:
 
-- **Round 1:** 25,000 on a save, and at most 600,000
-- **Round 2:** at most 250,000 for each of the three lengths, from what is left
+- **Round 1:** 25,000 on a save, and at most 250,000. On the 830 false twins every model Z3 finds came within 217,161 steps (99% within 53,092), and every true law of the large project ends within 33,276.
+- **The values of a refusal:** at most 30,000 for the lists of 1, 2 and 3 items (the largest search took 29,762) and at most 400,000 for the smaller values (the largest took 400,018, its own limit). Round 1 and these add to 680,000.
+- **Round 2:** at most 60,000 for each of the three lengths, from what is left
 - **Round 3:** what is left of the law's 720,000
 
-Dafny stops a proof the same way, after 30 seconds by default. The sum comes from that 1 processor second, and never from one law. With these limits every true law is still proven, and no false twin is. 1 false twin loses its values: a check over short lists broke it after 799,007 steps, and 250,000 stops it, so it is refused without values. The 25,000 only chooses when the search for a value starts. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
+Dafny stops a proof the same way, after 30 seconds by default. The shares come from one run of the 830 false twins, 1,399 cases, with every step of every round counted. No twin and no true law needed round 2 or round 3: they found a value in none of the 13 cases still open after round 1, which spent their 250,000 and found nothing, so the numbers of rounds 2 and 3 are the only ones with no measurement behind them. They split the 470,000 that round 1 leaves, and round 1 plus the values of a refusal never reach the count, so no round starves the next. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
 
-- A first build starts with 600,000 steps in round 1, because nearly all its laws are true.
-- `proofs.json` marks a law whose proof took over 25,000 steps, and a save starts that one with 600,000 too, so it skips the search over short lists.
+- A first build starts with 250,000 steps in round 1, because nearly all its laws are true.
+- `proofs.json` marks a law whose proof took over 25,000 steps, and a save starts that one with 250,000 too, so it skips the search over short lists.
 - The limit counts Z3's steps, never the time, and the last round starts from nothing. So the order never decides how a law ends.
 - A value from any round counts only once `evaluate` confirms it.
 
