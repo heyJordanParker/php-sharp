@@ -13549,3 +13549,34 @@ class Pipes
 
     Ok(())
 }
+
+/// An entry bound to another entry of the same array shares its value in both directions.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_entry_holds_the_reference_of_another_entry() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Cache
+{
+    private static array $paths = ['a' => 1];
+
+    public static function start(int $none): int
+    {
+        self::$paths['b'] = &self::$paths['a'];
+        self::$paths['b'] = 7;
+        self::$paths['a'] = self::$paths['a'] + 1;
+        echo self::$paths['b'], \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Cache.php", source)], b"Cache", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "8\n0\n");
+
+    Ok(())
+}
