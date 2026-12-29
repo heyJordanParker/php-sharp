@@ -1,1 +1,0 @@
-- 11-22 edit compile: encoded scans (#359): -47 MiB peak, +0.19 CPU-s, against a 0.14 CPU-s limit; dropped: more CPU
