@@ -66,6 +66,7 @@ mod assign;
 mod attributes;
 mod bridged;
 mod callable;
+mod celled;
 mod classes;
 mod cloning;
 mod closures;
@@ -281,6 +282,17 @@ fn lower_reached(
     let running = guarded::running(&classes, &read, &runs);
     extended::adopt(&mut classes);
     traits::adapt(&arena, &mut classes)?;
+    // The classes whose methods bind a property by name, which the classes it may be declared by are found from.
+    let mut bound_in: HashMap<Vec<u8>, HashSet<Vec<u8>>> = HashMap::default();
+    for declared in &classes {
+        let mut names = HashSet::default();
+        for member in declared.members {
+            reference::bound_properties(Node::ClassLikeMember(member), &mut names);
+        }
+        for name in names {
+            bound_in.entry(name).or_default().insert(declared.full.to_vec());
+        }
+    }
     let mut front = Front {
         file: "",
         class: 0,
@@ -318,9 +330,15 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        computed_names: false,
+        evals: false,
+        dumps: false,
         named_reads: std::cell::Cell::new(false),
         discarded: false,
+        reference_call: false,
         unsets,
+        bound_in,
+        celled: std::cell::OnceCell::new(),
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -631,6 +649,9 @@ const NEW: &[u8] = b"new object";
 /// What starts the name of the function that holds the body of a method with `yield`. The class that declares it and
 /// the method's own name follow, each after a byte no PHP name has.
 const YIELDS: &[u8] = b"\x03yields\x03";
+/// What starts the name of the function of a method declared with `&`, which gives back the shared value it returns.
+/// The method's own name follows.
+const REFERENCED: &[u8] = b"\x04reference\x04";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
@@ -707,13 +728,27 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether a property is named by a value that is worked out while the program runs.
+    computed_names: bool,
+    /// Whether the program runs text, which reads properties by their names.
+    evals: bool,
+    /// Whether the program gives an object's properties by their names, as `serialize` and `(array)` do.
+    dumps: bool,
     /// Whether a property is read by its name, as of an object whose class is not known, which throws for one nothing
     /// has written.
     named_reads: std::cell::Cell<bool>,
     /// Whether the call being written has its result dropped, as a statement of that call alone does.
     discarded: bool,
+    /// Whether the call being written is the right side of `= &call()`, which takes the shared value the call
+    /// returns, when the method returns a reference.
+    reference_call: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
     unsets: HashSet<Vec<u8>>,
+    /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
+    bound_in: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
+    /// For each name, the classes that declare a property of it that holds a shared value: those some method of a class
+    /// they are in binds by name.
+    celled: std::cell::OnceCell<HashMap<Vec<u8>, HashSet<Vec<u8>>>>,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -788,6 +823,9 @@ struct Body {
     returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
+    /// Whether the function gives back the shared value of what it returns, as a method declared with `&` does for
+    /// `= &call()`.
+    by_reference: bool,
     /// Whether this is the body of a compiled method with `yield`.
     suspends: bool,
     /// The variables that code reads by name and that the method never names itself.
@@ -1120,6 +1158,9 @@ fn visibility_of(modifiers: &[Modifier<'_>]) -> Option<u8> {
 
 /// The method's name, of the name a function of it goes by.
 fn body_of(name: &[u8]) -> &[u8] {
+    if let Some(method) = name.strip_prefix(REFERENCED) {
+        return method;
+    }
     if name.starts_with(YIELDS) { name.rsplit(|byte| *byte == 3).next().unwrap_or(name) } else { name }
 }
 
@@ -1427,7 +1468,9 @@ impl<'program> Front<'program> {
         }
         for lambda in &self.lambdas {
             if let Some(used) = self.used.get(lambda.class.0) {
-                signatures.insert(used.declared, vec![(lambda.invoke, lambda.taken.clone())]);
+                let mut taken = vec![(lambda.invoke, lambda.taken.clone())];
+                taken.extend(lambda.body.map(|body| (body, lambda.taken.clone())));
+                signatures.insert(used.declared, taken);
             }
         }
 
@@ -1519,6 +1562,10 @@ impl<'program> Front<'program> {
         self.raises |=
             !self.script && held.any(|property| (reads || property.written.is_empty()) && self.may_be_unset(property));
         let asked = self.computed || self.runs_text || self.raises || self.unserializes;
+        let by_name = self.computed_names || self.evals || self.dumps || self.unserializes;
+        if by_name && self.used.iter().flat_map(|used| &used.properties).any(|property| self.celled(property)) {
+            return Err(self.unsupported("A property that holds a reference, reached by its name"));
+        }
         if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
         }
@@ -1715,6 +1762,10 @@ impl<'program> Front<'program> {
         match node {
             Expression::Self_(_) => Ok(self.class),
             Expression::Static(_) => Ok(self.class_named_by_static()),
+            Expression::Parent(_) => match self.parent_of(self.class)? {
+                Some(parent) => Ok(parent),
+                None => self.refuse(node, "`parent` in a class with none"),
+            },
             Expression::Identifier(name) => match self.class_at(name) {
                 Some(class) => Ok(class),
                 None => self.refuse(node, "A class that no file declares"),
@@ -2086,7 +2137,9 @@ impl<'program> Front<'program> {
         let (wanted, given) = (held(&wanted), held(&given));
         let extra = given.0.len().saturating_sub(wanted.0.len());
         let leaves_out = method.parameter_list.parameters.iter().skip(wanted.0.len());
-        if wanted.1 != given.1
+        // A method that gives nothing back through an interface's `void`, as one that never returns does, is bridged.
+        let silenced = wanted.1.is_none() && given.1.is_some();
+        if (wanted.1 != given.1 && !silenced)
             || given.0.len() < wanted.0.len()
             || given.0[..wanted.0.len()] != wanted.0[..]
             || leaves_out.clone().any(|parameter| parameter.default_value.is_none())
@@ -2094,7 +2147,7 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A method whose signature differs from its interface's"));
         }
 
-        Ok(extra > 0)
+        Ok(extra > 0 || silenced)
     }
 
     /// The method the class declares by the name.
@@ -2213,7 +2266,34 @@ impl<'program> Front<'program> {
                 let name = name.strip_prefix(b"$").unwrap_or(name);
                 // The word the field starts as. A value of any type starts as zero, which is null.
                 let typed = property.hint.as_ref().filter(|_| default.is_none());
+                let field = Rc::new(Field {
+                    name,
+                    kind,
+                    default,
+                    text: self.text,
+                    public,
+                    private: !public,
+                    writers: 0,
+                    declared_by,
+                    check: None,
+                    written: typed.map(type_written).unwrap_or_default(),
+                    classes: Vec::new(),
+                });
                 let (start, first) = match (default, kind.0) {
+                    // A property some `&` binds starts as a shared value of its default, made when it is first used.
+                    _ if self.celled(&field) => {
+                        let cell = match default {
+                            Some(default) => {
+                                let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                                self.stored(&field, value)
+                            }
+                            None => {
+                                let nothing = vec![mir::Expression::Null(Type::Mixed)];
+                                mir::Expression::Runtime("sharp_shared_new", Type::Object, nothing)
+                            }
+                        };
+                        (0, Some(cell))
+                    }
                     (None, Type::Mixed) if typed.is_some() => (0, Some(unset::unwritten())),
                     (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => (0, None),
                     (Some(Expression::Literal(Literal::False(_))), Type::Bool) => (0, None),
@@ -2230,19 +2310,6 @@ impl<'program> Front<'program> {
                     // Its place starts as null, which a read of it finds before the first write.
                     (None, _) => (0, None),
                 };
-                let field = Rc::new(Field {
-                    name,
-                    kind,
-                    default,
-                    text: self.text,
-                    public,
-                    private: !public,
-                    writers: 0,
-                    declared_by,
-                    check: None,
-                    written: typed.map(type_written).unwrap_or_default(),
-                    classes: Vec::new(),
-                });
                 fields.push((start, field, first));
             }
         }
@@ -2814,9 +2881,11 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A call of a method the class does not declare"));
         };
         let (kinds, returns) = self.signature(class, method)?;
+        let by_reference = written_as.starts_with(REFERENCED);
+        let returns = if by_reference { Some((Type::Object, None)) } else { returns };
         let text = self.declaring(class, name).map_or(class, |(text, _)| text);
         self.enter((class, text));
-        let mut body = Body { returns, ..Body::default() };
+        let mut body = Body { returns, by_reference, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
         let mut taken = Vec::new();
@@ -2850,7 +2919,7 @@ impl<'program> Front<'program> {
         }
         self.declare_unsettled(&mut body, &mut statements);
         self.declare_named(&mut body, Node::Method(method), &mut statements);
-        body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
+        body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint)).filter(|_| !by_reference);
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
             if body.checked.is_some() {
@@ -2972,6 +3041,29 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
+            if self.celled(&property) {
+                // A property that holds a shared value starts with one, which its default or null is in.
+                let value = match property.default {
+                    Some(default) => {
+                        let outer = self.enter((self.class, property.text));
+                        let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD);
+                        self.enter(outer);
+                        self.stored(&property, value?)
+                    }
+                    None => {
+                        let nothing = vec![mir::Expression::Null(Type::Mixed)];
+                        mir::Expression::Runtime("sharp_shared_new", Type::Object, nothing)
+                    }
+                };
+                let object = Box::new(mir::Expression::Local(this));
+                statements.push(mir::Statement::Evaluate(mir::Expression::SetField(
+                    object,
+                    id,
+                    index,
+                    Box::new(value),
+                )));
+                continue;
+            }
             let Some(default) = property.default else {
                 if self.holds_unwritten(&property) {
                     let object = Box::new(mir::Expression::Local(this));
@@ -3074,13 +3166,14 @@ impl<'program> Front<'program> {
             match promoted.and_then(|parameter| body.names.get(parameter.variable.name)) {
                 Some(local) => {
                     let object = Box::new(mir::Expression::Local(mir::Local(0)));
-                    let value = Box::new(mir::Expression::Local(*local));
+                    let value = Box::new(self.stored(&property, mir::Expression::Local(*local)));
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
                 None if property.default.is_none()
                     && !property.starts_null()
                     && !self.may_be_unset(&property)
+                    && !self.celled(&property)
                     && !self.starts_null(&property) =>
                 {
                     body.unset.insert(index);
@@ -3238,7 +3331,16 @@ impl<'program> Front<'program> {
                         Some(name) => self.with_shared(body, name, false, written, |front, body, written| {
                             front.entry_unset(body, value, written)
                         })?,
-                        None => self.entry_unset(body, value, written)?,
+                        None => match self.unset_in_celled_part(value) {
+                            Some(property) => {
+                                let node = Node::Expression(value);
+                                let calls = reference::calls(node);
+                                self.with_celled(body, property, node, calls, written, |front, body, written| {
+                                    front.entry_unset(body, value, written)
+                                })?;
+                            }
+                            None => self.entry_unset(body, value, written)?,
+                        },
                     }
                 }
             }
@@ -3251,12 +3353,45 @@ impl<'program> Front<'program> {
                 expression if let Some(name) = reference::written_in_part(body, expression) => {
                     self.write_shared_part(body, name, expression, written)?;
                 }
+                expression if let Some(property) = self.written_in_celled_part(expression) => {
+                    self.write_celled_part(body, property, expression, written)?;
+                }
                 expression if let Some(property) = self.written_in_loose_part(body, expression) => {
                     self.write_loose_part(body, property, expression, written)?;
                 }
                 expression => written.push(self.written_effect(body, expression)?),
             },
             Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),
+            Statement::Return(r#return)
+                if let Some(property) = r#return.value.and_then(|value| self.written_in_celled_part(value))
+                    && !body.held.contains_key(&assign::place_of(property)) =>
+            {
+                self.return_celled_part(body, property, statement, written)?;
+            }
+            Statement::Return(r#return) if body.by_reference => {
+                if !body.unset.is_empty() {
+                    return self.refuse(statement, "A `return` before every property is set");
+                }
+                let value = match r#return.value {
+                    Some(Expression::Variable(Variable::Direct(one))) if body.shared.contains_key(one.name) => {
+                        body.set.insert(one.name.to_vec());
+                        mir::Expression::Local(body.shared[one.name])
+                    }
+                    Some(Expression::Access(held @ Access::Property(_))) => {
+                        let (object, class, index, field) = self.property(body, held)?;
+                        if !self.celled(&field) {
+                            return self.refuse(statement, "A `return` by reference of a property no reference holds");
+                        }
+
+                        mir::Expression::Field(Box::new(object), class, index)
+                    }
+                    _ => {
+                        return self
+                            .refuse(statement, "A `return` by reference of what is no variable held by reference");
+                    }
+                };
+                written.push(mir::Statement::Return(Some(value)));
+            }
             Statement::Return(r#return) => {
                 if !body.unset.is_empty() {
                     return self.refuse(statement, "A `return` before every property is set");
@@ -3827,6 +3962,9 @@ impl<'program> Front<'program> {
                 if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
                     return self.refuse(array, "A write into what may not be an array");
                 }
+                if self.celled(&property) {
+                    return self.refuse(array, "A write into an array that a reference holds");
+                }
 
                 Ok(mir::Place::Field(object, class, index))
             }
@@ -3916,6 +4054,76 @@ impl<'program> Front<'program> {
         Ok((place, key))
     }
 
+    /// `$one = &$object->name`, which makes the variable hold the shared value the property holds.
+    fn variable_bound(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        (name, holder): (&[u8], mir::Local),
+        source: &Access<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let (object, class, index, field) = self.property(body, source)?;
+        if !self.celled(&field) {
+            return self.refuse(expression, "A reference of this form");
+        }
+        body.set.insert(name.to_vec());
+        let cell = mir::Expression::Field(Box::new(object), class, index);
+
+        Ok(mir::Statement::Set(holder, cell))
+    }
+
+    /// `$object->name = &$one`, which makes the property hold the shared value a variable or a static property holds.
+    fn bound_property(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        access: &Access<'_>,
+        source: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        // An entry of an array is shared, and the property takes the shared value.
+        if let Expression::ArrayAccess(_) | Expression::ArrayAppend(_) = source {
+            let (object, class, index, property) = self.property(body, access)?;
+            if !self.celled(&property) {
+                return self.refuse(expression, "A reference of this form");
+            }
+            let (array, key) = match source {
+                Expression::ArrayAccess(entry) => (entry.array, Some(entry.index)),
+                Expression::ArrayAppend(append) => (append.array, None),
+                _ => return self.refuse(expression, "A reference of this form"),
+            };
+            let holder = body.temporary((Type::Object, None));
+            let shared = self.entry_bound(body, (None, holder), array, key, false)?;
+            let set =
+                mir::Expression::SetField(Box::new(object), class, index, Box::new(mir::Expression::Local(holder)));
+
+            return Ok(mir::Statement::If {
+                condition: mir::Expression::Bool(true),
+                then: vec![shared, mir::Statement::Evaluate(set)],
+                otherwise: Vec::new(),
+            });
+        }
+        let held = match source {
+            Expression::Variable(Variable::Direct(one)) => {
+                let holder = body.shared.get(one.name).copied().inspect(|_| {
+                    body.set.insert(one.name.to_vec());
+                });
+                holder.map(mir::Expression::Local)
+            }
+            Expression::Access(held @ (Access::StaticProperty(_) | Access::Property(_))) => {
+                let (statics, class, index, field) = self.property(body, held)?;
+                let cell = mir::Expression::Field(Box::new(statics), class, index);
+                self.celled(&field).then_some(cell)
+            }
+            _ => None,
+        };
+        let (object, class, index, property) = self.property(body, access)?;
+        let Some(held) = held.filter(|_| self.celled(&property)) else {
+            return self.refuse(expression, "A reference of this form");
+        };
+
+        Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, Box::new(held))))
+    }
+
     /// `$one = &$array[$key]`, which makes the entry hold a shared value and gives it to `$one`, and
     /// `$array[$key] = &$one`, which gives the entry the value `$one` holds, as `$array[] = &$one` gives a new one.
     fn referenced_entry(
@@ -3926,6 +4134,10 @@ impl<'program> Front<'program> {
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
         let (name, array, index, binds) = match (target, source) {
+            (
+                Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
+                Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
+            ) => return self.entry_bound_to_entry(body, target, source),
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => {
                 (one.name, access.array, Some(access.index), false)
             }
@@ -3948,6 +4160,49 @@ impl<'program> Front<'program> {
         {
             return Ok(taken);
         }
+
+        self.entry_bound(body, (Some(name), holder), array, index, binds)
+    }
+
+    /// `$array[$one] = &$array[$other]`, which makes the first entry hold the shared value the second has.
+    fn entry_bound_to_entry(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        source: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        type Entry<'arena> = (&'arena Expression<'arena>, Option<&'arena Expression<'arena>>);
+        fn entry<'arena>(expression: &Expression<'arena>) -> Option<Entry<'arena>> {
+            match expression {
+                Expression::ArrayAccess(entry) => Some((entry.array, Some(entry.index))),
+                Expression::ArrayAppend(append) => Some((append.array, None)),
+                _ => None,
+            }
+        }
+        let (Some((from, from_key)), Some((into, into_key))) = (entry(source), entry(target)) else {
+            return self.refuse(target, "A reference of this form");
+        };
+        let holder = body.temporary((Type::Object, None));
+        let shared = self.entry_bound(body, (None, holder), from, from_key, false)?;
+        let bound = self.entry_bound(body, (None, holder), into, into_key, true)?;
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Bool(true),
+            then: vec![shared, bound],
+            otherwise: Vec::new(),
+        })
+    }
+
+    /// Makes the entry of the array hold the shared value the holder has (`binds`), or the holder hold the shared
+    /// value the entry has.
+    fn entry_bound(
+        &mut self,
+        body: &mut Body,
+        (name, holder): (Option<&[u8]>, mir::Local),
+        array: &Expression<'_>,
+        index: Option<&Expression<'_>>,
+        binds: bool,
+    ) -> Result<mir::Statement, Unsupported> {
         // An array that a variable holds by reference is taken into a local of its own, which the entry's share or
         // bind changes, and which is set back before the variable holds another value.
         let held_array = match array {
@@ -3968,7 +4223,7 @@ impl<'program> Front<'program> {
         };
         let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
         let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
-        body.set.insert(name.to_vec());
+        body.set.extend(name.map(<[u8]>::to_vec));
 
         let mut ran = before;
         if binds {
@@ -4105,6 +4360,62 @@ impl<'program> Front<'program> {
                 body.set.extend([one.name.to_vec(), other.name.to_vec()]);
                 return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
             }
+            // `$one = $other = &call()`: the second binds to the reference, and the first takes its value.
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::Assignment(inner) = assignment.rhs
+                    && inner.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = inner.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_)) =>
+            {
+                let bound = self.effect(body, assignment.rhs)?;
+                let value = self.value_of(body, inner.lhs, Type::Mixed)?;
+                let mut ran = vec![bound];
+                self.written_to(body, assignment.lhs, value, &mut ran)?;
+
+                return Ok(mir::Statement::If {
+                    condition: mir::Expression::Bool(true),
+                    then: ran,
+                    otherwise: Vec::new(),
+                });
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && matches!(prefix.operand, Expression::Call(Call::Method(_) | Call::StaticMethod(_)))
+                    && let Some(&holder) = body.shared.get(one.name) =>
+            {
+                body.set.insert(one.name.to_vec());
+                self.reference_call = true;
+                let (taken, kind) = self.call(body, prefix.operand)?;
+                self.reference_call = false;
+                if kind != Some((Type::Object, None)) {
+                    return self.refuse(expression, "A reference of this form");
+                }
+
+                return Ok(mir::Statement::Set(holder, taken));
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && let Expression::Access(held @ (Access::StaticProperty(_) | Access::Property(_))) =
+                        prefix.operand
+                    && let Some(&holder) = body.shared.get(one.name) =>
+            {
+                return self.variable_bound(body, expression, (one.name, holder), held);
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Access(access @ Access::Property(_)) = assignment.lhs =>
+            {
+                return self.bound_property(body, expression, access, prefix.operand);
+            }
             Expression::Assignment(assignment)
                 if assignment.operator.is_assign()
                     && let Expression::UnaryPrefix(prefix) = assignment.rhs
@@ -4237,6 +4548,14 @@ impl<'program> Front<'program> {
                     classes.clone_from(&property.classes);
                 }
 
+                // A `set` hook that writes the property settles it, as a plain write does.
+                if operator.is_none()
+                    && matches!(access, Access::Property(of) if is_this(of.object))
+                    && self.hook_writes(&property)
+                {
+                    body.unset.remove(&index);
+                }
+
                 Ok(self.property_written(object, class, index, &property, value))
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
@@ -4310,7 +4629,8 @@ impl<'program> Front<'program> {
     fn truth(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         match self.value(body, expression)? {
             (value, Type::Bool) => Ok(value),
-            (_, Type::Object) => self.refuse(expression, "An object as a condition"),
+            // A value of a class is an object, which PHP reads as `true`: a type that may hold nothing is of any type.
+            (value, Type::Object) => Ok(mir::Expression::Then(Box::new(value), Box::new(mir::Expression::Bool(true)))),
             (value, kind) => Ok(mir::Expression::Cast(Type::Bool, Box::new(boxed(kind, value)))),
         }
     }
@@ -4323,8 +4643,9 @@ impl<'program> Front<'program> {
         otherwise: &Expression<'_>,
     ) -> Result<Value, Unsupported> {
         let (value, left) = self.value(body, first)?;
+        // An object is `true`, so `otherwise` never runs.
         if left == Type::Object {
-            return self.refuse(first, "An object as a condition");
+            return Ok((value, left));
         }
         let held = body.temporary((left, None));
         let mut then = mir::Expression::Local(held);
@@ -4523,6 +4844,7 @@ impl<'program> Front<'program> {
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
                 self.runs_text = true;
+                self.evals = true;
                 let file = format!("{}({}){EVALUATED}", self.file, self.line_of(expression));
                 let arguments = vec![text, mir::Expression::Text(file.into_bytes())];
 
@@ -4714,6 +5036,7 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
         let discarded = std::mem::take(&mut self.discarded);
+        let reference = std::mem::take(&mut self.reference_call);
         if let Expression::Call(Call::StaticMethod(call)) = expression
             && computed::held_by_value(call.class)
         {
@@ -4852,10 +5175,15 @@ impl<'program> Front<'program> {
         }
         // `parent::` and `self::` call an instance method on this object.
         if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
+            // A class this one extends, called by its name, runs its method on this object as `parent::` does.
             if !above
                 && !matches!(expression, Expression::Call(Call::StaticMethod(call)) if matches!(call.class, Expression::Self_(_)))
             {
-                return self.refuse(expression, "A call of an instance method by its class");
+                if class != self.class && self.closure(self.class).contains(&class) {
+                    above = true;
+                } else if class != self.class {
+                    return self.refuse(expression, "A call of an instance method by its class");
+                }
             }
             receiver = Some(mir::Expression::Local(body.this()));
         }
@@ -4909,13 +5237,18 @@ impl<'program> Front<'program> {
             body.unset.retain(|index| !settled.contains(index));
         }
         let arguments = receiver.into_iter().chain(arguments).collect();
+        if by_object && reference && method.ampersand.is_some() {
+            return self.refuse(expression, "A reference returned through an interface or an override");
+        }
         if by_object {
             let slot = self.slot_of(held, called);
             let call = mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments);
             return Ok((after(told, Self::written_back(body, from, call)), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
-            return self.refuse(expression, "A call of a method with no body");
+            let thrown = self.abstract_called(held, called)?;
+
+            return Ok((thrown, Some((Type::Mixed, None))));
         }
         // A parent constructor called on this object sets the parent's own properties.
         if constructs {
@@ -4924,6 +5257,16 @@ impl<'program> Front<'program> {
             body.unset.retain(|index| *index >= count);
         }
         let bound = if forwards { self.class_named_by_static() } else { class };
+        if reference && method.ampersand.is_some() {
+            if self.uses_static(held, called, &mut Vec::new()) {
+                return self.refuse(expression, "A reference returned by a method that names `static`");
+            }
+            let word = [REFERENCED, called].concat();
+            let function = self.function_bound(held, &word, held);
+            let call = mir::Expression::Call(function, arguments);
+
+            return Ok((after(told, Self::written_back(body, from, call)), Some((Type::Object, None))));
+        }
         let function = self.function_bound(held, called, bound);
         // A `static` return is of the class the method was called on.
         // An override returns what the method above it does, which may be a value of any type.
@@ -5048,12 +5391,23 @@ impl<'program> Front<'program> {
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
+            let taken = |name: &[u8]| {
+                method
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .take(fixed)
+                    .any(|parameter| parameter.variable.name.strip_prefix(b"$") == Some(name))
+            };
+            if rest.iter().any(|argument| matches!(argument, Argument::Named(one) if taken(one.name.value))) {
+                return self.refuse(node, "A named argument that comes after the variadic parameter's place");
+            }
             let (mut values, held) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let rest =
-                self.variadic(body, (class, text), last, rest, |position| told_argument(&of, last, fixed + position));
-            values.push(rest?);
+                self.variadic(body, last, rest, (class, text), |position| told_argument(&of, last, fixed + position))?;
+            values.push(rest);
             let told = if counts {
                 let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
                 // What the call gives a fixed parameter is what it writes there, until it reaches the variadic one.
@@ -5492,6 +5846,7 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         let path = self.text_of(body, path)?;
         self.runs_text = true;
+        self.evals = true;
 
         let arguments = vec![path, mir::Expression::Bool(once)];
 
@@ -5601,6 +5956,10 @@ impl<'program> Front<'program> {
             return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
+            // What follows `&&` of a class no program loads is never reached, so it is not written.
+            BinaryOperator::And(_) | BinaryOperator::LowAnd(_) if self.is_of_nothing(binary.lhs) => {
+                return Ok((mir::Expression::Bool(false), Type::Bool));
+            }
             BinaryOperator::And(_) | BinaryOperator::Or(_) | BinaryOperator::LowAnd(_) | BinaryOperator::LowOr(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
                 let rhs = Box::new(self.truth(body, binary.rhs)?);

@@ -1,6 +1,7 @@
 //! A class that no file declares, or one that extends or implements such a class. It loads in no program, so what
 //! makes or calls it throws PHP's `Error` where it runs.
 
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::Modifier;
@@ -14,6 +15,9 @@ use crate::mir::Type;
 
 /// The class of the runtime whose `of` throws what PHP does for a class it can't load.
 const THROWER: &[u8] = b"SharpMissing";
+
+/// The class of the runtime whose `of` throws what PHP does for a call of a method with no body.
+const ABSTRACT: &[u8] = b"SharpAbstract";
 
 /// The namespaces PHP declares classes of its own in. A name in one of them, or in none, may be a class of PHP's that
 /// no program here has yet, which the build refuses.
@@ -90,6 +94,39 @@ impl<'program> Front<'program> {
         let thrown = vec![mir::Expression::Text(class.to_vec())];
 
         Ok(mir::Statement::Evaluate(mir::Expression::Call(self.function_of(thrower, b"of"), thrown)))
+    }
+
+    /// What a call of a method with no body runs, which is PHP's `Error`.
+    pub(super) fn abstract_called(&mut self, class: usize, method: &[u8]) -> Result<mir::Expression, Unsupported> {
+        let Some(thrower) = self.class_named(ABSTRACT) else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.raises = true;
+        let named = [self.classes[class].full, b"::", method].concat();
+        let call = mir::Expression::Call(self.function_of(thrower, b"of"), vec![mir::Expression::Text(named)]);
+        let thrown = vec![mir::Statement::Evaluate(call)];
+        let nothing = Box::new(mir::Expression::Null(Type::Mixed));
+
+        Ok(mir::Expression::Around(thrown, nothing, Vec::new()))
+    }
+
+    /// Whether the expression is `$value instanceof Name` of a class no program loads, which no value is.
+    pub(super) fn is_of_nothing(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Binary(binary) = expression else {
+            return false;
+        };
+        let Expression::Identifier(name) = binary.rhs else {
+            return false;
+        };
+
+        if !matches!(binary.operator, BinaryOperator::Instanceof(_)) || self.class_at(name).is_some() {
+            return false;
+        }
+        let Some(unit) = self.classes.get(self.text).and_then(|class| self.names.get(class.unit)) else {
+            return false;
+        };
+
+        of_a_package(full_name(unit, name)).is_some()
     }
 
     /// What `new` and `::` of an expression that names a class no program loads run, which is PHP's `Error`.

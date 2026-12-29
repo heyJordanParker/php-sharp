@@ -40,11 +40,13 @@ impl Front<'_> {
         let Some((found, declared)) = self.method_of(interface, name) else {
             return Err(self.unsupported("A bridge of no method"));
         };
-        let wanted = self.signature(found, declared)?.0;
+        let (wanted, gives) = self.signature(found, declared)?;
         let Some(method) = self.find_method(held, name) else {
             return Err(self.unsupported("A bridge to no method"));
         };
-        let (kinds, returns) = self.signature(held, method)?;
+        let (kinds, returned) = self.signature(held, method)?;
+        // A call through the interface takes what the interface gives, which is nothing where it declares `void`.
+        let returns = gives.and(returned);
         let mut body = Body { returns, ..Body::default() };
         let this = body.temporary((Type::Object, Some(held)));
         let mut arguments = vec![mir::Expression::Local(this)];

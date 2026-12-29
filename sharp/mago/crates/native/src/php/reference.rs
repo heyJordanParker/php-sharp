@@ -2,7 +2,10 @@
 
 use crate::mir::Type;
 use mago_hash::HashSet;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
@@ -188,6 +191,16 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             (Expression::Variable(Variable::Direct(one)), Expression::Variable(Variable::Direct(other))) => {
                 names.extend([one.name, other.name]);
             }
+            (Expression::Access(Access::Property(_)), Expression::Variable(Variable::Direct(other))) => {
+                names.push(other.name);
+            }
+            (
+                Expression::Variable(Variable::Direct(one)),
+                Expression::Access(Access::StaticProperty(_) | Access::Property(_))
+                | Expression::Call(Call::Method(_) | Call::StaticMethod(_)),
+            ) => {
+                names.push(one.name);
+            }
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) => {
                 names.push(one.name);
             }
@@ -211,6 +224,59 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
         names.extend(declared.items.iter().map(|item| item.variable().name));
     }
     node.visit_children(&mut |child| referenced(child, names));
+}
+
+/// Adds the name of each property that `$object->name = &$value` binds, which holds a shared value.
+pub(super) fn bound_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
+    if let Node::Assignment(assignment) = node
+        && matches!(assignment.operator, AssignmentOperator::Assign(_))
+        && let Expression::UnaryPrefix(prefix) = assignment.rhs
+        && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+        && let Expression::Access(Access::Property(access)) = assignment.lhs
+        && let ClassLikeMemberSelector::Identifier(name) = &access.property
+    {
+        found.insert(name.value.to_vec());
+    }
+    // A property a variable is bound to, or that is bound to another, holds a shared value.
+    if let Node::Assignment(assignment) = node
+        && matches!(assignment.operator, AssignmentOperator::Assign(_))
+        && let Expression::UnaryPrefix(prefix) = assignment.rhs
+        && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+    {
+        if let Expression::Access(Access::StaticProperty(source)) = prefix.operand
+            && let Variable::Direct(source) = &source.property
+        {
+            found.insert(source.name.strip_prefix(b"$").unwrap_or(source.name).to_vec());
+        }
+        // A variable binds only a property of `$this`, whose class is known.
+        let into_property = matches!(assignment.lhs, Expression::Access(_));
+        if let Expression::Access(Access::Property(source)) = prefix.operand
+            && let ClassLikeMemberSelector::Identifier(source_name) = &source.property
+            && (into_property
+                || matches!(source.object, Expression::Variable(Variable::Direct(one)) if one.name == b"$this"))
+        {
+            found.insert(source_name.value.to_vec());
+        }
+    }
+    // A property that a method declared with `&` returns holds a shared value.
+    if let Node::Method(method) = node
+        && method.ampersand.is_some()
+    {
+        returned_properties(node, found);
+    }
+    node.visit_children(&mut |child| bound_properties(child, found));
+}
+
+/// Adds the name of each property of `$this` that a `return` in the node gives.
+fn returned_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
+    if let Node::Return(statement) = node
+        && let Some(Expression::Access(Access::Property(access))) = statement.value
+        && matches!(access.object, Expression::Variable(Variable::Direct(one)) if one.name == b"$this")
+        && let ClassLikeMemberSelector::Identifier(name) = &access.property
+    {
+        found.insert(name.value.to_vec());
+    }
+    node.visit_children(&mut |child| returned_properties(child, found));
 }
 
 /// The variable a loop's `&$value` names.
@@ -255,7 +321,7 @@ pub(super) fn part_of_shared<'arena>(body: &Body, mut held: &Expression<'arena>)
     }
 }
 
-fn calls(node: Node<'_, '_>) -> bool {
+pub(super) fn calls(node: Node<'_, '_>) -> bool {
     let mut found = matches!(node, Node::Call(_) | Node::Instantiation(_));
     node.visit_children(&mut |child| found = found || calls(child));
 
@@ -304,17 +370,14 @@ impl Front<'_> {
         // The array, where no place holds it: read each turn, and written back with the entry's reference in it.
         let mut copied = None;
         let (place, named) = match each.expression {
+            // A property of an object whose class is found while the program runs is read, and written back.
+            Expression::Access(Access::Property(access)) if self.found_by_name(body, access) => {
+                (self.read_into_local(body, each.expression, &mut turn, &mut copied)?, None)
+            }
             Expression::Variable(Variable::Direct(_)) | Expression::Access(_) => {
                 (self.array_place(body, each.expression)?, None)
             }
-            Expression::ArrayAccess(_) => {
-                let array = body.temporary((Type::Mixed, None));
-                let read = self.value_of(body, each.expression, Type::Mixed)?;
-                turn.push(mir::Statement::Set(array, read));
-                copied = Some(array);
-
-                (mir::Place::Local(array), None)
-            }
+            Expression::ArrayAccess(_) => (self.read_into_local(body, each.expression, &mut turn, &mut copied)?, None),
             Expression::Variable(variable) if body.named_variables.is_some() => {
                 let array = body.temporary((Type::Mixed, None));
                 let (read, _) = self.named_read(body, each.expression, variable)?;
@@ -335,6 +398,23 @@ impl Front<'_> {
         }
 
         Ok(turn)
+    }
+
+    /// The place of a local that takes the array the expression reads, which a loop by reference then shares the
+    /// entries of.
+    fn read_into_local(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        turn: &mut Vec<mir::Statement>,
+        copied: &mut Option<mir::Local>,
+    ) -> Result<mir::Place, Unsupported> {
+        let array = body.temporary((mir::Type::Mixed, None));
+        let read = self.value_of(body, expression, mir::Type::Mixed)?;
+        turn.push(mir::Statement::Set(array, read));
+        *copied = Some(array);
+
+        Ok(mir::Place::Local(array))
     }
 
     /// A write of a part of a shared variable, which a local of its own takes, holds the write and gives back.

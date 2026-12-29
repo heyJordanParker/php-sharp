@@ -1,7 +1,10 @@
 //! A property with a `set` hook, which every write outside that hook calls. Its value is the property's own field, so
 //! a read takes it as it takes any other.
 
+use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Property;
@@ -9,12 +12,15 @@ use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyItem;
+use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Field;
 use super::Front;
 use super::UNTOLD;
 use super::Unsupported;
+use super::boxed;
+use super::is_this;
 use crate::mir;
 use crate::mir::Type;
 
@@ -85,6 +91,35 @@ impl<'program> Front<'program> {
         self.declared_hooks(property)?.hook_list.hooks.iter().next()
     }
 
+    /// Whether the property's `set` hook writes the property on every run: `set => expression`, or a block with the
+    /// write as one of its own statements.
+    pub(super) fn hook_writes(&self, property: &Field<'program>) -> bool {
+        let Some(hook) = self.declared_hooks(property).and_then(|hooked| hooked.hook_list.hooks.iter().next()) else {
+            return false;
+        };
+        match &hook.body {
+            PropertyHookBody::Concrete(PropertyHookConcreteBody::Expression(_)) => true,
+            PropertyHookBody::Concrete(PropertyHookConcreteBody::Block(block)) => {
+                block.statements.iter().any(|statement| {
+                    let Statement::Expression(statement) = statement else {
+                        return false;
+                    };
+                    let Expression::Assignment(assignment) = statement.expression else {
+                        return false;
+                    };
+                    let Expression::Access(Access::Property(access)) = assignment.lhs else {
+                        return false;
+                    };
+
+                    assignment.operator.is_assign()
+                        && is_this(access.object)
+                        && matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if name.value == property.name)
+                })
+            }
+            PropertyHookBody::Abstract(_) => false,
+        }
+    }
+
     /// The statement that writes the property: through its `set` hook, where it has one.
     pub(super) fn property_written(
         &mut self,
@@ -100,6 +135,12 @@ impl<'program> Front<'program> {
                 let function = self.function_of(declared, &[SET_HOOK, property.name].concat());
 
                 mir::Statement::Evaluate(mir::Expression::Call(function, vec![object, value]))
+            }
+            None if self.celled(property) => {
+                let field = mir::Expression::Field(Box::new(object), id, index);
+                let given = vec![field, boxed(property.kind.0, value)];
+
+                mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
             }
             None => {
                 let value = Box::new(self.stored(property, value));

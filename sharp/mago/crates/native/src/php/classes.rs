@@ -473,6 +473,17 @@ impl Front<'_> {
         }
     }
 
+    /// Whether the expression is a variable that holds an object of an interface, which declares no property: the
+    /// object's own class does, so the program finds the property by name while it runs.
+    fn of_interface(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        let Expression::Variable(Variable::Direct(variable)) = expression else {
+            return false;
+        };
+        let class = body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten());
+
+        class.is_some_and(|class| self.is_interface(class))
+    }
+
     /// Whether the expression is a property that the program finds while it runs.
     pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Access(Access::Property(access)) if self.found_by_name(body, access))
@@ -564,6 +575,7 @@ impl Front<'_> {
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
+        self.dumps |= !self.script;
 
         Ok((self.runtime_array("sharp_to_array", value), Type::Array))
     }
@@ -578,7 +590,14 @@ impl Front<'_> {
         if !found {
             return Ok(None);
         }
-        self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        if let ClassLikeMemberSelector::Identifier(name) = &access.property
+            && self.bound_named(name.value)
+        {
+            return self.refuse(access.object, "A property that holds a reference, reached by its name");
+        }
+        let computed = !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        self.computed |= computed;
+        self.computed_names |= computed;
         self.named_reads.set(true);
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {
@@ -595,10 +614,11 @@ impl Front<'_> {
 
     /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or its
     /// name is computed.
-    fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
+    pub(super) fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
             ClassLikeMemberSelector::Identifier(_) => {
                 self.loose(body, access.object)
+                    || self.of_interface(body, access.object)
                     || self.hooked(access)
                     || self.overloaded(body, access)
                     || self.outside_property(body, access)
@@ -749,11 +769,23 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        let Some(&local) = body.names.get(variable.name).filter(|_| variable.name != b"$this") else {
-            return Ok(None);
-        };
-        let Some(class) = body.classes.get(local.0).copied().flatten() else {
-            return Ok(None);
+        // `$this` of an abstract class is an object of a class below it, which may declare what the class lacks.
+        let (local, class) = if variable.name == b"$this" {
+            let node = self.classes.get(self.class).and_then(|held| held.class);
+            if !node.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+                return Ok(None);
+            }
+
+            (body.this(), self.class)
+        } else {
+            let Some(&local) = body.names.get(variable.name) else {
+                return Ok(None);
+            };
+            let Some(class) = body.classes.get(local.0).copied().flatten() else {
+                return Ok(None);
+            };
+
+            (local, class)
         };
         if !self.is_interface(class) {
             let id = self.use_class(class)?;

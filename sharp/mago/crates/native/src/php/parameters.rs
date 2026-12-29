@@ -168,6 +168,15 @@ impl Front<'_> {
         argument: &Expression<'_>,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Access(held @ Access::Property(_)) = argument {
+            // A property some call passes where the reference is kept holds a shared value, which the call takes.
+            let (object, class, index, field) = self.property(body, held)?;
+            if !self.celled(&field) {
+                return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
+            }
+
+            return Ok(mir::Expression::Field(Box::new(object), class, index));
+        }
         let Expression::ArrayAccess(access) = argument else {
             return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
         };
@@ -230,6 +239,24 @@ impl Front<'_> {
         }
 
         mir::Expression::Around(Vec::new(), Box::new(call), body.back.split_off(from))
+    }
+
+    /// The array a call spreads into a variadic parameter, each of its values checked against the parameter's type.
+    fn spread(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        source: &Expression<'_>,
+        told: &[u8],
+        scope: (usize, usize),
+    ) -> Result<mir::Expression, Unsupported> {
+        let source = self.value_of(body, source, Type::Mixed)?;
+        // The parameter's type reads names as the function's own file does.
+        let caller = self.enter(scope);
+        let checked = self.spread_checked(body, parameter, source, told);
+        self.enter(caller);
+
+        checked
     }
 
     /// The array, each of its values checked against the parameter's type.
@@ -454,9 +481,7 @@ impl Front<'_> {
             };
             let Some(place) = placed.get_mut(position) else {
                 // An argument no parameter takes is read by nothing, so only one that runs code is a call's to make.
-                if matches!(argument, Argument::Positional(_))
-                    && matches!(value, Expression::Literal(_) | Expression::Variable(_))
-                {
+                if matches!(argument, Argument::Positional(_)) && reads_no_code(value) {
                     continue;
                 }
 
@@ -481,18 +506,21 @@ impl Front<'_> {
     pub(super) fn variadic(
         &mut self,
         body: &mut Body,
-        names: (usize, usize),
         parameter: &FunctionLikeParameter<'_>,
         arguments: &[Argument<'_>],
+        scope: (usize, usize),
         told: impl Fn(usize) -> Vec<u8>,
     ) -> Result<mir::Expression, Unsupported> {
         if parameter.ampersand.is_some() {
-            return self.referenced_variadic(body, parameter, arguments, told);
+            let caller = self.enter(scope);
+            let array = self.referenced_variadic(body, parameter, arguments, told);
+            self.enter(caller);
+
+            return array;
         }
-        // The parameter's type reads the names of the function's own file, and each argument those of the call.
-        let outer = self.enter(names);
+        let caller = self.enter(scope);
         let element = self.kind(parameter, parameter.hint.as_ref());
-        self.enter(outer);
+        self.enter(caller);
         let element = element?;
         let mut items = Vec::with_capacity(arguments.len());
         for (position, argument) in arguments.iter().enumerate() {
@@ -502,14 +530,14 @@ impl Front<'_> {
                     mir::Item::Next(boxed(element.0, value))
                 }
                 Argument::Positional(one) => {
-                    let source = self.value_of(body, one.value, Type::Mixed)?;
-                    let outer = self.enter(names);
-                    let checked = self.spread_checked(body, parameter, source, &told(position));
-                    self.enter(outer);
-
-                    mir::Item::Spread(checked?)
+                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position), scope)?)
                 }
-                Argument::Named(_) => return self.refuse(argument, "A named argument of a variadic parameter"),
+                // A name no other parameter has is a string key of the array.
+                Argument::Named(one) => {
+                    let value = self.value_as(body, one.value, element, &told(position))?;
+                    let name = boxed(Type::Text, mir::Expression::Text(one.name.value.to_vec()));
+                    mir::Item::At(name, boxed(element.0, value))
+                }
             });
         }
 
@@ -558,6 +586,15 @@ impl Front<'_> {
         }
 
         Ok(mir::Expression::Around(setup, Box::new(mir::Expression::Local(list)), Vec::new()))
+    }
+}
+
+/// Whether reading the value runs no code of the program: a literal, a variable, or a constant of a class.
+fn reads_no_code(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::Literal(_) | Expression::Variable(_) => true,
+        Expression::Access(Access::ClassConstant(access)) => !super::computed::held_by_value(access.class),
+        _ => false,
     }
 }
 
