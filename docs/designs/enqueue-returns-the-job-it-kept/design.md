@@ -83,7 +83,7 @@ Today `second` is `JobId(0)` when a worker finishes 41 in between, and on MySQL 
 flowchart TB
   store["Jobs.store"] --> tx["Database.transaction, joins an open one"]
   tx --> unique["Jobs.storeUnique"]
-  unique --> lock["Database.lockUntilEnd(key)"]
+  unique --> lock["Sharp.TransactionLock.hold(database, key)"]
   lock -->|PostgreSQL| xact["pg_advisory_xact_lock"]
   lock -->|MySQL| get["GET_LOCK, released after the outermost commit or rollback"]
   lock -->|SQLite| none["nothing"]
@@ -91,7 +91,7 @@ flowchart TB
   unique -->|SQLite| write["conditional INSERT, SELECT id ... LIMIT 1 if none"]
 ```
 
-- `Database.lockUntilEnd(string key)` is a new internal call. On MySQL it runs `GET_LOCK(key, 30)` and records the key on the outermost `TransactionScope`, and `Database.attempt` runs `RELEASE_LOCK` for each key after commit or rollback.
+- `Sharp.TransactionLock.hold(database, key)` is a new internal call, in `Sharp` because `internal` reaches only its namespace and those below, and both `Sharp.Jobs` and `Sharp.Data` use it. `Database` takes the lock, on MySQL with `GET_LOCK(key, 30)`, keeps the key on the outermost transaction, and runs `RELEASE_LOCK` for each key after commit or rollback.
 - `Jobs.store` loses its MySQL branch. How MySQL's lock lasts to the end lives in `Sharp.Data`, which owns transactions.
 - PostgreSQL and MySQL: `FOR UPDATE` reads the newest committed row at every isolation and locks it, so a worker's `DELETE` waits for the outermost commit. At Serializable, a row deleted after the snapshot fails PostgreSQL's `FOR UPDATE` with 40001, and `Database.transaction` runs it again, which stores a new job.
 - SQLite keeps the `INSERT` first, because a `SELECT` takes no write lock.
@@ -99,9 +99,9 @@ flowchart TB
 
 1. The lock copies SQL Server's `sp_getapplock` with `@LockOwner = 'Transaction'`, as Hangfire's SQL Server storage takes it. The row read copies `Jobs.storeContinuation`, which reads its parent `FOR UPDATE` before it inserts.
 2. Yes.
-3. Two facts, each read once: the pending row, under its row lock, and the keys the outermost transaction holds, on its `TransactionScope`.
+3. Two facts, each read once: the pending row, under its row lock, and the keys the outermost transaction holds, on its `TransactionLock`.
 4. Yes: the locks exist today, and `store`'s second branch goes.
-5. `enqueue` stays the one call, and `lockUntilEnd` the one lock that lasts a transaction.
+5. `enqueue` stays the one call, and `TransactionLock.hold` the one lock that lasts a transaction.
 
 No data, files or Decisions are added.
 
@@ -130,7 +130,7 @@ No Module.md. `Jobs.enqueue(event)` keeps its signature.
 
 ### Depends on
 
-`Sharp.Data`, and its new internal `Database.lockUntilEnd`.
+`Sharp.Data`, and the new internal `Sharp.TransactionLock`.
 
 ## Standard library data, `sharp/composer/library/Sharp/Data`
 
@@ -174,7 +174,7 @@ Entity Framework Core 10. No deviation.
 
 ### API
 
-No Module.md, and no public call changes. Added: `internal async void lockUntilEnd(string key) uses Database;`, and an internal list of held keys on `TransactionScope`.
+No Module.md, and no public call changes. Added: `Sharp.TransactionLock`, internal, with `static async bool hold(Database database, string key)`.
 
 ### Depends on
 
@@ -208,5 +208,5 @@ Tests in `sharp/composer/tests/Library/Jobs/JobsTests.sharp`, on SQLite, Postgre
 
 ## Revisions
 
-rev2: the spike showed a plain `enqueue` never returns 0, while an outer ReadCommitted returns 0 on both databases and stores two rows on MySQL. The root cause names both, and `Database.lockUntilEnd` holds the lock to the end.
+rev2: the spike showed a plain `enqueue` never returns 0, while an outer ReadCommitted returns 0 on both databases and stores two rows on MySQL. The root cause names both, and `TransactionLock.hold` holds the lock to the end.
 rev1: first revision.
