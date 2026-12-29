@@ -14213,3 +14213,51 @@ class Runner
 
     Ok(())
 }
+
+/// `??=` of a property whose name a call gives.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_coalesce_assignment_to_a_property_a_call_names_runs_the_call_once() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Box1
+{
+    public ?int $a = null;
+    public ?int $b = 7;
+    public int $calls = 0;
+
+    private function name(string $name): string
+    {
+        $this->calls++;
+
+        return $name;
+    }
+
+    public function fill(): string
+    {
+        $this->{$this->name('a')} ??= 5;
+        $this->{$this->name('b')} ??= 9;
+
+        return $this->a . ',' . $this->b . ',' . $this->calls;
+    }
+}
+
+class Runner
+{
+    public static function start(int $none): int
+    {
+        echo (new Box1())->fill(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Runner.php", source)], b"Runner", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "5,7,2\n0\n");
+
+    Ok(())
+}

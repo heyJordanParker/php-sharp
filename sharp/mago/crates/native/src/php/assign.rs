@@ -8,6 +8,7 @@ use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -176,6 +177,12 @@ impl Front<'_> {
         target: &Expression<'_>,
         value: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
+        if let Expression::Access(held @ Access::Property(access)) = target
+            && !matches!(access.property, ClassLikeMemberSelector::Identifier(_))
+            && read_again(access.object)
+        {
+            return self.coalesce_named(body, held, access, value);
+        }
         if !read_again(target) {
             return self.refuse(target, "A `??=` to this");
         }
@@ -232,6 +239,37 @@ impl Front<'_> {
         ran.push(mir::Statement::If { condition: missing, then, otherwise: Vec::new() });
 
         Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
+    }
+
+    /// `$object->{$name} ??= $value`: the object and the name are each worked out once, and the value is written where
+    /// the property holds nothing.
+    fn coalesce_named(
+        &mut self,
+        body: &mut Body,
+        held: &Access<'_>,
+        access: &PropertyAccess<'_>,
+        value: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let Some([given_object, given_name]) = self.named_property(body, access)? else {
+            return self.refuse(held, "A `??=` to this");
+        };
+        let holder = body.temporary((Type::Mixed, None));
+        let named = body.temporary((Type::Text, None));
+        let (object, name) = (mir::Expression::Local(holder), mir::Expression::Local(named));
+        let given = vec![object.clone(), name.clone()];
+        let isset = mir::Expression::Runtime("sharp_property_isset", Type::Mixed, given);
+        let missing =
+            mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::Cast(Type::Bool, Box::new(isset))));
+        let value = self.value_of(body, value, Type::Mixed)?;
+        let write = mir::Statement::Evaluate(self.property_write(held, object, name, value));
+        let then = vec![mir::Statement::If { condition: missing, then: vec![write], otherwise: Vec::new() }];
+        let ran = vec![mir::Statement::Set(holder, given_object), mir::Statement::Set(named, given_name)];
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Bool(true),
+            then: [ran, then].concat(),
+            otherwise: Vec::new(),
+        })
     }
 
     /// `[$a, $b] = $value` as one statement.
