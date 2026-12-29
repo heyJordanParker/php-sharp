@@ -13,7 +13,7 @@ FROM ${BASE_IMAGE} AS base
 # are the runtime ones: libicu76, libsqlite3-0, libedit2, libsodium23, libssl3t64, libxml2, liblzma5 and zlib1g. procps
 # gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder. valgrind counts
 # what SPEED measures. time is GNU time, which gives sharp/bin/record the peak memory the kernel counted of each command
-# it records. zstd packs and extracts the third-party crates' package (#2041). rsync resets benchmark/speed.php's copy
+# it records. zstd packs and extracts the third-party crates' package (#2041). rsync resets sharp-perf's copy
 # of the frozen project, which each lane counts in this image (#2114). jq reads the saved run sharp/bin/check workflows
 # compares in its step ci_cost_package_builds (#2199). gcc, as cc, and libc6-dev compile and link the C file the
 # bridge's unit test checks the generated header with. This layer comes first and changes least, so the test image's
