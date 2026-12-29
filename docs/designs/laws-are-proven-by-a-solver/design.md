@@ -14,17 +14,9 @@
 
 12-29: "I don't like "budgets" and hardcoded limits; why are we introducing one here? what's the first principles logic behind this exact number?"
 
-## Why there is a limit, and where its number comes from
+## Why a law has a limit
 
-**A limit can't be avoided.** A law that multiplies two unknowns, such as `a * a * a + b * b * b != c * c * c`, asks whether an equation has a whole-number solution. No procedure answers that for every equation and always ends: this is Hilbert's tenth problem, which Matiyasevich settled in 1970 ("Enumerable sets are Diophantine", *Doklady Akademii Nauk SSSR* 191). So no solver, Z3 included, ends on every law. The cubes law never ended in runs stopped at 40 seconds.
-
-**The limit counts Z3's own steps, not seconds.** Seconds differ with the machine and its load. Steps are the same on Mac and Linux: each of the 830 laws ended with the same steps on both.
-
-**The number is measured, not derived.** No mathematics gives it. The slowest of the 830 true laws takes 630,123 steps, and a law gets 2,600,000 over all its rounds: 600,000 for the first ask, 250,000 for each of three short-list asks, and 1,250,000 for the last. That is 4.1 times the slowest law.
-- A smaller number turns a true law into an unproven one.
-- A larger number only makes a law that never ends take longer to give up. At 2,600,000 the cubes law ends unproven in 0.37 processor seconds.
-
-**What a user sees when it runs out:** the law's error says the proof ran out of time and that no small value breaks it, as the cubes law's does in the UX section below.
+[limits.md](limits.md) answers his question whole: why a checker must stop, why the stop counts steps, where 10,500,000 comes from as the orchestrator's choice for him to judge, what Dafny does, and the nine cases that get no verdict. [bodies.md](bodies.md) holds what a developer writes when a law is not proven, and the change from Lean's kernel to Z3 as the check.
 
 ## Related requests
 
@@ -70,7 +62,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 - **They get** a large project's laws in about 1.2 processor seconds instead of 135.5, and the value that breaks a false law where PHP#'s meaning confirms it.
 - **They download** about 90 MB less: Lean goes, Z3 adds 37 MB.
 - **Stays:** every law, proof body and error text. Every law that builds today builds after this.
-- **A law that multiplies unknowns may end unproven.** Of the 40 forms, `n-cubes` does, and `s-filter-twice` does for another reason; `forms.md` lists all nine that get no proof or value.
+- **A law that multiplies unknowns may end unproven.** Of the 40 forms, `n-cubes` does, and `s-filter-twice` does for another reason; [forms.md](forms.md) lists all nine that get no proof or value.
 - **They give up an independently checked proof.** Z3's "no such value" is final, as in Dafny, so a fault in Z3 could pass a false law. A check per build costs more than the build may take.
 
 ## UX
@@ -84,7 +76,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 +   fails for: m = Money(1, ""), n = 1
 ```
 
-3. A law the limit stops, such as `a * a * a + b * b * b != c * c * c` when `a`, `b` and `c` are above 0, prints, in 0.4 processor seconds:
+3. A law the limit stops, such as `a * a * a + b * b * b != c * c * c` when `a`, `b` and `c` are above 0, prints, after at most the 3 processor seconds one law may spend:
 
 ```text title="sharp build"
 error[law-unproven]: law noTwoCubesMakeACube is not proven
@@ -129,7 +121,7 @@ A condition is compiler data: a typed term tree with the case's assumptions, its
 
 ### One budget for each law
 
-One count of Z3 steps, 2,600,000, serves all of a law's cases and rounds; `questions.md` holds the rounds. Steps end the same on every machine with the same Z3 build: on the 830 laws, Mac and Linux arm64 gave every case the same steps in 3 runs. A law's steps in its group differ from asked alone by 6% at the median and 2.4 times at most, 2,710 against 1,108. The largest law takes 630,123, so the budget leaves room above both. Processor seconds are measured per law, apart from the steps.
+One count of Z3 steps, 10,500,000, serves all of a law's cases and rounds; `questions.md` holds the rounds, and `limits.md` says where the number comes from and that it is a choice. Steps end the same on every machine with the same Z3 build: on the 830 laws, Mac and Linux arm64 gave every case the same steps in 3 runs. A law's steps in its group differ from asked alone by 6% at the median and 2.4 times at most, 2,710 against 1,108. The slowest true law of the large project takes 33,276 steps, so the count is about 315 times it. Processor seconds are measured per law, apart from the steps.
 
 ### Terms built once
 
@@ -313,6 +305,8 @@ On the `sharp` CI built, Mac test host, median of 3, with its cores:
 
 ## Revisions
 
+- 18: the limit's answer moved to `limits.md`, with its value shown as a choice and the reals route measured and refused; `d-floor` named.
+- 18: the count is 10,500,000 steps for each law, shown as a choice beside his words; step bodies and the move from Lean's kernel to Z3 in `bodies.md`; the nine cases with no verdict; the cold compile is not 3 seconds today.
 - 17: the limit's reason and number, from the language owner's question; the numbers of the final prototype, median 1.19; the verdicts of all 40 forms in `forms.md`; products can't always end, by Matiyasevich. Refused in 16: the limit unexplained.
 - 14: measured one context per group against one per case, and Mac against Linux; the other-way ask dropped; no file per library declaration; detail moved to side files. Refused in 13: Mac and Linux unmeasured, isolation's cost unmeasured, a design over 10,000 characters.
 - 13: typed verification conditions, three verdicts, meaning tested against PHP#, one budget per law. Refused in 12: no tested meaning, an unconfirmed value kept as broken.
