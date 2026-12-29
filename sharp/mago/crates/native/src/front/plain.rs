@@ -352,7 +352,7 @@ impl<'program> Front<'program, '_> {
             self.plain_called(&class, name);
         }
         let found = self.checked.types().expression_type(expression);
-        if let Some(Concrete::Object(_)) = self.concrete(found, body.arguments) {
+        if let Some(Concrete::Object(_) | Concrete::Value(Type::Object)) = self.concrete(found, body.arguments) {
             return Ok(Some(mir::Expression::Unboxed(Type::Object, Box::new(called))));
         }
         let (kind, answer) = self.table_kind(body, expression);
