@@ -250,6 +250,7 @@ jobs:
             /sharp/mago/
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sharp/composer/
             /sharp/harness/
@@ -343,7 +344,7 @@ jobs:
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
             "$build/sapi/http/library-code" "$build/sapi/cli/library" "$build/sapi/phpdbg/library" \
-            "$build/sapi/http/library" sharp/composer/.sharp \
+            "$build/sapi/http/library" "$build/mago/debug/sharp-perf" sharp/composer/.sharp \
             -T <(sed "s#^#$build/mago/debug/#" "$build/mago/debug/layout")
       - name: Upload the engine and mago for the suites
         uses: ./.github/actions/upload-artifact
@@ -632,6 +633,7 @@ jobs:
             /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sharp/composer/
             /sharp/harness/
@@ -772,6 +774,7 @@ jobs:
             /sharp/mago/
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sharp/composer/
             /sharp/harness/
@@ -862,6 +865,7 @@ jobs:
             /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sharp/composer/
       - name: git checkout, again after a failed first attempt
@@ -1174,6 +1178,7 @@ jobs:
             /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sharp/composer/
             /sharp/harness/Psr/
@@ -1305,13 +1310,13 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # What a server request costs, in the instructions php-http retires answering one, against what the newest green push
-  # run of a commit master holds counted, as benchmark/runtime.sh --built explains: a request on v0.13.262 retired 42,434
-  # instructions and on v0.13.366 74,826, and no check counted it (#2505). It serves benchmark/runtime/Plaintext.sharp on
-  # the engine, mago and library of this commit, BUILD_LINUX's, so it builds nothing, and it runs beside
-  # SPEED, after the jobs LINUX waits on, so the land run's chain is no longer. It runs only in a land run, as SPEED
-  # does, and is no check of CI_PASSED. What it counted is the run's speed-request artifact, which a landed push run's
-  # leaves as the baseline of every change after it.
+  # What a server request and each command-line program cost, in the instructions they retire, against the median of
+  # the last master commits' counts, as `sharp-perf` explains: a request on v0.13.262 retired 42,434 instructions and on
+  # v0.13.366 74,826, and no check counted it (#2505). It serves benchmark/runtime/Plaintext.sharp on the engine,
+  # mago and library of this commit, BUILD_LINUX's, so it builds nothing, and it runs beside SPEED, after the jobs LINUX
+  # waits on, so the land run's chain is no longer. It runs only in a land run, as SPEED does, and is no check of
+  # CI_PASSED. What it counted is the run's sharp-perf-request artifact, which SPEED_HISTORY adds to the history when
+  # master's own run counted it.
   SPEED_REQUEST:
     if: *land
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
@@ -1326,7 +1331,7 @@ jobs:
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       SHARP_IMAGE: test
     steps:
-      # As SPEED's checkout, with the plaintext test's project and the script that counts it.
+      # As SPEED's checkout, with the plaintext test's project and the command-line programs.
       - name: git checkout
         id: checkout
         timeout-minutes: 1 # its longest: 4 s
@@ -1344,9 +1349,7 @@ jobs:
             /sharp/docker/tools/Dockerfile
             /sharp/mago/Cargo.toml
             /sharp/composer/
-            /benchmark/runtime.sh
             /benchmark/runtime/
-            /benchmark/cli.sh
             /benchmark/cli/
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
@@ -1358,10 +1361,10 @@ jobs:
       - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      # The load generator runtime.sh pins, which the job's host downloads, since the sharp/docker image has no curl.
+      # The load generator the request count pins, which the job's host downloads, since the sharp/docker image has no curl.
       - name: Download the load generator
         run: sharp/bin/network curl -sSfL -o sharp/build/oha https://github.com/hatoo/oha/releases/download/v1.17.0/oha-linux-amd64 && chmod +x sharp/build/oha
-      # cli.sh's Rust twins, which the job's host builds, since the sharp/docker image has no cargo.
+      # The command-line programs' Rust twins, which the job's host builds, since the sharp/docker image has no cargo.
       - name: Install the Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -1371,71 +1374,116 @@ jobs:
           for program in hello fib words; do
             cargo build --quiet --release --locked --manifest-path "benchmark/cli/$program/rust/Cargo.toml" --target-dir sharp/build/twins
           done
-      # As sharp/bin/check's speed_baseline finds the speed artifact: the newest green push run of the merge base's 100
-      # newest commits that kept a speed-request artifact. The first run after this job lands has none, and compares none.
-      - id: baseline
-        name: Download what the commit before counted
+      - &download-history
+        name: Download the history of master's commits
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          base="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')"
-          found="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" \
-              --jq '.[] | "\(.sha) \(.parents[0].sha)"' \
-            | awk -v at="$base" '{ parent[$1] = $2 } END { while (at in parent) { print at; at = parent[at] } }' \
-            | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
-                   FILENAME == ARGV[2] { if (($2 in green) && !($1 in counted)) counted[$1] = $2; next }
-                   $1 in counted { print $1, counted[$1]; exit }' \
-              <(sharp/bin/network gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
-              <(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=speed-request&per_page=100" \
-                --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.head_sha) \(.workflow_run.id)"') -)"
-          if [[ -z $found ]]; then
-            echo "No green push run of $GITHUB_SHA's merge base $base with master, or of its 99 ancestors, kept a speed-request artifact, so there is no baseline."
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          mkdir -p sharp/build/perf
+          run="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=sharp-perf-history&per_page=1" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"
+          if [[ -n $run ]]; then
+            sharp/bin/network gh run download "$run" --name sharp-perf-history --dir sharp/build/perf
+          else
+            echo "No run kept a history yet, so the counts have nothing to compare with."
           fi
-          read -r commit run <<< "$found"
-          sharp/bin/network gh run download "$run" --name speed-request --dir sharp/build/request-baseline
-          echo "The baseline is run $run's, of commit $commit."
-          echo "found=true" >> "$GITHUB_OUTPUT"
       - name: Count a request's instructions
-        env:
-          FOUND: ${{ steps.baseline.outputs.found }}
         run: |
-          baseline=()
-          if [[ $FOUND == true ]]; then
-            baseline=(--baseline /src/sharp/build/request-baseline/request.json)
-          fi
-          mkdir -p sharp/build/request
-          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/runtime.sh --built /src/sharp/build/linux-x86_64/install \
-            /src/sharp/build/linux-x86_64/mago/debug/sharp /src/sharp/build/oha "${baseline[@]}" \
-            --write /src/sharp/build/request/request.json
-      # The baseline run uploaded cli.json beside request.json, and one from before cli.sh landed holds none.
+          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" sharp/build/linux-x86_64/mago/debug/sharp-perf collect \
+            --out /src/sharp/build/perf/request.json request --install /src/sharp/build/linux-x86_64/install \
+            --sharp /src/sharp/build/linux-x86_64/mago/debug/sharp --oha /src/sharp/build/oha
       - name: Count the command-line programs' instructions
         run: |
-          baseline=()
-          if [[ -f sharp/build/request-baseline/cli.json ]]; then
-            baseline=(--baseline /src/sharp/build/request-baseline/cli.json)
-          fi
-          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/cli.sh --built /src/sharp/build/linux-x86_64/install \
-            /src/sharp/build/linux-x86_64/mago/debug/sharp /src/sharp/build/twins/release "${baseline[@]}" \
-            --write /src/sharp/build/request/cli.json
-          # A program's rise joins the request's, so one annotation prints both.
-          jq --slurpfile cli sharp/build/request/cli.json '.rises += $cli[0].rises' sharp/build/request/request.json > "$RUNNER_TEMP/request.json"
-          cp "$RUNNER_TEMP/request.json" sharp/build/request/request.json
-      - name: Print each rise the count printed, with the lines that file it
-        run: sharp/bin/speed-rises sharp/build/request/request.json
-      - name: Upload what the run counted, a push run's the baseline of the changes after it
+          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" sharp/build/linux-x86_64/mago/debug/sharp-perf collect \
+            --out /src/sharp/build/perf/cli.json cli --install /src/sharp/build/linux-x86_64/install \
+            --sharp /src/sharp/build/linux-x86_64/mago/debug/sharp --twins /src/sharp/build/twins/release
+      - name: Upload what the run counted
         if: always()
         uses: ./.github/actions/upload-artifact
         with:
-          name: speed-request
-          path: sharp/build/request/*.json
+          name: sharp-perf-request
+          path: |
+            sharp/build/perf/request.json
+            sharp/build/perf/cli.json
           if-no-files-found: ignore
+      # The commits this land branch holds, whose messages say which rise is wanted. On master's own run there are none.
+      - name: Compare the counts with master's last commits
+        # On master a rise fails nothing: two merges that each stay under a bar can pass it together.
+        continue-on-error: ${{ github.ref == 'refs/heads/master' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
+            --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/messages
+          status=0
+          for suite in request cli; do
+            sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf compare --suite "$suite" \
+              --database /src/sharp/build/perf/sharp-perf.sqlite --messages /src/sharp/build/perf/messages \
+              "/src/sharp/build/perf/$suite.json" || status=1
+          done
+          exit "$status"
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
         with:
           end: true
+
+  # Every master commit's counts in one file, which this job adds to once the jobs that count them ended: the newest
+  # artifact is the history, and a master run adds its commit's results and uploads it again, so no two jobs extend one
+  # file and master's runs, which share one concurrency group, extend it one after another.
+  SPEED_HISTORY:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [CHANGES, BUILD_LINUX, SPEED_REQUEST]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
+      SHARP_IMAGE: test
+    steps:
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &speed-history-checkout
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/docker/run
+            /sharp/docker/Dockerfile
+            /sharp/docker/tools/Dockerfile
+            /sharp/mago/Cargo.toml
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *speed-history-checkout
+      - *log-in-to-ghcr
+      - *download-build-linux
+      - name: Unpack BUILD_LINUX's engine and mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
+      - *download-history
+      - name: Download what the jobs counted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/download-artifact sharp-perf-request sharp/build/perf
+      - name: Add the counts to the history
+        run: |
+          sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf history \
+            --database /src/sharp/build/perf/sharp-perf.sqlite /src/sharp/build/perf/request.json /src/sharp/build/perf/cli.json
+      - name: Upload the history
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: sharp-perf-history
+          path: sharp/build/perf/sharp-perf.sqlite
+          if-no-files-found: error
 
   # Each library a native program links, on each Linux platform, built beside the others and handed to NATIVE, which
   # links all three, so none of them waits for sharp to compile.
@@ -1570,6 +1618,7 @@ jobs:
             /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
             /sapi/http/
             /ext/sharp/
@@ -1661,6 +1710,7 @@ jobs:
             /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
+            /benchmark/sharp-perf/
             /ext/pcre/pcre2lib/
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'

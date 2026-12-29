@@ -18,12 +18,7 @@
 #
 #   cli <image> <program> instructions=<n> spread=<percent>% cpu_ms=<best> peak_rss_bytes=<n> install_bytes=<n> rust_instructions=<n> rust_cpu_ms=<best> rust_peak_rss_bytes=<n> rust_binary_bytes=<n>
 #
-# With --built, the same counts come from the engine a run just built: `benchmark/cli.sh --built <install> <sharp> <twins>
-# [--baseline <file>] [--write <file>]`, inside the sharp/docker image. <install> is the engine's install folder, <sharp>
-# the sharp that compiles the projects against this checkout's sharp/composer, and <twins> the folder that holds the
-# twins' release binaries. The image column reads `built`. With --write it writes `commit`, `platform`, `programs` and
-# `rises` as JSON. With --baseline it prints a rise to standard error and into `rises` for each program whose PHP# count
-# passes the baseline's by more than the larger of the two spreads, both in percent to 2 decimals: two runs of one build differ by a few thousand instructions in 4 billion.
+# A commit's own build is counted by `sharp-perf collect cli`.
 set -euo pipefail
 
 programs=(hello fib words)
@@ -102,84 +97,6 @@ if [ "${1:-}" = measure ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-
-if [ "${1:-}" = --built ]; then
-    shift
-    usage='usage: benchmark/cli.sh --built <install> <sharp> <twins> [--baseline <file>] [--write <file>]'
-    install=${1:?$usage}
-    sharp=${2:?$usage}
-    twins=${3:?$usage}
-    shift 3
-    baseline=
-    write=
-    while [ $# -gt 0 ]; do
-        case $1 in
-            --baseline) baseline=${2:?$usage}; shift 2 ;;
-            --write) write=${2:?$usage}; shift 2 ;;
-            *) echo "$usage" >&2; exit 2 ;;
-        esac
-    done
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    platform=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)
-    platform=${platform:-$(uname -m)}
-    commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
-    words_file >"$work/words.txt"
-
-    lines=()
-    for program in "${programs[@]}"; do
-        cp -R "$here/cli/$program" "$work/$program"
-        (
-            cd "$work/$program"
-            composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
-            composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
-            "$sharp" --no-version-check build >&2
-            rm -r rust
-        )
-        arguments=()
-        if [ "$program" = words ]; then
-            arguments=("$work/words.txt")
-        fi
-        line=$(measure "$install/bin/php-http" "$work/$program" "$twins/$program" "${arguments[@]}")
-        echo "cli built $program $line platform=$platform"
-        lines+=("$program $line")
-    done
-
-    # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
-    printf '%s\n' "${lines[@]}" | php -r '
-        [, $platform, $commit, $baseline, $write] = $argv;
-        $programs = [];
-        foreach (file("php://stdin", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-            $fields = explode(" ", $line);
-            $program = array_shift($fields);
-            foreach ($fields as $field) {
-                [$name, $value] = explode("=", $field);
-                $programs[$program][$name] = (float) $value;
-            }
-        }
-        $rises = [];
-        if ($baseline !== "") {
-            $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
-            printf("The baseline is commit %s on %s.\n", $before["commit"], $before["platform"]);
-            foreach ($programs as $program => $now) {
-                $then = $before["programs"][$program];
-                if (round(($now["instructions"] / $then["instructions"] - 1) * 100, 2) > max($now["spread"], $then["spread"])) {
-                    $rises[] = sprintf("The command-line program %s retires %s instructions, %.4f times the %s of %s.",
-                        $program, number_format($now["instructions"]), $now["instructions"] / $then["instructions"],
-                        number_format($then["instructions"]), $before["commit"]);
-                }
-            }
-        }
-        foreach ($rises as $rise) {
-            fwrite(STDERR, $rise . "\n");
-        }
-        if ($write !== "") {
-            file_put_contents($write, json_encode(["commit" => $commit, "platform" => $platform, "programs" => $programs,
-                "rises" => $rises], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-        }
-    ' "$platform" "$commit" "$baseline" "$write"
-    exit 0
-fi
 
 image=${1:?usage: benchmark/cli.sh <image>}
 version=${image##*:}
