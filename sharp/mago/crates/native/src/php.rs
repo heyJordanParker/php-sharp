@@ -245,6 +245,7 @@ fn lower_reached(
     let mut place = 0;
     let mut traced = false;
     let mut unsets = HashSet::default();
+    let mut constants = constant::Declared::default();
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
@@ -269,6 +270,7 @@ fn lower_reached(
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
+        constant::declared(Node::Program(program), &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
@@ -337,6 +339,7 @@ fn lower_reached(
         discarded: false,
         reference_call: false,
         unsets,
+        constants,
         bound_in,
         celled: std::cell::OnceCell::new(),
         writes: |_| (0, 0),
@@ -744,6 +747,8 @@ struct Front<'program> {
     reference_call: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
     unsets: HashSet<Vec<u8>>,
+    /// The constants the files declare.
+    constants: constant::Declared,
     /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
     bound_in: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
     /// For each name, the classes that declare a property of it that holds a shared value: those some method of a class
