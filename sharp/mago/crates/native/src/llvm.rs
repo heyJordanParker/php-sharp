@@ -155,6 +155,9 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
+    if let Some(path) = std::env::var_os("SHARP_IR") {
+        let _ = module.print_to_file(path);
+    }
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
