@@ -5,7 +5,7 @@
 set -u
 sharp=$1 declarations=$2 work=$3
 python3 "$(dirname "$0")/forms.py" "$work/forms" > /dev/null
-echo "runner ${RUNNER_NAME:-none}"
+echo "runner ${RUNNER_NAME:-none}, started $(date -u +%H:%M:%S)"
 echo "chip $(sysctl -n machdep.cpu.brand_string)"
 echo "cpus $(sysctl -n hw.ncpu) performance $(sysctl -n hw.perflevel0.logicalcpu 2> /dev/null) efficiency $(sysctl -n hw.perflevel1.logicalcpu 2> /dev/null)"
 echo "load $(uptime | sed 's/.*load averages*: //')"
