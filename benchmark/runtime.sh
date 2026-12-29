@@ -113,8 +113,9 @@ if [ "${1:-}" = --built ]; then
     # callers: whether the next request has arrived when a worker finishes one decides whether it waits, and the wait costs
     # about 3,400 instructions where a request costs 37,000. callgrind numbers a function within one file, so the program
     # keys each by its file. The count is valid only when the processes served the requests: their second dumps call
-    # `worker_request_startup`, which runs once for each request, 3,000 times, as the calls into the function itself, and
-    # never into its recursion levels, which --separate-callers names `worker_request_startup'2'...`. A count of a supervisor's idle wakes, which
+    # `sapi_activate`, which libphp exports and the engine runs once for each request, 3,000 times, as the calls into the
+    # function itself, and never into its recursion levels, which --separate-callers names `sapi_activate'2'...`. The
+    # debug engine's php-http is stripped, so a function of its own, as `worker_request_startup`, has no name there. A count of a supervisor's idle wakes, which
     # the first process counts when the worker is not followed, is 0 or 1 instructions a request and fails here.
     instructions() {
         local server run="$work/callgrind.$1" dumps
@@ -164,7 +165,7 @@ if [ "${1:-}" = --built ]; then
             }
             /^calls=/ {
                 inside = 1
-                if (names[callee] ~ /^worker_request_startup($|\047[^0-9])/) { served += substr($1, 7); started[FILENAME] += substr($1, 7) }
+                if (names[callee] ~ /^sapi_activate($|\047[^0-9])/) { served += substr($1, 7); started[FILENAME] += substr($1, 7) }
                 next
             }
             /^[0-9+*-]/ { if (inside) { inside = 0 } else { cost[FILENAME, current] += $2 }; next }
