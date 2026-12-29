@@ -14033,3 +14033,40 @@ class Sender
 
     Ok(())
 }
+
+/// A closure with `yield` gives a generator of the values it yields.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_with_yield_gives_a_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Listing
+{
+    public static function start(int $none): int
+    {
+        $keep = 2;
+        $filter = static function (iterable $items) use ($keep): Generator {
+            foreach ($items as $item) {
+                if ($item >= $keep) {
+                    yield $item * 10;
+                }
+            }
+        };
+        foreach ($filter([1, 2, 3]) as $value) {
+            echo $value, ';';
+        }
+        echo \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Listing.php", source)], b"Listing", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "20;30;\n0\n");
+
+    Ok(())
+}
