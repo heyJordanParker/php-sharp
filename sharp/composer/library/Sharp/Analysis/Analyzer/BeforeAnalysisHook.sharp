@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface BeforeAnalysisHook
-{
-    void beforeAnalysis(BeforeAnalysisContext context);
-}
