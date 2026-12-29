@@ -1,0 +1,46 @@
+[package]
+name = "sharp-perf"
+description = "Counts PHP#'s speed on every master commit, compares a commit with them, and diffs two commits' profiles."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+# The crate sits in benchmark/, beside the scripts it replaces, and sharp/mago's workspace builds and tests it.
+workspace = "../../sharp/mago"
+
+# Every integration test is a module of tests/main.rs, so the crate links one test binary, which sharp/bin/build-mago --crate
+# runs as `--test sharp-perf`.
+autotests = false
+
+[[test]]
+name = "sharp-perf"
+path = "tests/main.rs"
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "sharp-perf"
+path = "src/main.rs"
+test = false
+
+[lints.clippy]
+dbg_macro = "deny"
+let_underscore_lock = "deny"
+large_enum_variant = "deny"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+# The SQLite the engine carries, which sharp/bin/build-mago links into each crate that names libsqlite3-sys, with the
+# features ext/sharp builds it with, so the workspace-hack unifies nothing of it.
+rusqlite = { version = "0.44", default-features = false, features = ["cache", "functions"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+# `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
+workspace-hack = { version = "0.1", path = "../../sharp/mago/crates/workspace-hack" }

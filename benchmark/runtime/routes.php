@@ -2,7 +2,7 @@
 
 // Writes into the folder $argv[1] a front controller, Web.sharp, that maps $argv[2] routes, `/r0/{id}` to
 // `/r<n - 1>/{id}`, each declared in Paths.sharp as the spec's `Paths` class declares a route, and each answering its
-// own number, so benchmark/runtime.sh --built --routes counts a request to the last route of a table that size (#2723).
+// own number, so `sharp-perf collect request --routes` counts a request to the last route of a table that size (#2723).
 // Each route is a statement of its own, since a chain of 1,040 calls nests deeper than PHP# parses.
 
 [, $folder, $count] = $argv;

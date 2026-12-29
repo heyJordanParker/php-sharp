@@ -4373,6 +4373,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharp-perf"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "workspace-hack",
+]
+
+[[package]]
 name = "sharp-runtime"
 version = "0.0.0"
 dependencies = [
