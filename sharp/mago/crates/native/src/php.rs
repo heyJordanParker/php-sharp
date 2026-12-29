@@ -3824,6 +3824,10 @@ impl<'program> Front<'program> {
         source: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
         let (name, array, index, binds) = match (target, source) {
+            (
+                Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
+                Expression::ArrayAccess(_) | Expression::ArrayAppend(_),
+            ) => return self.entry_bound_to_entry(body, target, source),
             (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => {
                 (one.name, access.array, Some(access.index), false)
             }
@@ -3848,6 +3852,34 @@ impl<'program> Front<'program> {
         }
 
         self.entry_bound(body, (Some(name), holder), array, index, binds)
+    }
+
+    /// `$array[$one] = &$array[$other]`, which makes the first entry hold the shared value the second has.
+    fn entry_bound_to_entry(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        source: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        fn entry<'a>(expression: &Expression<'a>) -> Option<(&'a Expression<'a>, Option<&'a Expression<'a>>)> {
+            match expression {
+                Expression::ArrayAccess(entry) => Some((entry.array, Some(entry.index))),
+                Expression::ArrayAppend(append) => Some((append.array, None)),
+                _ => None,
+            }
+        }
+        let (Some((from, from_key)), Some((into, into_key))) = (entry(source), entry(target)) else {
+            return self.refuse(target, "A reference of this form");
+        };
+        let holder = body.temporary((Type::Object, None));
+        let shared = self.entry_bound(body, (None, holder), from, from_key, false)?;
+        let bound = self.entry_bound(body, (None, holder), into, into_key, true)?;
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Bool(true),
+            then: vec![shared, bound],
+            otherwise: Vec::new(),
+        })
     }
 
     /// Makes the entry of the array hold the shared value the holder has (`binds`), or the holder hold the shared
