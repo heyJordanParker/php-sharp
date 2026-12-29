@@ -1321,7 +1321,9 @@ impl<'program> Front<'program> {
         }
         for lambda in &self.lambdas {
             if let Some(used) = self.used.get(lambda.class.0) {
-                signatures.insert(used.declared, vec![(lambda.invoke, lambda.taken.clone())]);
+                let mut taken = vec![(lambda.invoke, lambda.taken.clone())];
+                taken.extend(lambda.body.map(|body| (body, lambda.taken.clone())));
+                signatures.insert(used.declared, taken);
             }
         }
 
