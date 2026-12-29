@@ -1624,7 +1624,7 @@ function native_harness(string $root, array $harness, array $files): array
     do {
         $found = false;
         foreach ($harness as $path => $names) {
-            if (isset($named[$path]) || !str_starts_with($path, 'app/') || !str_ends_with($path, '.sharp')) {
+            if (isset($named[$path]) || !str_starts_with($path, 'app/') || $path === 'app/Outcome.php') {
                 continue;
             }
             foreach ($names as $name) {
@@ -1639,6 +1639,32 @@ function native_harness(string $root, array $harness, array $files): array
     } while ($found);
 
     return $named;
+}
+
+/**
+ * The file that declares each plain PHP class of $named to a PHP# program: the `extern` line the harness's stub file
+ * holds for it, with its import.
+ */
+function native_externs(string $root, array $named): string
+{
+    $stubs = file_get_contents("$root/" . HARNESS . '/app/Stubs/Libraries.sharp');
+    $text = "namespace App.Stubs;\n\n";
+    $externs = '';
+    foreach (array_keys($named) as $path) {
+        if (!str_ends_with($path, '.php')) {
+            continue;
+        }
+        $class = basename($path, '.php');
+        foreach ($named[$path] as $full) {
+            $short = substr(strrchr('\\' . $full, '\\'), 1);
+            if (preg_match('~^extern ' . $short . ' uses \w+;$~m', $stubs, $m) === 1) {
+                $text .= 'import ' . str_replace('\\', '.', $full) . ";\n";
+                $externs .= $m[0] . "\n";
+            }
+        }
+    }
+
+    return $externs === '' ? '' : "$text\n$externs";
 }
 
 function native(string $root, string $runtime, string $system, string $sharp): int
@@ -1698,7 +1724,12 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         }
         $files[$entries[0]] = $entry;
         $folder = "$work/$id";
-        write_project($root, $folder, native_harness($root, $harness, $files), $files);
+        $named = native_harness($root, $harness, $files);
+        write_project($root, $folder, $named, $files);
+        $externs = native_externs($root, $named);
+        if ($externs !== '') {
+            put("$folder/app/Stubs/Libraries.sharp", $externs);
+        }
         // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
         // engine.
         file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);

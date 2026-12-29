@@ -89,7 +89,9 @@ impl NativeCommand {
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
             .files()
-            .filter(|file| file.file_type == FileType::Vendored && file.name.ends_with(b".php"))
+            .filter(|file| {
+                file.name.ends_with(b".php") && (file.file_type == FileType::Vendored || file.name.starts_with(b"app/"))
+            })
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
