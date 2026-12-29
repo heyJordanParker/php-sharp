@@ -73,10 +73,19 @@ pub fn collect(request: &Request, commit: &str) -> Result<Counted> {
     let profile = profiles.into_iter().find(|(count, _)| *count == value).map(|(_, profile)| profile);
     let server = request.install.join("bin/php-http");
     let mut metrics = std::collections::BTreeMap::new();
-    metrics.insert("instructions_per_request".to_owned(), Metric { value, spread, bar: Some(GROWTH) });
+    metrics.insert(
+        "instructions_per_request".to_owned(),
+        Metric { value, spread, bar: Some(GROWTH), zero_ok: false, floor: 0.0 },
+    );
     let binary = std::fs::metadata(&server).with_context(|| format!("sharp-perf can't read {}", server.display()))?;
-    metrics.insert("binary_bytes".to_owned(), Metric { value: binary.len() as f64, spread: 0.0, bar: None });
-    metrics.insert("text_bytes".to_owned(), Metric { value: text_bytes(&server)? as f64, spread: 0.0, bar: None });
+    metrics.insert(
+        "binary_bytes".to_owned(),
+        Metric { value: binary.len() as f64, spread: 0.0, bar: None, zero_ok: false, floor: 0.0 },
+    );
+    metrics.insert(
+        "text_bytes".to_owned(),
+        Metric { value: text_bytes(&server)? as f64, spread: 0.0, bar: None, zero_ok: false, floor: 0.0 },
+    );
     let functions = profile.map(|profile| profile.costliest()).unwrap_or_default();
     Ok(Counted { suite: Suite::Request, commit: commit.to_owned(), platform: platform(), metrics, functions })
 }
