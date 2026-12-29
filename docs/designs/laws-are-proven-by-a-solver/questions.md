@@ -51,11 +51,11 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 ## The three rounds
 
-A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **One count of 10,500,000 Z3 steps serves the whole law,** all its cases, rounds and smaller values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says:
+A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **One count of 3,600,000 Z3 steps serves the whole law,** all its cases, rounds and smaller values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says:
 
 - **Round 1:** 25,000 on a save, and at most 600,000
 - **Round 2:** 250,000 for each of the three lengths
-- **Round 3:** what is left of the law's 10,500,000
+- **Round 3:** what is left of the law's 3,600,000
 
 Dafny stops a proof the same way, after 30 seconds by default. The sum comes from that 1 processor second, and never from one law. With these limits every true law is still proven, and no false twin is. 1 false twin loses its values: a check over short lists broke it after 799,007 steps, and 250,000 stops it, so it is refused without values. The 25,000 only chooses when the search for a value starts. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
 

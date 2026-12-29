@@ -10,14 +10,14 @@ The code rules say "A limit is set well past what was measured". His words are n
 
 A law that multiplies unknowns asks whether an equation has a whole-number solution. No procedure answers that for every equation and always ends (Hilbert's tenth problem, settled by Matiyasevich in 1970). Z3 promises no end either: its integer solver tries gcd, cube, cut and branch steps (`int_solver.cpp` of Z3 5.5.0, lines 294 to 302), and its default solver reaches the combined nonlinear module `nla::solver` (`theory_lra.cpp`, line 270), which has no termination proof. A build with no stop can hang forever: the cubes law alone ran 270 seconds, 268 processor seconds, and did not end.
 
-## The number is the orchestrator's choice
+## The number comes from his bar
 
-No logic gives the value of the stop. It is a choice, made by the PHP# orchestrator and not by the language owner, for him to judge:
+His bar is 3 processor seconds, not clock seconds. One law may spend at most the whole bar, counted in Z3 steps, so the count is the bar times the rate Z3 works at per processor second.
 
-**One law may spend at most the whole 3-second bar, counted in Z3 steps.** The count is that bar divided by the rate Z3 works at, and the rate is not yet settled. The 830 laws are 884,501 Z3 steps in all, and the test host gave 3.5 million steps per processor second on one run at load 16 to 18, and 1.2 million on one thread at load 25. At 3.5 million the bar is 10,500,000 steps, and at 1.2 million it is 3,600,000. The host never ran under load 2: another process, not ours, held about 8 cores. So the count of 10,500,000 is the upper figure, and its derivation on a quiet host is open. The CI Mac is not measured.
+**The rate is measured on one thread:** the 830 laws are 884,501 Z3 steps, and one thread spent 0.757 solver processor seconds on them, about 1.2 million steps per processor second. So 3 processor seconds is 3,600,000 steps. That run was at load 25 on the test host. Twenty threads give 3.5 million steps per clock second, which is not the unit of his bar. The CI Mac is not measured.
 
 - **The unit is a Z3 step, not a second,** so one law gets the same verdict on every machine, in any order, and with any other law added. Seconds give verdicts that do not repeat, which is why Dafny's documentation prefers its resource limit to its time limit.
-- **The slowest true law of the large project takes 33,276 steps,** so the count is about 315 times it. Each of the 830 laws ends within 0.0061 processor seconds.
+- **The slowest true law of the large project takes 33,276 steps,** so the count is about 108 times it. Each of the 830 laws ends within 0.0061 processor seconds.
 - **A law of another project with a harder true proof** that needs more is reported unproven.
 - **A build can still pass 3 seconds:** ten laws that each spend the whole count take about 30 processor seconds. Nothing keeps every project under the bar, and this design says so.
 
@@ -25,8 +25,8 @@ Dafny sets the same kind of limit per method, `{:resource_limit N}`, and `--reso
 
 ## The nine cases with no verdict
 
-- `n-cubes` never ends. At the count, a law that never ends costs the whole 3 seconds, and the developer sees:
-  `error[law-unproven]: law noTwoCubesMakeACube is not proven`, the law's line, "its proof used up its 10,500,000 Z3 steps before it finished", and "no small value breaks it, so it may be true".
+- `n-cubes` never ends. At the count, a law that never ends costs the whole 3 processor seconds, and the developer sees:
+  `error[law-unproven]: law noTwoCubesMakeACube is not proven`, the law's line, "its proof used up its 3,600,000 Z3 steps before it finished", and "no small value breaks it, so it may be true".
 - `s-filter-twice` is true and ends open at 63,952,031 steps, over the count. It gets the same error.
 - Seven are refused before Z3, each correctly: `q-set-get`, `q-sized`, `r-collatz`, `r-fib`, `r-gcd`, `r-gcd-divides`, `s-map-sum`. [forms.md](forms.md) gives what the developer writes for each.
 
