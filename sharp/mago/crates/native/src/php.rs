@@ -4912,10 +4912,15 @@ impl<'program> Front<'program> {
         }
         // `parent::` and `self::` call an instance method on this object.
         if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
+            // A class this one extends, called by its name, runs its method on this object as `parent::` does.
             if !above
                 && !matches!(expression, Expression::Call(Call::StaticMethod(call)) if matches!(call.class, Expression::Self_(_)))
             {
-                return self.refuse(expression, "A call of an instance method by its class");
+                if class != self.class && self.closure(self.class).contains(&class) {
+                    above = true;
+                } else if class != self.class {
+                    return self.refuse(expression, "A call of an instance method by its class");
+                }
             }
             receiver = Some(mir::Expression::Local(body.this()));
         }

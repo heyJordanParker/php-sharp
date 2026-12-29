@@ -14305,3 +14305,60 @@ class Runner
 
     Ok(())
 }
+
+/// An ancestor named by its class runs its own method on this object.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_ancestor_named_by_its_class_runs_its_method_on_this_object() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    public function label(): string
+    {
+        return 'base:' . $this->name();
+    }
+
+    public function name(): string
+    {
+        return 'base';
+    }
+}
+
+class Middle extends Base
+{
+    public function name(): string
+    {
+        return 'middle';
+    }
+}
+
+class Runner extends Middle
+{
+    public function name(): string
+    {
+        return 'runner';
+    }
+
+    public function both(): string
+    {
+        return Base::label() . ',' . Middle::name() . ',' . Runner::name();
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Runner())->both(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Runner.php", source)], b"Runner", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "base:runner,middle,runner\n0\n");
+
+    Ok(())
+}
