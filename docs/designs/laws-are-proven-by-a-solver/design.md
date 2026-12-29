@@ -16,7 +16,7 @@
 
 ## Why a law has a limit
 
-[limits.md](limits.md) answers his question whole: why a checker must stop, why the stop counts steps, where 720,000 comes from, derived from his 3-second bar, what Dafny does, and the nine cases that get no verdict. [bodies.md](bodies.md) holds what a developer writes when a law is not proven, and the change from Lean's kernel to Z3 as the check.
+[limits.md](limits.md) answers his question whole: why a checker must stop, why the stop counts steps, where 641,000 comes from, derived from his 3-second bar, what Dafny does, and the nine cases that get no verdict. [bodies.md](bodies.md) holds what a developer writes when a law is not proven, and the change from Lean's kernel to Z3 as the check.
 
 ## Related requests
 
@@ -81,7 +81,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 ```text title="sharp build"
 error[law-unproven]: law noTwoCubesMakeACube is not proven
   when a > 0 && b > 0 && c > 0, still to show: a * a * a + b * b * b != c * c * c
-  its proof used up its 720,000 Z3 steps before it finished
+  its proof used up its 641,000 Z3 steps before it finished
   no small value breaks it, so it may be true: write a proof body that shows it
 ```
 
@@ -113,7 +113,7 @@ A condition is compiler data: a typed term tree with the case's assumptions, its
 
 - **Proven:** Z3 finds no value that breaks the condition.
 - **Broken:** Z3 names values, `evaluate` runs the case on them to its end, and the goal is false.
-- **Unproven:** neither. An unconfirmed value sends the law to the next round, and after the last it ends unproven.
+- **Unproven:** neither. An unconfirmed value ends the law unproven.
 
 ### The meaning is tested against PHP#
 
@@ -121,7 +121,7 @@ A condition is compiler data: a typed term tree with the case's assumptions, its
 
 ### One budget for each law
 
-One count of Z3 steps, 720,000, serves all of a law's cases and rounds; `questions.md` holds the rounds, and `limits.md` says where the number comes from and that it is a choice. Steps end the same on every machine with the same Z3 build: on the 830 laws, Mac and Linux arm64 gave every case the same steps in 3 runs. A law's steps in its group differ from asked alone by 6% at the median and 2.4 times at most, 2,710 against 1,108. The slowest true law of the large project takes 33,276 steps, so the count is about 22 times it. Processor seconds are measured per law, apart from the steps.
+One count of Z3 steps, 641,000, serves all of a law's cases; `questions.md` holds how it is asked, and `limits.md` says where the number comes from and that it is a choice. Steps end the same on every machine with the same Z3 build: on the 830 laws, Mac and Linux arm64 gave every case the same steps in 3 runs. A law's steps in its group differ from asked alone by 6% at the median and 2.4 times at most, 2,710 against 1,108. The slowest true law of the large project takes 34,325 steps, so the count is about 18.7 times it. Processor seconds are measured per law, apart from the steps.
 
 ### Terms built once
 
@@ -306,7 +306,7 @@ On the `sharp` CI built, Mac test host, median of 3, with its cores:
 ## Revisions
 
 - 18: the limit's answer moved to `limits.md`, with its value shown as a choice and the reals route measured and refused; `d-floor` named.
-- 22: the rounds' shares come from the 830 false twins counted in every round, 250,000 for round 1; the count stays 720,000 at a median of five runs; the cold compile split; the false twins at the count; the Mac runner's rate on the forms, and the two choices that the count still needs. 21: the count is 720,000 steps, from the efficiency cores' rate, median of four runs. 20: the count was 3,600,000 steps for each law, from his bar and the one-thread rate. 19: the cubes error counts steps. 18: the count shown beside his words; step bodies and the move from Lean's kernel to Z3 in `bodies.md`; the nine cases with no verdict; the cold compile is not 3 seconds today.
+- 23: the count is 641,000 steps, from the laws' whole work on one thread, scaled to `php-sharp-mac-2`; no round 2 or 3, since no law needed one; the false twins asked once at the count; `n-triple` loses its value at it. 22: the rounds' shares come from the 830 false twins counted in every round, 250,000 for round 1; the count stays 641,000 at a median of five runs; the cold compile split; the false twins at the count; the Mac runner's rate on the forms, and the two choices that the count still needs. 21: the count is 641,000 steps, from the efficiency cores' rate, median of four runs. 20: the count was 3,600,000 steps for each law, from his bar and the one-thread rate. 19: the cubes error counts steps. 18: the count shown beside his words; step bodies and the move from Lean's kernel to Z3 in `bodies.md`; the nine cases with no verdict; the cold compile is not 3 seconds today.
 - 17: the limit's reason and number, from the language owner's question; the numbers of the final prototype, median 1.19; the verdicts of all 40 forms in `forms.md`; products can't always end, by Matiyasevich. Refused in 16: the limit unexplained.
 - 14: measured one context per group against one per case, and Mac against Linux; the other-way ask dropped; no file per library declaration; detail moved to side files. Refused in 13: Mac and Linux unmeasured, isolation's cost unmeasured, a design over 10,000 characters.
 - 13: typed verification conditions, three verdicts, meaning tested against PHP#, one budget per law. Refused in 12: no tested meaning, an unconfirmed value kept as broken.

@@ -5,7 +5,7 @@
 - **A case is one question:** each `if`, each `match` arm and each `return` of a law's body. It asks for values that break the claim, so "no such value" means proven. The laws the body calls are facts in it.
 - **A method that calls itself** is written out a fixed number of calls deep, as in Dafny. A call of the law itself on a smaller value is what proves a claim about it.
 - **"A smaller value" is checked before any question,** in one place, the analyzer. Only Lean caught the one hole known in it, which 0.24.202 closes.
-- **The limit is a count of the solver's steps for the whole law, never a time,** so a law ends the same way on every machine with the same Z3 build. "The three rounds" below holds the counts.
+- **The limit is a count of the solver's steps for the whole law, never a time,** so a law ends the same way on every machine with the same Z3 build. "One check, with one count" below holds the counts.
 
 ## Before the question
 
@@ -32,7 +32,7 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 - **An invariant that throws** counts as held, as every law holds where its code throws.
 - **A `Map` that is filtered** comes with two facts: the filter keeps a key exactly when the map has it and its value passes, and a map that has a key isn't empty.
 - **A method** is a definition the question carries. A lambda given to `filter`, `map`, `any`, `all` or a `Map`'s `==` makes one copy of it, and equal lambdas share the copy.
-- **A method that calls itself** is written out up to 4 calls deep in rounds 1 and 2, and 2 deep in round 3, because a shorter question gets further there. It is written out until it ends when its arguments are literals. Dafny does both.
+- **A method that calls itself** is written out up to 4 calls deep. It is written out until it ends when its arguments are literals. Dafny does both.
 - **A joined list** given to such a method, such as `[first, ...rest]` with `b` behind it, comes with two facts: its first item, and its rest. Without them the solver never opens the method on the join. Dafny gives its solver such facts about sequences too.
 - **A loop that counts or sums** is such a method over the list's rest.
 - **Each value stands once** in a question, by `let`. A prototype that copied it wrote 678 MB for the 817 laws, and reading that took three quarters of the time. Written once, it is 22 MB.
@@ -41,29 +41,26 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 ## The answer
 
-- **"Yes, with values"** is a candidate. `evaluate` runs the case on those values, every call to its end within its own step count. A false goal makes the law broken, and `fails for` prints the values. A true goal, or a run that reaches its step count or something the conditions don't define, such as plain PHP, sends the law to the next round, and after the last it ends unproven.
+- **"Yes, with values"** is a candidate. `evaluate` runs the case on those values, every call to its end within its own step count. A false goal makes the law broken, and `fails for` prints the values. A true goal, or a run that reaches its step count or something the conditions don't define, such as plain PHP, ends the law unproven.
 - **Smaller values to print** are searched with 400,000 steps in all. The refusal shows the smallest found until then.
 - **A law over an enum** is asked whole first, and case by case only where that doesn't prove it, so the refusal names the case.
-- **Unknown:** the next round asks. After the last one, the law is unproven, and the build prints today's text.
+- **Unknown:** the law is unproven, and the build prints today's text.
 - **"Still to show"** is the claim with each method replaced by the branch the case decides. The solver says which branch that is.
 - **A machine's rule** is proven for each entry point and for each single move. When one fails, a second question holds an entry point and up to three moves, today's limit, and the build prints those moves, as today.
 - **A `Res`, an `Option` and a `Map`** are one data type for each use, because Z3 can't tell apart two uses of a generic one.
 
-## The three rounds
+## One check, with one count
 
-A changed law gets a short check, a search over lists of 1, 2 and 3 items, and a long check. **One count of 720,000 Z3 steps serves the whole law,** all its cases, rounds and smaller values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says:
+A law is asked once. **One count of 641,000 Z3 steps serves the whole law,** all its cases and the search for values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says.
 
-- **Round 1:** 25,000 on a save, and at most 250,000. On the 830 false twins every model Z3 finds came within 217,161 steps (99% within 53,092), and every true law of the large project ends within 33,276.
-- **The values of a refusal:** at most 30,000 for the lists of 1, 2 and 3 items (the largest search took 29,762) and at most 400,000 for the smaller values (the largest took 400,018, its own limit). Round 1 and these add to 680,000.
-- **Round 2:** at most 60,000 for each of the three lengths, from what is left
-- **Round 3:** what is left of the law's 720,000
+- **The check:** the count, on a first build and on a save. A true law of the large project ends within 34,325 steps, and a false twin's model comes within 217,161.
+- **The values of a refusal:** the lists of 1, 2 and 3 items took at most 29,762 steps, and the search for smaller values at most 400,018, its own limit of 400,000. A case that finds a model and then its values took 585,343 steps at most.
+- **No later round.** I ran the large project's 830 true laws and 830 false twins, and 40 small law projects, with a short check, a search over lists of 1, 2 and 3 items, and a long check. A model or a proof came from the first check every time, and 13 false twin cases and 3 small projects, `n-cubes`, `n-triple` and `s-filter-twice`, ended open after the later rounds too. A round without a law that needs it goes.
 
-Dafny stops a proof the same way, after 30 seconds by default. The shares come from one run of the 830 false twins, 1,399 cases, with every step of every round counted. No twin and no true law needed round 2 or round 3: they found a value in none of the 13 cases still open after round 1, which spent their 250,000 and found nothing, so the numbers of rounds 2 and 3 are the only ones with no measurement behind them. They split the 470,000 that round 1 leaves, and round 1 plus the values of a refusal never reach the count, so no round starves the next. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
+Dafny stops a proof the same way, after 30 seconds by default, and counts its resource limit in solver steps. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
 
-- A first build starts with 250,000 steps in round 1, because nearly all its laws are true.
-- `proofs.json` marks a law whose proof took over 25,000 steps, and a save starts that one with 250,000 too, so it skips the search over short lists.
-- The limit counts Z3's steps, never the time, and the last round starts from nothing. So the order never decides how a law ends.
-- A value from any round counts only once `evaluate` confirms it.
+- The limit counts Z3's steps, never the time. So the order never decides how a law ends.
+- A value counts only once `evaluate` confirms it.
 
 ## A method is given as definitions alone
 
