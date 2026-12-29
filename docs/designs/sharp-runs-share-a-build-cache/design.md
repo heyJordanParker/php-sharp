@@ -281,7 +281,7 @@ none
 
 - Two runs at once, with no lock: on the test host, two copies of a 1,500-class project each change one method and run `sharp build` at the same moment, 12 rounds. Each prints the same issues as the same build alone, `strace -f -e flock` shows no lock wait, and a third build of each copy finds its entry and compiles nothing.
 - The same save twice at once: the watch and `sharp test --no-run` start on one save. Both print the same errors, and the processor seconds of the pair are printed beside the 1.98 of the two in turn.
-- Collection under a writer: a build runs while another build's collection runs, 12 rounds. Neither fails, and every entry the collection kept still restores.
+- Collection under a writer: the test in how-runs-share.md, 12 rounds.
 - A program keeps its generation: `sharp run` of a web page stays up while three builds of changed code publish and collect. It answers every request from the files it started with.
 
 ## Done when
@@ -292,3 +292,4 @@ none
 ## Revisions
 
 - 1: the first revision of this design. It replaces `watch-finds-each-save`, whose cause was refuted.
+- 2: the collection deletes nothing written after it started, and a run locks its `runs/live/` file first.

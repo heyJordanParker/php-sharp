@@ -12,7 +12,16 @@ A run that finishes after a newer one leaves `newest` at the older key. The next
 
 ## Collection
 
-A run holds a shared lock on its own file under `runs/live/`, which names its base tree and its temporary files, as a process reading a generation holds its ref's lock today. The collection takes a lock only with `try_lock`, so it never waits. It keeps what each `newest`, each held `generations/<root>` and each live run reaches, and each temporary file of a live run, and deletes every other object and entry, as `git gc` keeps what refs reach. An entry whose root is gone is a miss.
+A run first creates its own file under `runs/live/` and takes a shared lock on it, before it reads a `newest` or writes any file, as a process reading a generation holds its ref's lock today. That file names its base tree and every file the run writes, by its temporary name and by its final name. The collection takes a lock only with `try_lock`, so it never waits.
+
+The collection works in four steps, in this order:
+
+1. It records the moment it starts.
+2. It lists every pack, temporary file, `runs/<key>` and `generations/<root>` there is.
+3. It reads each `newest`, each held `generations/<root>` and each file under `runs/live/`, and marks what they reach.
+4. It deletes each listed file that nothing marked and that was last written before the moment of step 1.
+
+So a run that starts during the collection loses nothing. Each file it writes is newer than step 1, and the base it restores is reached by a `newest` that step 3 read or that was written after step 1. A run that started earlier holds its `runs/live/` file, and step 3 reads it. This is the rule `git gc --prune` keeps, which spares every object newer than a cutoff. Git needs a grace period of two weeks because its writers hold no live file. Here every writer holds one, so the cutoff is the collection's own start, with no grace period. An entry whose root is gone is a miss.
 
 Go keeps an unused entry 5 days. Each compile writes 6 to 12 MB of packs, analysis included, so 5 days of one watch's saves would pass the 60 GB every machine keeps free. So an entry lives while a ref or a live run reaches it. This is the one deviation from Go.
 
@@ -34,3 +43,6 @@ The edit command loads the newest analysis, checks its change in memory, and wri
 | `sharp` compile | `collect()` | `try_lock` on `runs/live/*` and `generations/*` |
 | runtime start | `generation(root)` | the store's tree |
 
+## Collection under a writer
+
+A test hook pauses a build's collection after it read its roots. A second build then starts, and publishes its pack and `runs/<key>`. The collection goes on and deletes. Neither build fails, the second build's pack and entry survive, and every entry the collection kept still restores.
