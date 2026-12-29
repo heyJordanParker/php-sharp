@@ -1417,161 +1417,6 @@ const END: u32 = u32::MAX;
 /// The fewest entries a table that has one makes room for, as zend_hash.c's `HT_MIN_SIZE`.
 const LEAST: usize = 8;
 
-/// The entries of a table and the first entry of each of its chains, in one allocation: the entries come first, and
-/// the chains, one `u32` for each place there is room for an entry in, after them.
-#[derive(Debug)]
-struct Slab {
-    start: NonNull<Entry>,
-    length: usize,
-    capacity: usize,
-}
-
-impl Slab {
-    fn new() -> Self {
-        Self { start: NonNull::dangling(), length: 0, capacity: 0 }
-    }
-
-    fn layout(capacity: usize) -> std::alloc::Layout {
-        std::alloc::Layout::from_size_align(capacity * (size_of::<Entry>() + size_of::<u32>()), align_of::<Entry>())
-            .unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Entry>()))
-    }
-
-    /// An empty slab with room for `room` entries, a power of two of them, and no chain.
-    #[expect(clippy::cast_ptr_alignment, reason = "the layout is aligned for an entry")]
-    fn with_room(room: usize) -> Self {
-        // SAFETY: the layout has a size past zero, as a table's room is never none.
-        let start = unsafe { std::alloc::alloc(Self::layout(room)) }.cast::<Entry>();
-        let Some(start) = NonNull::new(start) else {
-            std::alloc::handle_alloc_error(Self::layout(room));
-        };
-        let mut slab = Self { start, length: 0, capacity: room };
-        slab.heads_mut().fill(END);
-
-        slab
-    }
-
-    /// How many entries there is room for, and so how many chains there are.
-    #[inline]
-    fn room(&self) -> usize {
-        self.capacity
-    }
-
-    /// Where the chains are, past the room for the entries.
-    #[inline]
-    fn chains(&self) -> NonNull<u32> {
-        // SAFETY: the room for the entries is the first of the allocation, and the chains follow it.
-        unsafe { self.start.add(self.capacity) }.cast::<u32>()
-    }
-
-    #[inline]
-    fn heads(&self) -> &[u32] {
-        // SAFETY: there are as many chains as there is room for entries.
-        unsafe { std::slice::from_raw_parts(self.chains().as_ptr(), self.capacity) }
-    }
-
-    #[inline]
-    fn heads_mut(&mut self) -> &mut [u32] {
-        // SAFETY: as above, and `self` is held alone.
-        unsafe { std::slice::from_raw_parts_mut(self.chains().as_ptr(), self.capacity) }
-    }
-
-    /// Adds the entry, where the caller has seen there is room.
-    #[inline]
-    fn push(&mut self, entry: Entry) {
-        assert!(self.length < self.capacity, "a table has room for the entry it takes");
-        // SAFETY: the place is in the room.
-        let end = unsafe { self.start.add(self.length) };
-        // SAFETY: the place holds no entry.
-        unsafe { end.write(entry) };
-        self.length += 1;
-    }
-
-    fn pop(&mut self) {
-        self.length -= 1;
-    }
-
-    /// Moves the entries into room for `room`, whose chains are none yet.
-    fn grow_to(&mut self, room: usize) {
-        let mut grown = Self::with_room(room);
-        // SAFETY: the new room holds more entries than the old, and the two do not overlap.
-        unsafe { std::ptr::copy_nonoverlapping(self.start.as_ptr(), grown.start.as_ptr(), self.length) };
-        grown.length = self.length;
-        self.length = 0;
-        std::mem::swap(self, &mut grown);
-    }
-
-    /// Takes the gaps out.
-    fn compact(&mut self) {
-        let mut kept = 0;
-        for at in 0..self.length {
-            if !self[at].is_gone() {
-                if kept != at {
-                    self.swap(kept, at);
-                }
-                kept += 1;
-            }
-        }
-        self.length = kept;
-    }
-
-    /// Chains each entry again, in the order they lie.
-    fn rechain(&mut self) {
-        self.heads_mut().fill(END);
-        let chains = self.capacity;
-        for place in 0..self.length {
-            if self[place].is_gone() {
-                continue;
-            }
-            let chain = chain_of(self[place].chained(), chains);
-            let head = std::mem::replace(&mut self.heads_mut()[chain], place as u32);
-            self[place].next = head;
-        }
-    }
-}
-
-impl Deref for Slab {
-    type Target = [Entry];
-
-    #[inline]
-    fn deref(&self) -> &[Entry] {
-        // SAFETY: `start` points at `length` entries.
-        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length) }
-    }
-}
-
-impl DerefMut for Slab {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut [Entry] {
-        // SAFETY: as above, and `self` is held alone.
-        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.length) }
-    }
-}
-
-impl Clone for Slab {
-    fn clone(&self) -> Self {
-        if self.capacity == 0 {
-            return Self::new();
-        }
-        let mut copy = Self::with_room(self.capacity);
-        // SAFETY: the copy has the room of `self`, and the two do not overlap. An entry holds no owner of its own: the
-        // table that holds it retains its values.
-        unsafe { std::ptr::copy_nonoverlapping(self.start.as_ptr(), copy.start.as_ptr(), self.length) };
-        copy.length = self.length;
-        copy.heads_mut().copy_from_slice(self.heads());
-
-        copy
-    }
-}
-
-impl Drop for Slab {
-    fn drop(&mut self) {
-        if self.capacity > 0 {
-            // SAFETY: the room was allocated with this layout, and holds no entry that needs a drop.
-            unsafe { std::alloc::dealloc(self.start.as_ptr().cast::<u8>(), Self::layout(self.capacity)) };
-        }
-    }
-}
-
 /// A `Map` or a `Set`: PHP's ordered hash table, laid out as Zend/zend_hash.c lays its own. It keeps its entries in the
 /// order they were added, and leaves a gap where one was removed until it makes room again.
 #[derive(Debug)]
@@ -1579,9 +1424,10 @@ impl Drop for Slab {
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
-    /// The entries, and the place of the first entry of each chain, a power of two of them, and none until the first
+    listed: Elements<Entry>,
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
     /// entry.
-    listed: Slab,
+    heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
     /// Whether each slot holds a PHP value of any type, whose own tag says whether it is counted.
@@ -1624,12 +1470,12 @@ impl Entries {
     /// The chain a hash is in, when the table has any.
     #[inline]
     fn chain(&self, hash: u64) -> usize {
-        chain_of(hash, self.listed.room())
+        chain_of(hash, self.heads.len())
     }
 
     #[inline]
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
-        let mut place = *self.listed.heads().get(self.chain(hash))?;
+        let mut place = *self.heads.get(self.chain(hash))?;
         while place != END {
             let entry = &self.listed[place as usize];
             if entry.is(hash, key) {
@@ -1658,14 +1504,13 @@ impl Entries {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
-        if self.listed.len() == self.listed.room() {
+        if self.listed.len() == self.heads.len() {
             self.make_room();
         }
         let chain = self.chain(hash);
         let place = self.listed.len();
-        let next = self.listed.heads()[chain];
-        self.listed.push(Entry::new(hash, key, value, next));
-        self.listed.heads_mut()[chain] = place as u32;
+        self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
+        self.heads[chain] = place as u32;
         self.length += 1;
 
         true
@@ -1678,17 +1523,26 @@ impl Entries {
         if self.listed.len() > self.length + (self.length >> 5) {
             let passed = self.listed.iter().take(self.cursor);
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
-            self.listed.compact();
+            self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
-            self.listed.grow_to((self.listed.room() * 2).max(LEAST));
+            let room = (self.heads.len() * 2).max(LEAST);
+            self.heads.resize(room, END);
+            self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
-        self.listed.rechain();
+        self.heads.fill(END);
+        let chains = self.heads.len();
+        for (place, entry) in self.listed.iter_mut().enumerate() {
+            if !entry.is_gone() {
+                let head = &mut self.heads[chain_of(entry.chained(), chains)];
+                entry.next = std::mem::replace(head, place as u32);
+            }
+        }
     }
 
     fn remove(&mut self, key: &Key) -> bool {
         let hash = Self::hash(key);
         let chain = self.chain(hash);
-        let Some(&first) = self.listed.heads().get(chain) else {
+        let Some(&first) = self.heads.get(chain) else {
             return false;
         };
         let (mut before, mut place) = (END, first);
@@ -1698,7 +1552,7 @@ impl Entries {
                 let after = entry.next;
                 match self.listed.get_mut(before as usize) {
                     Some(before) => before.next = after,
-                    None => self.listed.heads_mut()[chain] = after,
+                    None => self.heads[chain] = after,
                 }
                 self.drop_at(place as usize);
 
@@ -1720,7 +1574,7 @@ impl Entries {
             }
         }
         while self.listed.last().is_some_and(Entry::is_gone) {
-            self.listed.pop();
+            self.listed.change(Vec::pop);
         }
     }
 }
@@ -1758,6 +1612,7 @@ impl Clone for Entries {
             length: self.length,
             cursor: self.cursor,
             listed: self.listed.clone(),
+            heads: self.heads.clone(),
             counted: self.counted,
             mixed: self.mixed,
             next: self.next,
@@ -2244,7 +2099,8 @@ impl Keyed {
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
             length: 0,
-            listed: Slab::new(),
+            listed: Elements::new(Vec::new()),
+            heads: Vec::new(),
             counted,
             mixed: false,
             next: i64::MIN,
@@ -2384,7 +2240,8 @@ impl Keyed {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
-            table.listed = Slab::with_room(room);
+            table.heads = vec![END; room];
+            table.listed.change(|listed| listed.reserve_exact(room));
         }
     }
 
@@ -2403,7 +2260,8 @@ impl Keyed {
         let table = self.own();
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
-        table.listed = Slab::with_room(room);
+        table.heads = vec![END; room];
+        table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
             cyclic |= value[1] > COUNTED_TAG;
@@ -2413,9 +2271,8 @@ impl Keyed {
             let hash = Entries::hash(&key);
             let chain = table.chain(hash);
             let place = table.listed.len() as u32;
-            let next = table.listed.heads()[chain];
-            table.listed.push(Entry::new(hash, key, value, next));
-            table.listed.heads_mut()[chain] = place;
+            table.listed.push(Entry::new(hash, key, value, table.heads[chain]));
+            table.heads[chain] = place;
         }
         table.length = table.listed.len();
         if table.mixed && cyclic {
@@ -2830,7 +2687,7 @@ mod tests {
             .iter()
             .map(|&key| {
                 let (key, hash) = (Key::Word(key), Entries::hash(&Key::Word(key)));
-                let mut place = entries.listed.heads()[entries.chain(hash)];
+                let mut place = entries.heads[entries.chain(hash)];
                 let mut steps = 1;
                 while !entries.listed[place as usize].is(hash, &key) {
                     place = entries.listed[place as usize].next;
