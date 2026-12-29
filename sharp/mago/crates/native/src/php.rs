@@ -3106,6 +3106,14 @@ impl<'program> Front<'program> {
                         body.set.insert(one.name.to_vec());
                         mir::Expression::Local(body.shared[one.name])
                     }
+                    Some(Expression::Access(held @ Access::Property(_))) => {
+                        let (object, class, index, field) = self.property(body, held)?;
+                        if !self.celled(&field) {
+                            return self.refuse(statement, "A `return` by reference of a property no reference holds");
+                        }
+
+                        mir::Expression::Field(Box::new(object), class, index)
+                    }
                     _ => {
                         return self
                             .refuse(statement, "A `return` by reference of what is no variable held by reference");
@@ -4080,6 +4088,25 @@ impl<'program> Front<'program> {
             {
                 body.set.extend([one.name.to_vec(), other.name.to_vec()]);
                 return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
+            }
+            // `$one = $other = &call()`: the second binds to the reference, and the first takes its value.
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::Assignment(inner) = assignment.rhs
+                    && inner.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = inner.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_)) =>
+            {
+                let bound = self.effect(body, assignment.rhs)?;
+                let value = self.value_of(body, inner.lhs, Type::Mixed)?;
+                let mut ran = vec![bound];
+                self.written_to(body, assignment.lhs, value, &mut ran)?;
+
+                return Ok(mir::Statement::If {
+                    condition: mir::Expression::Bool(true),
+                    then: ran,
+                    otherwise: Vec::new(),
+                });
             }
             Expression::Assignment(assignment)
                 if assignment.operator.is_assign()

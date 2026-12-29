@@ -258,7 +258,25 @@ pub(super) fn bound_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>)
             found.insert(source_name.value.to_vec());
         }
     }
+    // A property that a method declared with `&` returns holds a shared value.
+    if let Node::Method(method) = node
+        && method.ampersand.is_some()
+    {
+        returned_properties(node, found);
+    }
     node.visit_children(&mut |child| bound_properties(child, found));
+}
+
+/// Adds the name of each property of `$this` that a `return` in the node gives.
+fn returned_properties(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
+    if let Node::Return(statement) = node
+        && let Some(Expression::Access(Access::Property(access))) = statement.value
+        && matches!(access.object, Expression::Variable(Variable::Direct(one)) if one.name == b"$this")
+        && let ClassLikeMemberSelector::Identifier(name) = &access.property
+    {
+        found.insert(name.value.to_vec());
+    }
+    node.visit_children(&mut |child| returned_properties(child, found));
 }
 
 /// The variable a loop's `&$value` names.

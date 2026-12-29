@@ -13672,3 +13672,39 @@ class Tree
 
     Ok(())
 }
+
+/// `$a = $b = &call()` binds `$b` to the reference the function returns, and gives `$a` its value.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_chained_assignment_binds_to_the_reference_a_function_returns() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Counter
+{
+    private int $index = 5;
+
+    public function &index(): int
+    {
+        return $this->index;
+    }
+
+    public static function start(int $none): int
+    {
+        $counter = new Counter();
+        $before = $reference = &$counter->index();
+        $reference = 9;
+        echo $before, $counter->index(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Counter.php", source)], b"Counter", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "59\n0\n");
+
+    Ok(())
+}
