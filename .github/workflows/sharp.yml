@@ -898,19 +898,18 @@ jobs:
         with:
           end: true
 
-  # What proving and compiling cost, against what SPEED counted in the newest green push run of a commit master holds,
-  # in counts no load changes, as benchmark/speed.php explains: each law's Lean heartbeats, and the instructions sharp's
+  # What proving and compiling cost, in counts no load changes: each law's Lean heartbeats, and the instructions sharp's
   # own process retires for a one-file edit on one thread, under valgrind's cachegrind, since a hosted runner exposes no
-  # hardware counter to perf. It counts the release sharp BUILD_RELEASE built, which is the binary users run, as
-  # PLAIN_PHP runs it, so it builds nothing: building that sharp again took 272 of its 408 s on run 45122643706. It runs
-  # only in a land run and counts that landing, as rustc-perf counts each merged commit, and it holds no pull request: the counts moved between rounds of one build, so 12 of the 40 newest failed pull request runs
-  # failed on SPEED, as run 48898436843 (#2465). What it counted is the run's speed artifact, and a landed push run's is
-  # the baseline of every change after it. It runs in the sharp/docker image, which carries valgrind and Composer, so it
-  # downloads neither. BUILD_RELEASE builds the binary against a glibc older than the image's, as
-  # its comment explains.
+  # hardware counter to perf. sharp-perf counts the release sharp BUILD_RELEASE built, which is the binary users run, as
+  # PLAIN_PHP runs it, so it builds nothing but sharp-perf's own binary, which BUILD_LINUX built. It runs only in a land
+  # run and counts that landing, as rustc-perf counts each merged commit, and it holds no pull request: the counts moved
+  # between rounds of one build, so 12 of the 40 newest failed pull request runs failed on SPEED, as run 48898436843
+  # (#2465). It compares the counts with the last master commits SPEED_HISTORY kept, so it counts no second sharp. It
+  # runs in the sharp/docker image, which carries valgrind and Composer. BUILD_RELEASE builds the binary against a glibc
+  # older than the image's, as its comment explains.
   SPEED:
     if: *land
-    needs: [CHANGES, BUILD_RELEASE]
+    needs: [CHANGES, BUILD_RELEASE, BUILD_LINUX, MAGO_CHECKS]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -923,9 +922,9 @@ jobs:
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
-      # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
-      # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
-      # sharp/docker/run names by its two Dockerfiles.
+      # As CHANGES' checkout explains. sharp-perf generates its projects with benchmark/c2k.php, the law corpus's from
+      # benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which sharp/docker/run names
+      # by its two Dockerfiles.
       - name: git checkout
         id: checkout
         timeout-minutes: 1 # its longest: 3 s
@@ -943,7 +942,6 @@ jobs:
             /sharp/docker/tools/Dockerfile
             /sharp/mago/Cargo.toml
             /sharp/composer/
-            /benchmark/speed.php
             /benchmark/c2k.php
             /benchmark/laws/
       - name: git checkout, again after a failed first attempt
@@ -954,6 +952,9 @@ jobs:
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
       - *log-in-to-ghcr
+      - *download-build-linux
+      - name: Unpack BUILD_LINUX's engine and mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # As PLAIN_PHP downloads it, into the checkout, which the image's container mounts.
       - name: Download the release sharp BUILD_RELEASE built
         env:
@@ -962,361 +963,48 @@ jobs:
       # The artifact keeps no file mode.
       - name: Make the binary executable
         run: chmod +x sharp/build/speed/release/sharp
-      # Here, since the sharp/docker image has no gh.
-      - name: Download what master's newest green push run counted
+      - &download-history
+        name: Download the history of master's commits
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.sha }}"
-      - name: Count what proving and compiling cost, against master's
+        run: |
+          mkdir -p sharp/build/perf
+          run="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=sharp-perf-history&per_page=1" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"
+          if [[ -n $run ]]; then
+            sharp/bin/network gh run download "$run" --name sharp-perf-history --dir sharp/build/perf
+          else
+            echo "No run kept a history yet, so the counts have nothing to compare with."
+          fi
+      - name: Count what proving and compiling cost
+        run: |
+          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" sharp/build/linux-x86_64/mago/debug/sharp-perf collect \
+            --out /src/sharp/build/perf/compiler.json compiler --sharp /src/sharp/build/speed/release/sharp
+      - name: Upload what the run counted, a push run's the history's next commit
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: sharp-perf-compiler
+          path: sharp/build/perf/compiler.json
+          if-no-files-found: ignore
+      # The commits this land branch holds, whose messages say which rise is wanted. On master's own run there are none.
+      - name: Compare the counts with master's last commits
         # On master a rise fails nothing: two merges that each stay under a bar can pass it together.
         continue-on-error: ${{ github.ref == 'refs/heads/master' }}
         env:
-          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sharp/docker/run env CARGO_TARGET_DIR=/src/sharp/build/speed SPEED_BASELINE=/src/sharp/build/speed/baseline \
-            SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_PROFILE=/src/sharp/build/speed/profile \
-            SPEED_COMMIT="$COMMIT" sharp/bin/check speed
-      # benchmark/speed.php prints each count that rose past its bar and writes the lines as `rises`. It fails the step
-      # above on a rise past its failing bar that no commit's message names as wanted, as its header explains.
-      - name: Print each rise the count printed, with the lines that file it
-        if: '!cancelled()'
-        run: sharp/bin/speed-rises sharp/build/speed/speed.json
-      - name: Upload what the run counted, a push run's the baseline of the changes after it
-        if: always()
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: speed
-          path: sharp/build/speed/speed.json
-          if-no-files-found: ignore
-      # cachegrind's per-function counts of each counted run, so a count that rose past its bar is found by diffing
-      # them with master's, as benchmark/speed.php's counted explains (#1890).
-      - name: Upload the counted runs' per-function profiles
-        if: always()
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: speed-profile
-          path: sharp/build/speed/profile
-          if-no-files-found: ignore
+          sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
+            --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/messages
+          sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf compare --suite compiler \
+            --database /src/sharp/build/perf/sharp-perf.sqlite --messages /src/sharp/build/perf/messages \
+            /src/sharp/build/perf/compiler.json
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
         with:
           end: true
 
-  # LINUX runs the PHP# suite on the thread-safe engine php-http runs, in two slices, each without opcache, in shared
-  # memory twice per process, and under the tracing JIT production runs with the opcache. The slices balance by the
-  # seconds sharp/baseline/seconds lists, and the one that weighs least runs sharp convert's whole-project proof, as
-  # sharp/bin/test explains. The last slice also runs the census, the differential and the projects sharp new writes. A hosted runner can be
-  # 1.9 times slower than another on the same slice: LINUX (2/2) on an AMD EPYC 7763 ran its 246 s of modes in 474 s on
-  # run 45038360121. The test jobs after BUILD_LINUX run in 8 slots, where 14 asked for a slot at once and waited up to
-  # 13 minutes for one on staging run 46050402034, and the MAGO_CHECKS chain or the Mac ends after them (#957).
-  # LINUX runs in every run, a pull request's too, so a change that breaks a PHP# test fails its own pull request and
-  # never reaches a land run, whose failure holds its landing until a fix lands: from 12-05 to
-  # 12-09, 19 of the 47 failed or cancelled staging runs failed on "Test PHP#" or "Test PHP# and sharp's workspace"
-  # (#2241). SPEC, UPSTREAM_AND_HOSTS and MAC_TESTS run only in a land run, on the tree that lands.
-  LINUX:
-    name: LINUX (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: write
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    env:
-      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
-      SHARP_IMAGE: test
-    # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
-    # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
-    # service container runs beside the job on the runner and publishes its port there, which a sharp/docker/run
-    # container on Docker's default bridge reaches at the bridge's gateway, 172.17.0.1, where `localhost` is the
-    # container's own. Each is base-images.yml's ghcr.io copy, pinned by digest, so no run pulls from Docker Hub.
-    services:
-      mysql:
-        image: ghcr.io/heyjordanparker/mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          MYSQL_ROOT_PASSWORD: sharp
-          MYSQL_DATABASE: sharp
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -psharp --silent"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 20
-      postgres:
-        image: ghcr.io/heyjordanparker/postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_PASSWORD: sharp
-          POSTGRES_DB: sharp
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 20
-      redis:
-        image: ghcr.io/heyjordanparker/redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 17 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      # sharp/docker/run pulls the image base-images.yml builds from ghcr.io.
-      - *log-in-to-ghcr
-      # sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at
-      # most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still moving
-      # (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads still moved, one
-      # 2.6 ms before its last byte. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
-      - &download-build-linux
-        name: Download BUILD_LINUX's engine and mago
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
-      - name: Unpack BUILD_LINUX's engine and mago
-        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      # The suite compiles with BUILD_LINUX's sharp, which links the engine the suite runs on: a compiled file holds one
-      # engine build's op arrays, so the sharp that compiles a program is the one that embeds its engine.
-      - name: Test PHP#
-        env:
-          SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
-          SHARP_TEST_POSTGRES: host=172.17.0.1;port=5432;dbname=sharp|postgres|sharp
-          SHARP_TEST_REDIS: redis://172.17.0.1:6379
-          TEST_PARTS: |
-            composer install in Zend/tests/sharp
-            sharp test --no-run, built from sharp/mago
-            the PHP# suite, slice ${{ matrix.shard }} of 2
-        run: >-
-          sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
-          ${{ matrix.shard == 2 && '--census --differential --projects' || '' }}
-      - &upload-shard-test-report
-        name: Upload the test report
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: test-report-${{ github.job }}-${{ matrix.shard }}
-          path: sharp/build/test-report.xml
-          if-no-files-found: warn
-      - name: Write the job's CPU-seconds and peak memory
-        if: always()
-        uses: ./.github/actions/usage
-        with:
-          end: true
-  # sharp/mago's workspace tests on Linux, a third of the tests each, which sharp/bin/test --mago --shard balances by
-  # the seconds sharp/baseline/seconds lists, by exact name, on BUILD_LINUX's test binaries. BUILD_LINUX runs the doc
-  # tests, which need its target. When BUILD_LINUX ran a slice itself, the suites started 376 s
-  # after its last upload, on run 45016081891. Three slices, as LINUX's two explain (#957).
-  MAGO:
-    name: MAGO (${{ matrix.shard }}/3)
-    needs: [CHANGES, BUILD_LINUX]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: write
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
-      SHARP_IMAGE: test
-    steps:
-      # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
-      # library, and sharp's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
-      # sharp/baseline/seconds, and they run in the sharp/docker image.
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 10 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &mago-checkout
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/actions/
-            /rust-toolchain.toml
-            /sharp/bin/
-            /sharp/baseline/
-            /sharp/docker/run
-            /sharp/docker/Dockerfile
-            /sharp/docker/tools/Dockerfile
-            /sharp/mago/
-            # The text `sharp guide` prints, which the build puts into sharp.
-            /docs/spec.md
-            # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
-            /sharp/runtime/
-            /benchmark/sharp-perf/
-            /ext/pcre/pcre2lib/
-            /sharp/composer/
-            /sharp/harness/Psr/
-            /Zend/tests/sharp/Generics/Catalog.sharp
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *mago-checkout
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      - *log-in-to-ghcr
-      # As LINUX's download does, curl alone ends a stalled transfer.
-      - name: Download BUILD_LINUX's test binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact tests-linux "$RUNNER_TEMP"
-      - name: Unpack BUILD_LINUX's test binaries
-        run: tar -I 'zstd -d --long=30' -xf "$RUNNER_TEMP/tests.tar.zst"
-      - name: Test a third of the workspace's tests
-        env:
-          TEST_PARTS: |
-            composer install in sharp/mago, and the pinned Lean
-            the list of each test binary's tests
-            mago's workspace tests, slice ${{ matrix.shard }} of 3
-        run: sharp/bin/test --linux --mago --no-build --shard ${{ matrix.shard }}/3
-      - *upload-shard-test-report
-      - name: Write the job's CPU-seconds and peak memory
-        if: always()
-        uses: ./.github/actions/usage
-        with:
-          end: true
-  # The upstream tests without opcache, compared with sharp/baseline/linux, so plain PHP still behaves as before, and
-  # sharp/bin/spec's self-test, with BUILD_LINUX's sharp. The upstream tests leave out
-  # Zend/tests/sharp, which the LINUX slices run in every mode: with it, its fixtures' compile and the tests took 281 s
-  # of UPSTREAM's 361 on run 45051337556, the slowest Linux job. UPSTREAM and HOSTS were two jobs of about 2.7 minutes
-  # each, and one job asks for one slot of the 8 the test jobs after BUILD_LINUX take, as LINUX's explain. A failed
-  # upstream step fails the job, as when HOSTS was its own job (#957). It runs only in a land run, as LINUX's explain
-  # (#1345).
-  UPSTREAM_AND_HOSTS:
-    needs: [CHANGES, BUILD_LINUX]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      actions: write
-      contents: read
-      packages: read
-    env:
-      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 14 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      - *log-in-to-ghcr
-      - *download-build-linux
-      - name: Unpack BUILD_LINUX's engine and mago
-        id: unpack
-        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      - name: Test upstream
-        env:
-          TEST_PARTS: |
-            the upstream tests
-        run: sharp/bin/test --linux --no-build --upstream
-      - *upload-test-report
-      # sharp/bin/test --spec runs the self-test with every example, which SPEC checks in slices, so this runs the
-      # self-test alone, with BUILD_LINUX's sharp, as sharp/bin/test passes it.
-      - name: Check sharp/bin/spec's rules on sharp/spec-self-test.md
-        run: |
-          build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run "$build/sapi/cli/php" sharp/bin/spec --self-test
-      - name: Write the job's CPU-seconds and peak memory
-        if: always()
-        uses: ./.github/actions/usage
-        with:
-          end: true
-  # Every code example in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec, in two slices
-  # of the examples.
-  # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and its mago, which links that engine, as sharp/bin/test --spec
-  # does. Four slices checked
-  # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
-  # LINUX's explain (#957). It runs on every run, as LINUX does (#2256).
-  SPEC:
-    name: SPEC (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: write
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    env:
-      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
-      SHARP_IMAGE: test
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 19 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      - *log-in-to-ghcr
-      - *download-build-linux
-      - name: Unpack BUILD_LINUX's engine and mago
-        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      - name: Check the examples of docs/spec.md, README.md and docs/decisions/
-        run: |
-          build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
-      - name: Write the job's CPU-seconds and peak memory
-        if: always()
-        uses: ./.github/actions/usage
-        with:
-          end: true
-  # What a server request and each command-line program cost, in the instructions they retire, against the median of
-  # the last master commits' counts, as `sharp-perf` explains: a request on v0.13.262 retired 42,434 instructions and on
-  # v0.13.366 74,826, and no check counted it (#2505). It serves benchmark/runtime/Plaintext.sharp on the engine,
-  # mago and library of this commit, BUILD_LINUX's, so it builds nothing, and it runs beside SPEED, after the jobs LINUX
-  # waits on, so the land run's chain is no longer. It runs only in a land run, as SPEED does, and is no check of
-  # CI_PASSED. What it counted is the run's sharp-perf-request artifact, which SPEED_HISTORY adds to the history when
-  # master's own run counted it.
   SPEED_REQUEST:
     if: *land
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
@@ -1374,19 +1062,7 @@ jobs:
           for program in hello fib words; do
             cargo build --quiet --release --locked --manifest-path "benchmark/cli/$program/rust/Cargo.toml" --target-dir sharp/build/twins
           done
-      - &download-history
-        name: Download the history of master's commits
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p sharp/build/perf
-          run="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=sharp-perf-history&per_page=1" \
-            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"
-          if [[ -n $run ]]; then
-            sharp/bin/network gh run download "$run" --name sharp-perf-history --dir sharp/build/perf
-          else
-            echo "No run kept a history yet, so the counts have nothing to compare with."
-          fi
+      - *download-history
       - name: Count a request's instructions
         run: |
           sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" sharp/build/linux-x86_64/mago/debug/sharp-perf collect \
@@ -1433,7 +1109,7 @@ jobs:
   # file and master's runs, which share one concurrency group, extend it one after another.
   SPEED_HISTORY:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [CHANGES, BUILD_LINUX, SPEED_REQUEST]
+    needs: [CHANGES, BUILD_LINUX, SPEED_REQUEST, SPEED]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1473,11 +1149,13 @@ jobs:
       - name: Download what the jobs counted
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact sharp-perf-request sharp/build/perf
+        run: |
+          sharp/bin/download-artifact sharp-perf-request sharp/build/perf
+          sharp/bin/download-artifact sharp-perf-compiler sharp/build/perf
       - name: Add the counts to the history
         run: |
           sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf history \
-            --database /src/sharp/build/perf/sharp-perf.sqlite /src/sharp/build/perf/request.json /src/sharp/build/perf/cli.json
+            --database /src/sharp/build/perf/sharp-perf.sqlite /src/sharp/build/perf/request.json /src/sharp/build/perf/cli.json /src/sharp/build/perf/compiler.json
       - name: Upload the history
         uses: ./.github/actions/upload-artifact
         with:
@@ -1948,8 +1626,8 @@ jobs:
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
-      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's
-      # refusal of --project without --edit, and sharp/bin/check reads sharp/mago/Cargo.toml.
+      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check reads
+      # sharp/mago/Cargo.toml.
       - name: git checkout
         id: checkout
         timeout-minutes: 1 # its longest: 4 s
@@ -1961,7 +1639,6 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
-            /benchmark/speed.php
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
