@@ -1601,6 +1601,10 @@ impl<'program> Front<'program> {
         match node {
             Expression::Self_(_) => Ok(self.class),
             Expression::Static(_) => Ok(self.class_named_by_static()),
+            Expression::Parent(_) => match self.parent_of(self.class)? {
+                Some(parent) => Ok(parent),
+                None => self.refuse(node, "`parent` in a class with none"),
+            },
             Expression::Identifier(name) => match self.class_at(name) {
                 Some(class) => Ok(class),
                 None => self.refuse(node, "A class that no file declares"),

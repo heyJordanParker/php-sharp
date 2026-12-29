@@ -13765,3 +13765,52 @@ class Report
 
     Ok(())
 }
+
+/// `new parent(...)` makes an object of the class the method's class extends.
+#[cfg(feature = "llvm")]
+#[test]
+fn new_parent_makes_an_object_of_the_class_above() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    public function __construct(public int $value)
+    {
+    }
+
+    public function name(): string
+    {
+        return 'base';
+    }
+}
+
+class Child extends Base
+{
+    public function name(): string
+    {
+        return 'child';
+    }
+
+    public function plain(): Base
+    {
+        return new parent($this->value + 1);
+    }
+
+    public static function start(int $none): int
+    {
+        $plain = (new Child(4))->plain();
+        echo $plain->name(), $plain->value, \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Child.php", source)], b"Child", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "base5\n0\n");
+
+    Ok(())
+}
