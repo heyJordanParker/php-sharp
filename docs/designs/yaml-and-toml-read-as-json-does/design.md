@@ -79,7 +79,7 @@ none
 
 ## Architecture
 
-`Sharp.Encoding.Yaml` and `Sharp.Encoding.Toml` each hold `parse<T>` and `encode`, written as `Json`'s are. `Internal.yamlDecode` and `Internal.tomlDecode` give `Internal.parseAs` the same tree `Internal.jsonDecode` gives, with each node's line and column for the error. `Internal.yamlEncode` and `Internal.tomlEncode` write the stored form. The mark `EncodedAsJson` becomes `Encoded`, on all three `encode`s, with the same check. The two crates come in the native build alone, on the branch that removes PHP's engine, because no PHP engine runs a PHP# program once it lands.
+`Sharp.Encoding.Yaml` and `Sharp.Encoding.Toml` each hold `parse<T>` and `encode`, written as `Json`'s are. `Internal.yamlDecode` and `Internal.tomlDecode` give `Internal.parseAs` the same tree `Internal.jsonDecode` gives, with each node's line and column for the error. `Internal.yamlEncode` writes the stored form with `serde-saphyr`'s serializer, and `Internal.tomlEncode` with `toml`'s, so PHP# writes no YAML or TOML of its own. The mark `EncodedAsJson` becomes `Encoded`, on all three `encode`s, with the same check. The two crates come in the native build alone, on the branch that removes PHP's engine, because no PHP engine runs a PHP# program once it lands.
 
 `toml_edit` stays in `sharp`: `sharp add` changes `sharp.toml` and keeps its comments and order, which no value tree holds. `sharp/bin/build-mago` keeps its `sed` read of `.cargo/config.toml`, because it runs before any `sharp` exists. `rulebook`'s reader belongs to its own project, which moves to `Yaml.parse` once this ships.
 
@@ -132,6 +132,7 @@ Swift's runtime. Unchanged.
 ### Depends on
 
 - new: `saphyr-parser`, the YAML 1.2 parser of the saphyr project.
+- new: `serde-saphyr`, the serde serializer on `saphyr-parser`, which `sharp` already builds with for `sharp.lock`.
 - new: `toml`, the crate `sharp` already builds with, from the same workspace.
 - unchanged: everything else the Module lists.
 
@@ -291,3 +292,4 @@ In `sharp/bin/native-program` and `sharp check`:
 ## Revisions
 
 - 1: serde's data model, `saphyr-parser` and `toml` behind the library, `sharp.lock` on the same parser.
+- 2: `Yaml.encode` writes with `serde-saphyr`, `Toml.encode` with `toml`.
