@@ -84,8 +84,8 @@ sharp-perf: request counted 0 instructions over 3,000 requests; the run measured
 
 One crate, `benchmark/sharp-perf`, in the `sharp/mago` workspace. Four parts, each one file:
 
-- Collector: runs each suite's target under one valgrind driver, always with `--trace-children=yes` and a folder per run, and reads callgrind and cachegrind output with one parser. The targets toggle counting themselves with Valgrind's client requests `CALLGRIND_START_INSTRUMENTATION` and `CALLGRIND_STOP_INSTRUMENTATION` around the measured work, so `callgrind_control --dump` and the awk filters on `park_internal` and `worker_request_startup` go. It also records binary and `.text` size and peak memory.
-- History: one SQLite file holding each master commit's results, kept as a CI artifact that each master run reads and extends. A result that counted 0 is refused before it is written.
+- Collector: runs each suite's target under one valgrind driver, always with `--trace-children=yes` and a folder per run, and reads callgrind and cachegrind output with one parser. It starts valgrind with `--instr-atstart=no` and sets `SHARP_PERF_WINDOW=<warmup>:<requests>`, as `SHARP_PERF_WINDOW=200:3000`. `php-http` reads that variable once at start, and after the warmup requests it wraps each measured request in Valgrind's client requests `CALLGRIND_START_INSTRUMENTATION` and `CALLGRIND_STOP_INSTRUMENTATION`. A worker's park, `park_internal`, falls outside the window, so `callgrind_control --dump` and the awk filters on `park_internal` and `worker_request_startup` go. A run without the variable pays one branch a request, and the client requests are no-ops outside valgrind. It also records binary and `.text` size and peak memory.
+- History: one SQLite file, `sharp-perf.sqlite`, holding each master commit's results, kept as a CI artifact. `SPEED` and `SPEED_REQUEST` run in parallel on a master push, so each writes only its JSON result, and one step after both, `history`, reads the last artifact, adds both results and uploads it once. No two jobs extend the same file. A result that counted 0 is refused before it is written.
 - Comparator: median, spread and the significance bar of `rustc-perf`'s `compare`, the `Speed rise:` lines of commit messages, and the exit status CI reads.
 - Diff: `rustc-perf`'s `profile_local`, the callgrind profiles of two commits, function by function.
 
@@ -115,11 +115,32 @@ Suites: `compiler` (`speed.php`, `c2k.php`, `laws/`), `request` (`runtime.sh`), 
 - `sharp-perf diff --suite <suite> <commit> <commit>` <ins>new</ins>
 - `sharp-perf text-order <image>` <ins>new</ins>
 - `speed.php`, `runtime.sh`, `cli.sh`, `web.sh`, `text-order.sh`, `text-order.php` <del>deleted</del>
+- `sharp-perf history <result>...` <ins>new</ins>
 - `natives-lines.php`, called by `sharp/bin/library-speed` <ins>unchanged</ins>
 
 ### Depends on
 
 valgrind, SQLite through `rusqlite`, the `sharp/docker` image.
+
+## sharp/bin
+
+### Capabilities
+
+- A builder checks that the speed counts work on a test project. <ins>`sharp/bin/check` calls `sharp-perf collect compiler` in place of `benchmark/speed.php`</ins>
+- A builder reads a commit's `Speed rise:` lines. <ins>moved into `sharp-perf compare`</ins>
+
+### Precedent
+
+`rustc-perf`'s collector, as `benchmark` copies it.
+
+### API
+
+- `sharp/bin/check`'s speed checks <ins>changed: call `sharp-perf`</ins>
+- `sharp/bin/speed-rises` <del>deleted</del>
+
+### Depends on
+
+`sharp-perf`.
 
 ## .github/workflows
 
@@ -135,6 +156,7 @@ valgrind, SQLite through `rusqlite`, the `sharp/docker` image.
 
 - `SPEED`, `SPEED_REQUEST` and `web-benchmark.yml` call `sharp-perf`. <ins>changed</ins>
 - The `gh api` and awk baseline crawlers in `sharp.yml`. <del>deleted</del>
+- One `history` step after `SPEED` and `SPEED_REQUEST` that uploads `sharp-perf.sqlite` once. <ins>new</ins>
 
 ### Depends on
 
@@ -153,14 +175,16 @@ The request count's fix, which follows every server process, lands first and is 
 - Each suite's count on the same commit is within noise of today's script's count.
 - A run whose target counted nothing fails, and the history keeps no result from it.
 - `diff` between the commits before and after a known rise names the functions that grew.
-- The history holds each master commit after two master runs.
+- The history holds each master commit after two master runs, with both suites' results in one file.
+- A `php-http` run without `SHARP_PERF_WINDOW` counts the same instructions a request as before, minus one branch.
 
 ## Done when
 
-- The five scripts and the workflow's crawlers are deleted, and CI's checks run through `sharp-perf`.
+- The five scripts, `sharp/bin/speed-rises` and the workflow's crawlers are deleted, and CI's checks and `sharp/bin/check` run through `sharp-perf`.
 - Verification passes on CI's Linux runner and the Mac.
 - A land run takes no more processor seconds for its speed checks than today.
 
 ## Revisions
 
 - 1: Neon's settled shape, `rustc-perf`'s four parts and the client requests, nothing beside it.
+- 2: Neon's review: the counting window `php-http` opens, one history step after both speed jobs, and `sharp/bin/check` and `sharp/bin/speed-rises` moved onto `sharp-perf`.
