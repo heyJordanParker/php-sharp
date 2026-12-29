@@ -28,6 +28,12 @@ fi
 
 cd "$root/sharp/mago"
 
+# What a build of one library alone adds to cargo's arguments. The workspace builds every third-party crate at level 1,
+# which sharp/bin/build-mago pays once per recipe into a package that later builds install. A CI job that builds one
+# library installs none, so it pays for level 1 itself: the web library took 718 CPU-seconds at level 1 and 395 at level
+# 0, on the same commit and the same Linux image.
+library_profile=()
+
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
@@ -54,7 +60,7 @@ build_library() {
       ;;
   esac
   "$root/sharp/bin/record" "cargo build of the native $1 library" -- "${cargo[@]}" --target-dir "$target" \
-    ${runtime_target[@]+"${runtime_target[@]}"}
+    ${runtime_target[@]+"${runtime_target[@]}"} ${library_profile[@]+"${library_profile[@]}"}
   mkdir -p "$build/native-libraries"
   cp "$target/$profile/$archive" "$build/native-libraries/$archive"
 }
@@ -72,6 +78,7 @@ shard=
 case ${1:-} in
   '') ;;
   --library)
+    library_profile=(--config 'profile.dev.package."*".opt-level=0')
     build_library "$2" "$build/native-library"
     exit
     ;;
