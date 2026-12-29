@@ -13,6 +13,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: checkout source code
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checkout source code, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Keep mago's cache folder in the checkout
         run: echo "XDG_CACHE_HOME=$GITHUB_WORKSPACE/sharp/build/cache" >> "$GITHUB_ENV"
@@ -29,7 +35,7 @@ jobs:
           dir=sharp/build/proto/z3-550
           mkdir -p "$dir"
           cd "$dir"
-          curl -fsSLO https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-arm64-osx-13.3.zip
+          "$GITHUB_WORKSPACE/sharp/bin/network" curl -fsSLO https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-arm64-osx-13.3.zip
           unzip -q z3-5.5.0-arm64-osx-13.3.zip
           rm -f z3-5.5.0-arm64-osx-13.3/bin/libz3.dylib
       - name: Build the engine sharp links
