@@ -13,6 +13,9 @@ use crate::mir::Type;
 /// The class of the runtime whose `of` throws what PHP does for a class it can't load.
 const THROWER: &[u8] = b"SharpMissing";
 
+/// The class of the runtime whose `of` throws what PHP does for a call of a method with no body.
+const ABSTRACT: &[u8] = b"SharpAbstract";
+
 /// The namespaces PHP declares classes of its own in. A name in one of them, or in none, may be a class of PHP's that
 /// no program here has yet, which the build refuses.
 const OF_PHP: [&[u8]; 6] = [b"BcMath", b"Dom", b"FFI", b"Pdo", b"Random", b"Uri"];
@@ -72,6 +75,20 @@ impl<'program> Front<'program> {
         let thrown = vec![mir::Expression::Text(class.to_vec())];
 
         Ok(mir::Statement::Evaluate(mir::Expression::Call(self.function_of(thrower, b"of"), thrown)))
+    }
+
+    /// What a call of a method with no body runs, which is PHP's `Error`.
+    pub(super) fn abstract_called(&mut self, class: usize, method: &[u8]) -> Result<mir::Expression, Unsupported> {
+        let Some(thrower) = self.class_named(ABSTRACT) else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.raises = true;
+        let named = [self.classes[class].full, b"::", method].concat();
+        let call = mir::Expression::Call(self.function_of(thrower, b"of"), vec![mir::Expression::Text(named)]);
+        let thrown = vec![mir::Statement::Evaluate(call)];
+        let nothing = Box::new(mir::Expression::Null(Type::Mixed));
+
+        Ok(mir::Expression::Around(thrown, nothing, Vec::new()))
     }
 
     /// What `new` and `::` of an expression that names a class no program loads run, which is PHP's `Error`.

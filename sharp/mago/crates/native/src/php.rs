@@ -4960,7 +4960,9 @@ impl<'program> Front<'program> {
             return Ok((after(told, Self::written_back(body, from, call)), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
-            return self.refuse(expression, "A call of a method with no body");
+            let thrown = self.abstract_called(held, called)?;
+
+            return Ok((thrown, Some((Type::Mixed, None))));
         }
         // A parent constructor called on this object sets the parent's own properties.
         if constructs {

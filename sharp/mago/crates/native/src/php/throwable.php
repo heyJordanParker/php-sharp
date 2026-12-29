@@ -221,6 +221,15 @@ final class SharpMissing
     }
 }
 
+// What a call of a method with no body runs.
+final class SharpAbstract
+{
+    public static function of(string $method): void
+    {
+        throw new Error('Cannot call abstract method ' . $method . '()');
+    }
+}
+
 // What a read of a typed property nothing was written to runs.
 final class SharpUninitialized
 {

@@ -13708,3 +13708,60 @@ class Counter
 
     Ok(())
 }
+
+/// A call of a method with no body throws PHP's `Error`, and a call that never takes that path runs.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_of_a_method_with_no_body_throws_an_error() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+abstract class Number
+{
+    abstract protected static function from(int $value): static;
+
+    final public static function of(int|Number $value): static
+    {
+        if ($value instanceof static) {
+            return $value;
+        }
+
+        return static::from($value);
+    }
+}
+
+final class Whole extends Number
+{
+    public function __construct(public int $value)
+    {
+    }
+
+    protected static function from(int $value): static
+    {
+        return new Whole($value);
+    }
+}
+
+class Report
+{
+    public static function start(int $none): int
+    {
+        echo Whole::of(4)->value, \"\\n\";
+        try {
+            Number::of(4);
+        } catch (Error $error) {
+            echo $error->getMessage(), \"\\n\";
+        }
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Report.php", source)], b"Report", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "4\nCannot call abstract method Number::from()\n0\n");
+
+    Ok(())
+}
