@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-import Sharp.Async;
-
-public interface DbTransactionInterceptor : Interceptor
-{
-    async void transactionCommitting(DbContext context, TransactionChanges changes) uses Database, Events, Clock;
-}
