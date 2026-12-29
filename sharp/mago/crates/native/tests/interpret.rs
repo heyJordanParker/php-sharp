@@ -13279,6 +13279,55 @@ class Bag
     Ok(())
 }
 
+/// A property that holds the reference a variable holds reads and writes through it where it is reached by its name.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_bound_to_a_variable_is_read_and_written_by_its_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Hook
+{
+    public $closure = 'none';
+
+    public function bind(&$value): void
+    {
+        $this->closure = &$value;
+    }
+
+    public function read(string $name)
+    {
+        return $this->$name;
+    }
+
+    public function write(string $name, $value): void
+    {
+        $this->$name = $value;
+    }
+
+    public static function start(int $none): int
+    {
+        $x = 'first';
+        $hook = new Hook();
+        $hook->bind($x);
+        $x = 'second';
+        echo $hook->read('closure'), \"\\n\";
+        $hook->write('closure', 'third');
+        echo $x, \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Hook.php", source)], b"Hook", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "second\nthird\n");
+
+    Ok(())
+}
+
 /// PHP lets a property hold the reference a static property holds, so every object of the class shares its entries.
 #[cfg(feature = "llvm")]
 #[test]

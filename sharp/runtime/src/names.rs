@@ -50,6 +50,7 @@ use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
+use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
@@ -1206,6 +1207,7 @@ struct Place {
     name: Vec<u8>,
     declared_by: Vec<u8>,
     visibility: Visibility,
+    read: Read,
     write: Call,
     takes: Vec<u8>,
     state: State,
@@ -1223,6 +1225,7 @@ fn places(object: &Reference) -> Option<(Vec<u8>, Vec<Place>)> {
         name: field.name.clone(),
         declared_by: field.declared_by.clone(),
         visibility: field.visibility,
+        read: field.read,
         write: field.write,
         takes: field.takes.clone(),
         state: field.state,
@@ -1245,6 +1248,12 @@ fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
         assert!(raise(b"typeerror", &message), "{message}");
 
         return false;
+    }
+    // A property bound to a reference stores through its cell, so the variable it is bound to sees the value.
+    if let Some(cell) = Shared::of_value(&stored(place.read, object.object())) {
+        cell.set(value);
+
+        return true;
     }
     let passed = [Words::new(Mixed::Object(object.clone())), Words::new(value)];
     // SAFETY: a field's write was declared for objects of this class, and takes a holder of each of the two.
@@ -1500,12 +1509,20 @@ fn dynamic_shape(properties: &Array) -> Shape {
     Shape { class: std_class::NAME.to_vec(), properties: properties.collect() }
 }
 
-fn read(field: Read, object: *const c_void) -> Mixed {
+/// What the property holds, as its place holds it: the cell of a property bound to a reference stands for it.
+fn stored(field: Read, object: *const c_void) -> Mixed {
     // SAFETY: the field was declared for objects of this class.
     let words = unsafe { field(object) };
 
     // SAFETY: reading a property gives one holder of its value.
     unsafe { words.take() }
+}
+
+/// The value of the property, which a property bound to a reference reads through its cell.
+fn read(field: Read, object: *const c_void) -> Mixed {
+    let value = stored(field, object);
+
+    Shared::of_value(&value).map_or(value, |cell| cell.get())
 }
 
 fn run(callable: Callable, arguments: &[Words]) -> Words {

@@ -1562,10 +1562,6 @@ impl<'program> Front<'program> {
         self.raises |=
             !self.script && held.any(|property| (reads || property.written.is_empty()) && self.may_be_unset(property));
         let asked = self.computed || self.runs_text || self.raises || self.unserializes;
-        let by_name = self.computed_names || self.evals || self.dumps || self.unserializes;
-        if by_name && self.used.iter().flat_map(|used| &used.properties).any(|property| self.celled(property)) {
-            return Err(self.unsupported("A property that holds a reference, reached by its name"));
-        }
         if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
         }
