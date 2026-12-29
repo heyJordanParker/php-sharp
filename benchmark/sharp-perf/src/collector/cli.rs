@@ -150,7 +150,7 @@ fn measure(
         let (instructions, spread) = instructions(command, project)?;
         let (cpu_ms, peak_rss_bytes) = resources(command, project)?;
         let bar = if prefix.is_empty() { Some(1.0) } else { None };
-        metrics.insert(format!("{program}_{prefix}instructions"), Metric { value: instructions, spread, bar });
+        metrics.insert(format!("{program}_{prefix}instructions"), Metric { value: instructions, spread, bar, zero_ok: false, floor: 0.0 });
         metrics.insert(format!("{program}_{prefix}cpu_ms"), shown(cpu_ms));
         metrics.insert(format!("{program}_{prefix}peak_rss_bytes"), shown(peak_rss_bytes));
     }
@@ -161,7 +161,7 @@ fn measure(
 }
 
 fn shown(value: f64) -> Metric {
-    Metric { value, spread: 0.0, bar: None }
+    Metric { value, spread: 0.0, bar: None, zero_ok: false, floor: 0.0 }
 }
 
 fn output(command: &[OsString], folder: &Path) -> Result<String> {
