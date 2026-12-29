@@ -481,9 +481,7 @@ impl Front<'_> {
             };
             let Some(place) = placed.get_mut(position) else {
                 // An argument no parameter takes is read by nothing, so only one that runs code is a call's to make.
-                if matches!(argument, Argument::Positional(_))
-                    && matches!(value, Expression::Literal(_) | Expression::Variable(_))
-                {
+                if matches!(argument, Argument::Positional(_)) && reads_no_code(value) {
                     continue;
                 }
 
@@ -588,6 +586,15 @@ impl Front<'_> {
         }
 
         Ok(mir::Expression::Around(setup, Box::new(mir::Expression::Local(list)), Vec::new()))
+    }
+}
+
+/// Whether reading the value runs no code of the program: a literal, a variable, or a constant of a class.
+fn reads_no_code(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::Literal(_) | Expression::Variable(_) => true,
+        Expression::Access(Access::ClassConstant(access)) => !super::computed::held_by_value(access.class),
+        _ => false,
     }
 }
 

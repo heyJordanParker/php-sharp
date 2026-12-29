@@ -13947,3 +13947,51 @@ final class Visitor
 
     Ok(())
 }
+
+/// An argument a constructor takes no parameter for is dropped, whatever constant it reads.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constant_argument_past_the_parameters_of_a_constructor_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Uid
+{
+    const NIL = 'nil';
+
+    public function __construct(public ?string $value = null)
+    {
+    }
+
+    public static function make(): static
+    {
+        return new static(self::NIL);
+    }
+}
+
+class Empty_ extends Uid
+{
+    public function __construct()
+    {
+        $this->value = 'empty';
+    }
+}
+
+class Maker
+{
+    public static function start(int $none): int
+    {
+        echo Uid::make()->value, Empty_::make()->value, \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Maker.php", source)], b"Maker", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "nilempty\n0\n");
+
+    Ok(())
+}
