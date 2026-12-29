@@ -13814,3 +13814,47 @@ class Child extends Base
 
     Ok(())
 }
+
+/// `$object->$method(...)` makes a closure of the method a value names.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_of_a_method_a_value_names_calls_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Greeter
+{
+    public function hello(string $name): string
+    {
+        return 'hello ' . $name;
+    }
+
+    public static function bye(string $name): string
+    {
+        return 'bye ' . $name;
+    }
+}
+
+class Caller
+{
+    public static function start(int $none): int
+    {
+        $method = 'hello';
+        $closure = (new Greeter())->$method(...);
+        echo $closure('a'), \"\\n\";
+        $static = 'bye';
+        $closure = Greeter::$static(...);
+        echo $closure('b'), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Caller.php", source)], b"Caller", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "hello a\nbye b\n0\n");
+
+    Ok(())
+}
