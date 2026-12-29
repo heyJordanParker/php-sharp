@@ -26,6 +26,15 @@ struct Constructor {
     tester: Ptr,
 }
 
+/// A list as an array of its elements and a length.
+#[derive(Clone, Copy)]
+struct ListSort {
+    element: Ptr,
+    make: Ptr,
+    array: Ptr,
+    length: Ptr,
+}
+
 #[derive(Default)]
 struct Data {
     constructors: HashMap<String, Constructor>,
@@ -40,6 +49,8 @@ enum Global {
     Function(Ptr),
     /// A definition that does not recurse: its parameters and its body, put in the place of each call.
     Macro(Vec<Ptr>, Ptr),
+    /// A definition no call has needed yet: its parameters and its body as written, built at the first call.
+    Written(Term, Term, usize),
 }
 
 type Rows = Vec<(String, Vec<(String, Term)>)>;
@@ -109,6 +120,16 @@ pub(crate) struct Builder {
     pending: Vec<Pending>,
     /// The sorts of the lists.
     lists: HashSet<Ptr>,
+    /// Each list sort: an array and a length.
+    listed: HashMap<Ptr, ListSort>,
+    /// The list sort of each element sort.
+    list_of: HashMap<Ptr, Ptr>,
+    /// A value of each element sort that stands where a list holds nothing.
+    junk: HashMap<Ptr, Ptr>,
+    /// For each map sort, the functions of a pair of maps that name how many keys a merge adds and which.
+    merged: HashMap<Ptr, (Ptr, Ptr)>,
+    /// The function a product of two unknowns is.
+    /// The definitions whose body holds a product, which are written out again at each call.
     /// While a case is asked again on short lists, the most elements a list has.
     within: Option<u32>,
     /// What holds each list a quantifier counts over to that many elements.
@@ -168,6 +189,10 @@ impl Builder {
                 open: HashSet::new(),
                 pending: Vec::new(),
                 lists: HashSet::new(),
+                listed: HashMap::new(),
+                list_of: HashMap::new(),
+                junk: HashMap::new(),
+                merged: HashMap::new(),
                 within: None,
                 limits: Vec::new(),
                 lemmas: HashMap::new(),
@@ -215,13 +240,16 @@ impl Builder {
                 let arguments: Vec<Term> = items[1..].iter().map(|item| resolved(item, names)).collect();
                 if head == "Seq" {
                     let element = self.sort(&arguments[0], &HashMap::new())?;
-                    // SAFETY: a sort of this context.
-                    let sort = unsafe { Z3_mk_seq_sort(self.c, element) };
-                    if self.open.contains(&element) {
-                        self.open.insert(sort);
-                    }
-                    self.lists.insert(sort);
-                    return Ok(sort);
+
+                    return self.list_sort(element);
+                }
+                if head == "Array" {
+                    let domain = self.sort(&arguments[0], &HashMap::new())?;
+                    let range = self.sort(&arguments[1], &HashMap::new())?;
+                    // SAFETY: sorts of this context.
+                    let sort = unsafe { Z3_mk_array_sort(self.c, domain, range) };
+
+                    return self.made(sort, "an array sort");
                 }
                 let sorts: Vec<Ptr> =
                     arguments.iter().map(|item| self.sort(item, &HashMap::new())).collect::<Result<_, _>>()?;
@@ -409,6 +437,44 @@ impl Builder {
     }
 
     /// Binds each `(name sort)` of `rows` to its own constant.
+    /// The definition `name` built from its body, put in the place of its written form.
+    fn unwritten(&mut self, name: &str) -> Result<Option<Global>, String> {
+        let Some(Global::Written(rows, body, _)) = self.globals.get(name).cloned() else {
+            return Ok(self.globals.get(name).cloned());
+        };
+        // The definitions it names are built first, in the order they were written, as building each when it was
+        // written would have.
+        let mut needed = Vec::new();
+        self.pending(&body, &mut needed);
+        needed.sort_by_key(|(_, at)| *at);
+        needed.dedup();
+        for (needed, _) in needed {
+            self.unwritten(&needed)?;
+        }
+        let outer = std::mem::take(&mut self.bound);
+        let mark = self.bound.len();
+        let parameters = self.bind(&rows);
+        let body = parameters.and_then(|parameters| self.term(&body).map(|body| (parameters, body)));
+        self.bound.truncate(mark);
+        self.bound = outer;
+        let (parameters, body) = body?;
+        let built = Global::Macro(parameters, body);
+        self.globals.insert(name.to_owned(), built.clone());
+        Ok(Some(built))
+    }
+
+    /// Each definition not yet built that `term` names, with the place it was written in.
+    fn pending(&self, term: &Term, found: &mut Vec<(String, usize)>) {
+        match term {
+            Term::Atom(name) => {
+                if let Some(Global::Written(_, _, at)) = self.globals.get(&**name) {
+                    found.push((name.to_string(), *at));
+                }
+            }
+            Term::List(items) => items.iter().for_each(|item| self.pending(item, found)),
+        }
+    }
+
     fn bind(&mut self, rows: &Term) -> Result<Vec<Ptr>, String> {
         let mut constants = Vec::new();
         for row in rows.items().into_iter().flatten() {
@@ -445,6 +511,13 @@ impl Builder {
         match self.globals.get(name) {
             Some(Global::Constant(value)) => return Ok(*value),
             Some(Global::Macro(parameters, body)) if parameters.is_empty() => return Ok(*body),
+            Some(Global::Written(..)) => {
+                if let Some(Global::Macro(parameters, body)) = self.unwritten(name)? {
+                    if parameters.is_empty() {
+                        return Ok(body);
+                    }
+                }
+            }
             Some(Global::Function(function)) => {
                 let function = *function;
                 return self.app(function, &[]);
@@ -482,6 +555,24 @@ impl Builder {
     }
 
     fn form(&mut self, whole: &Term, items: &[Term]) -> Result<Ptr, String> {
+        if std::env::var_os("SHARP_Z3_PROFILE").is_none() {
+            return self.shaped(whole, items);
+        }
+        let head = items.first().and_then(Term::name).unwrap_or("(").to_owned();
+        let start = super::ask::spent();
+        let before = PROFILE_CHILD.with(|child| child.replace(0.0));
+        let built = self.shaped(whole, items);
+        let total = super::ask::spent() - start;
+        let own = total - PROFILE_CHILD.with(|child| child.get());
+        PROFILE_CHILD.with(|child| child.set(before + total));
+        let mut table = PROFILE.lock().unwrap();
+        let entry = table.entry(head).or_insert((0.0, 0));
+        entry.0 += own;
+        entry.1 += 1;
+        built
+    }
+
+    fn shaped(&mut self, whole: &Term, items: &[Term]) -> Result<Ptr, String> {
         let Some(head) = items.first() else {
             return Err("an empty term".to_owned());
         };
@@ -492,6 +583,16 @@ impl Builder {
                     let sort = self.sort_of(value);
                     let found = self.found(sort, constructor.name().unwrap_or_default())?;
                     self.app(found.tester, &[value])
+                }
+                [under, constant, of] if under.name() == Some("as") && constant.name() == Some("const") => {
+                    let sort = self.sort(of, &HashMap::new())?;
+                    let value = self.term(&items[1])?;
+                    // SAFETY: an array sort and a value of this context.
+                    let built = unsafe {
+                        let domain = Z3_get_array_sort_domain(self.c, sort);
+                        Z3_mk_const_array(self.c, domain, value)
+                    };
+                    self.made(built, "a constant array")
                 }
                 [under, name, of] if under.name() == Some("as") => {
                     let sort = self.sort(of, &HashMap::new())?;
@@ -507,9 +608,7 @@ impl Builder {
                 let sort = self.sort(&items[2], &HashMap::new())?;
                 let name = items[1].name().unwrap_or_default();
                 if name == "seq.empty" {
-                    // SAFETY: a sequence sort of this context.
-                    let value = unsafe { Z3_mk_seq_empty(self.c, sort) };
-                    return self.made(value, "an empty sequence");
+                    return self.list_empty(sort);
                 }
                 match self.constructor(sort, name) {
                     Some(found) => self.app(found.function, &[]),
@@ -556,10 +655,11 @@ impl Builder {
             }
             for list in lists {
                 let list = self.term(list)?;
-                // SAFETY: a list of this context, held to a number.
+                let held = self.list_length(list)?;
+                // SAFETY: a length of this context, held to a number.
                 let limit = unsafe {
                     let most = Z3_mk_numeral(self.c, digits.as_ptr(), self.sorts["Int"]);
-                    Z3_mk_le(self.c, Z3_mk_seq_length(self.c, list), most)
+                    Z3_mk_le(self.c, held, most)
                 };
                 self.limits.push(self.made(limit, "a limit")?);
             }
@@ -675,7 +775,12 @@ impl Builder {
             return built;
         }
         if let Some(found) = self.globals.get(head).cloned() {
+            let found = match found {
+                Global::Written(..) => self.unwritten(head)?.ok_or("a definition that is not there")?,
+                found => found,
+            };
             return match found {
+                Global::Written(..) => Err(format!("{head} is not built")),
                 Global::Function(function) => self.app(function, arguments),
                 Global::Macro(parameters, body) => {
                     let n = count(&parameters);
@@ -698,13 +803,17 @@ impl Builder {
                     return self.app(found.function, arguments);
                 }
                 "Map.mk" => {
-                    let values = self.sort_of(arguments[1]);
-                    let (keys, values) = (self.element(sort)?, self.element(values)?);
+                    let keys = self.element(sort)?;
+                    // SAFETY: an array sort of this context.
+                    let range = unsafe { Z3_get_array_sort_range(self.c, self.sort_of(arguments[1])) };
+                    let values = self.option_value(range)?;
                     let of = [self.named(keys)?, self.named(values)?];
                     let instance = self.instance("Map", &of, vec![keys, values])?;
                     let found = self.found(instance, head)?;
                     return self.app(found.function, arguments);
                 }
+                "Map.values" => return self.map_values(first),
+                "Map.merge" if arguments.len() == 2 => return self.map_merge(first, arguments[1]),
                 _ => {}
             }
             if let Some(accessor) = self.data.get(&sort).and_then(|data| data.accessors.get(head)).copied() {
@@ -714,6 +823,9 @@ impl Builder {
         if let Some(constructor) = self.constructors.get(head) {
             let function = constructor.function;
             return self.app(function, arguments);
+        }
+        if let Some(built) = self.list_operation(head, whole, arguments) {
+            return built;
         }
         let c = self.c;
         let n = count(arguments);
@@ -775,11 +887,395 @@ impl Builder {
         self.made(term, head)
     }
 
+    /// The value sort an `Option` sort holds.
+    fn option_value(&self, option: Ptr) -> Result<Ptr, String> {
+        self.instances
+            .iter()
+            .find(|((head, _), found)| head == "Option" && **found == option)
+            .map(|((_, sorts), _)| sorts[0])
+            .ok_or_else(|| "an option was expected".to_owned())
+    }
+
+    /// The sort of the lists of `element`: an array from a place to an element, and a length.
+    fn list_sort(&mut self, element: Ptr) -> Result<Ptr, String> {
+        if let Some(sort) = self.list_of.get(&element) {
+            return Ok(*sort);
+        }
+        if self.open.contains(&element) {
+            return Err("a list of a datatype not declared yet".to_owned());
+        }
+        let name = self.named(element)?.to_string();
+        let int = self.sorts["Int"];
+        let names = [self.symbol("list.arr"), self.symbol("list.len")];
+        let symbol = self.kept(&format!("List<{name}>"));
+        // SAFETY: sorts of this context, with room for the one constructor and its two accessors.
+        let (sort, make, accessors) = unsafe {
+            let sorts = [Z3_mk_array_sort(self.c, int, element), int];
+            let mut make = std::ptr::null_mut();
+            let mut accessors = [std::ptr::null_mut(); 2];
+            let sort = Z3_mk_tuple_sort(
+                self.c,
+                symbol,
+                2,
+                names.as_ptr(),
+                sorts.as_ptr(),
+                &raw mut make,
+                accessors.as_mut_ptr(),
+            );
+            (sort, make, accessors)
+        };
+        let sort = self.made(sort, "a list sort")?;
+        self.listed.insert(sort, ListSort { element, make, array: accessors[0], length: accessors[1] });
+        self.list_of.insert(element, sort);
+
+        Ok(sort)
+    }
+
+    fn list_info(&self, term: Ptr) -> Result<ListSort, String> {
+        self.listed.get(&self.sort_of(term)).copied().ok_or_else(|| "a list was expected".to_owned())
+    }
+
+    fn list_array(&mut self, list: Ptr) -> Result<Ptr, String> {
+        let info = self.list_info(list)?;
+        self.app(info.array, &[list])
+    }
+
+    /// The length of `list`, never below 0.
+    fn list_length(&mut self, list: Ptr) -> Result<Ptr, String> {
+        let info = self.list_info(list)?;
+        let raw = self.app(info.length, &[list])?;
+        let zero = self.numeral(0);
+        // SAFETY: terms of this context.
+        let held = unsafe { Z3_mk_ite(self.c, Z3_mk_ge(self.c, raw, zero), raw, zero) };
+        self.made(held, "a length")
+    }
+
+    fn list_make(&mut self, sort: Ptr, array: Ptr, length: Ptr) -> Result<Ptr, String> {
+        let make = self.listed.get(&sort).map(|info| info.make).ok_or("a list sort was expected")?;
+        self.app(make, &[array, length])
+    }
+
+    /// The array that holds the one value nothing is known of at every place, for lists of `element`.
+    fn junk_array(&mut self, element: Ptr) -> Ptr {
+        let junk = match self.junk.get(&element) {
+            Some(junk) => *junk,
+            None => {
+                // SAFETY: a sort of this context.
+                let junk = unsafe { Z3_mk_fresh_const(self.c, c"list.junk".as_ptr(), element) };
+                self.junk.insert(element, junk);
+                junk
+            }
+        };
+        let int = self.sorts["Int"];
+        // SAFETY: a sort and a value of this context.
+        unsafe { Z3_mk_const_array(self.c, int, junk) }
+    }
+
+    fn list_empty(&mut self, sort: Ptr) -> Result<Ptr, String> {
+        let element = self.listed.get(&sort).map(|info| info.element).ok_or("a list sort was expected")?;
+        let array = self.junk_array(element);
+        let zero = self.numeral(0);
+        self.list_make(sort, array, zero)
+    }
+
+    fn list_unit(&mut self, item: Ptr) -> Result<Ptr, String> {
+        let element = self.sort_of(item);
+        let sort = self.list_sort(element)?;
+        let junk = self.junk_array(element);
+        let (zero, one) = (self.numeral(0), self.numeral(1));
+        // SAFETY: an array, a place and an element of this context.
+        let array = unsafe { Z3_mk_store(self.c, junk, zero, item) };
+        self.list_make(sort, array, one)
+    }
+
+    /// `list` with the one item of the list `unit` after its last: a write at the place after the last.
+    fn list_push(&mut self, list: Ptr, unit: Ptr) -> Result<Ptr, String> {
+        let (array, length) = (self.list_array(list)?, self.list_length(list)?);
+        let items = self.list_array(unit)?;
+        let (zero, one) = (self.numeral(0), self.numeral(1));
+        // SAFETY: arrays and places of this context.
+        let (written, total) = unsafe {
+            let item = Z3_simplify(self.c, Z3_mk_select(self.c, items, zero));
+            let sizes = [length, one];
+
+            (Z3_mk_store(self.c, array, length, item), Z3_mk_add(self.c, 2, sizes.as_ptr()))
+        };
+        let sort = self.sort_of(list);
+        self.list_make(sort, written, total)
+    }
+
+    fn list_join(&mut self, first: Ptr, second: Ptr) -> Result<Ptr, String> {
+        let (before, after) = (self.list_array(first)?, self.list_array(second)?);
+        let (left, right) = (self.list_length(first)?, self.list_length(second)?);
+        let int = self.sorts["Int"];
+        let place = self.fresh("list.at", int);
+        // SAFETY: terms of this context.
+        let (array, total) = unsafe {
+            let c = self.c;
+            let inside = Z3_mk_lt(c, place, left);
+            let moved = [place, left];
+            let shifted = Z3_mk_sub(c, 2, moved.as_ptr());
+            let body = Z3_mk_ite(c, inside, Z3_mk_select(c, before, place), Z3_mk_select(c, after, shifted));
+            let sizes = [left, right];
+
+            (Z3_mk_lambda_const(c, 1, [place].as_ptr(), body), Z3_mk_add(c, 2, sizes.as_ptr()))
+        };
+        let sort = self.sort_of(first);
+        self.list_make(sort, array, total)
+    }
+
+    /// Whether `place` is a place of a list of `length` elements.
+    fn in_range(&self, place: Ptr, length: Ptr) -> Ptr {
+        let zero = self.numeral(0);
+        // SAFETY: terms of this context.
+        unsafe {
+            let both = [Z3_mk_le(self.c, zero, place), Z3_mk_lt(self.c, place, length)];
+            Z3_mk_and(self.c, 2, both.as_ptr())
+        }
+    }
+
+    fn list_equal(&mut self, left: Ptr, right: Ptr) -> Result<Ptr, String> {
+        let (first, second) = (self.list_array(left)?, self.list_array(right)?);
+        let (long, longer) = (self.list_length(left)?, self.list_length(right)?);
+        let int = self.sorts["Int"];
+        let place = self.fresh("list.at", int);
+        let inside = self.in_range(place, long);
+        // SAFETY: terms of this context.
+        let built = unsafe {
+            let c = self.c;
+            let same = Z3_mk_eq(c, Z3_mk_select(c, first, place), Z3_mk_select(c, second, place));
+            let each = Z3_mk_forall_const(
+                c,
+                0,
+                1,
+                [place].as_ptr(),
+                0,
+                std::ptr::null(),
+                Z3_mk_implies(c, inside, same),
+            );
+            let parts = [Z3_mk_eq(c, long, longer), each];
+            Z3_mk_and(c, 2, parts.as_ptr())
+        };
+        self.made(built, "an equality of lists")
+    }
+
+    /// The map `first` with each entry of `second` written over it, as a prelude states a merge: a key is there when
+    /// either map has it, and its value is the right map's where that has it. The key list is the left map's, then
+    /// as many keys as the pair has new ones, which are never more than the right map's.
+    fn map_merge(&mut self, first: Ptr, second: Ptr) -> Result<Ptr, String> {
+        let sort = self.sort_of(first);
+        let data = self.data.get(&sort).ok_or("a map was expected")?;
+        let keys_of = data.accessors.get("Map.keys").copied().ok_or("a map with no keys")?;
+        let at_of = data.accessors.get("Map.at").copied().ok_or("a map with no array")?;
+        let make = data.constructors.get("Map.mk").map(|found| found.function).ok_or("a map with no constructor")?;
+        let (keys_a, at_a) = (self.app(keys_of, &[first])?, self.app(at_of, &[first])?);
+        let (keys_b, at_b) = (self.app(keys_of, &[second])?, self.app(at_of, &[second])?);
+        let at_sort = self.sort_of(at_a);
+        // SAFETY: an array sort of this context.
+        let (key_sort, option) = unsafe {
+            (Z3_get_array_sort_domain(self.c, at_sort), Z3_get_array_sort_range(self.c, at_sort))
+        };
+        let tester = self
+            .data
+            .get(&option)
+            .and_then(|data| data.constructors.get("some"))
+            .map(|found| found.tester)
+            .ok_or("an option with no some")?;
+        let key = self.fresh("map.key", key_sort);
+        // SAFETY: arrays and a key of this context.
+        let (right, left) = unsafe { (Z3_mk_select(self.c, at_b, key), Z3_mk_select(self.c, at_a, key)) };
+        let has = self.app(tester, &[right])?;
+        // SAFETY: terms of this context.
+        let at = unsafe {
+            let body = Z3_mk_ite(self.c, has, right, left);
+            Z3_mk_lambda_const(self.c, 1, [key].as_ptr(), body)
+        };
+        let int = self.sorts["Int"];
+        let (new, extra) = match self.merged.get(&sort) {
+            Some(found) => *found,
+            None => {
+                let pair = [sort, sort];
+                // SAFETY: sorts of this context.
+                let found = unsafe {
+                    let extra_sort = Z3_mk_array_sort(self.c, int, key_sort);
+                    (
+                        Z3_mk_func_decl(self.c, self.symbol("map.merge.new"), 2, pair.as_ptr(), int),
+                        Z3_mk_func_decl(self.c, self.symbol("map.merge.keys"), 2, pair.as_ptr(), extra_sort),
+                    )
+                };
+                self.merged.insert(sort, found);
+                found
+            }
+        };
+        let (new, extra) = (self.app(new, &[first, second])?, self.app(extra, &[first, second])?);
+        let (before, length_a, length_b) = (self.list_array(keys_a)?, self.list_length(keys_a)?, self.list_length(keys_b)?);
+        let zero = self.numeral(0);
+        let place = self.fresh("map.place", int);
+        // SAFETY: terms of this context.
+        let (array, total) = unsafe {
+            let c = self.c;
+            // At least the right map's keys that the left map cannot hold, and at most all of the right map's.
+            let spare = [length_b, length_a];
+            let short = Z3_mk_sub(c, 2, spare.as_ptr());
+            let low = Z3_mk_ite(c, Z3_mk_gt(c, short, zero), short, zero);
+            let below = Z3_mk_lt(c, new, low);
+            let above = Z3_mk_gt(c, new, length_b);
+            let clamped = Z3_mk_ite(c, below, low, Z3_mk_ite(c, above, length_b, new));
+            let moved = [place, length_a];
+            let shifted = Z3_mk_sub(c, 2, moved.as_ptr());
+            let inside = Z3_mk_lt(c, place, length_a);
+            let body = Z3_mk_ite(c, inside, Z3_mk_select(c, before, place), Z3_mk_select(c, extra, shifted));
+            let sizes = [length_a, clamped];
+
+            (Z3_mk_lambda_const(c, 1, [place].as_ptr(), body), Z3_mk_add(c, 2, sizes.as_ptr()))
+        };
+        let keys = self.list_make(self.sort_of(keys_a), array, total)?;
+
+        self.app(make, &[keys, at])
+    }
+
+    /// The values of a map, each the value of the key at its place among the keys.
+    fn map_values(&mut self, map: Ptr) -> Result<Ptr, String> {
+        let sort = self.sort_of(map);
+        let data = self.data.get(&sort).ok_or("a map was expected")?;
+        let (keys, at) = (data.accessors.get("Map.keys").copied(), data.accessors.get("Map.at").copied());
+        let (Some(keys), Some(at)) = (keys, at) else {
+            return Err("a map with no keys".to_owned());
+        };
+        let (keys, at) = (self.app(keys, &[map])?, self.app(at, &[map])?);
+        let (key_array, length) = (self.list_array(keys)?, self.list_length(keys)?);
+        // SAFETY: an array sort of this context.
+        let range = unsafe { Z3_get_array_sort_range(self.c, self.sort_of(at)) };
+        let held = self.data.get(&range).and_then(|data| data.accessors.get("val")).copied();
+        let held = held.ok_or("an option with no value")?;
+        let int = self.sorts["Int"];
+        let place = self.fresh("map.at", int);
+        // SAFETY: arrays and a place of this context.
+        let (key, entry) = unsafe {
+            let key = Z3_mk_select(self.c, key_array, place);
+            (key, Z3_mk_select(self.c, at, key))
+        };
+        let value = self.app(held, &[entry])?;
+        let element = self.sort_of(value);
+        // SAFETY: a place and a value of this context.
+        let array = unsafe { Z3_mk_lambda_const(self.c, 1, [place].as_ptr(), value) };
+        let sort = self.list_sort(element)?;
+        self.list_make(sort, array, length)
+    }
+
+    /// The operations on lists, arrays and products, as `head` names one of them, and none for any other.
+    fn list_operation(&mut self, head: &str, whole: &Term, arguments: &[Ptr]) -> Option<Result<Ptr, String>> {
+        let lists = arguments.first().is_some_and(|first| self.listed.contains_key(&self.sort_of(*first)));
+        Some(match head {
+            "select" if arguments.len() == 2 => {
+                // SAFETY: an array and a place of this context.
+                let built = unsafe { Z3_mk_select(self.c, arguments[0], arguments[1]) };
+                self.made(built, "a read")
+            }
+            "store" if arguments.len() == 3 => {
+                // SAFETY: an array, a place and a value of this context.
+                let built = unsafe { Z3_mk_store(self.c, arguments[0], arguments[1], arguments[2]) };
+                self.made(built, "a write")
+            }
+            "=" if lists && arguments.len() == 2 => self.list_equal(arguments[0], arguments[1]),
+            "distinct" if lists && arguments.len() == 2 => self.list_equal(arguments[0], arguments[1]).map(|equal| {
+                // SAFETY: a claim of this context.
+                unsafe { Z3_mk_not(self.c, equal) }
+            }),
+            "seq.len" if arguments.len() == 1 => self.list_length(arguments[0]),
+            "seq.nth" if arguments.len() == 2 => self.list_array(arguments[0]).and_then(|array| {
+                // SAFETY: an array and a place of this context.
+                let built = unsafe { Z3_mk_select(self.c, array, arguments[1]) };
+                self.made(built, "an item")
+            }),
+            "seq.unit" if arguments.len() == 1 => self.list_unit(arguments[0]),
+            "seq.++" if !arguments.is_empty() => {
+                let parts = whole.items().unwrap_or_default();
+                let mut joined = Ok(arguments[0]);
+                for (at, next) in arguments[1..].iter().enumerate() {
+                    let single = parts.get(at + 2).is_some_and(|part| part.head() == Some("seq.unit"));
+                    joined = joined.and_then(|held| if single { self.list_push(held, *next) } else { self.list_join(held, *next) });
+                }
+                joined
+            }
+            "seq.at" if arguments.len() == 2 => (|| {
+                let (array, length) = (self.list_array(arguments[0])?, self.list_length(arguments[0])?);
+                // SAFETY: an array and a place of this context.
+                let item = unsafe { Z3_mk_select(self.c, array, arguments[1]) };
+                let unit = self.list_unit(item)?;
+                let sort = self.sort_of(arguments[0]);
+                let empty = self.list_empty(sort)?;
+                let inside = self.in_range(arguments[1], length);
+                // SAFETY: terms of this context.
+                self.made(unsafe { Z3_mk_ite(self.c, inside, unit, empty) }, "an item")
+            })(),
+            "seq.update" if arguments.len() == 3 => (|| {
+                let (array, length) = (self.list_array(arguments[0])?, self.list_length(arguments[0])?);
+                let unit = self.list_array(arguments[2])?;
+                let zero = self.numeral(0);
+                // SAFETY: arrays and places of this context.
+                let replaced = unsafe {
+                    let item = Z3_mk_select(self.c, unit, zero);
+                    Z3_mk_store(self.c, array, arguments[1], item)
+                };
+                let sort = self.sort_of(arguments[0]);
+                let made = self.list_make(sort, replaced, length)?;
+                let inside = self.in_range(arguments[1], length);
+                // SAFETY: terms of this context.
+                self.made(unsafe { Z3_mk_ite(self.c, inside, made, arguments[0]) }, "an update")
+            })(),
+            "seq.extract" if arguments.len() == 3 => (|| {
+                let (array, length) = (self.list_array(arguments[0])?, self.list_length(arguments[0])?);
+                let (from, most) = (arguments[1], arguments[2]);
+                let (zero, int) = (self.numeral(0), self.sorts["Int"]);
+                let place = self.fresh("list.at", int);
+                // SAFETY: terms of this context.
+                let (moved, size) = unsafe {
+                    let c = self.c;
+                    let shifted = [place, from];
+                    let moved = Z3_mk_lambda_const(
+                        c,
+                        1,
+                        [place].as_ptr(),
+                        Z3_mk_select(c, array, Z3_mk_add(c, 2, shifted.as_ptr())),
+                    );
+                    let rest = [length, from];
+                    let rest = Z3_mk_sub(c, 2, rest.as_ptr());
+                    let shorter = Z3_mk_ite(c, Z3_mk_le(c, most, rest), most, rest);
+                    let inside = [Z3_mk_le(c, zero, from), Z3_mk_lt(c, from, length), Z3_mk_gt(c, most, zero)];
+                    (moved, Z3_mk_ite(c, Z3_mk_and(c, 3, inside.as_ptr()), shorter, zero))
+                };
+                let sort = self.sort_of(arguments[0]);
+                self.list_make(sort, moved, size)
+            })(),
+            "seq.contains" if arguments.len() == 2 => (|| {
+                let Some([_, _, unit]) = whole.items() else {
+                    return Err("a list that contains".to_owned());
+                };
+                let Some([_, item]) = unit.items().filter(|_| unit.head() == Some("seq.unit")) else {
+                    return Err(format!("a list that contains more than one item in {whole}"));
+                };
+                let item = self.term(item)?;
+                let (array, length) = (self.list_array(arguments[0])?, self.list_length(arguments[0])?);
+                let int = self.sorts["Int"];
+                let place = self.fresh("list.at", int);
+                let inside = self.in_range(place, length);
+                // SAFETY: terms of this context.
+                let built = unsafe {
+                    let c = self.c;
+                    let held = [inside, Z3_mk_eq(c, Z3_mk_select(c, array, place), item)];
+                    Z3_mk_exists_const(c, 0, 1, [place].as_ptr(), 0, std::ptr::null(), Z3_mk_and(c, 2, held.as_ptr()))
+                };
+                self.made(built, "a membership")
+            })(),
+            "seq.indexof" | "seq.prefixof" | "seq.suffixof" => Err(format!("no list operation {head}")),
+            _ => return None,
+        })
+    }
+
     /// The element sort of the sequence sort `sort`.
     fn element(&self, sort: Ptr) -> Result<Ptr, String> {
-        // SAFETY: a sort of this context.
-        let element = unsafe { Z3_get_seq_sort_basis(self.c, sort) };
-        self.made(element, "an element")
+        self.listed.get(&sort).map(|info| info.element).ok_or_else(|| "a list was expected".to_owned())
     }
 
     /// The text that names `sort`, for the datatypes made over it.
@@ -858,11 +1354,10 @@ impl Builder {
                 self.globals.insert(name.to_owned(), Global::Function(function));
             }
             "define-fun" => {
-                let mark = self.bound.len();
-                let parameters = self.bind(&items[2])?;
-                let body = self.term(&items[4]);
-                self.bound.truncate(mark);
-                self.globals.insert(name.to_owned(), Global::Macro(parameters, body?));
+                self.globals.insert(name.to_owned(), Global::Written(items[2].clone(), items[4].clone(), self.written.len()));
+                if std::env::var_os("SHARP_Z3_EAGER").is_some() {
+                    self.unwritten(name)?;
+                }
                 let names = items[2].items().unwrap_or_default().iter();
                 let names = names.filter_map(|row| row.items()?.first()?.name().map(str::to_owned)).collect();
                 self.written.insert(name.to_owned(), (names, items[4].clone()));
@@ -959,6 +1454,16 @@ impl Builder {
     /// Holds each list of `term` to `length` elements at most: itself, or a field of the one case its datatype has.
     fn shorten(&mut self, term: Ptr, length: u32, depth: usize) -> Result<(), String> {
         let sort = self.sort_of(term);
+        if self.listed.contains_key(&sort) {
+            let held = self.list_length(term)?;
+            let most = c_string(&length.to_string());
+            // SAFETY: a length of this context, held to a number.
+            unsafe {
+                let most = Z3_mk_numeral(self.c, most.as_ptr(), self.sorts["Int"]);
+                self.limits.push(Z3_mk_le(self.c, held, most));
+            }
+            return Ok(());
+        }
         if self.lists.contains(&sort) {
             let most = c_string(&length.to_string());
             // SAFETY: a list of this context, held to a number.
@@ -1050,13 +1555,27 @@ impl Builder {
                     Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, low, int));
                     Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, int, high));
                 }
-                let most = self.numeral(3);
-                for &list in &lists {
-                    let length = Z3_mk_seq_length(self.c, list);
-                    Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, length, most));
-                }
+            }
+            let most = self.numeral(3);
+            for &list in &lists {
+                let length = if self.listed.contains_key(&self.sort_of(list)) {
+                    self.list_length(list)?
+                } else {
+                    // SAFETY: a list of this context.
+                    unsafe { Z3_mk_seq_length(self.c, list) }
+                };
+                // SAFETY: a length and a number of this context.
+                unsafe { Z3_solver_assert(self.c, self.solver, Z3_mk_le(self.c, length, most)) };
             }
             let mut found = self.check_of(&mut left);
+            if std::env::var_os("SHARP_Z3_DUMP").is_some() {
+                let said = match &found {
+                    Answer::Proven => "proven".to_owned(),
+                    Answer::Broken(values) => format!("broken {}", values.chars().take(160).collect::<String>()),
+                    Answer::Unknown(why) => format!("unknown {why}"),
+                };
+                eprintln!("Z3Q bound {bound} ints {} lists {} {said}", ints.len(), lists.len());
+            }
             let broken = matches!(found, Answer::Broken(_));
             let mut zeroed = 0;
             for &int in ints.iter().take(if broken { 16 } else { 0 }) {
@@ -1118,6 +1637,18 @@ impl Builder {
         if depth == 0 {
             return Ok(());
         }
+        if self.listed.contains_key(&sort) {
+            lists.push(term);
+            let array = self.list_array(term)?;
+            for place in 0..3 {
+                let place = self.numeral(place);
+                // SAFETY: an array of this context and a place in it.
+                let item = unsafe { Z3_mk_select(self.c, array, place) };
+                let item = self.made(item, "an item")?;
+                self.leaves(item, depth - 1, ints, lists)?;
+            }
+            return Ok(());
+        }
         if self.lists.contains(&sort) {
             lists.push(term);
             for place in 0..3 {
@@ -1141,9 +1672,15 @@ impl Builder {
         let Some(data) = self.data.get(&sort) else {
             return Ok(());
         };
+        let held_keys = data.accessors.get("Map.keys").copied().zip(data.accessors.get("Map.at").copied());
         let mut fields: Vec<(&String, &Vec<Ptr>)> = data.fields.iter().collect();
         fields.sort_by_key(|(name, _)| *name);
-        for accessor in fields.into_iter().flat_map(|(_, accessors)| accessors.clone()).collect::<Vec<_>>() {
+        let accessors: Vec<Ptr> = fields.into_iter().flat_map(|(_, accessors)| accessors.clone()).collect();
+        if held_keys.is_some() {
+            // The keys are no value of the map, and its places hold what it is.
+            return Ok(());
+        }
+        for accessor in accessors {
             let field = self.app(accessor, &[term])?;
             self.leaves(field, depth - 1, ints, lists)?;
         }
@@ -1238,6 +1775,32 @@ impl Builder {
         }
     }
 
+    /// How many quantifiers, lambdas and unknown products the solver holds, as its own printout counts them.
+    pub(crate) fn shape(&self) -> String {
+        // SAFETY: the solver of this context.
+        let all = text(unsafe { Z3_solver_to_string(self.c, self.solver) });
+        let found = |word: &str| all.matches(word).count();
+
+        let mut operations: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for part in all.split("(str.").skip(1) {
+            let name: String = part.chars().take_while(|one| one.is_alphanumeric() || "_.+".contains(*one)).collect();
+            operations.insert(format!("str.{name}"));
+        }
+        let strings = all.contains("String");
+        let literals = all.contains(" \"") || all.contains("(\"");
+
+        format!(
+            "Z=forall:{},exists:{},lambda:{},nl:{} T=string:{}+literal:{}+{}",
+            found("(forall"),
+            found("(exists"),
+            found("(lambda"),
+            found("(nl.mul"),
+            u8::from(strings),
+            u8::from(literals),
+            operations.into_iter().collect::<Vec<_>>().join("+")
+        )
+    }
+
     pub(crate) fn check(&mut self) -> Answer {
         // SAFETY: the solver of this context, its model while this call reads it.
         unsafe {
@@ -1273,8 +1836,30 @@ impl Builder {
     }
 }
 
+/// Adds `seconds` under `name` to the profile `SHARP_Z3_PROFILE` names.
+pub(crate) fn profiled(name: &str, seconds: f64) {
+    let mut table = PROFILE.lock().unwrap();
+    let entry = table.entry(name.to_owned()).or_insert((0.0, 0));
+    entry.0 += seconds;
+    entry.1 += 1;
+}
+
+thread_local! {
+    static PROFILE_CHILD: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+static PROFILE: std::sync::Mutex<std::collections::BTreeMap<String, (f64, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 impl Drop for Builder {
     fn drop(&mut self) {
+        if let Some(path) = std::env::var_os("SHARP_Z3_PROFILE") {
+            let table = PROFILE.lock().unwrap();
+            let mut rows: Vec<_> = table.iter().collect();
+            rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+            let text: String = rows.iter().take(60).map(|(head, (own, count))| format!("{own:.4} {count} {head}\n")).collect();
+            let _ = std::fs::write(path, text);
+        }
         // SAFETY: the solver, not used again.
         unsafe { Z3_solver_dec_ref(self.c, self.solver) };
     }

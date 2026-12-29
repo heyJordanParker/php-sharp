@@ -321,6 +321,12 @@ impl Shown {
             return Some(Written::new(format!("{value} is {}", case_name(constructor.name()?)), COMPARISON));
         }
         let name = head.name()?;
+        if name.starts_with("List<") && arguments.len() == 2 {
+            return self.listed(&arguments[0], &arguments[1]);
+        }
+        if name.trim_matches('|').starts_with("Map.mk") && arguments.len() == 2 {
+            return self.mapped(&arguments[1]);
+        }
         let infix = |operator: &str, binds: u8| -> Option<Written> {
             let parts: Option<Vec<String>> = arguments
                 .iter()
@@ -373,6 +379,65 @@ impl Shown {
             }
             _ => self.named(name, arguments),
         }
+    }
+
+    /// The writes over a constant array, last write first, and the value the array holds elsewhere.
+    fn array(term: &Term) -> Option<(Vec<(Term, Term)>, Term)> {
+        let (mut stores, mut at) = (Vec::new(), term);
+        loop {
+            let items = at.items()?;
+            if items.len() == 4 && items[0].name() == Some("store") {
+                stores.push((items[2].clone(), items[3].clone()));
+                at = &items[1];
+            } else if items.len() == 2 && items[0].name() == Some("const") {
+                return Some((stores, items[1].clone()));
+            } else {
+                return None;
+            }
+        }
+    }
+
+    /// A list the solver printed as an array and a length, as `[1, 2]`.
+    fn listed(&self, array: &Term, length: &Term) -> Option<Written> {
+        // A negative length is no place at all, as a list's length reads it.
+        let length: usize = match length.name() {
+            Some(digits) => digits.parse().ok().filter(|length| *length <= 20)?,
+            None if length.head() == Some("-") => 0,
+            None => return None,
+        };
+        let (stores, default) = Self::array(array)?;
+        let items: Option<Vec<String>> = (0..length)
+            .map(|place| {
+                let key = Term::atom(&place.to_string());
+                let value = stores.iter().find(|(at, _)| *at == key).map_or(&default, |(_, value)| value);
+                Some(self.write(value)?.at(TERNARY))
+            })
+            .collect();
+
+        Some(Written::new(format!("[{}]", items?.join(", ")), PRIMARY))
+    }
+
+    /// A map the solver printed as an array of options, as `["a": 1]`.
+    fn mapped(&self, array: &Term) -> Option<Written> {
+        let (stores, default) = Self::array(array)?;
+        if default.name().and_then(|name| name.split('!').next()) != Some("none") {
+            return None;
+        }
+        let mut seen: Vec<&Term> = Vec::new();
+        let mut entries = Vec::new();
+        for (key, value) in &stores {
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            if let Some([some, held]) = value.items()
+                && some.name().and_then(|name| name.split('!').next()) == Some("some")
+            {
+                entries.push(format!("{}: {}", self.write(key)?.at(TERNARY), self.write(held)?.at(TERNARY)));
+            }
+        }
+
+        Some(Written::new(format!("[{}]", entries.join(", ")), PRIMARY))
     }
 
     /// A constructor, a field or a method of the code, applied to `arguments`.

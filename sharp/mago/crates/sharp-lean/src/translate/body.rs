@@ -449,9 +449,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let name = self.checked.names().resolve(&generic.name).unwrap_or(generic.name.value);
                 let sides = match (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice()) {
                     ("List", [element]) => vec![(value.to_owned(), element)],
-                    ("Map", [key, element]) => {
-                        vec![(format!("(Map.keys {value})"), key), (format!("(Map.values {value})"), element)]
-                    }
+                    ("Map", [key, _]) => vec![(format!("(Map.keys {value})"), key)],
                     _ => return None,
                 };
                 let mut parts = Vec::new();
@@ -459,6 +457,14 @@ impl<'body, 'program> Body<'body, 'program> {
                     let held = self.fresh();
                     if let Some(range) = self.range(Some(hint), &held) {
                         parts.push(all_elements(&held, &side, &range));
+                    }
+                }
+                if let ("Map", [key, element]) =
+                    (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice())
+                {
+                    let held = self.fresh();
+                    if let Some(range) = self.range(Some(element), &held) {
+                        parts.push(smt::all_values(&held, value, &self.r#type(key), &range));
                     }
                 }
 
@@ -476,14 +482,9 @@ impl<'body, 'program> Body<'body, 'program> {
             Hint::Integer(_) => "0".to_owned(),
             Hint::Nullable(_) => format!("(as none {sort})"),
             Hint::Generic(generic) if generic.type_arguments.arguments.len() == 2 => {
-                let sides: Vec<String> = generic
-                    .type_arguments
-                    .arguments
-                    .iter()
-                    .map(|hint| format!("(as seq.empty (Seq {}))", self.r#type(hint)))
-                    .collect();
+                let sides: Vec<String> = generic.type_arguments.arguments.iter().map(|hint| self.r#type(hint)).collect();
 
-                format!("(Map.mk {})", sides.join(" "))
+                smt::empty_map(&sides[0], &sides[1])
             }
             _ => format!("(as seq.empty {sort})"),
         }
@@ -525,12 +526,14 @@ impl<'body, 'program> Body<'body, 'program> {
                         Some(all_elements(&held, value, &valid))
                     }
                     ("Map", [key, element]) => {
-                        let mut parts = vec![smt::map_distinct(value)];
-                        for (side, hint) in [("Map.keys", key), ("Map.values", element)] {
-                            let held = self.fresh();
-                            if let Some(valid) = self.checks(Some(hint), &held) {
-                                parts.push(all_elements(&held, &format!("({side} {value})"), &valid));
-                            }
+                        let mut parts = vec![smt::map_distinct(value, &self.r#type(key))];
+                        let held = self.fresh();
+                        if let Some(valid) = self.checks(Some(key), &held) {
+                            parts.push(all_elements(&held, &format!("(Map.keys {value})"), &valid));
+                        }
+                        let held = self.fresh();
+                        if let Some(valid) = self.checks(Some(element), &held) {
+                            parts.push(smt::all_values(&held, value, &self.r#type(key), &valid));
                         }
                         Some(smt::all(&parts))
                     }
@@ -1542,17 +1545,20 @@ impl<'body, 'program> Body<'body, 'program> {
         elements: &(TUnion, TUnion),
         (lhs, rhs): (&str, &str),
     ) -> String {
+        // Two maps of plain values are equal when they hold the same entries, as an array of options is equal.
+        if keyed && matches!(self.kind(&elements.1), Kind::Int | Kind::Bool | Kind::String) {
+            return format!("(= (Map.at {lhs}) (Map.at {rhs}))");
+        }
         let (a, b, at) = (self.fresh(), self.fresh(), self.fresh());
         let element = self.nested_lines(|body| body.equal(span, (&elements.0, &elements.1), (&a, &b), false));
         let equal = smt::fold(&element, "Bool");
         let (length, left, right, found) = if keyed {
             let key = format!("(seq.nth (Map.keys {lhs}) {at})");
-            let held = format!("(seq.indexof (Map.keys {rhs}) (seq.unit {key}) 0)");
             (
                 format!("(Map.keys {lhs})"),
-                format!("(seq.nth (Map.values {lhs}) {at})"),
-                format!("(seq.nth (Map.values {rhs}) {held})"),
-                format!("(seq.contains (Map.keys {rhs}) (seq.unit {key}))"),
+                format!("(val (select (Map.at {lhs}) {key}))"),
+                format!("(val (select (Map.at {rhs}) {key}))"),
+                format!("((_ is some) (select (Map.at {rhs}) {key}))"),
             )
         } else {
             (lhs.to_owned(), format!("(seq.nth {lhs} {at})"), format!("(seq.nth {rhs} {at})"), "true".to_owned())
@@ -2698,16 +2704,14 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let returns = if pure { kept.clone() } else { format!("(Res {kept})") };
         let nil = match keys {
-            Some((_, key)) if name == "filter" => {
-                format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {element})))")
-            }
+            Some((_, key)) if name == "filter" => smt::empty_map(key, element),
             _ => format!("(as seq.empty {kept})"),
         };
         let next = |test: &str, rest: &str| match keys {
             _ if name == "map" => format!("(seq.++ (seq.unit {test}) {rest})"),
             Some((keys, _)) => format!(
                 "(ite {test} (Map.mk (seq.++ (seq.unit (seq.nth {keys} {at})) (Map.keys {rest})) \
-                 (seq.++ (seq.unit {parameter}) (Map.values {rest}))) {rest})"
+                 (store (Map.at {rest}) (seq.nth {keys} {at}) (some {parameter}))) {rest})"
             ),
             None => format!("(ite {test} (seq.++ (seq.unit {parameter}) {rest}) {rest})"),
         };
@@ -2815,7 +2819,7 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let mut map: Option<String> = None;
         for element in &array.elements {
-            let empty = || format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {value})))");
+            let empty = || smt::empty_map(&key, &value);
             match element {
                 ArrayElement::KeyValue(entry) => {
                     let key = self.value(entry.key);
@@ -2835,7 +2839,7 @@ impl<'body, 'program> Body<'body, 'program> {
             }
         }
 
-        map.unwrap_or_else(|| format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {value})))"))
+        map.unwrap_or_else(|| smt::empty_map(&key, &value))
     }
 
     /// A `Map` member a law reads, spec section 28, as the function of `Sharp/Lean/Map.lean` of its name, one of
@@ -2870,7 +2874,7 @@ impl<'body, 'program> Body<'body, 'program> {
             ("isNotEmpty", []) => format!("(> {count} 0)"),
             ("keys", []) => format!("(Map.keys {map})"),
             ("values", []) => format!("(Map.values {map})"),
-            ("has", [key]) => format!("(seq.contains (Map.keys {map}) (seq.unit {key}))"),
+            ("has", [key]) => format!("((_ is some) (select (Map.at {map}) {key}))"),
             ("get", [key]) => self.map_get(call.object, &map, key),
             _ => {
                 let mut parts = vec![format!("Sharp.Map.{name}"), map];
@@ -3239,6 +3243,12 @@ impl<'body, 'program> Body<'body, 'program> {
             })
             .collect();
         let arguments = self.arguments(list, &[])?;
+        // A string's length is its count of characters, which the solver's own text sort counts as well.
+        if std::env::var_os("SHARP_Z3_NOSTRLEN").is_none()
+            && name.as_bytes() == b"mb_strlen"
+            && arguments.len() == 2 && arguments[1].eq_ignore_ascii_case("\"UTF-8\"") {
+            return Some(format!("(str.len {})", arguments[0]));
+        }
         let arguments: Vec<(String, String)> = sorts.into_iter().zip(arguments).collect();
 
         Some(smt::opaque(&String::from_utf8_lossy(name.as_bytes()), &arguments, result))

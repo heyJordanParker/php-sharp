@@ -28,6 +28,24 @@ unsafe extern "C" {
     pub(crate) fn Z3_mk_int_sort(c: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_string_sort(c: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_seq_sort(c: Ptr, element: Ptr) -> Ptr;
+    pub(crate) fn Z3_mk_array_sort(c: Ptr, domain: Ptr, range: Ptr) -> Ptr;
+    pub(crate) fn Z3_get_array_sort_domain(c: Ptr, sort: Ptr) -> Ptr;
+    pub(crate) fn Z3_get_array_sort_range(c: Ptr, sort: Ptr) -> Ptr;
+    pub(crate) fn Z3_mk_tuple_sort(
+        c: Ptr,
+        name: Ptr,
+        count: c_uint,
+        names: *const Ptr,
+        sorts: *const Ptr,
+        make: *mut Ptr,
+        projections: *mut Ptr,
+    ) -> Ptr;
+    pub(crate) fn Z3_mk_select(c: Ptr, array: Ptr, at: Ptr) -> Ptr;
+    pub(crate) fn Z3_mk_store(c: Ptr, array: Ptr, at: Ptr, value: Ptr) -> Ptr;
+    pub(crate) fn Z3_mk_const_array(c: Ptr, domain: Ptr, value: Ptr) -> Ptr;
+    pub(crate) fn Z3_mk_lambda_const(c: Ptr, count: c_uint, bound: *const Ptr, body: Ptr) -> Ptr;
+    pub(crate) fn Z3_is_numeral_ast(c: Ptr, term: Ptr) -> bool;
+    pub(crate) fn Z3_simplify(c: Ptr, term: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_uninterpreted_sort(c: Ptr, name: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_datatype_sort(c: Ptr, name: Ptr, count: c_uint, parameters: *const Ptr) -> Ptr;
     pub(crate) fn Z3_mk_constructor(

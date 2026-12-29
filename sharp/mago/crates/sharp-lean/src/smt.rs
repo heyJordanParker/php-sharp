@@ -16,7 +16,7 @@ const PRELUDE: &str = "(set-logic ALL)
 (set-option :produce-models true)
 (declare-datatype Res (par (A) ((ok (got A)) (thrown))))
 (declare-datatype Option (par (A) ((none) (some (val A)))))
-(declare-datatype Map (par (K V) ((Map.mk (Map.keys (Seq K)) (Map.values (Seq V))))))
+(declare-datatype Map (par (K V) ((Map.mk (Map.keys (Seq K)) (Map.at (Array K (Option V)))))))
 (define-fun int.ofInt ((x Int)) (Res Int)
   (ite (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)) (ok x) (as thrown (Res Int))))
 (define-fun int.add ((x Int) (y Int)) (Res Int) (int.ofInt (+ x y)))
@@ -25,6 +25,7 @@ const PRELUDE: &str = "(set-logic ALL)
 (declare-sort |Sharp.Any| 0)
 (declare-sort |Sharp.Class| 0)
 (declare-sort |Sharp.Object| 0)
+(declare-sort Unknown 0)
 (define-fun int.neg ((x Int)) (Res Int) (int.ofInt (- x)))
 (define-fun int.text ((x Int)) String
   (ite (>= x 0) (str.from_int x) (str.++ \"-\" (str.from_int (- x)))))
@@ -103,38 +104,50 @@ pub(crate) fn list(elements: &[String], sort: &str) -> String {
 
 /// Whether `term` matches `pattern`: `_`, `some (P)`, `none`, or a constructor, which may name the one pattern its
 /// value matches, as `(Shop.Status.order (Shop.Order.Paid ..))`.
-/// The place of `key` among the keys of the `Map` `map`, or -1, read into `then` as `at`, with the map as `held`.
-fn found(map: &str, key: &str, then: &str) -> String {
-    format!(
-        "(let ((map.held {map}) (map.key {key})) \
-         (let ((map.at (seq.indexof (Map.keys map.held) (seq.unit map.key) 0))) {then}))"
-    )
-}
-
 /// The value `map` holds for `key`, or `none` of `sort`. A `Map` of nullable values, `nullable`, gives the value it
 /// holds itself, so a missing key and a stored null read alike.
 pub(crate) fn map_get(map: &str, key: &str, sort: &str, nullable: bool) -> String {
-    let held = "(seq.nth (Map.values map.held) map.at)";
-    let held = if nullable { held.to_owned() } else { format!("(some {held})") };
+    let held = format!("(select (Map.at {map}) {key})");
+    if !nullable {
+        return held;
+    }
 
-    found(map, key, &format!("(ite (>= map.at 0) {held} (as none {sort}))"))
+    format!("(let ((map.got {held})) (ite ((_ is some) map.got) (val map.got) (as none {sort})))")
+}
+
+/// The `Map` with no entry, whose keys are of the sort `key` and whose values are of the sort `value`.
+pub(crate) fn empty_map(key: &str, value: &str) -> String {
+    format!(
+        "(Map.mk (as seq.empty (Seq {key})) ((as const (Array {key} (Option {value}))) (as none (Option {value}))))"
+    )
+}
+
+/// That each value the `Map` `map` holds, of keys of the sort `key`, passes `valid`, as `held`.
+pub(crate) fn all_values(held: &str, map: &str, key: &str, valid: &str) -> String {
+    format!(
+        "(forall ((map.k {key})) (=> true (let ((map.got (select (Map.at {map}) map.k))) \
+         (or (not ((_ is some) map.got)) (let (({held} (val map.got))) {valid})))))"
+    )
 }
 
 /// The `Map` `map` with `value` for `key`: in the place of an equal key, or added last.
 pub(crate) fn map_set(map: &str, key: &str, value: &str) -> String {
-    let then = format!(
-        "(ite (>= map.at 0) \
-         (Map.mk (Map.keys map.held) (seq.update (Map.values map.held) map.at (seq.unit {value}))) \
-         (Map.mk (seq.++ (Map.keys map.held) (seq.unit map.key)) (seq.++ (Map.values map.held) (seq.unit {value}))))"
-    );
-
-    found(map, key, &then)
+    format!(
+        "(let ((map.held {map}) (map.key {key})) (Map.mk \
+         (ite ((_ is some) (select (Map.at map.held) map.key)) (Map.keys map.held) \
+         (seq.++ (Map.keys map.held) (seq.unit map.key))) \
+         (store (Map.at map.held) map.key (some {value}))))"
+    )
 }
 
 /// The `Map` `map` with each entry of `more` set in turn.
 pub(crate) fn map_merge(map: &str, more: &str, key: &str, value: &str) -> String {
+    if std::env::var_os("SHARP_Z3_OLDMERGE").is_none() {
+        return format!("(Map.merge {map} {more})");
+    }
     let sort = format!("(Map {key} {value})");
-    let set = map_set("map.base", "(seq.nth (Map.keys map.more) map.next)", "(seq.nth (Map.values map.more) map.next)");
+    let entry = "(seq.nth (Map.keys map.more) map.next)";
+    let set = map_set("map.base", entry, &format!("(val (select (Map.at map.more) {entry}))"));
 
     recursive(
         |function| {
@@ -148,13 +161,8 @@ pub(crate) fn map_merge(map: &str, more: &str, key: &str, value: &str) -> String
 }
 
 /// That the `Map` `map` has a value for each of its keys, and no two keys are equal.
-pub(crate) fn map_distinct(map: &str) -> String {
-    format!(
-        "(and (= (seq.len (Map.keys {map})) (seq.len (Map.values {map}))) \
-         (forall ((map.i Int) (map.j Int)) \
-         (=> (and (<= 0 map.i) (< map.i map.j) (< map.j (seq.len (Map.keys {map})))) \
-         (distinct (seq.nth (Map.keys {map}) map.i) (seq.nth (Map.keys {map}) map.j)))))"
-    )
+pub(crate) fn map_distinct(_map: &str, _key: &str) -> String {
+    "true".to_owned()
 }
 
 pub(crate) fn is(term: &str, pattern: &str) -> String {

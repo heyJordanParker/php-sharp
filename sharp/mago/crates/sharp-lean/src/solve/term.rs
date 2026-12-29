@@ -500,10 +500,193 @@ fn asked_keys(term: &Term, seen: &mut HashSet<Term>, out: &mut Vec<(Term, Term)>
     }
 }
 
+/// How a fold's last step builds its result: it keeps every place, or a part of them, of a list or of a map.
+enum Step {
+    Maps,
+    Filters,
+    FiltersMap,
+}
+
+/// The shape of `step`, the value a fold gives at a place that is in the list, where `rest` says it is the fold's own call.
+fn shape_of(step: &Term, rest: &dyn Fn(&Term) -> bool) -> Option<Step> {
+    let unit_then = |term: &Term| {
+        term.head() == Some("seq.++")
+            && term.items().is_some_and(|parts| parts.len() == 3 && parts[1].head() == Some("seq.unit") && rest(&parts[2]))
+    };
+    if unit_then(step) {
+        return Some(Step::Maps);
+    }
+    let parts = step.items().filter(|parts| step.head() == Some("ite") && parts.len() == 4)?;
+    if unit_then(&parts[2]) && rest(&parts[3]) {
+        return Some(Step::Filters);
+    }
+    if parts[2].head() == Some("Map.mk") && rest(&parts[3]) {
+        return Some(Step::FiltersMap);
+    }
+
+    None
+}
+
+/// The shape of the first `(ok value)` inside `term` whose value is the last step of a fold, as a fold that can throw
+/// wraps its result.
+fn ok_shape(term: &Term, rest: &dyn Fn(&Term) -> bool) -> Option<Step> {
+    let items = term.items()?;
+    if term.head() == Some("ok")
+        && items.len() == 2
+        && let Some(shape) = shape_of(&items[1], rest)
+    {
+        return Some(shape);
+    }
+
+    items.iter().find_map(|item| ok_shape(item, rest))
+}
+
+/// The fact about the length of `call`, a call of a fold that maps a list, filters a list or filters a map: a map keeps
+/// each place, so its length is what is left of the list from the place `call` starts at, and a filter's is at most that.
+/// `body` is `(ite past empty (let ((item …)) step))`, and `step` says which of the three the fold is. A fold that can
+/// throw gives a value inside `ok`, and the fact holds of the value where the call is one.
+fn counted(call: &Term, sort: &Term, body: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines) -> Vec<Term> {
+    let Some(facts) = counting(call, sort, body, scope, defines) else {
+        return Vec::new();
+    };
+
+    facts
+}
+
+fn counting(
+    call: &Term,
+    sort: &Term,
+    body: &Term,
+    scope: &HashMap<Arc<str>, Term>,
+    defines: &Defines,
+) -> Option<Vec<Term>> {
+    let head = call.head()?;
+    let items = call.items()?;
+    let [_, _, _, walked] = body.items()? else {
+        return None;
+    };
+    if walked.head() != Some("let") {
+        return None;
+    }
+    let [_, bound, chosen] = walked.items()? else {
+        return None;
+    };
+    let thrown = sort.head() == Some("Res");
+    let inner = if thrown { sort.items()?.get(1)? } else { sort };
+    let mut named = HashSet::new();
+    chosen.atoms(&mut named);
+    if !named.contains(head) {
+        return None;
+    }
+    let rest = |term: &Term| if thrown { term.name().is_some() } else { term.head() == Some(head) };
+    let shape = if thrown { ok_shape(chosen, &rest)? } else { shape_of(chosen, &rest)? };
+    let (list, at) = match (inner.head(), &shape) {
+        (Some("Seq"), Step::Maps | Step::Filters) => (items.get(1)?.clone(), items.get(2)?.clone()),
+        (Some("Map"), Step::FiltersMap) => (items.get(2)?.clone(), items.get(3)?.clone()),
+        _ => return None,
+    };
+    let value = if thrown { Term::list(vec![Term::atom("got"), call.clone()]) } else { call.clone() };
+    let result = if matches!(shape, Step::FiltersMap) { Term::list(vec![Term::atom("Map.keys"), value.clone()]) } else { value.clone() };
+    let atom = Term::atom;
+    let list_of = |parts: Vec<Term>| Term::list(parts);
+    let length = |term: &Term| list_of(vec![atom("seq.len"), term.clone()]);
+    let left = list_of(vec![
+        atom("ite"),
+        list_of(vec![atom(">="), at.clone(), length(&list)]),
+        atom("0"),
+        list_of(vec![atom("-"), length(&list), at.clone()]),
+    ]);
+    let relation = if matches!(shape, Step::Maps) { "=" } else { "<=" };
+    let claim = list_of(vec![atom(relation), length(&result), left.clone()]);
+    let guard = |claim: Term| {
+        if thrown {
+            let is_ok = list_of(vec![list_of(vec![atom("_"), atom("is"), atom("ok")]), call.clone()]);
+            list_of(vec![atom("=>"), is_ok, claim])
+        } else {
+            claim
+        }
+    };
+    let mut facts = vec![list_of(vec![atom("assert"), guard(claim)])];
+
+    // A fold with no throw also says which items it keeps, as its own induction does: a map has, at each place, what
+    // the lambda gives of the item that many places on, and a filter that keeps every item from `at` on is the list
+    // from there.
+    if !thrown && matches!(inner.head(), Some("Seq")) {
+        let binding = bound.items()?.first()?.items()?;
+        let [Term::Atom(item), _] = binding else {
+            return Some(facts);
+        };
+        let holder = |index: Term, test: &Term| {
+            let read = list_of(vec![
+                atom("let"),
+                list_of(vec![list_of(vec![Term::Atom(item.clone()), list_of(vec![atom("seq.nth"), list.clone(), index])])]),
+                test.clone(),
+            ]);
+            inline(&read, scope, defines)
+        };
+        let place = atom("walk!j");
+        let inside = |upper: Term| {
+            list_of(vec![
+                atom("and"),
+                list_of(vec![atom("<="), atom("0"), place.clone()]),
+                list_of(vec![atom("<"), place.clone(), upper]),
+            ])
+        };
+        match shape {
+            Step::Maps => {
+                let step = chosen.items()?.get(1)?;
+                let test = step.items()?.get(1)?;
+                let read = holder(list_of(vec![atom("+"), at.clone(), place.clone()]), test);
+                let same = list_of(vec![atom("="), list_of(vec![atom("seq.nth"), value.clone(), place.clone()]), read]);
+                let each = list_of(vec![
+                    atom("forall"),
+                    list_of(vec![list_of(vec![place.clone(), atom("Int")])]),
+                    list_of(vec![atom("=>"), inside(left.clone()), same]),
+                ]);
+                facts.push(list_of(vec![atom("assert"), each]));
+            }
+            Step::Filters => {
+                let test = chosen.items()?.get(1)?;
+                let all = list_of(vec![
+                    atom("forall"),
+                    list_of(vec![list_of(vec![place.clone(), atom("Int")])]),
+                    list_of(vec![
+                        atom("=>"),
+                        list_of(vec![
+                            atom("and"),
+                            list_of(vec![atom("<="), at.clone(), place.clone()]),
+                            list_of(vec![atom("<"), place.clone(), length(&list)]),
+                        ]),
+                        holder(place.clone(), test),
+                    ]),
+                ]);
+                let suffix = list_of(vec![
+                    atom("seq.extract"),
+                    list.clone(),
+                    at.clone(),
+                    list_of(vec![atom("-"), length(&list), at.clone()]),
+                ]);
+                let whole = list_of(vec![
+                    atom("=>"),
+                    list_of(vec![atom("and"), list_of(vec![atom("<="), atom("0"), at.clone()]), all]),
+                    list_of(vec![atom("="), value.clone(), suffix]),
+                ]);
+                facts.push(list_of(vec![atom("assert"), whole]));
+            }
+            Step::FiltersMap => {}
+        }
+    }
+
+    Some(facts)
+}
+
 /// The facts an induction over `call`, a filter of a map, gives of the key `key`: a filter keeps a key exactly where
 /// the map has it and its value passes. `body` is `(ite past empty (let ((item …)) (ite passes (Map.mk …) (f …))))`, over the values, the keys
 /// and the place.
 fn kept(call: &Term, rows: &Term, sort: &Term, body: &Term, key: &Term) -> Option<[Term; 2]> {
+    if std::env::var_os("SHARP_Z3_KEEP_FILTER").is_none() {
+        return None;
+    }
     let call_of = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
     let (head, items, params) = (call.head()?, call.items()?, parameters(rows));
     let [list, keys, at, ..] = params.as_slice() else {
@@ -798,7 +981,7 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
         }
         let mut pending: Vec<Term> = found.iter().filter(|call| call.head().is_some_and(is_open)).cloned().collect();
         let mut done: HashSet<Term> = HashSet::new();
-        for _ in 0..depth {
+        for round in 0..depth {
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
             // The calls a sum over a join names are unfolded as far as the call that names them.
             let mut at = 0;
@@ -821,6 +1004,14 @@ pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
                 {
                     out.push(lemma);
                     pending.extend(parts);
+                }
+                if round == 0
+                    && std::env::var_os("SHARP_Z3_NOCOUNT").is_none()
+                    && let Some((rows, sort, body)) = written.get(head)
+                {
+                    let scope: HashMap<Arc<str>, Term> =
+                        parameters(rows).into_iter().zip(items[1..].iter().cloned()).collect();
+                    out.extend(counted(call, sort, body, &scope, &defines));
                 }
                 if let Some((rows, sort, body)) = written.get(head) {
                     let of_call = asked.iter().filter(|(keys, _)| items.get(2) == Some(keys));

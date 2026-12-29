@@ -164,6 +164,7 @@ impl<'translation> Declarations<'translation> {
 
 /// Some laws of one file, asked of one solver.
 struct Job {
+    labels: Vec<String>,
     file: usize,
     laws: Vec<usize>,
     questions: Vec<(Vec<String>, String)>,
@@ -387,6 +388,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
     let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
     let assembled = spent() - started;
+    ask::label(job.labels.clone());
     let mut solved = ask::ask(&written, &counts, &job.firsts, job.proofs)?;
     solved.parts.assemble += assembled;
     solved.processor += assembled;
@@ -397,6 +399,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job) -> Result<Solved, String> {
         .collect();
     if !again.is_empty() {
         let rest = Job {
+            labels: again.iter().map(|&at| job.labels[at].clone()).collect(),
             proofs: job.proofs,
             file: job.file,
             laws: again.iter().map(|&at| job.laws[at]).collect(),
@@ -500,6 +503,7 @@ pub(crate) fn check<'translation>(
                 proofs: true,
                 file,
                 laws: Vec::new(),
+                labels: Vec::new(),
                 questions: Vec::new(),
                 split: Vec::new(),
                 order: Vec::new(),
@@ -508,6 +512,12 @@ pub(crate) fn check<'translation>(
                 firsts: Vec::new(),
             });
             job.laws.push(index);
+            let named: String = Sha256::digest(law.statement.as_bytes())
+                .iter()
+                .take(6)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            job.labels.push(format!("{named} {}", &digests[&law.statement][..12]));
             let (uses, cases_asked) = question;
             let split = whole.is_some().then(|| cases_asked.clone());
             job.questions.push((uses, whole.unwrap_or(cases_asked)));
@@ -546,7 +556,7 @@ pub(crate) fn check<'translation>(
             let cases = law.proof.traces.len();
             let firsts = vec![ask::LAST_STEPS];
             let (laws, questions, split) = (vec![0], vec![question], vec![None]);
-            let job = Job { file: 0, laws, questions, split, order, missing, cases, firsts, proofs: false };
+            let job = Job { labels: vec![String::new()], file: 0, laws, questions, split, order, missing, cases, firsts, proofs: false };
 
             (law.statement.as_str(), job)
         })
