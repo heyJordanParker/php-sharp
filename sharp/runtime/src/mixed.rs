@@ -1006,7 +1006,7 @@ impl Array {
         let store = &mut held.store;
         if let Store::List(values) = store {
             let mut table = Keyed::of_mixed();
-            table.reserve(values.capacity());
+            table.reserve(values.capacity().max(1));
             for (at, value) in (0..).zip(values.change(std::mem::take)) {
                 table.put(Key::Word(at), value.into_slot());
             }
