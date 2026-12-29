@@ -468,6 +468,7 @@ fn emit<'context>(
         "sharp_include",
         "sharp_require",
         "sharp_call_method",
+        "sharp_call_static",
         "sharp_new_built_in",
         "sharp_offset_get",
         "sharp_offset_isset",
@@ -3571,6 +3572,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.row_called(symbol, arguments)?
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
+            Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -3931,8 +3933,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.keep(name);
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
-        let result = self.called_by_name("sharp_call_method", Some(name), values)?;
+        let result = self.called_by_name("sharp_call_method", &[name], values)?;
         self.release(name)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// A call of the static method of a class, by the names of the class and the method, the first two arguments, with
+    /// the others as one run of values of any type.
+    fn called_static(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let Some(([class, method], arguments)) = arguments.split_first_chunk() else {
+            return Err(Failure::new("a call of a static method names no class and method"));
+        };
+        let mark = self.kept.len();
+        let class = self.value(class)?;
+        self.keep(class);
+        let method = self.value(method)?;
+        self.keep(method);
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_call_static", &[class, method], values)?;
+        self.release(method)?;
+        self.release(class)?;
         self.crossed()?;
 
         Ok(result)
@@ -3946,7 +3969,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.keep(name);
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
-        let result = self.called_by_name("sharp_new_built_in", Some(name), values)?;
+        let result = self.called_by_name("sharp_new_built_in", &[name], values)?;
         self.release(name)?;
         self.crossed()?;
 
@@ -3962,7 +3985,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
-        let result = self.called_by_name(symbol, None, values)?;
+        let result = self.called_by_name(symbol, &[], values)?;
         self.crossed()?;
 
         Ok(result)
@@ -4028,7 +4051,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn called_by_name(
         &mut self,
         symbol: &str,
-        name: Option<BasicValueEnum<'context>>,
+        names: &[BasicValueEnum<'context>],
         values: Vec<BasicValueEnum<'context>>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = value_type(self.context, Type::Mixed);
@@ -4040,11 +4063,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
         let from = self.literal(from);
         let count = integer.const_int(count, false);
-        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(4);
-        passed.extend(name.map(BasicMetadataValueEnum::from));
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(5);
+        passed.extend(names.iter().copied().map(BasicMetadataValueEnum::from));
         passed.extend([BasicMetadataValueEnum::from(held), count.into(), from.into()]);
         let function = self.module.get_function(symbol).unwrap_or_else(|| {
-            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![pointer.into(); usize::from(name.is_some())];
+            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![pointer.into(); names.len()];
             taken.extend([BasicMetadataTypeEnum::from(pointer), integer.into(), pointer.into()]);
             self.module.add_function(symbol, value.fn_type(&taken, false), None)
         });
