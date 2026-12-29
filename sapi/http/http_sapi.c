@@ -28,6 +28,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__has_include)
+#if __has_include(<valgrind/callgrind.h>)
+#include <valgrind/callgrind.h>
+#define HTTP_CALLGRIND 1
+#endif
+#endif
 /* The engine's own header, from the source tree, which build.rs adds: make installs no header of ext/sharp. */
 #include "php_sharp.h"
 
@@ -1735,6 +1741,22 @@ bool http_handle(const http_request *request, http_response *response) {
   current_request = NULL;
 
   return request_open;
+}
+
+/* Whether callgrind collects counts now. sharp-perf's valgrind runs with --collect-atstart=no, and the server's
+ * SHARP_PERF_WINDOW switches collection on around each request it counts: toggling collection costs nothing, where
+ * toggling instrumentation retranslates the whole program. Outside valgrind the client request does nothing, and a
+ * build with no valgrind headers counts nothing, which sharp-perf refuses. */
+static atomic_bool collecting;
+
+void http_count(bool counting) {
+#ifdef HTTP_CALLGRIND
+  if (atomic_exchange(&collecting, counting) != counting) {
+    CALLGRIND_TOGGLE_COLLECT;
+  }
+#else
+  (void)counting;
+#endif
 }
 
 /* After the server copied the response out. */
