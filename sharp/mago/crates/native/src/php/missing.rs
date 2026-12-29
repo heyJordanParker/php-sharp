@@ -1,6 +1,7 @@
 //! A class that no file declares, or one that extends or implements such a class. It loads in no program, so what
 //! makes or calls it throws PHP's `Error` where it runs.
 
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
 
@@ -89,6 +90,25 @@ impl<'program> Front<'program> {
         let nothing = Box::new(mir::Expression::Null(Type::Mixed));
 
         Ok(mir::Expression::Around(thrown, nothing, Vec::new()))
+    }
+
+    /// Whether the expression is `$value instanceof Name` of a class no program loads, which no value is.
+    pub(super) fn is_of_nothing(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Binary(binary) = expression else {
+            return false;
+        };
+        let Expression::Identifier(name) = binary.rhs else {
+            return false;
+        };
+
+        if !matches!(binary.operator, BinaryOperator::Instanceof(_)) || self.class_at(name).is_some() {
+            return false;
+        }
+        let Some(unit) = self.classes.get(self.text).and_then(|class| self.names.get(class.unit)) else {
+            return false;
+        };
+
+        of_a_package(full_name(unit, name)).is_some()
     }
 
     /// What `new` and `::` of an expression that names a class no program loads run, which is PHP's `Error`.

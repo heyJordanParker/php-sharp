@@ -5662,6 +5662,10 @@ impl<'program> Front<'program> {
             return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
+            // What follows `&&` of a class no program loads is never reached, so it is not written.
+            BinaryOperator::And(_) | BinaryOperator::LowAnd(_) if self.is_of_nothing(binary.lhs) => {
+                return Ok((mir::Expression::Bool(false), Type::Bool));
+            }
             BinaryOperator::And(_) | BinaryOperator::Or(_) | BinaryOperator::LowAnd(_) | BinaryOperator::LowOr(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
                 let rhs = Box::new(self.truth(body, binary.rhs)?);

@@ -13995,3 +13995,41 @@ class Maker
 
     Ok(())
 }
+
+/// What follows `&&` after `instanceof` of a class that no file declares is never run.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_instanceof_of_a_class_no_file_declares_is_false() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+namespace App;
+
+use Vendor\\Package\\Templated;
+
+class Message
+{
+}
+
+class Sender
+{
+    public static function start(int $none): int
+    {
+        $message = new Message();
+        if ($message instanceof Templated && !$message->isRendered()) {
+            echo \"rendered\\n\";
+        }
+        echo \"sent\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Sender.php", source)], b"App\\Sender", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "sent\n0\n");
+
+    Ok(())
+}
