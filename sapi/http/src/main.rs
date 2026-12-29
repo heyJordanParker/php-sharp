@@ -58,6 +58,7 @@ unsafe extern "C" {
     fn http_time_out(timer: *mut c_void);
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
+    fn http_count(counting: bool);
     fn http_take_build(r#ref: *const c_char, length: usize);
     fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
@@ -166,6 +167,11 @@ impl App for Engine {
     fn cache_is_full(&self) -> bool {
         // SAFETY: the engine started before the server, and the flag is opcache's shared memory, which any thread reads.
         unsafe { zend_accel_restart_pending() }
+    }
+
+    fn count(&self, counting: bool) {
+        // SAFETY: the call issues Valgrind's client request, which any thread may.
+        unsafe { http_count(counting) };
     }
 
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
