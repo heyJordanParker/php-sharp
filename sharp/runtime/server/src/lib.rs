@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -297,6 +297,10 @@ pub trait App: Send + Sync + 'static {
         false
     }
 
+    /// Starts or stops counting the process's instructions, as `SHARP_PERF_WINDOW` says, around each request of the
+    /// window.
+    fn count(&self, _counting: bool) {}
+
     /// Answers `request` on the calling worker, and gives `end` the status, the header lines, each `name: value` and a
     /// line break, and what of the body no [`flush`] sent.
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8]));
@@ -320,6 +324,50 @@ impl<F: Fn(&Request<'_>) -> Response + Send + Sync + 'static> App for F {
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let response = self(request);
         end(c_int::from(response.status), &response.headers, &response.body);
+    }
+}
+
+/// The requests sharp-perf counts, from `SHARP_PERF_WINDOW=<warmup>:<requests>`: the server skips `warmup` requests, then
+/// starts and stops the app's counting around each of the next `requests`, from the read of a request's head to the end
+/// of its response, so a worker's wait for the next one falls outside. A process without the variable pays one branch
+/// a request.
+struct Window {
+    warmup: u64,
+    requests: u64,
+}
+
+static WINDOW: OnceLock<Window> = OnceLock::new();
+static SERVED: AtomicU64 = AtomicU64::new(0);
+
+impl Window {
+    /// The window `SHARP_PERF_WINDOW` names, none when it is unset.
+    fn read() -> Result<Option<Window>, String> {
+        std::env::var_os("SHARP_PERF_WINDOW").map(|value| Window::parse(&value.to_string_lossy())).transpose()
+    }
+
+    fn parse(value: &str) -> Result<Window, String> {
+        let window = value.split_once(':').and_then(|(warmup, requests)| {
+            Some(Window { warmup: warmup.parse().ok()?, requests: requests.parse().ok()? })
+        });
+        window.ok_or_else(|| format!("SHARP_PERF_WINDOW={value} is no <warmup>:<requests>, such as 200:3000"))
+    }
+
+    /// Starts the app's counting when this request is in the window, and says whether it did.
+    fn open() -> bool {
+        let Some(window) = WINDOW.get() else { return false };
+        let served = SERVED.fetch_add(1, Ordering::Relaxed);
+        let inside = served >= window.warmup && served - window.warmup < window.requests;
+        if inside {
+            app().count(true);
+        }
+        inside
+    }
+
+    /// Stops the counting `open` started.
+    fn close(opened: bool) {
+        if opened {
+            app().count(false);
+        }
     }
 }
 
@@ -1824,6 +1872,7 @@ async fn connection(
                 Some(_) => {}
             }
         }
+        let counted = Window::open();
         let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
         loop {
             match parse(&buffer, &mut head) {
@@ -1973,6 +2022,7 @@ async fn connection(
             }
         };
         answered = true;
+        Window::close(counted);
         if !keep_alive || generation.closing() {
             return Ok(());
         }
@@ -2455,6 +2505,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     let Serving { listen, public, builds } = serving;
     APP.get_or_init(|| served);
     let settings = SETTINGS.get_or_init(|| settings);
+    match Window::read() {
+        Ok(Some(window)) => {
+            WINDOW.get_or_init(|| window);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("php-http: {error}");
+            return ExitCode::from(2);
+        }
+    }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
     let Ok(address) = address.parse::<SocketAddr>() else {
         eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
@@ -2582,6 +2642,16 @@ mod tests {
     fn paused(test: impl Future<Output = ()>) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build();
         runtime.expect("a runtime").block_on(test);
+    }
+
+    #[test]
+    fn the_perf_window_is_a_warmup_and_a_count_of_requests() {
+        let window = Window::parse("200:3000").expect("a window");
+        assert_eq!((window.warmup, window.requests), (200, 3000));
+        for value in ["200", "a:3", "200:", ""] {
+            let error = Window::parse(value).err().expect("no window");
+            assert!(error.contains("no <warmup>:<requests>"), "{error}");
+        }
     }
 
     #[test]
