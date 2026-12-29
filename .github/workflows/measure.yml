@@ -1,0 +1,47 @@
+name: Measure the Z3 rate
+# Never for master: a push to a measure/ branch builds the solver prototype on the Mac runner that takes the job, and
+# prints the runner, its chip and the steps its Z3 spends in a processor second of checks, on small law projects.
+on:
+  push:
+    branches:
+      - measure/**
+permissions:
+  contents: read
+jobs:
+  MEASURE:
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 120
+    steps:
+      - name: checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Keep mago's cache folder in the checkout
+        run: echo "XDG_CACHE_HOME=$GITHUB_WORKSPACE/sharp/build/cache" >> "$GITHUB_ENV"
+      - name: Homebrew has the build's formulae
+        env:
+          FORMULAE: autoconf bison re2c pkgconf
+        run: |
+          # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
+          brew list --versions $FORMULAE
+      - name: Install elan and Lean
+        uses: ./.github/actions/setup-lean
+      - name: Z3's release, which the prototype links
+        run: |
+          dir=sharp/build/proto/z3-550
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSLO https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-arm64-osx-13.3.zip
+          unzip -q z3-5.5.0-arm64-osx-13.3.zip
+          rm -f z3-5.5.0-arm64-osx-13.3/bin/libz3.dylib
+      - name: Build the prototype sharp
+        run: sharp/bin/build-mago --release
+      - name: The standard library's declarations
+        run: |
+          release="$PWD/sharp/build/darwin-arm64/mago/release"
+          mkdir -p "$release/library" sharp/build/proto/z3lib
+          cd sharp/composer
+          SHARP_SMT="$PWD/../build/proto/z3lib" "$release/sharp" --no-version-check --threads 4 build
+          cp -R composer.json autoload.php native.php require-engine.php library .sharp "$release/library/"
+      - name: The steps one thread spends in a processor second
+        run: |
+          .github/measure/run.sh "$PWD/sharp/build/darwin-arm64/mago/release/sharp" \
+            "$PWD/sharp/build/proto/z3lib" "$RUNNER_TEMP/measure"
