@@ -35,7 +35,9 @@
 # runs under callgrind on the first CPU and oha on the second, at full speed on one connection. A run answers 200
 # requests, dumps callgrind's counts, answers 3,000 more and dumps again, and a count is the second dump's instructions
 # over 3,000, so start-up and compile are in the first dump and cancel exactly, where a run's total less another run's
-# left their run-to-run difference in the count. The second dump leaves out the functions a worker runs inside tokio's
+# left their run-to-run difference in the count. The count adds every process php-http runs, since its first process
+# starts the worker that serves, and valgrind follows a child only when told to. It is valid only when those processes
+# served exactly 3,000 requests, and else the run exits 1 with the request-count error. The second dump leaves out the functions a worker runs inside tokio's
 # `park_internal`, its wait for the next request, which happens only when the request has not yet arrived: with the wait
 # a build's counts ranged 1.14% (#2451). The count is the median of 3 such runs. The
 # engine is the debug one the suites run on, so the count is that engine's own and no release image's. It prints
@@ -102,15 +104,23 @@ if [ "${1:-}" = --built ]; then
         composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
         "$sharp" --no-version-check build >&2
     )
-    # The instructions a request retires, from one php-http under callgrind on the first CPU: 200 requests on one connection
-    # start it, callgrind_control dumps its counts, 3,000 more requests follow, and a second dump holds only what those
-    # 3,000 cost, so start-up and compile, which differ between runs, are in the first dump. The second dump counts every
-    # function but those its worker runs inside `park_internal`, tokio's wait for the next request, which --separate-callers
-    # names by their callers: whether the next request has arrived when a worker finishes one decides whether it waits,
-    # and the wait costs about 3,400 instructions where a request costs 37,000.
+    # The instructions a request retires, from every process php-http runs under callgrind on the first CPU: 200 requests
+    # on one connection start it, callgrind_control dumps the counts of every callgrind run, 3,000 more requests follow,
+    # and a second dump holds only what those 3,000 cost, so start-up and compile, which differ between runs, are in the
+    # first dump. --trace-children=yes follows php-http's first process into the worker that serves, and %p gives each
+    # process its own file, which each run keeps in a folder of its own. The second dump counts every function but those
+    # a worker runs inside `park_internal`, tokio's wait for the next request, which --separate-callers names by their
+    # callers: whether the next request has arrived when a worker finishes one decides whether it waits, and the wait costs
+    # about 3,400 instructions where a request costs 37,000. callgrind numbers a function within one file, so the program
+    # keys each by its file. The count is valid only when the processes served the requests: their second dumps call
+    # `worker_request_startup`, which runs once for each request, 3,000 times, as the calls into the function itself, and
+    # never into its recursion levels, which --separate-callers names `worker_request_startup'2'...`. A count of a supervisor's idle wakes, which
+    # the first process counts when the worker is not followed, is 0 or 1 instructions a request and fails here.
     instructions() {
-        local server
-        taskset -c 0 valgrind --tool=callgrind --fair-sched=yes --separate-callers=12 --callgrind-out-file="$work/callgrind.out" \
+        local server run="$work/callgrind.$1" dumps
+        mkdir "$run"
+        taskset -c 0 valgrind --tool=callgrind --trace-children=yes --fair-sched=yes --separate-callers=12 \
+            --callgrind-out-file="$run/callgrind.out.%p" \
             "$install/bin/php-http" "$work/$front" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
         # Waits only while nothing listens. A server that answers anything but 200, as one whose sharp was built for
@@ -126,9 +136,9 @@ if [ "${1:-}" = --built ]; then
             fi
         done
         taskset -c 1 "$oha" --no-tui -n 199 -c 1 "$url" >/dev/null
-        callgrind_control --dump "$server" >/dev/null
+        callgrind_control --dump >/dev/null
         taskset -c 1 "$oha" --no-tui -n 3000 -c 1 --output-format json "$url" >"$work/oha.json"
-        callgrind_control --dump "$server" >/dev/null
+        callgrind_control --dump >/dev/null
         # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
         php -r '
             $run = json_decode(file_get_contents($argv[1]), true);
@@ -140,26 +150,41 @@ if [ "${1:-}" = --built ]; then
         ' "$work/oha.json"
         kill -TERM "$server"
         wait "$server" || true
+        shopt -s nullglob
+        dumps=("$run"/callgrind.out.*.2)
+        shopt -u nullglob
         awk '
+            FNR == 1 { current = "" }
             /^c?fn=/ {
                 id = $0; sub(/^c?fn=/, "", id); name = id; sub(/ .*/, "", id); sub(/^[^ ]* ?/, "", name)
-                if (name != "") names[id] = name
+                if (name != "") names[FILENAME, id] = name
                 if ($0 ~ /^fn=/) current = id
+                else callee = FILENAME SUBSEP id
                 next
             }
-            /^calls=/ { callee = 1; next }
-            /^[0-9+*-]/ { if (callee) { callee = 0 } else { cost[current] += $2 }; next }
+            /^calls=/ {
+                inside = 1
+                if (names[callee] ~ /^worker_request_startup($|\047[^0-9])/) { served += substr($1, 7); started[FILENAME] += substr($1, 7) }
+                next
+            }
+            /^[0-9+*-]/ { if (inside) { inside = 0 } else { cost[FILENAME, current] += $2 }; next }
             END {
-                for (id in cost) {
-                    if (names[id] !~ /Context>::park_internal/) sum += cost[id]
+                for (key in cost) {
+                    split(key, parts, SUBSEP)
+                    if (names[key] !~ /Context>::park_internal/) { sum += cost[key]; of[parts[1]] += cost[key] }
+                }
+                for (file in of) printf "%s: %d instructions, %d requests\n", file, of[file], started[file] > "/dev/stderr"
+                if (served != 3000) {
+                    printf "valgrind counted %d of 3,000 requests: it follows none of the processes that serve them.\n", served > "/dev/stderr"
+                    exit 1
                 }
                 printf "%d\n", sum / 3000
             }
-        ' "$work/callgrind.out.2"
+        ' /dev/null "${dumps[@]}"
     }
     counts=()
-    for _ in 1 2 3; do
-        counts+=("$(instructions)")
+    for round in 1 2 3; do
+        counts+=("$(instructions "$round")")
     done
     read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
@@ -249,7 +274,9 @@ all_200() {
 instructions() {
     local try
     docker create --name "$server-valgrind" --cpuset-cpus "${server_cpus%%-*}" -w /app "$server-valgrind" \
-        valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file=/tmp/cachegrind.out \
+        sh -c 'mkdir /tmp/cachegrind && exec "$@"' sh \
+        valgrind --tool=cachegrind --cache-sim=no --trace-children=yes --fair-sched=yes \
+        --cachegrind-out-file=/tmp/cachegrind/cachegrind.out.%p \
         /usr/local/libexec/sharp/php-http /app/app/Web.sharp --listen 0.0.0.0:8080 >/dev/null
     docker cp -q "$work/project/." "$server-valgrind:/app"
     docker start "$server-valgrind" >/dev/null
@@ -267,7 +294,7 @@ instructions() {
     all_200 "$work/valgrind.json"
     docker kill --signal TERM "$server-valgrind" >/dev/null
     docker wait "$server-valgrind" >/dev/null
-    docker cp "$server-valgrind:/tmp/cachegrind.out" - | tar -xO | awk '/^summary:/ { print $2 }'
+    docker cp "$server-valgrind:/tmp/cachegrind" - | tar -xO | awk '/^summary:/ { sum += $2 } END { print sum }'
     docker rm "$server-valgrind" >/dev/null
 }
 cpu() {

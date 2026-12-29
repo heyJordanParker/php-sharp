@@ -4,7 +4,8 @@
 #
 # Usage: benchmark/text-order.sh <image>, as `benchmark/text-order.sh ghcr.io/heyjordanparker/php-sharp:0.16.116`.
 #
-# php-http in <image> runs under callgrind with the project benchmark/runtime.sh serves, twice: one run answers 200 requests
+# php-http in <image> runs under callgrind, with its children traced since its first process starts the worker that serves,
+# with the project benchmark/runtime.sh serves, twice: one run answers 200 requests
 # and its profile holds start-up, and one answers 700, so the difference of the two holds what 500 requests cost, as many as
 # valgrind's emulation of x86_64 serves inside the 290 seconds a run is bound to. The linker places the functions that
 # difference ran first, hottest first, then the functions only start-up ran, so the pages a request touches sit together and the
@@ -61,9 +62,9 @@ oha() {
 }
 profile() {
     local requests=$1 output=$2 try
-    docker create --name "$server" --cpuset-cpus 0 -w /app --entrypoint valgrind "$valgrind_image" --tool=callgrind \
-        --fair-sched=yes --demangle=no --callgrind-out-file=/tmp/cg.out /usr/local/libexec/sharp/php-http /app/app/Web.sharp \
-        --listen 0.0.0.0:8080 >/dev/null
+    docker create --name "$server" --cpuset-cpus 0 -w /app --entrypoint sh "$valgrind_image" -c 'mkdir /tmp/cg && exec "$@"' sh \
+        valgrind --tool=callgrind --trace-children=yes --fair-sched=yes --demangle=no --callgrind-out-file=/tmp/cg/cg.out.%p \
+        /usr/local/libexec/sharp/php-http /app/app/Web.sharp --listen 0.0.0.0:8080 >/dev/null
     docker cp -q "$work/project/." "$server:/app"
     docker start "$server" >/dev/null
     for try in $(seq 1 300); do
@@ -80,7 +81,7 @@ profile() {
     oha -n $((requests - 1)) -c 1 >/dev/null
     docker kill --signal TERM "$server" >/dev/null
     docker wait "$server" >/dev/null
-    docker cp "$server:/tmp/cg.out" "$output"
+    docker cp "$server:/tmp/cg" "$output"
     docker rm "$server" >/dev/null
 }
 profile 200 "$work/profile/startup"
