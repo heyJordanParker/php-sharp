@@ -1,9 +1,0 @@
-namespace Sharp;
-
-public enum Visibility
-{
-    case Public;
-    case Internal;
-    case Protected;
-    case Private;
-}
