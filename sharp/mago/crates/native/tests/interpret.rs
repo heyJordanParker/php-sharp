@@ -13894,3 +13894,56 @@ class Record
 
     Ok(())
 }
+
+/// A call's arguments are read where the call is written, also those a variadic parameter takes.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_spread_argument_is_read_in_the_class_of_the_call() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+final class Collection
+{
+    private array $items;
+
+    public static function fromList(int ...$items): self
+    {
+        return new self($items);
+    }
+
+    private function __construct(array $items)
+    {
+        $this->items = $items;
+    }
+
+    public function count(): int
+    {
+        return count($this->items);
+    }
+}
+
+final class Visitor
+{
+    private array $result = [1, 2, 3];
+
+    public function result(): Collection
+    {
+        return Collection::fromList(...$this->result);
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Visitor())->result()->count(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Visitor.php", source)], b"Visitor", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "3\n0\n");
+
+    Ok(())
+}

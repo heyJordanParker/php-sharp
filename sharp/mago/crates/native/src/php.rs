@@ -5123,11 +5123,9 @@ impl<'program> Front<'program> {
             let (mut values, held) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
-            // The parameter's type reads the names of the method's own class.
-            let outer = self.enter((class, text));
-            let rest = self.variadic(body, last, rest, |position| told_argument(&of, last, fixed + position));
-            self.enter(outer);
-            values.push(rest?);
+            let rest =
+                self.variadic(body, last, rest, (class, text), |position| told_argument(&of, last, fixed + position))?;
+            values.push(rest);
             let told = if counts {
                 let kinds: Vec<_> = parameters.iter().map(|kind| kind.0).collect();
                 // What the call gives a fixed parameter is what it writes there, until it reaches the variadic one.

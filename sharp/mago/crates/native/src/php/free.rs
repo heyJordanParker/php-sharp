@@ -178,11 +178,9 @@ impl<'program> Front<'program> {
             passed.push(value?);
         }
         if let Some(last) = variadic {
-            // The parameter's type reads names as the function's own file does.
-            let outer = self.enter((class, class));
-            let rest = self.variadic(body, last, rest, |position| told_argument(full, last, fixed + position));
-            self.enter(outer);
-            passed.push(rest?);
+            let rest = self
+                .variadic(body, last, rest, (class, class), |position| told_argument(full, last, fixed + position))?;
+            passed.push(rest);
         }
 
         if !hoisted.is_empty() {

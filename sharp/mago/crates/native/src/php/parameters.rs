@@ -248,10 +248,15 @@ impl Front<'_> {
         parameter: &FunctionLikeParameter<'_>,
         source: &Expression<'_>,
         told: &[u8],
+        scope: (usize, usize),
     ) -> Result<mir::Expression, Unsupported> {
         let source = self.value_of(body, source, Type::Mixed)?;
+        // The parameter's type reads names as the function's own file does.
+        let caller = self.enter(scope);
+        let checked = self.spread_checked(body, parameter, source, told);
+        self.enter(caller);
 
-        self.spread_checked(body, parameter, source, told)
+        checked
     }
 
     /// The array, each of its values checked against the parameter's type.
@@ -505,12 +510,20 @@ impl Front<'_> {
         body: &mut Body,
         parameter: &FunctionLikeParameter<'_>,
         arguments: &[Argument<'_>],
+        scope: (usize, usize),
         told: impl Fn(usize) -> Vec<u8>,
     ) -> Result<mir::Expression, Unsupported> {
         if parameter.ampersand.is_some() {
-            return self.referenced_variadic(body, parameter, arguments, told);
+            let caller = self.enter(scope);
+            let array = self.referenced_variadic(body, parameter, arguments, told);
+            self.enter(caller);
+
+            return array;
         }
-        let element = self.kind(parameter, parameter.hint.as_ref())?;
+        let caller = self.enter(scope);
+        let element = self.kind(parameter, parameter.hint.as_ref());
+        self.enter(caller);
+        let element = element?;
         let mut items = Vec::with_capacity(arguments.len());
         for (position, argument) in arguments.iter().enumerate() {
             items.push(match argument {
@@ -519,7 +532,7 @@ impl Front<'_> {
                     mir::Item::Next(boxed(element.0, value))
                 }
                 Argument::Positional(one) => {
-                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position))?)
+                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position), scope)?)
                 }
                 // A name no other parameter has is a string key of the array.
                 Argument::Named(one) => {
