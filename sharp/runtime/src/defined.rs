@@ -49,6 +49,35 @@ pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
     Words::new(read(&compiled::text(&name)))
 }
 
+/// `$class::NAME` where a value names the class: a class's name, or an object of it.
+///
+/// # Safety
+///
+/// `class` and `name` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_constant(class: *const Slot, name: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    let (class, name) = (borrowed(unsafe { &*class }), borrowed(unsafe { &*name }));
+    let class = match &*class {
+        Mixed::Object(_) => {
+            let mut written = names::class_of(&class, b"");
+            // A PHP# class is declared with dots, and only an anonymous class has one of its own.
+            if !written.contains(&b'@') {
+                written.iter_mut().filter(|byte| **byte == b'.').for_each(|byte| *byte = b'\\');
+            }
+            written
+        }
+        Mixed::String(_) => compiled::text(&class).to_vec(),
+        _ => {
+            thrown(b"Error", "Cannot use a value that is no object or class name as a class name");
+
+            return Words::new(Mixed::Null);
+        }
+    };
+
+    Words::new(read_of_class(&class, &compiled::text(&name)))
+}
+
 /// `defined` as compiled PHP calls it.
 ///
 /// # Safety

@@ -13814,3 +13814,36 @@ class Child extends Base
 
     Ok(())
 }
+
+/// `$class::NAME` reads the constant of the class a text or an object names.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constant_of_a_class_a_value_names_is_read() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Limits
+{
+    const MAX = 7;
+}
+
+class Reader
+{
+    public static function start(int $none): int
+    {
+        $name = 'Limits';
+        $object = new Limits();
+        echo $name::MAX, $object::MAX, \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reader.php", source)], b"Reader", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "77\n0\n");
+
+    Ok(())
+}

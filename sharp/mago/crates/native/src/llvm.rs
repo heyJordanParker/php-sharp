@@ -3611,6 +3611,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_property_remove"
                         | "sharp_unpack"
                         | "sharp_constant"
+                        | "sharp_class_constant"
                         | "sharp_define"
                         | "sharp_exit"
                         | "sharp_json_decode_as"
