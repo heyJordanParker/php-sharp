@@ -14070,3 +14070,60 @@ class Listing
 
     Ok(())
 }
+
+/// A method that never returns implements an interface's `void` method.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_method_that_never_returns_implements_a_void_method() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Listeners
+{
+    public function add(string $name): void;
+}
+
+final class Frozen implements Listeners
+{
+    public function add(string $name): never
+    {
+        throw new LogicException('frozen ' . $name);
+    }
+}
+
+class Registry
+{
+    public static function start(int $none): int
+    {
+        $listeners = new Frozen();
+        try {
+            $listeners->add('a');
+        } catch (LogicException $error) {
+            echo $error->getMessage(), \"\\n\";
+        }
+        $through = self::through($listeners);
+        echo $through, \"\\n\";
+
+        return $none;
+    }
+
+    private static function through(Listeners $listeners): string
+    {
+        try {
+            $listeners->add('b');
+        } catch (LogicException $error) {
+            return $error->getMessage();
+        }
+
+        return 'none';
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Registry.php", source)], b"Registry", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "frozen a\nfrozen b\n0\n");
+
+    Ok(())
+}

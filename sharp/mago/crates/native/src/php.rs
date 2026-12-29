@@ -1937,7 +1937,9 @@ impl<'program> Front<'program> {
         let (wanted, given) = (held(&wanted), held(&given));
         let extra = given.0.len().saturating_sub(wanted.0.len());
         let leaves_out = method.parameter_list.parameters.iter().skip(wanted.0.len());
-        if wanted.1 != given.1
+        // A method that gives nothing back through an interface's `void`, as one that never returns does, is bridged.
+        let silenced = wanted.1.is_none() && given.1.is_some();
+        if (wanted.1 != given.1 && !silenced)
             || given.0.len() < wanted.0.len()
             || given.0[..wanted.0.len()] != wanted.0[..]
             || leaves_out.clone().any(|parameter| parameter.default_value.is_none())
@@ -1945,7 +1947,7 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A method whose signature differs from its interface's"));
         }
 
-        Ok(extra > 0)
+        Ok(extra > 0 || silenced)
     }
 
     /// The method the class declares by the name.
