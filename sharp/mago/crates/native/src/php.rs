@@ -274,6 +274,7 @@ fn lower_reached(
         dumps: false,
         named_reads: std::cell::Cell::new(false),
         discarded: false,
+        reference_call: false,
         unsets,
         bound_in,
         celled: std::cell::OnceCell::new(),
@@ -551,6 +552,9 @@ const NEW: &[u8] = b"new object";
 /// What starts the name of the function that holds the body of a method with `yield`. The class that declares it and
 /// the method's own name follow, each after a byte no PHP name has.
 const YIELDS: &[u8] = b"\x03yields\x03";
+/// What starts the name of the function of a method declared with `&`, which gives back the shared value it returns.
+/// The method's own name follows.
+const REFERENCED: &[u8] = b"\x04reference\x04";
 /// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
 const BARE: &[u8] = b"bare object";
 
@@ -638,6 +642,9 @@ struct Front<'program> {
     named_reads: std::cell::Cell<bool>,
     /// Whether the call being written has its result dropped, as a statement of that call alone does.
     discarded: bool,
+    /// Whether the call being written is the right side of `= &call()`, which takes the shared value the call
+    /// returns, when the method returns a reference.
+    reference_call: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
     unsets: HashSet<Vec<u8>>,
     /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
@@ -714,6 +721,9 @@ struct Body {
     returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
+    /// Whether the function gives back the shared value of what it returns, as a method declared with `&` does for
+    /// `= &call()`.
+    by_reference: bool,
     /// Whether this is the body of a compiled method with `yield`.
     suspends: bool,
     /// The variables that code reads by name and that the method never names itself.
@@ -1046,6 +1056,9 @@ fn visibility_of(modifiers: &[Modifier<'_>]) -> Option<u8> {
 
 /// The method's name, of the name a function of it goes by.
 fn body_of(name: &[u8]) -> &[u8] {
+    if let Some(method) = name.strip_prefix(REFERENCED) {
+        return method;
+    }
     if name.starts_with(YIELDS) { name.rsplit(|byte| *byte == 3).next().unwrap_or(name) } else { name }
 }
 
@@ -2604,9 +2617,11 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A call of a method the class does not declare"));
         };
         let (kinds, returns) = self.signature(class, method)?;
+        let by_reference = written_as.starts_with(REFERENCED);
+        let returns = if by_reference { Some((Type::Object, None)) } else { returns };
         let text = self.declaring(class, name).map_or(class, |(text, _)| text);
         self.enter((class, text));
-        let mut body = Body { returns, ..Body::default() };
+        let mut body = Body { returns, by_reference, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
         let mut taken = Vec::new();
@@ -2640,7 +2655,7 @@ impl<'program> Front<'program> {
         }
         self.declare_unsettled(&mut body, &mut statements);
         self.declare_named(&mut body, Node::Method(method), &mut statements);
-        body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
+        body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint)).filter(|_| !by_reference);
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
             if body.checked.is_some() {
@@ -3081,6 +3096,22 @@ impl<'program> Front<'program> {
                     && !body.held.contains_key(&assign::place_of(property)) =>
             {
                 self.return_celled_part(body, property, statement, written)?;
+            }
+            Statement::Return(r#return) if body.by_reference => {
+                if !body.unset.is_empty() {
+                    return self.refuse(statement, "A `return` before every property is set");
+                }
+                let value = match r#return.value {
+                    Some(Expression::Variable(Variable::Direct(one))) if body.shared.contains_key(one.name) => {
+                        body.set.insert(one.name.to_vec());
+                        mir::Expression::Local(body.shared[one.name])
+                    }
+                    _ => {
+                        return self
+                            .refuse(statement, "A `return` by reference of what is no variable held by reference");
+                    }
+                };
+                written.push(mir::Statement::Return(Some(value)));
             }
             Statement::Return(r#return) => {
                 if !body.unset.is_empty() {
@@ -4055,6 +4086,24 @@ impl<'program> Front<'program> {
                     && let Expression::UnaryPrefix(prefix) = assignment.rhs
                     && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
                     && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && matches!(prefix.operand, Expression::Call(Call::Method(_) | Call::StaticMethod(_)))
+                    && let Some(&holder) = body.shared.get(one.name) =>
+            {
+                body.set.insert(one.name.to_vec());
+                self.reference_call = true;
+                let (taken, kind) = self.call(body, prefix.operand)?;
+                self.reference_call = false;
+                if kind != Some((Type::Object, None)) {
+                    return self.refuse(expression, "A reference of this form");
+                }
+
+                return Ok(mir::Statement::Set(holder, taken));
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
                     && let Expression::Access(held @ (Access::StaticProperty(_) | Access::Property(_))) =
                         prefix.operand
                     && let Some(&holder) = body.shared.get(one.name) =>
@@ -4679,6 +4728,7 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
         let discarded = std::mem::take(&mut self.discarded);
+        let reference = std::mem::take(&mut self.reference_call);
         if let Expression::Call(Call::StaticMethod(call)) = expression
             && computed::held_by_value(call.class)
         {
@@ -4874,6 +4924,9 @@ impl<'program> Front<'program> {
             body.unset.retain(|index| !settled.contains(index));
         }
         let arguments = receiver.into_iter().chain(arguments).collect();
+        if by_object && reference && method.ampersand.is_some() {
+            return self.refuse(expression, "A reference returned through an interface or an override");
+        }
         if by_object {
             let slot = self.slot_of(held, called);
             let call = mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments);
@@ -4889,6 +4942,16 @@ impl<'program> Front<'program> {
             body.unset.retain(|index| *index >= count);
         }
         let bound = if forwards { self.class_named_by_static() } else { class };
+        if reference && method.ampersand.is_some() {
+            if self.uses_static(held, called, &mut Vec::new()) {
+                return self.refuse(expression, "A reference returned by a method that names `static`");
+            }
+            let word = [REFERENCED, called].concat();
+            let function = self.function_bound(held, &word, held);
+            let call = mir::Expression::Call(function, arguments);
+
+            return Ok((after(told, Self::written_back(body, from, call)), Some((Type::Object, None))));
+        }
         let function = self.function_bound(held, called, bound);
         // A `static` return is of the class the method was called on.
         // An override returns what the method above it does, which may be a value of any type.

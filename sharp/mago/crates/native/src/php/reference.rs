@@ -4,6 +4,7 @@ use crate::mir::Type;
 use mago_hash::HashSet;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
@@ -195,7 +196,8 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             }
             (
                 Expression::Variable(Variable::Direct(one)),
-                Expression::Access(Access::StaticProperty(_) | Access::Property(_)),
+                Expression::Access(Access::StaticProperty(_) | Access::Property(_))
+                | Expression::Call(Call::Method(_) | Call::StaticMethod(_)),
             ) => {
                 names.push(one.name);
             }

@@ -13621,3 +13621,54 @@ class Numbers
 
     Ok(())
 }
+
+/// A function declared with `&` gives back the variable it returns, which `= &call()` binds to.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_function_returns_a_reference_to_a_variable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Tree
+{
+    public static function expand(): array
+    {
+        $tree = [];
+        $paths = [['a', 'b'], ['a', 'c']];
+        $values = ['x', 'y'];
+        foreach ($paths as $at => $parts) {
+            $reference = &self::find($tree, $parts);
+            $reference = $values[$at];
+            unset($reference);
+        }
+
+        return $tree;
+    }
+
+    private static function &find(array &$tree, array $parts): mixed
+    {
+        $elem = &$tree;
+        foreach ($parts as $part) {
+            $elem = &$elem[$part];
+        }
+
+        return $elem;
+    }
+
+    public static function start(int $none): int
+    {
+        $tree = self::expand();
+        echo $tree['a']['b'], $tree['a']['c'], \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Tree.php", source)], b"Tree", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "xy\n0\n");
+
+    Ok(())
+}
