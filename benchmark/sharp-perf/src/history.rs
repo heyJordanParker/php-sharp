@@ -60,7 +60,7 @@ pub fn add(database: &Path, results: &[std::path::PathBuf]) -> Result<()> {
     let results = results.iter().map(|path| read(path)).collect::<Result<Vec<Counted>>>()?;
     for counted in &results {
         for (name, metric) in &counted.metrics {
-            if metric.bar.is_some() && metric.value <= 0.0 {
+            if metric.bar.is_some() && !metric.zero_ok && metric.value <= 0.0 {
                 bail!(
                     "{} counted {} {} on {}; the run measured nothing, so the history keeps none of it",
                     counted.suite.name(),
@@ -116,7 +116,7 @@ pub fn last(database: &Path, suite: Suite, commit: &str, count: usize) -> Result
         let mut statement = connection.prepare("SELECT name, value, spread, bar FROM metrics WHERE run = ?1")?;
         let metrics = statement
             .query_map(params![run], |row| {
-                Ok((row.get::<_, String>(0)?, Metric { value: row.get(1)?, spread: row.get(2)?, bar: row.get(3)? }))
+                Ok((row.get::<_, String>(0)?, Metric { value: row.get(1)?, spread: row.get(2)?, bar: row.get(3)?, zero_ok: false, floor: 0.0 }))
             })?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         past.push(Past { commit, metrics });

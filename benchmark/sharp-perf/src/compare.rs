@@ -24,18 +24,43 @@ pub struct Rise {
     pub line: String,
 }
 
-pub fn run(suite: Suite, database: &Path, result: &Path, messages: Option<&Path>) -> Result<ExitCode> {
+/// What a result is compared with.
+pub enum Baseline<'path> {
+    /// The last master commits the history file keeps.
+    History(&'path Path),
+    /// One earlier result, as a builder compares a change with its base on one project.
+    Result(&'path Path),
+}
+
+pub fn run(suite: Suite, baseline: &Baseline<'_>, result: &Path, messages: Option<&Path>) -> Result<ExitCode> {
     let now = read(result)?;
     if now.suite != suite {
         anyhow::bail!("{} holds a {} result, not a {} one", result.display(), now.suite.name(), suite.name());
     }
-    let past = history::last(database, suite, &now.commit, BASELINE)?;
+    let (past, functions) = match baseline {
+        Baseline::History(database) => {
+            let past = history::last(database, suite, &now.commit, BASELINE)?;
+            let functions = match past.first() {
+                Some(latest) => history::functions(database, suite, &latest.commit)?,
+                None => None,
+            };
+            (past, functions)
+        }
+        Baseline::Result(path) => {
+            let before = read(path)?;
+            if before.suite != suite {
+                anyhow::bail!("{} holds a {} result, not a {} one", path.display(), before.suite.name(), suite.name());
+            }
+            let functions = Some(before.functions.clone());
+            (vec![Past { commit: before.commit, metrics: before.metrics }], functions)
+        }
+    };
     let mut out = std::io::stdout().lock();
     if past.is_empty() {
         writeln!(out, "{}: no master commit counted yet, so there is nothing to compare with", suite.name())?;
         return Ok(ExitCode::SUCCESS);
     }
-    let rises = rises(&now, &past, &mut out)?;
+    let rises = rises(&now, &past, matches!(baseline, Baseline::History(_)), &mut out)?;
     let accepted = messages.map(std::fs::read_to_string).transpose()?.unwrap_or_default();
     let mut refused = false;
     for rise in &rises {
@@ -44,7 +69,7 @@ pub fn run(suite: Suite, database: &Path, result: &Path, messages: Option<&Path>
         refused |= !wanted;
     }
     if refused {
-        if let Some(functions) = history::functions(database, suite, &past[0].commit)? {
+        if let Some(functions) = functions {
             writeln!(out, "Functions that gained instructions since {}:", past[0].commit)?;
             for line in diff::lines(&functions, &now.functions) {
                 writeln!(out, "  {line}")?;
@@ -57,7 +82,9 @@ pub fn run(suite: Suite, database: &Path, result: &Path, messages: Option<&Path>
 }
 
 /// Prints each count beside the median of the past commits', and gives the ones past their bar.
-pub fn rises(now: &Counted, past: &[Past], out: &mut impl Write) -> Result<Vec<Rise>> {
+/// With `lost`, a count that every one of the last commits kept and this one lacks is a rise too, as a law that is no
+/// longer judged.
+pub fn rises(now: &Counted, past: &[Past], lost: bool, out: &mut impl Write) -> Result<Vec<Rise>> {
     let suite = now.suite.name();
     let mut rises = Vec::new();
     for (name, metric) in &now.metrics {
@@ -72,7 +99,7 @@ pub fn rises(now: &Counted, past: &[Past], out: &mut impl Write) -> Result<Vec<R
         let noise = 1.0 + median(spreads).max(metric.spread) / 100.0;
         let growth = metric.value / base;
         let verdict = match metric.bar {
-            Some(bar) if growth > bar.max(noise) => "rise",
+            Some(bar) if growth > bar.max(noise) && metric.value - base > metric.floor => "rise",
             Some(_) => "within noise",
             None => "shown",
         };
@@ -94,6 +121,17 @@ pub fn rises(now: &Counted, past: &[Past], out: &mut impl Write) -> Result<Vec<R
                 past.len()
             );
             rises.push(Rise { row, line });
+        }
+    }
+    if lost {
+        for (name, metric) in &past[0].metrics {
+            if metric.bar.is_some() && !now.metrics.contains_key(name) && past.iter().all(|run| run.metrics.contains_key(name))
+            {
+                let row = format!("{suite}.{name}");
+                let line = format!("{row}: no longer counted, though the last {} master commits counted it.", past.len());
+                writeln!(out, "{suite}  {name}  master counted it, this run did not  rise")?;
+                rises.push(Rise { row, line });
+            }
         }
     }
     Ok(rises)
