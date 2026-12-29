@@ -1,6 +1,9 @@
 //! Joins the classes and functions the PHP front wrote for a project's plain PHP packages to those of the PHP#
 //! program, which come first.
 
+use mago_hash::HashMap;
+use mago_hash::HashSet;
+
 use crate::front::PlainChild;
 use crate::mir::Catch;
 use crate::mir::Class;
@@ -44,6 +47,10 @@ pub struct Linked {
     pub returns: Option<Type>,
     /// What each parameter after the first takes when a call leaves it out.
     pub defaults: Vec<Option<Expression>>,
+    /// Whether a call by the name of the class and the method runs this function whatever class the object has: it is
+    /// a method of objects, whose parameters are each passed by value and are not gathered, and no class that extends
+    /// the class declares the method again.
+    pub direct: bool,
 }
 
 impl Offsets<'_> {
@@ -236,6 +243,12 @@ fn each(values: &mut [Expression], offsets: Offsets<'_>) {
 }
 
 fn expression(found: &mut Expression, offsets: Offsets<'_>) {
+    if let (Expression::Runtime("plain call", _, values), Some(links)) = (&mut *found, offsets.links) {
+        each(values, offsets);
+        *found = plain_call(std::mem::take(values), links);
+
+        return;
+    }
     if let (Expression::Runtime(symbol @ ("link new" | "link call"), _, values), Some(links)) =
         (&mut *found, offsets.links)
     {
@@ -466,6 +479,54 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
     }
 }
 
+/// A call of the method of a class of the packages on an object, as a call of its function when no object of any class
+/// runs another, and each value the call passes is of the type the function takes. Else the call by the method's name.
+fn plain_call(mut values: Vec<Expression>, links: &[Linked]) -> Expression {
+    let text = |at: usize| match values.get(at) {
+        Some(Expression::Text(text)) => text.to_ascii_lowercase(),
+        _ => Vec::new(),
+    };
+    let wanted = [text(0), b"::".to_vec(), text(1)].concat();
+    let overloaded = [wanted.clone(), vec![0]].concat();
+    let mut found = links.iter().filter(|held| held.name == wanted || held.name.starts_with(&overloaded));
+    let linked = found.next().filter(|held| held.direct && found.next().is_none());
+    let name = values.get(1).cloned().unwrap_or(Expression::Null(Type::Mixed));
+    let mut passed: Vec<Expression> = values.drain(2..).collect();
+    let direct = linked.and_then(|linked| {
+        let parameters = linked.parameters.get(1..)?;
+        let given = passed.len().checked_sub(1)?;
+        if given > parameters.len() {
+            return None;
+        }
+        let mut calls = Vec::with_capacity(parameters.len() + 1);
+        calls.push(passed[0].clone());
+        for (value, kind) in passed[1..].iter().zip(parameters) {
+            calls.push(match (kind, value) {
+                (Type::Mixed, value) => value.clone(),
+                (kind, Expression::Boxed(held, inner)) if held == kind => (**inner).clone(),
+                _ => return None,
+            });
+        }
+        for at in given..parameters.len() {
+            calls.push(linked.defaults.get(at).cloned().flatten()?);
+        }
+        let call = Expression::Call(linked.id, calls);
+
+        Some(match linked.returns {
+            None => Expression::Then(Box::new(call), Box::new(Expression::Null(Type::Mixed))),
+            Some(Type::Mixed) => call,
+            Some(kind) => Expression::Boxed(kind, Box::new(call)),
+        })
+    });
+    direct.unwrap_or_else(|| {
+        let held = passed.remove(0);
+        let mut values = vec![Expression::Boxed(Type::Object, Box::new(held))];
+        values.extend(passed);
+
+        Expression::Named(Box::new(name), values)
+    })
+}
+
 /// The program with the classes and functions of the packages after its own.
 ///
 /// The first of those functions is numbered where the program's end, and each class table is as wide as the slots of
@@ -501,8 +562,15 @@ pub fn join(
             defaults: signed
                 .get(&(base.functions + at))
                 .map_or_else(Vec::new, |taken| taken.iter().map(|taken| taken.default.clone()).collect()),
+            direct: signed.get(&(base.functions + at)).is_some_and(|taken| {
+                function.parameters == taken.len() + 1
+                    && taken.iter().all(|taken| taken.mask != Some(0) && !taken.name.starts_with(b"..."))
+            }),
         })
         .collect();
+    let below = declared_again(&links, &classes);
+    let mut links = with_inherited(links, &classes);
+    settle(&mut links, &below, children);
     let links = with_children(links, children);
     let linking = Offsets { classes: 0, functions: 0, slots: 0, count: 0, links: Some(&links) };
     for function in &mut program.functions {
@@ -519,6 +587,79 @@ pub fn join(
     }
 
     program
+}
+
+/// The class and the method of a function name `class::method`.
+fn split_name(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = name.windows(2).position(|pair| pair == b"::")?;
+
+    Some((&name[..at], &name[at + 2..]))
+}
+
+/// The method name of a function name `class::method`, with no overload mark.
+fn bare(method: &[u8]) -> &[u8] {
+    method.split(|byte| *byte == 0).next().unwrap_or(method)
+}
+
+/// Each pair of a class and a method that a class extending it declares again, by lowercase names.
+fn declared_again(links: &[Linked], classes: &[Class]) -> HashSet<(Vec<u8>, Vec<u8>)> {
+    let mut declared: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
+    for held in links {
+        if let Some((class, method)) = split_name(&held.name) {
+            declared.entry(class).or_default().push(bare(method));
+        }
+    }
+    let mut again = HashSet::default();
+    for class in classes.iter().filter(|class| !class.name.ends_with(b"::")) {
+        let Some(methods) = declared.get(class.name.to_ascii_lowercase().as_slice()) else {
+            continue;
+        };
+        for above in &class.above {
+            for method in methods {
+                again.insert((above.to_ascii_lowercase(), method.to_vec()));
+            }
+        }
+    }
+
+    again
+}
+
+/// Each method a class of the packages takes from the one it extends, as its own, so a call that names the class
+/// finds it.
+fn with_inherited(mut links: Vec<Linked>, classes: &[Class]) -> Vec<Linked> {
+    let places: HashMap<usize, usize> = links.iter().enumerate().map(|(at, held)| (held.id.0, at)).collect();
+    let mut names: HashSet<Vec<u8>> = links.iter().map(|held| held.name.clone()).collect();
+    let mut added = Vec::new();
+    for class in classes.iter().filter(|class| !class.name.ends_with(b"::")) {
+        let own = [class.name.to_ascii_lowercase(), b"::".to_vec()].concat();
+        for (method, function) in &class.inherited {
+            let name = [own.clone(), method.to_ascii_lowercase()].concat();
+            if let Some(at) = places.get(&function.0)
+                && names.insert(name.clone())
+            {
+                added.push(Linked { name, ..links[*at].clone() });
+            }
+        }
+    }
+    links.extend(added);
+
+    links
+}
+
+/// Takes the direct call from each function a class below its own declares again, and from each method that a class
+/// of the program declares again, which an object of that class runs instead.
+fn settle(links: &mut [Linked], below: &HashSet<(Vec<u8>, Vec<u8>)>, children: &[PlainChild]) {
+    let of_program: HashSet<&[u8]> =
+        children.iter().flat_map(|child| child.methods.iter().map(|(name, _)| bare(name))).collect();
+    for held in links {
+        let Some((class, method)) = split_name(&held.name) else {
+            continue;
+        };
+        let method = bare(method);
+        if of_program.contains(method) || below.contains(&(class.to_vec(), method.to_vec())) {
+            held.direct = false;
+        }
+    }
 }
 
 /// Each method of a class of the packages that a child's stub has no copy of, as the child's own, so a call that

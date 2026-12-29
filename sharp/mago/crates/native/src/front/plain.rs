@@ -343,10 +343,10 @@ impl<'program> Front<'program, '_> {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
             };
-            values.push(mir::Expression::Boxed(Type::Object, Box::new(held)));
+            values.extend([mir::Expression::Text(class.clone()), mir::Expression::Text(name.to_vec()), held]);
             values.extend(self.plain_arguments(body, expression, arguments)?);
 
-            mir::Expression::Named(Box::new(mir::Expression::Text(name.to_vec())), values)
+            mir::Expression::Runtime("plain call", Type::Mixed, values)
         };
         if below_is_none(&called) {
             self.plain_called(&class, name);
