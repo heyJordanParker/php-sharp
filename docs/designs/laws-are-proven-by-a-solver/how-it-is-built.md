@@ -40,7 +40,7 @@ The prototype in `sharp`, a release build, on the large project's 830 laws, on L
 
 PHP#'s build makes Z3 5.5.0 from its source, pinned by SHA-256, and keeps the static library as a package, as it does for the engine's other libraries. Z3's own Linux archive asks for glibc 2.43, and `sharp` has to start on 2.39. Z3 adds 37 MB to `sharp`. Its licence is MIT, and the archive carries it.
 
-**Why Z3, and not cvc5:** both prove all 830 laws and refuse each one turned false. Through their APIs, with one solver for each file, Z3 takes 1.6 processor seconds and cvc5 5.9. Dafny asks Z3 too.
+**Why Z3, and not cvc5:** both prove all 830 laws and refuse each one turned false. Through their APIs, with one solver for each file, Z3 takes 1.2 processor seconds and cvc5 5.9. Dafny asks Z3 too.
 
 **What Z3 needs that cvc5 didn't:**
 

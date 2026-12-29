@@ -81,7 +81,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 ```text title="sharp build"
 error[law-unproven]: law noTwoCubesMakeACube is not proven
   when a > 0 && b > 0 && c > 0, still to show: a * a * a + b * b * b != c * c * c
-  the proof ran out of time before it finished
+  its proof used up its 10,500,000 Z3 steps before it finished
   no small value breaks it, so it may be true: write a proof body that shows it
 ```
 
