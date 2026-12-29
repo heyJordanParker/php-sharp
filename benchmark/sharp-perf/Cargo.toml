@@ -37,11 +37,13 @@ large_enum_variant = "deny"
 anyhow = { workspace = true }
 clap = { workspace = true }
 mago-database = { workspace = true }
+regex = { workspace = true }
 # The SQLite the engine carries, which sharp/bin/build-mago links into each crate that names libsqlite3-sys, with the
 # features ext/sharp builds it with, so the workspace-hack unifies nothing of it.
 rusqlite = { version = "0.44", default-features = false, features = ["cache", "functions"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../../sharp/mago/crates/workspace-hack" }

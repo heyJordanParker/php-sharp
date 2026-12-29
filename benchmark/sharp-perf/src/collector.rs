@@ -3,6 +3,7 @@
 //! which takes callgrind's files and cachegrind's alike.
 
 pub mod cli;
+pub mod compiler;
 pub mod request;
 
 use std::collections::BTreeMap;
