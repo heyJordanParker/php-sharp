@@ -4366,7 +4366,10 @@ impl<'program> Front<'program> {
     fn truth(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         match self.value(body, expression)? {
             (value, Type::Bool) => Ok(value),
-            (_, Type::Object) => self.refuse(expression, "An object as a condition"),
+            // A value of a class is an object, which PHP reads as `true`: a type that may hold nothing is of any type.
+            (value, Type::Object) => {
+                Ok(mir::Expression::Then(Box::new(value), Box::new(mir::Expression::Bool(true))))
+            }
             (value, kind) => Ok(mir::Expression::Cast(Type::Bool, Box::new(boxed(kind, value)))),
         }
     }
@@ -4379,8 +4382,9 @@ impl<'program> Front<'program> {
         otherwise: &Expression<'_>,
     ) -> Result<Value, Unsupported> {
         let (value, left) = self.value(body, first)?;
+        // An object is `true`, so `otherwise` never runs.
         if left == Type::Object {
-            return self.refuse(first, "An object as a condition");
+            return Ok((value, left));
         }
         let held = body.temporary((left, None));
         let mut then = mir::Expression::Local(held);
