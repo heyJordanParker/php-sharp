@@ -5,7 +5,7 @@ declare(strict_types=1);
 // Writes sapi/http/text-order-<architecture>.txt: the functions php-http runs, request functions first and start-up-only functions after,
 // as the linker's --symbol-ordering-file reads them. A Rust symbol carries a hash that changes with the source, and a
 // function the compiler outlines carries a number that changes with the compiler, so the list leaves both out. Usage: php benchmark/text-order.php <start-up run> <whole run> <symbols> > sapi/http/text-order-<architecture>.txt,
-// the two callgrind files benchmark/text-order.sh leaves and the names php-http defines, one a line: a function of a shared
+// the two folders of callgrind files benchmark/text-order.sh leaves, a file for each process php-http ran, and the names php-http defines, one a line: a function of a shared
 // library is no place in php-http.
 
 function ran(string $path): array
@@ -47,6 +47,19 @@ function ran(string $path): array
     return $ran;
 }
 
+/** Each function's instructions across every process's file in `$folder`. */
+function ran_in(string $folder): array
+{
+    $ran = [];
+    foreach (glob($folder . '/cg.out.*') as $path) {
+        foreach (ran($path) as $name => $instructions) {
+            $ran[$name] = ($ran[$name] ?? 0) + $instructions;
+        }
+    }
+
+    return $ran;
+}
+
 function symbol(string $name): ?string
 {
     $name = preg_replace("/'\\d+$/", '', $name);
@@ -60,14 +73,14 @@ function symbol(string $name): ?string
 
 [, $startup, $whole, $defined] = $argv;
 $defined = array_flip(file($defined, FILE_IGNORE_NEW_LINES));
-$started = ran($startup);
+$started = ran_in($startup);
 $request = [];
-foreach (ran($whole) as $name => $instructions) {
+foreach (ran_in($whole) as $name => $instructions) {
     $request[$name] = $instructions - ($started[$name] ?? 0);
 }
 arsort($request);
 $request = array_filter($request, static fn (int $instructions): bool => $instructions > 0);
-$later = $started + ran($whole);
+$later = $started + ran_in($whole);
 $order = [];
 foreach ([array_keys($request), array_keys($later)] as $names) {
     foreach ($names as $name) {
