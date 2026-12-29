@@ -78,8 +78,8 @@ flowchart TB
 ```
 
 - A1 `Generation::start` builds the app once, its singletons included, before its threads take a request. A thread's `start` sets up only that thread. A new compile builds a new app, and the old one ends with its last request.
-- A2 `holders` becomes an `AtomicI64`: a relaxed increment, and a release decrement with an acquire fence before the free, as `swift_release` does. Compiled code that changes a count inline does the same.
-- A3 A static with storage is a slot behind a lock of its own. A read takes the value under the lock. A write, a compound assignment, `++` and an element write through it run read, change and write under the lock, after the right side is computed, which PHP computes first. A get-only static and `static lazy` are set once through a `OnceLock`, and read with no lock.
+- A2 `holders` becomes an `AtomicI64`: a relaxed increment, and a release decrement with an acquire fence before the free, as `swift_release` does. The uniqueness test before an in-place change, `holders() > 1` in `own` (`value.rs` lines 332 and 763), loads with `Acquire`, as Swift's `isUniquelyReferenced` does, so a holder sees every read the last other holder made before it let go. Compiled code that changes or tests a count inline does the same.
+- A3 Every static runs its initial value on first use, as `docs/spec.md` line 925 says, so a class nobody uses runs nothing at start. A get-only static and `static lazy` are a `OnceLock` of the value, read with no lock. A static with storage is a `OnceLock` of an `RwLock` slot: reads on all threads share the read lock, so `EntityModel.built` and `DbContext.models`, read on every request, never queue. A write, a compound assignment, `++` and an element write through it take the write lock for read, change and write, after the right side is computed, which PHP computes first. The lock covers only the slot's read or swap and a built-in value's or collection's change. It is never held across user code: a `via` behavior, a callback, or anything that can call back into the static or pause its request runs outside it.
 - A4 The analyzer in `sharp/mago` refuses a static, a `singleton` and a static's `via` behavior whose type isn't shareable: a value type, a `readonly` object of shareable fields, or a `synchronized` object, with UX's error. Its Capabilities and API stay as they are.
 - A5 A `synchronized` object runs one call at a time across threads, sync and async, Orleans' grain as its rules copy: a call from another thread pauses its request until the running call ends.
 - A6 Object handles take their numbers from one counter per process, and the cycle collector leaves app state alone, which lives until its count ends or its app does.
@@ -141,6 +141,8 @@ In `sharp/bin/native-program`:
 - 64 requests on 8 threads each run `Web.hits += 1`, and the count is 64.
 - A singleton built at start is the same object on every thread.
 - `sharp check` gives UX's error for a static `RuleSet`, a `singleton` of one and a static's `via` of one, and none for a value, a `readonly` object or a `synchronized` one.
+- A static's `via` behavior that reads the same static ends, with no deadlock.
+- A class no request uses runs no initial value.
 - A new compile runs each initial value again.
 
 ## Done when
@@ -151,6 +153,7 @@ In `sharp/bin/native-program`:
 
 ## Revisions
 
+- 9: the uniqueness test loads with `Acquire`, a static with storage reads under a shared read lock that never covers user code, and every static starts on first use, from php# Neon's review.
 - 8: one app per process, as ASP.NET Core's host runs it, with atomic counts and Swift 6's `Sendable` for app state. Refused in 7: an app per thread broke `SharedMap` and `singleton`, and PHP# lost static writes and `via` on statics.
 - 6, 7: an app per thread, copied from uWebSockets.
 - 5: an app per thread, copied from actix-web.
