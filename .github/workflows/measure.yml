@@ -32,8 +32,15 @@ jobs:
           curl -fsSLO https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-arm64-osx-13.3.zip
           unzip -q z3-5.5.0-arm64-osx-13.3.zip
           rm -f z3-5.5.0-arm64-osx-13.3/bin/libz3.dylib
+      - name: Build the engine sharp links
+        run: sharp/bin/build-mago --engine
       - name: Build the prototype sharp
-        run: sharp/bin/build-mago --release
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          cd sharp/mago
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/darwin-arm64-engine/install" \
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/sharp/build/darwin-arm64/mago" \
+            rustup run "$toolchain" cargo build --release --bin sharp
       - name: The standard library's declarations
         run: |
           release="$PWD/sharp/build/darwin-arm64/mago/release"
