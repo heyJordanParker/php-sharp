@@ -590,11 +590,6 @@ impl Front<'_> {
         if !found {
             return Ok(None);
         }
-        if let ClassLikeMemberSelector::Identifier(name) = &access.property
-            && self.bound_named(name.value)
-        {
-            return self.refuse(access.object, "A property that holds a reference, reached by its name");
-        }
         let computed = !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
         self.computed |= computed;
         self.computed_names |= computed;

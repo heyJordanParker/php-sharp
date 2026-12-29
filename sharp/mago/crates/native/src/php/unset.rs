@@ -267,7 +267,10 @@ impl<'program> Front<'program> {
             let given = vec![read(object)];
             let value = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, given);
 
-            return Ok(mir::Expression::Cast(field.kind.0, Box::new(value)));
+            return Ok(match field.kind.0 {
+                Type::Mixed => value,
+                kind => mir::Expression::Cast(kind, Box::new(value)),
+            });
         }
         if !self.may_be_unset(field) {
             return Ok(read(object));
