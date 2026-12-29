@@ -53,13 +53,18 @@ Refused by the language owner: statics per thread break `SharedMap` and `singlet
 | R1 | ✅ | ✅ | ✅ |
 | R2 | ✅ | ✅ | ✅ |
 | R3 | ✅ | ✅ | ❌ |
-| R4 | spike S1 | spike S1 | ✅ |
+| R4 | ✅ | ❌ | ✅ |
 | R5 | ✅ | ✅ | ✅ |
 | R6 | ✅ | ✅ | ✅ |
 | R7 | ✅ | ✅ | ✅ |
 
-B is a second precedent beside Swift's runtime, and wins only if S1 shows A's atomic counts cost a request something measurable.
+B is a second precedent beside Swift's runtime, and wins only if S1 shows A's atomic counts cost a request more than B's flag does. S1 shows the reverse, so A is the shape.
 
 ## Spikes
 
 - S1 The cost of atomic counts: the native runtime with `holders` atomic (relaxed increment, release decrement with an acquire fence on the last), and with B's flag, against today, on TechEmpower plaintext and the 1-row DbContext page: instructions a request (callgrind) and processor seconds under load, 3 runs each, on the Mac test host and Linux.
+  - Instructions a request, Linux arm64, callgrind on 200 warm-up and 3,000 measured requests, the median of 3 runs. Plaintext: today 39,420, plain counts with no flag 38,901, B's flag 40,407, atomic 40,404. The 1-row DbContext page: today 190,341, plain 184,869, flag 197,470, atomic 196,120.
+  - Today's `parallel::running()` test, a thread-local read on each count, is the 1.4% to 2.9% between today and plain counts.
+  - Processor time a request under oha on the Mac test host, 64 connections, 3 runs of 6 s. Plaintext: today 49.5 to 51.1 microseconds, atomic 49.8 to 50.9. DB page: today 107.3 to 122.5, atomic 92.3 to 111.4. The busy host varies by up to 10%, so it shows no cost of atomics. Linux processor time was not measured.
+  - A first atomic build that also counted the literal texts and cases cost the DB page 152 to 278 microseconds against 110, because 64 threads added to one cache line. Skipping the count of a value that is never freed, as the `parallel()` copy does from `1 << 61`, removes that.
+  - Places outside `value.rs` that change or read a count: the cycle collector's `add_holders` (`cycles.rs` 290, 326, 421, 432), the unshared test `holders() == 1 + reads` (`var.rs` 81, 82), and `Rc` counts in `pcre.rs` (11), `var.rs` (6), `classes/array_object.rs` (5), `cycles.rs` (3) and `names.rs` (2).

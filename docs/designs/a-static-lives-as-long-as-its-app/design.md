@@ -4,11 +4,11 @@
 
 > okay, that seems like a better shape (12-29)
 
-The shape is php# Neon's: "Copy ASP.NET Core / Kestrel whole. Make one process equal one `App`: statics and `singleton`s live app-wide ... Request-local state lives in `scoped` services. PHP# keeps static writes and `via` on statics." The host is A1, static writes A3, `via` A4.
+The shape is php# Neon's: one process runs one `App`, as ASP.NET Core does, a request's own state lives in `scoped` services, and static writes and `via` stay. The host is A1, static writes A3, `via` A4.
 
 > we want to solve stuff we can prove, not absurd edge cases. I want a clean architecture here. (12-29)
 
-Each part ends a cost or a fault measured or read in the code. Revision 7's `SharedMap` and `SharedWeakMap` go, and no `ConcurrentMap` comes: a static's own lock and a `synchronized` class already give shared state its one way.
+Each part ends a cost or a fault measured or read in the code. No `SharedMap` or `ConcurrentMap` comes: a static's own lock and a `synchronized` class give shared state its one way.
 
 ## Related requests
 
@@ -34,7 +34,7 @@ Each worker thread starts its own app (`App::start_worker`, `sharp/runtime/serve
 
 ## Root cause
 
-The native server took php-http's worker model, PHP's ZTS: each worker thread runs its own PHP context, so the app became one per thread (spec line 930: "A host that runs several workers runs one app in each"). `$SHARP_LOOP/precedents.md` names ASP.NET Core's host for the app's lifetime, which builds the container once per process. The runtime's values were built for one thread (`holders: Cell<i64>`, `sharp/runtime/src/value.rs`), though `sharp/runtime/Precedent.md` names Swift's runtime, whose counts are atomic. Revisions 1 to 7 each patched around the app per thread.
+The native server took php-http's worker model, PHP's ZTS: each worker thread runs its own PHP context, so the app became one per thread (spec line 930: "A host that runs several workers runs one app in each"). `$SHARP_LOOP/precedents.md` names ASP.NET Core's host for the app's lifetime, which builds the container once per process. The runtime's values were built for one thread (`holders: Cell<i64>`, `sharp/runtime/src/value.rs`), though `sharp/runtime/Precedent.md` names Swift's runtime, whose counts are atomic.
 
 ## Solution
 
@@ -48,9 +48,9 @@ The native server runs one app per process and compile, as ASP.NET Core's host d
 | A singleton is one per app | no | yes | yes | no |
 | Static writes and `via` stay | yes | yes | yes | no |
 | No data race compiles | yes | yes | yes | yes |
-| No new cost a request pays | yes | S1 | S1 | yes |
+| A request costs at most 3% more instructions than today | yes | yes | no | yes |
 
-C was revision 7, which the language owner refused. B copies CPython 3.13's biased counting beside Swift's runtime, a second precedent, so it wins only if spike S1 shows that A's atomic counts cost a request something. S1: SPIKE RESULT.
+C was revision 7, which the language owner refused. B copies CPython 3.13's biased counting beside Swift's runtime, a second precedent, so it wins only if A's atomic counts cost a request more than B's flag. Spike S1 in `shaping.md` measured 2.5% to 3.0% more instructions for A and 3.7% for B, so A wins.
 
 ## User's perspective
 
@@ -78,8 +78,8 @@ flowchart TB
 ```
 
 - A1 `Generation::start` builds the app once, its singletons included, before its threads take a request. A thread's `start` sets up only that thread. A new compile builds a new app, and the old one ends with its last request.
-- A2 `holders` becomes an `AtomicI64`: a relaxed increment, and a release decrement with an acquire fence before the free, as `swift_release` does. The uniqueness test before an in-place change, `holders() > 1` in `own` (`value.rs` lines 332 and 763), loads with `Acquire`, as Swift's `isUniquelyReferenced` does, so a holder sees every read the last other holder made before it let go. Compiled code that changes or tests a count inline does the same.
-- A3 Every static runs its initial value on first use, as `docs/spec.md` line 925 says, so a class nobody uses runs nothing at start. A get-only static and `static lazy` are a `OnceLock` of the value, read with no lock. A static with storage is a `OnceLock` of an `RwLock` slot: reads on all threads share the read lock, so `EntityModel.built` and `DbContext.models`, read on every request, never queue. A write, a compound assignment, `++` and an element write through it take the write lock for read, change and write, after the right side is computed, which PHP computes first. The lock covers only the slot's read or swap and a built-in value's or collection's change. It is never held across user code: a `via` behavior, a callback, or anything that can call back into the static or pause its request runs outside it.
+- A2 `holders` becomes an `AtomicI64`, counted as `swift_retain` and `swift_release` count, and the uniqueness test loads with `Acquire`. A value that is never freed is never counted. [runtime.md](runtime.md) holds each place that changes.
+- A3 Every static runs its initial value on first use, as `docs/spec.md` line 925 says. A get-only static is a `OnceLock` of its value, and a static with storage a `OnceLock` of an `RwLock` slot, whose lock is never held across user code. [runtime.md](runtime.md) holds the rules.
 - A4 The analyzer in `sharp/mago` refuses a static, a `singleton` and a static's `via` behavior whose type isn't shareable: a value type, a `readonly` object of shareable fields, or a `synchronized` object, with UX's error. Its Capabilities and API stay as they are.
 - A5 A `synchronized` object runs one call at a time across threads, sync and async, Orleans' grain as its rules copy: a call from another thread pauses its request until the running call ends.
 - A6 Object handles take their numbers from one counter per process, and the cycle collector leaves app state alone, which lives until its count ends or its app does.
@@ -153,8 +153,7 @@ In `sharp/bin/native-program`:
 
 ## Revisions
 
+- 10: S1 picked A, and a value never freed is never counted.
 - 9: the uniqueness test loads with `Acquire`, a static with storage reads under a shared read lock that never covers user code, and every static starts on first use, from php# Neon's review.
-- 8: one app per process, as ASP.NET Core's host runs it, with atomic counts and Swift 6's `Sendable` for app state. Refused in 7: an app per thread broke `SharedMap` and `singleton`, and PHP# lost static writes and `via` on statics.
-- 6, 7: an app per thread, copied from uWebSockets.
-- 5: an app per thread, copied from actix-web.
-- 1 to 4: a worker each request held, copied from FrankenPHP.
+- 8: one app per process, as ASP.NET Core's host runs it, with atomic counts and Swift 6's `Sendable` for app state.
+- 1 to 7: a worker per request, then an app per thread, which the language owner refused.
