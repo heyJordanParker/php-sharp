@@ -14261,3 +14261,47 @@ class Runner
 
     Ok(())
 }
+
+/// An object of a class as a condition is true.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_object_of_a_class_as_a_condition_is_true() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Door
+{
+    public function name(): string
+    {
+        return 'door';
+    }
+}
+
+class Runner
+{
+    public static function check(Door $door, ?Door $other): string
+    {
+        $first = $door ?: $other;
+        if ($door && !$door) {
+            return 'wrong';
+        }
+
+        return $first->name() . ($door ? ',yes' : ',no') . ($other ? ',some' : ',none');
+    }
+
+    public static function start(int $none): int
+    {
+        echo self::check(new Door(), null), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Runner.php", source)], b"Runner", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "door,yes,none\n0\n");
+
+    Ok(())
+}
