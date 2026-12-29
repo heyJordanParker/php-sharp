@@ -65,12 +65,12 @@ impl Front<'_> {
                 };
                 let class = match call.class {
                     Expression::Identifier(class) => self.named_in_file(expression, class)?,
-                    Expression::Self_(_) if !script => self.classes[self.text].full.to_vec(),
+                    Expression::Self_(_) if !script => self.classes[self.class].full.to_vec(),
                     Expression::Static(_) if !script => self.classes[self.class].full.to_vec(),
                     _ => return self.refuse(expression, "A closure of a method of `self`, `static` or `parent`"),
                 };
                 let holder = match call.class {
-                    Expression::Self_(_) => Some(self.text),
+                    Expression::Self_(_) => Some(self.class),
                     Expression::Static(_) => Some(self.class),
                     named => self.class_of_name(named).ok(),
                 };
@@ -82,7 +82,7 @@ impl Front<'_> {
                 } else {
                     let holder = super::boxed(Type::Text, text(&class));
 
-                    ("sharp_callable_method", vec![holder, text(name.value), text(self.classes[self.text].full)])
+                    ("sharp_callable_method", vec![holder, text(name.value), text(self.classes[self.class].full)])
                 }
             }
             _ => return self.refuse(expression, "A call that leaves only some arguments"),

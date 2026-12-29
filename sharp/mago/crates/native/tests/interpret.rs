@@ -13580,3 +13580,44 @@ class Cache
 
     Ok(())
 }
+
+/// `self::name(...)` in a trait makes a closure of the method of the class that uses the trait.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_of_a_method_of_self_in_a_trait_names_the_class_using_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+trait Doubles
+{
+    public static function all(array $numbers): array
+    {
+        return array_map(self::double(...), $numbers);
+    }
+}
+
+class Numbers
+{
+    use Doubles;
+
+    private static function double(int $number): int
+    {
+        return $number * 2;
+    }
+
+    public static function start(int $none): int
+    {
+        echo implode(',', self::all([1, 2, 3])), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Numbers.php", source)], b"Numbers", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "2,4,6\n0\n");
+
+    Ok(())
+}
