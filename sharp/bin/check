@@ -16,12 +16,10 @@ export GIT_OPTIONAL_LOCKS=0
 # commit publishes: the version; tagged, the commit when tag v<version> already names it, empty until PUBLISH creates
 # it; missing, each part of the release not published yet; and bump, whether any is.
 #
-# With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | text-order | pre-land]..." >&2
   echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --pre-land-steps" >&2
-  echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
   exit 2
 }
@@ -254,55 +252,6 @@ release() {
   fi
 }
 
-# The SPEED gate's baseline is what SPEED counted in the newest green push run of the counted commit's merge base with
-# master, or of the newest first parent before that base with one, its speed artifact: a change is compared with the commit it was
-# built on, as rustc-perf compares a commit with its parent, so a speed gain that lands on master after a branch leaves
-# it fails no pull request (#1778), and no file in the tree holds a count. On a pull request run the counted commit is
-# the merge of the head into the base tip, so the merge base is that tip. On a push to master the merge base is the
-# commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
-# and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
-# while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
-# sharp.yml with the rest of Mago's jobs (#853). The baseline run's sharp artifact is always downloaded beside its
-# speed.json, and the SPEED gate counts that sharp on this checkout's benchmark in the job that counts the pull
-# request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
-# differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
-# sharp's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
-# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its sharp with its own `sharp/composer`: a
-# commit that adds a library member its compiler knows would otherwise give master's sharp a library it can't compile
-# (#2403). The messages of the commits since the baseline commit go beside them as `messages`, where a wanted rise has
-# its line, as benchmark/speed.php explains.
-speed_baseline() {
-  local base commits commit runs run found=""
-  base="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/master...$2" \
-    --jq '.merge_base_commit.sha')"
-  # The base and each first parent before it: a merge's other parent is a builder's branch, which master never was.
-  commits="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" \
-    --jq '.[] | "\(.sha) \(.parents[0].sha)"' |
-    awk -v at="$base" '{ parent[$1] = $2 } END { while (at in parent) { print at; at = parent[at] } }')"
-  for commit in $commits; do
-    runs="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs?head_sha=$commit&event=push" \
-      --jq '.workflow_runs[] | select(.path == ".github/workflows/sharp.yml" and .conclusion == "success") | .id')"
-    for run in $runs; do
-      found="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts?name=speed" \
-        --jq '.artifacts[] | select(.expired | not) | .id')"
-      if [[ -n $found ]]; then
-        break 2
-      fi
-    done
-  done
-  if [[ -z $found ]]; then
-    echo "No green push run of $2's merge base $base with master, or of its 99 ancestors, kept a speed artifact, so there is no speed baseline." >&2
-    exit 1
-  fi
-  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name speed --dir "$1")
-  echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name sharp-Linux --dir "$1")
-  (cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/$commit...$2" \
-    --jq '.commits[].commit.message' > "$1/messages")
-  (cd "$root" && "$root/sharp/bin/network" git fetch --quiet --no-tags --depth=1 origin "$commit" \
-    && git worktree add --quiet --detach "$1/tree" "$commit")
-}
-
 case "${1:-}" in
   --release)
     if [[ $# -ne 1 ]]; then
@@ -311,16 +260,9 @@ case "${1:-}" in
     release
     exit 0
     ;;
-  --speed-baseline)
-    if [[ $# -ne 3 ]]; then
-      usage
-    fi
-    speed_baseline "$2" "$3"
-    exit 0
-    ;;
 esac
 
-all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php)
 for gate in "$@"; do
   if [[ " ${all[*]} text-order pre-land " != *" $gate "* ]]; then
     usage
@@ -1820,71 +1762,6 @@ relocation() {
     return 1
   fi
 }
-# A pull request gets the baseline run's sharp and a checkout of the baseline commit beside its speed.json (#2329, #2386,
-# #2403). The folder under
-# sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), that
-# commit and the ones before it (`commits`), the green sharp.yml push run of a commit (`runs-<commit>`), and the speed
-# artifact of a run (`artifacts-<run>`), and its `tree` folder is the checkout of the baseline commit. The merge base has
-# a run that kept no artifact, so the baseline is its parent's. A gh on the PATH answers each call from them, fails a
-# call it has no answer to, and writes a downloaded artifact as a file of its name, and a git there fetches nothing and
-# adds `tree` as the worktree.
-speed_baseline_downloads_the_baseline_sharp() {
-  local folder printed
-  mkdir -p "$TMPDIR/speed-baseline-bin"
-  cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
-#!/usr/bin/env bash
-case "$1 $2" in
-  "run download")
-    shift 3
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --name) name=$2; shift 2 ;;
-        --dir) dir=$2; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    mkdir -p "$dir"
-    echo "$name" > "$dir/$name"
-    ;;
-  api\ repos*)
-    query=${2#*/\{repo\}/}
-    case "$query" in
-      compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
-      compare/3333333333333333333333333333333333333333...*) echo 'Speed rise: edit, wanted' ;;
-      commits\?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
-      actions/runs\?head_sha=*)
-        commit=${query#*head_sha=}
-        cat "$SPEED_BASELINE_FIXTURE/runs-${commit%%&*}"
-        ;;
-      actions/runs/*/artifacts*)
-        run=${query#actions/runs/}
-        cat "$SPEED_BASELINE_FIXTURE/artifacts-${run%%/*}"
-        ;;
-    esac
-    ;;
-esac
-GH
-  chmod +x "$TMPDIR/speed-baseline-bin/gh"
-  cat > "$TMPDIR/speed-baseline-bin/git" <<'GIT'
-#!/usr/bin/env bash
-case "$1" in
-  fetch) ;;
-  worktree) cp -R "$SPEED_BASELINE_FIXTURE/tree" "${@: -2:1}" ;;
-  *) exec /usr/bin/git "$@" ;;
-esac
-GIT
-  chmod +x "$TMPDIR/speed-baseline-bin/git"
-  folder="$TMPDIR/speed-baseline-folder"
-  mkdir -p "$folder"
-  printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
-    "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]] \
-    || ! grep -qx 'Speed rise: edit, wanted' "$folder/messages"; then
-    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where messages, speed, sharp-Linux and tree belong, and printed:" >&2
-    echo "$printed" >&2
-    return 1
-  fi
-}
 # A copy of the build scripts in $1, with a cargo that stages one unit, serde, and writes the staging folder it built it in
 # into the unit's files, as the folder of a build script's output is in the files of a crate that includes what it wrote.
 fake_build_mago() {
@@ -2076,122 +1953,6 @@ text_order_fails_on_a_symbol_the_binary_lacks() {
     return 1
   fi
 }
-# speed.php's --project edits the file --edit names and nothing else, so a run without it stops before measuring (#2852).
-speed_project_needs_edit() {
-  local folder="$TMPDIR/speed-project-needs-edit" printed status=0
-  mkdir -p "$folder/project"
-  printed="$(php "$root/benchmark/speed.php" /bin/sh --project "$folder/project" 2>&1)" || status=$?
-  if [[ $status != 2 || $printed != "--project needs --edit <path>, the file each round edits" ]]; then
-    echo "speed_project_needs_edit: benchmark/speed.php --project without --edit exited $status and printed:" >&2
-    echo "$printed" >&2
-    return 1
-  fi
-}
-# The SPEED job fails a rise past its failing bar, so it never reaches master unseen, and passes one below it, or one its
-# commit's message names as wanted, but never a law that is no longer proven (th_sf53fzfxu3e5). A stub sharp logs one law
-# with the heartbeats and the ending each case names.
-speed_fails_a_rise() {
-  local folder="$TMPDIR/speed-fails-a-rise"
-  rm -rf "$folder"
-  mkdir -p "$folder/project" "$folder/bin"
-  echo '{}' > "$folder/project/composer.json"
-  echo '{}' > "$folder/project/composer.lock"
-  touch "$folder/project/a"
-  printf '#!/bin/sh\n' > "$folder/bin/composer"
-  # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
-  printf '#!/bin/sh\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) echo "The law App.Money.sum ended $ENDED after 0.1 s and $HEARTBEATS thousand heartbeats of the provers'\'' time." >&2 ;;\nesac\n' \
-    > "$folder/sharp"
-  chmod +x "$folder/bin/composer" "$folder/sharp"
-  echo '{"laws": {"App.Money.sum": {"proved": true, "heartbeats": 10000}}, "corpus_heartbeats": 10000, "instructions": []}' \
-    > "$folder/baseline.json"
-  echo 'refactor: sum money' > "$folder/plain"
-  printf 'feat: sum money\n\nSpeed rise: App.Money.sum, it now proves overflow\nSpeed rise: corpus_heartbeats, the same law\n' \
-    > "$folder/wanted"
-  # Exits with speed.php's status when the law logs $1 heartbeats and ends $2, under the commit messages $3.
-  judged() {
-    PATH="$folder/bin:$PATH" HEARTBEATS="$1" ENDED="$2" php "$root/benchmark/speed.php" "$folder/sharp" \
-      --project "$folder/project" --edit a --scenarios feedback --baseline "$folder/baseline.json" \
-      --messages "$folder/$3" > "$folder/printed" 2>&1
-  }
-  local heartbeats ended messages expected line status
-  while IFS='|' read -r heartbeats ended messages expected line; do
-    status=0
-    judged "$heartbeats" "$ended" "$messages" || status=$?
-    if [[ $status != "$expected" ]] || ! grep -qF -- "$line" "$folder/printed"; then
-      echo "speed_fails_a_rise: a law of $heartbeats heartbeats that ended $ended, under the $messages message, exited $status, where $expected and '$line' belong, and printed:" >&2
-      cat "$folder/printed" >&2
-      return 1
-    fi
-  done <<'CASES'
-18000|proved|plain|1|Speed rise: App.Money.sum, <why>
-10050|proved|plain|0|App.Money.sum counts 10,050 thousand heartbeats
-18000|proved|wanted|0|Wanted: it now proves overflow
-18000|refused|wanted|1|is no longer proven
-CASES
-}
-# speed.php keeps one prepared copy of a project for each build it measures. After it prepares one, it keeps the two
-# others used last, and deletes each older one no run holds (th_tisoa3e3yeed). Four stub builds prepare four copies of a
-# small project, then a run that stops in its compile holds the oldest left while two more builds prepare theirs.
-speed_deletes_old_copies() {
-  local folder="$TMPDIR/speed-old-copies" build copies=() held left
-  rm -rf "$folder"
-  mkdir -p "$folder/project" "$folder/bin"
-  echo '{}' > "$folder/project/composer.json"
-  echo '{}' > "$folder/project/composer.lock"
-  printf '#!/bin/sh\n' > "$folder/bin/composer"
-  chmod +x "$folder/bin/composer"
-  # A stub build is a sharp that formats nothing and logs no law, so each run stops once its cold compile ends, after it
-  # prepared its copy. While $folder/hold exists, the compile says so and stops until a line arrives on $folder/go.
-  for build in 1 2 3 4 5 6; do
-    # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
-    printf '#!/bin/sh\n# build %s\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) if [ -e %s/hold ]; then rm %s/hold; echo > %s/holding; read -r line < %s/go; fi ;;\nesac\n' \
-      "$build" "$folder" "$folder" "$folder" "$folder" > "$folder/sharp-$build"
-    chmod +x "$folder/sharp-$build"
-  done
-  measure() {
-    PATH="$folder/bin:$PATH" php "$root/benchmark/speed.php" "$folder/sharp-$1" --project "$folder/project" --edit a \
-      > "$folder/printed-$1" 2>&1 || true
-  }
-  # The copy build $1 prepared.
-  copy_of() {
-    sed -n "s|^prepared copy \(project-prepared-[0-9a-f]*\).*|$folder/\1|p" "$folder/printed-$1"
-  }
-  # Gives each copy's lock the last use its build had, so builds a second apart in name are an hour apart in use.
-  used_at() {
-    touch -t "20200101$(printf '%02d' "$1")00" "${copies[$1]}.lock"
-  }
-  for build in 1 2 3 4; do
-    measure "$build"
-    copies[build]="$(copy_of "$build")"
-    used_at "$build"
-  done
-  left="$(find "$folder" -maxdepth 1 -type d -name 'project-prepared-????????????' | wc -l)"
-  if ((left != 3)) || [[ -e ${copies[1]} || -e ${copies[1]}.steps ]]; then
-    echo "speed_deletes_old_copies: four builds left $left prepared copies, and the oldest or its steps may be one:" >&2
-    cat "$folder/printed-4" >&2
-    return 1
-  fi
-  mkfifo "$folder/holding" "$folder/go"
-  touch "$folder/hold"
-  measure 2 &
-  held=$!
-  # The held run writes a line to holding once it holds its copy and reaches its compile.
-  timeout 60 head -n 1 "$folder/holding" > /dev/null
-  used_at 2
-  for build in 5 6; do
-    measure "$build"
-    copies[build]="$(copy_of "$build")"
-    used_at "$build"
-  done
-  echo > "$folder/go"
-  wait "$held"
-  if [[ ! -d ${copies[2]} || -e ${copies[3]} ]]; then
-    echo "speed_deletes_old_copies: the copy a run held should be there, and the older free one gone:" >&2
-    ls -a "$folder" >&2
-    cat "$folder/printed-6" >&2
-    return 1
-  fi
-}
 # No script runs the Linux image by the bare name php-sharp-linux: sharp/docker/run tags each tree's image by its hash
 # alone, so a run by the bare name would use the image of whichever tree left it.
 bare_image_name() {
@@ -2209,9 +1970,6 @@ gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
-  step speed_project_needs_edit
-  step speed_deletes_old_copies
-  step speed_fails_a_rise
   step sparse_checkouts_suit_their_mode
   step release_takes_its_run_as_input
   step release_takes_its_runs_commit
@@ -2244,7 +2002,6 @@ gate_workflows() {
   step ci_cost_landed_history_passes
   step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
-  step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
@@ -2561,24 +2318,6 @@ land_names_a_failed_run_of_master() {
   )"
   if [[ $filed != *"Source: $url"* || $filed != *"failed in: ASAN"* || $filed != *"master's PHP# CI run fails"* ]]; then
     echo "The line sharp/bin/land printed files another thread than the run's: $filed" >&2
-    return 1
-  fi
-}
-# sharp/bin/speed-rises annotates the run with each rise and the lines that file them, and a count with no rise says nothing.
-speed_rises_annotate_the_run() {
-  local folder="$TMPDIR/speed-rises" printed
-  mkdir -p "$folder"
-  echo '{"rises":["The edit retires 2% more."]}' > "$folder/count.json"
-  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
-    GITHUB_RUN_ID=9 "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
-  if [[ $printed != "::warning title=Speed rise::- The edit retires 2%25 more.%0A"* || $printed != *'cmod board read php-sharp --text "9"'* ]]; then
-    echo "sharp/bin/speed-rises annotated the run with another text: $printed" >&2
-    return 1
-  fi
-  echo '{"rises":[]}' > "$folder/count.json"
-  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
-  if [[ -n $printed ]]; then
-    echo "sharp/bin/speed-rises annotated a count with no rise: $printed" >&2
     return 1
   fi
 }
@@ -3056,7 +2795,6 @@ gate_mago_checks() {
   step thread_merges_with_the_call_land_prints
   step land_ended_at_a_push_lands_on_the_next_run
   step land_names_a_failed_run_of_master
-  step speed_rises_annotate_the_run
   step land_reads_its_own_threads_note
   step land_starts_from_the_newest_passed_commit
   step pre_land_notes_only_the_commit_it_checked
@@ -3086,7 +2824,7 @@ gate_mago_checks() {
   fi
 }
 # BUILD_RELEASE, on this machine's platform: the release sharp, linking the engine MAGO_ENGINE names, and the
-# standard library's code written for it, which plain-php and speed run. --timings leaves cargo's report of
+# standard library's code written for it, which plain-php and the SPEED job run. --timings leaves cargo's report of
 # each crate's compile, its front end apart from its code generation, in the build folder's cargo-timings, which CI's
 # BUILD_RELEASE uploads, so the next cut of the build's time comes from the build's own profile.
 gate_build_release() {
@@ -3420,49 +3158,6 @@ SHARP
 }
 gate_plain_php() {
   step composer_install
-}
-
-# SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
-# as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the release sharp that build-release builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
-# names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
-# which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
-# folder's sharp is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
-# baseline, so both counts come from one runner, whose CPU model the gate prints first, and each side is its commit as
-# it builds, with its own library. The checkout is removed after the count.
-speed() {
-  local sharp="$target/release/sharp" baseline="${SPEED_BASELINE:-}"
-  if [[ ! -f $sharp ]]; then
-    echo "$sharp is missing. Run sharp/bin/check build-release first." >&2
-    return 1
-  fi
-  if [[ -r /proc/cpuinfo ]]; then
-    grep -m1 'model name' /proc/cpuinfo || true
-  fi
-  if [[ -z $baseline ]]; then
-    baseline="$TMPDIR/speed-baseline"
-    speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
-  fi
-  if [[ ! -f $baseline/sharp ]]; then
-    echo "$baseline holds no baseline sharp, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
-    return 1
-  fi
-  if [[ ! -f $baseline/tree/benchmark/speed.php ]]; then
-    echo "$baseline holds no checkout of the baseline commit, which sharp/bin/check --speed-baseline makes as tree." >&2
-    return 1
-  fi
-  chmod +x "$baseline/sharp"
-  echo "The baseline is the baseline run's sharp, counted by the benchmark of the baseline commit's own checkout."
-  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/sharp" --write "$baseline/speed.json"
-  rm -r "$baseline/tree"
-  git -C "$root" worktree prune
-  echo "The pull request's sharp, on its own benchmark:"
-  php "$root/benchmark/speed.php" "$sharp" --baseline "$baseline/speed.json" --messages "$baseline/messages" \
-    ${SPEED_WRITE:+--write "$SPEED_WRITE"}
-}
-gate_speed() {
-  step speed
 }
 
 # TEXT_ORDER on the php-http that PHP_HTTP names, which PHP_HTTP builds, so it is no gate of a run with no arguments.
