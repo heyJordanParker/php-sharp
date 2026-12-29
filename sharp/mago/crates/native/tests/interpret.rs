@@ -14127,3 +14127,44 @@ class Registry
 
     Ok(())
 }
+
+/// An abstract class reads a property that only the classes below it declare.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_abstract_class_reads_a_property_a_class_below_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+abstract class Lazy
+{
+    public function format(string $text): string
+    {
+        return $this->formatter . ':' . $text;
+    }
+}
+
+final class Mapper extends Lazy
+{
+    public function __construct(protected string $formatter)
+    {
+    }
+}
+
+class Runner
+{
+    public static function start(int $none): int
+    {
+        echo (new Mapper('f'))->format('x'), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Runner.php", source)], b"Runner", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "f:x\n0\n");
+
+    Ok(())
+}

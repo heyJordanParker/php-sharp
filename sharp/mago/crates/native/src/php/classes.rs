@@ -768,11 +768,23 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        let Some(&local) = body.names.get(variable.name).filter(|_| variable.name != b"$this") else {
-            return Ok(None);
-        };
-        let Some(class) = body.classes.get(local.0).copied().flatten() else {
-            return Ok(None);
+        // `$this` of an abstract class is an object of a class below it, which may declare what the class lacks.
+        let (local, class) = if variable.name == b"$this" {
+            let node = self.classes.get(self.class).and_then(|held| held.class);
+            if !node.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+                return Ok(None);
+            }
+
+            (body.this(), self.class)
+        } else {
+            let Some(&local) = body.names.get(variable.name) else {
+                return Ok(None);
+            };
+            let Some(class) = body.classes.get(local.0).copied().flatten() else {
+                return Ok(None);
+            };
+
+            (local, class)
         };
         if !self.is_interface(class) {
             let id = self.use_class(class)?;
