@@ -1624,7 +1624,7 @@ function native_harness(string $root, array $harness, array $files): array
     do {
         $found = false;
         foreach ($harness as $path => $names) {
-            if (isset($named[$path]) || !str_starts_with($path, 'app/') || !str_ends_with($path, '.sharp')) {
+            if (isset($named[$path]) || !str_starts_with($path, 'app/')) {
                 continue;
             }
             foreach ($names as $name) {
