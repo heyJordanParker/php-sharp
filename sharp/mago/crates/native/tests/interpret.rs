@@ -14168,3 +14168,48 @@ class Runner
 
     Ok(())
 }
+
+/// A constructor that assigns a property with a `set` hook has set it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constructor_that_assigns_a_property_with_a_set_hook_has_set_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Bag
+{
+    public string $name {
+        set {
+            $this->name = strtoupper($value);
+        }
+    }
+
+    public function __construct(string $name)
+    {
+        $this->name = $name;
+    }
+
+    public function read(): string
+    {
+        return $this->name;
+    }
+}
+
+class Runner
+{
+    public static function start(int $none): int
+    {
+        echo (new Bag('ab'))->read(), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Runner.php", source)], b"Runner", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "AB\n0\n");
+
+    Ok(())
+}

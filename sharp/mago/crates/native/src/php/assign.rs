@@ -294,6 +294,10 @@ impl Front<'_> {
                     },
                 };
                 let value = self.checked(property.check, value, UNTOLD);
+                // A `set` hook that writes the property settles it, as a plain write does.
+                if matches!(access, Access::Property(of) if is_this(of.object)) && self.hook_writes(&property) {
+                    body.unset.remove(&index);
+                }
 
                 self.property_written(object, class, index, &property, value)
             }

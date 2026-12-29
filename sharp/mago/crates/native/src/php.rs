@@ -4285,6 +4285,14 @@ impl<'program> Front<'program> {
                     classes.clone_from(&property.classes);
                 }
 
+                // A `set` hook that writes the property settles it, as a plain write does.
+                if operator.is_none()
+                    && matches!(access, Access::Property(of) if is_this(of.object))
+                    && self.hook_writes(&property)
+                {
+                    body.unset.remove(&index);
+                }
+
                 Ok(self.property_written(object, class, index, &property, value))
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
