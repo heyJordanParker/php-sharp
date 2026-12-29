@@ -477,6 +477,7 @@ fn emit<'context>(
         "sharp_offset_push",
         "sharp_offset_unset",
         "sharp_offset_count",
+        "sharp_offset_count_mode",
         "sharp_call_value",
         "sharp_call_spread",
         "sharp_spread",

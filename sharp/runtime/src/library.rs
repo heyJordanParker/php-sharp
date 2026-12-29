@@ -143,8 +143,14 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
     ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
     ("strlen(string $string)", |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
-    ("count(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
-    ("sizeof(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
+    ("count(Countable|array $value, int $mode=)", |a| {
+        let mode = given(a, 1).map_or(0, int);
+        Ok(Mixed::Int(crate::offsets::entries(&array_of(at(a, 0))?, mode)))
+    }),
+    ("sizeof(Countable|array $value, int $mode=)", |a| {
+        let mode = given(a, 1).map_or(0, int);
+        Ok(Mixed::Int(crate::offsets::entries(&array_of(at(a, 0))?, mode)))
+    }),
     ("str_repeat(string $string, int $times)", |a| {
         string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)
     }),

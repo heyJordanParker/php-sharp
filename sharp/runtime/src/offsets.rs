@@ -227,6 +227,34 @@ pub extern "C" fn sharp_offset_unset(slot: &mut Slot, key_word: u64, key_tag: u6
     });
 }
 
+/// How many entries the array holds, and those of the arrays in it when the mode is `COUNT_RECURSIVE`.
+#[must_use]
+pub fn entries(array: &Array, mode: i64) -> i64 {
+    let mut count = i64::try_from(array.len()).unwrap_or(i64::MAX);
+    if mode == 1 {
+        for (_, value) in array.iter() {
+            if let Mixed::Array(inner) = value {
+                count += entries(&inner, mode);
+            }
+        }
+    }
+
+    count
+}
+
+/// `count($value, $mode)` of the value, as [`sharp_offset_count`] counts it.
+///
+/// # Panics
+///
+/// As [`sharp_offset_count`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_count_mode(value: &Slot, mode: i64) -> i64 {
+    match &*borrowed(value) {
+        Mixed::Array(array) => entries(array, mode),
+        _ => sharp_offset_count(value),
+    }
+}
+
 /// How many entries an array or a `Countable` object holds.
 ///
 /// # Panics

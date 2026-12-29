@@ -5655,6 +5655,15 @@ impl<'program> Front<'program> {
                 let text = Box::new(self.value_of(body, text, Type::Text)?);
                 return Ok((mir::Expression::TextLength(text), Type::Int));
             }
+            (b"count", [array, mode]) if !self.script => {
+                let value = self.value_of(body, array, Type::Mixed)?;
+                let mode = self.value_of(body, mode, Type::Int)?;
+                self.offsets(&[b"count"]);
+                return Ok((
+                    mir::Expression::Runtime("sharp_offset_count_mode", Type::Int, vec![value, mode]),
+                    Type::Int,
+                ));
+            }
             (b"count", [array]) => {
                 let (value, found) = self.value(body, array)?;
                 if found == Type::Object {
