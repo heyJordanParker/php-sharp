@@ -5109,6 +5109,17 @@ impl<'program> Front<'program> {
         {
             let fixed = parameters.len() - 1;
             let (first, rest) = arguments.split_at(arguments.len().min(fixed));
+            let taken = |name: &[u8]| {
+                method
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .take(fixed)
+                    .any(|parameter| parameter.variable.name.strip_prefix(b"$") == Some(name))
+            };
+            if rest.iter().any(|argument| matches!(argument, Argument::Named(one) if taken(one.name.value))) {
+                return self.refuse(node, "A named argument that comes after the variadic parameter's place");
+            }
             let (mut values, held) = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);

@@ -13858,3 +13858,39 @@ class Caller
 
     Ok(())
 }
+
+/// A named argument no parameter has goes to the variadic parameter under its name.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_named_argument_of_a_variadic_parameter_keeps_its_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Record
+{
+    public function with(mixed ...$args): string
+    {
+        $out = '';
+        foreach ($args as $key => $value) {
+            $out .= $key . '=' . $value . ';';
+        }
+
+        return $out;
+    }
+
+    public static function start(int $none): int
+    {
+        echo (new Record())->with(message: 'a', level: 3), \"\\n\";
+
+        return $none;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Record.php", source)], b"Record", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "message=a;level=3;\n0\n");
+
+    Ok(())
+}

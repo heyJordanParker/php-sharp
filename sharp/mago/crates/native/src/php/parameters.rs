@@ -521,7 +521,12 @@ impl Front<'_> {
                 Argument::Positional(one) => {
                     mir::Item::Spread(self.spread(body, parameter, one.value, &told(position))?)
                 }
-                Argument::Named(_) => return self.refuse(argument, "A named argument of a variadic parameter"),
+                // A name no other parameter has is a string key of the array.
+                Argument::Named(one) => {
+                    let value = self.value_as(body, one.value, element, &told(position))?;
+                    let name = boxed(Type::Text, mir::Expression::Text(one.name.value.to_vec()));
+                    mir::Item::At(name, boxed(element.0, value))
+                }
             });
         }
 
