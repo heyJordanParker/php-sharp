@@ -11,7 +11,7 @@
 
 **One set of numbers, which design.md rests on.**
 
-Prototype 80f9837eaac, frozen project, 830 laws, Mac test host's 20 cores, median of 3: Z3 1.58 (Linux 1.18). Lean's 135.5 is 0.24.154's log. The large project's whole build is not timed: its copy stops at 1,756 errors outside the laws.
+Prototype 24e734a592a, frozen project, 830 laws, Mac test host's 20 cores, median of 6: Z3 1.191, range 1.168 to 1.286 (1.168, 1.175, 1.184, 1.198, 1.278, 1.286). Linux 1.18 was measured on an earlier prototype. Lean's 135.5 is 0.24.154's log. The large project's whole build is not timed: its copy stops at 1,756 errors outside the laws.
 
 **Earlier runs, kept for their history.** Design.md's "One set of numbers" holds the numbers this design rests on. The Mac test host's 20 cores, with revision 10's limits and the second ask, on the 823 laws of an older copy, at a load of about 20:
 

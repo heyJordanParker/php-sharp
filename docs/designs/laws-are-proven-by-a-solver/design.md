@@ -12,6 +12,20 @@
 
 > I'd approve Z3 as the direction. The most important thing to get right is the translation from PHP# into mathematics. I'd copy [Boogie's] responsibility inside the existing Rust compiler. I'd make the PHP# semantics the thing we test independently. A failed confirmation must leave the law unproven. I'd retain deterministic solver budgets and separately benchmark processor seconds for the complete law. Build typed terms directly, share identical expressions, and measure how much solver setup remains necessary while preserving isolation between proofs. Run a second solver on every build: No. Remove independent kernel verification: Yes, as an explicit trade-off.
 
+12-29: "I don't like "budgets" and hardcoded limits; why are we introducing one here? what's the first principles logic behind this exact number?"
+
+## Why there is a limit, and where its number comes from
+
+**A limit can't be avoided.** A law that multiplies two unknowns, such as `a * a * a + b * b * b != c * c * c`, asks whether an equation has a whole-number solution. No procedure answers that for every equation and always ends: this is Hilbert's tenth problem, which Matiyasevich settled in 1970 ("Enumerable sets are Diophantine", *Doklady Akademii Nauk SSSR* 191). So no solver, Z3 included, ends on every law. The cubes law never ended in runs stopped at 40 seconds.
+
+**The limit counts Z3's own steps, not seconds.** Seconds differ with the machine and its load. Steps are the same on Mac and Linux: each of the 830 laws ended with the same steps on both.
+
+**The number is measured, not derived.** No mathematics gives it. The slowest of the 830 true laws takes 630,123 steps, and a law gets 2,600,000 over all its rounds: 600,000 for the first ask, 250,000 for each of three short-list asks, and 1,250,000 for the last. That is 4.1 times the slowest law.
+- A smaller number turns a true law into an unproven one.
+- A larger number only makes a law that never ends take longer to give up. At 2,600,000 the cubes law ends unproven in 0.37 processor seconds.
+
+**What a user sees when it runs out:** the law's error says the proof ran out of time and that no small value breaks it, as the cubes law's does in the UX section below.
+
 ## Related requests
 
 - 11-30: "working against lean seems dodgy; is that their direction?"
@@ -40,7 +54,7 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 2. Lean is made for a person who writes proofs. PHP# has nobody, so Lean tries one list of tactics on every law.
 
 **Root cause:** decision 057, "Lean stays underneath". The Module's Precedent is Dafny, which gives each law to a solver.
-**Proof:** the same 830 laws with Z3 in the prototype: 1.58 processor seconds, all proven.
+**Proof:** the same 830 laws with Z3 in the prototype: 1.19 processor seconds, all proven.
 **Decided by:** the language owner.
 
 ## Solution
@@ -53,9 +67,10 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 
 ## User's perspective
 
-- **They get** a large project's laws in about 1.6 processor seconds instead of 135.5, and the value that breaks a false law where PHP#'s meaning confirms it.
+- **They get** a large project's laws in about 1.2 processor seconds instead of 135.5, and the value that breaks a false law where PHP#'s meaning confirms it.
 - **They download** about 90 MB less: Lean goes, Z3 adds 37 MB.
 - **Stays:** every law, proof body and error text. Every law that builds today builds after this.
+- **A law that multiplies unknowns may end unproven.** Of the 40 forms, `n-cubes` does, and `s-filter-twice` does for another reason; `forms.md` lists all nine that get no proof or value.
 - **They give up an independently checked proof.** Z3's "no such value" is final, as in Dafny, so a fault in Z3 could pass a false law. A check per build costs more than the build may take.
 
 ## UX
@@ -69,7 +84,16 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws at no
 +   fails for: m = Money(1, ""), n = 1
 ```
 
-3. Where no value is confirmed, the error prints as today. The language owner approved `fails for` on 12-24.
+3. A law the limit stops, such as `a * a * a + b * b * b != c * c * c` when `a`, `b` and `c` are above 0, prints, in 0.4 processor seconds:
+
+```text title="sharp build"
+error[law-unproven]: law noTwoCubesMakeACube is not proven
+  when a > 0 && b > 0 && c > 0, still to show: a * a * a + b * b * b != c * c * c
+  the proof ran out of time before it finished
+  no small value breaks it, so it may be true: write a proof body that shows it
+```
+
+4. Where no value is confirmed, the error prints as today. The language owner approved `fails for` on 12-24.
 
 ## Architecture
 
@@ -289,6 +313,7 @@ On the `sharp` CI built, Mac test host, median of 3, with its cores:
 
 ## Revisions
 
+- 17: the limit's reason and number, from the language owner's question; the numbers of the final prototype, median 1.19; the verdicts of all 40 forms in `forms.md`; products can't always end, by Matiyasevich. Refused in 16: the limit unexplained.
 - 14: measured one context per group against one per case, and Mac against Linux; the other-way ask dropped; no file per library declaration; detail moved to side files. Refused in 13: Mac and Linux unmeasured, isolation's cost unmeasured, a design over 10,000 characters.
 - 13: typed verification conditions, three verdicts, meaning tested against PHP#, one budget per law. Refused in 12: no tested meaning, an unconfirmed value kept as broken.
 - 1 to 12: cvc5, then Z3 with per-case limits; `how-it-is-built.md` keeps their numbers.
