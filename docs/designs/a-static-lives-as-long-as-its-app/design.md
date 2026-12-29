@@ -1,26 +1,28 @@
-# A static lives as long as its app
+# One app serves every request of a native web server
 
 ## Request
 
-none from the language owner. The data lane builder's profile of the 1-row DbContext page found that a native web app rebuilds each table's model on every request.
+> okay, that seems like a better shape (12-29)
+
+The shape is php# Neon's: "Copy ASP.NET Core / Kestrel whole. Make one process equal one `App`: statics and `singleton`s live app-wide ... Request-local state lives in `scoped` services. PHP# keeps static writes and `via` on statics." The host is A1, static writes A3, `via` A4.
+
+> we want to solve stuff we can prove, not absurd edge cases. I want a clean architecture here. (12-29)
+
+Each part ends a cost or a fault measured or read in the code. Revision 7's `SharedMap` and `SharedWeakMap` go, and no `ConcurrentMap` comes: a static's own lock and a `synchronized` class already give shared state its one way.
 
 ## Related requests
 
 > I WANT RAW SPEED
 
-A native web app then builds each cache once per thread.
-
 > make the CORRECT way the ONLY way
-
-A static becomes app state, so a request can no longer leave its own value in one.
 
 ## Problem
 
-`Sharp.Data` keeps each table's model in the static `EntityModel.built`. The native server drops every static as each request ends, so `EntityModel.mappingOf` costs about 137,000 of the 1-row DbContext page's 240,000 instructions, on every request.
+`Sharp.Data` keeps each table's model in the static `EntityModel.built`. The native server copies every static per request, so `EntityModel.mappingOf` costs about 137,000 of the 1-row DbContext page's 240,000 instructions, on every request. A singleton is built once per worker thread, so a PHP# singleton can't count across threads, and `SystemRateLimits` counts in the Rust server instead (spec line 9670).
 
 ## Why
 
-`docs/spec.md` line 925: "A static lives as long as the app runs ... each request sees what the last one left ... A host that runs several workers runs one app in each."
+A cache a developer keeps in a static or a singleton is built once and serves every request, as in an ASP.NET Core app.
 
 ## Goal
 
@@ -28,83 +30,71 @@ The language owner's goal of a PHP# that runs up to 100 times faster.
 
 ## Current state
 
-A request that waits on a time or a query pauses, and its thread answers other requests meanwhile (`pause` in `sharp/runtime/web/src/lib.rs`). Each request copies each class's statics on first use (`sharp_statics` in `sharp/runtime/src/statics.rs`, the list `COPIED`), carries the copy through each pause in `Kept`, and drops it with `statics::forget`, as commit `ef79b9a07b8` built it.
+Each worker thread starts its own app (`App::start_worker`, `sharp/runtime/server/src/lib.rs`), builds its singletons, and copies each class's statics into each request (`COPIED`, `sharp/runtime/src/statics.rs`), dropped as the request ends.
 
 ## Root cause
 
-Commit `ef79b9a07b8` gave each request its own statics "as on PHP's engine", because a paused request shares its thread with the requests that run while it waits. The decision behind it: the native server names no one system it copies for its threads, apps and state, only uWebSockets for its connection and write path, so each change borrowed a model from PHP, php-fpm's request there and FrankenPHP's worker in revisions 1 to 4.
+The native server took php-http's worker model, PHP's ZTS: each worker thread runs its own PHP context, so the app became one per thread (spec line 930: "A host that runs several workers runs one app in each"). `$SHARP_LOOP/precedents.md` names ASP.NET Core's host for the app's lifetime, which builds the container once per process. The runtime's values were built for one thread (`holders: Cell<i64>`, `sharp/runtime/src/value.rs`), though `sharp/runtime/Precedent.md` names Swift's runtime, whose counts are atomic. Revisions 1 to 7 each patched around the app per thread.
 
 ## Solution
 
-The whole native server copies uWebSockets, which its connection and write path already copy. A uWebSockets `App` belongs to the thread whose event loop runs it, a server that uses more cores runs one `App` on each thread, and every request that thread runs shares its `App`, also while one waits. So each server thread holds one app: one set of statics, built on first use and kept until a new compile.
-
-uWebSockets is C++ and leaves shared state to the developer. PHP# makes it a choice the developer writes, as Rust does for a `static`, which changes only through a type built for sharing, such as `Mutex`. A static is set by its initial value or by `static lazy`, and no later code changes it or anything it holds: no assignment, no element, field or collection write through it. A value one request owns is a scoped service, and a value requests share is a singleton service. A static that requests mean to share holds a `SharedMap` or a `SharedWeakMap`, the library's two types built for sharing, whose name says at every call that each request on the thread sees what another wrote, as .NET's `ConcurrentDictionary` and `ConditionalWeakTable` do. The analyzer in `sharp/mago` checks the rule, behind its unchanged Capabilities. Plain PHP files keep PHP's rules, so a PHP library that keeps a request's value in a static shares it, as under php-http's workers.
+The native server runs one app per process and compile, as ASP.NET Core's host does: it builds the statics and singletons once, and every worker thread serves from them. Values count atomically, as Swift's do. What app state holds follows Swift 6's `Sendable`: a value, a `readonly` object or a `synchronized` object. A static's write takes that static's own lock.
 
 ## Ways
 
-| Wanted | CURRENT | A: one app per thread, statics set once | B: one app per thread, statics assignable | C: a worker each request holds |
+| Wanted | CURRENT | A: one app, atomic counts | B: one app, counts atomic once shared | C: one app per thread |
 | --- | --- | --- | --- | --- |
-| A static cache lasts across requests | no | yes | yes | yes |
-| A request leaves its value in a static only through a type built for sharing | yes | yes | no | yes |
-| The number of apps is fixed | no | yes | yes | yes |
+| A static cache lasts across requests and threads | no | yes | yes | no |
+| A singleton is one per app | no | yes | yes | no |
+| Static writes and `via` stay | yes | yes | yes | no |
+| No data race compiles | yes | yes | yes | yes |
+| No new cost a request pays | yes | S1 | S1 | yes |
 
-B fails the second row: a request that keeps the signed-in user in a static, waits on a query and reads it back gets another visitor's. C needs a `workers` setting, a request queue and responses written from another thread. `shaping.md` holds the fit check.
+C was revision 7, which the language owner refused. B copies CPython 3.13's biased counting beside Swift's runtime, a second precedent, so it wins only if spike S1 shows that A's atomic counts cost a request something. S1: SPIKE RESULT.
 
 ## User's perspective
 
-A developer who writes `Web.hits += 1`, `Web.users.set("current", user)` on a static `Map`, or keeps the signed-in user in a static, gets a compile error that names where the value belongs. The 1-row DbContext page drops by the 137,000 instructions of `EntityModel.mappingOf`.
+A developer keeps a cache in a static or a singleton, and the app builds it once. A static that holds a plain changeable object is a compile error that names the three things it may hold. Plain PHP files keep PHP's rules.
 
 ## UX
 
 ```text
 $ sharp check
-error: `Web.user` is set by its initial value alone, because every request
-       of a server thread shares it, also while one waits
-  --> app/Web.sharp:9:9
-   |
- 9 |         Web.user = user;
-   |         ^^^^^^^^^^^^^^^
-help: keep a value one request owns in a scoped service, a value requests
-      share in a singleton service or a `SharedMap`, and a value computed once
-      in `static lazy`
+error: `Prices.rules` holds a `RuleSet`, which every thread of the app shares,
+       and a `RuleSet` can be changed
+  --> app/Prices.sharp:4:5
+help: hold a value, a `readonly RuleSet`, or make `RuleSet` synchronized
 ```
 
-A write through a static, as `Web.users.set("current", user);` on a static `Map`, and a static with a `set` accessor give the same error, on the write and on the accessor. `docs/spec.md` line 925 and its example change so:
-
-```diff
--        Visits.hits += 1;
--
-         return Visits.hits;
-...
--... A host that runs several workers runs one app in each. A get-only static ...
-+... A host that runs several workers runs one app in each, and the native server
-+runs one on each thread, which every request of that thread shares, also while one
-+waits. So a static is set by its initial value alone: a value one request owns is
-+a scoped service, a value requests share is a singleton service (section 32), and a
-+static that requests share holds a `SharedMap` or a `SharedWeakMap`.
-+A get-only static ...
-```
-
-Section 6.4 gives `via` to an instance auto-property alone, since a static one has no write left for a behavior's `set`:
-
-```diff
--- `via` goes on an auto-property with `get; set;`, an instance or a static one. ...
-+- `via` goes on an instance auto-property with `get; set;`. A static one has no
-+  write after its initial value, so `via` on it is a compile error. ...
-```
+The same error names a `singleton` of such a class, and a static's `via` behavior of one. `Web.hits += 1;` compiles, and two threads never lose an increment. Spec line 930 says "Under the native server one app serves every thread of the process" in place of "A host that runs several workers runs one app in each", line 9963 "The app builds its singletons once, before the server takes a request", and line 9670 loses its sentence on singletons per thread.
 
 ## Architecture
 
-- A1. `statics.rs` gets `AppStatics`, one app's statics, `COPIED`'s list today, and a thread-local `APP: Option<Rc<AppStatics>>`, built on the thread's first use. A request takes the `Rc` as it starts, and `sharp_statics` reads that request's app.
-- A2. `Kept` carries the request's `Rc<AppStatics>` through each pause. `COPIED`, `Copied`, `per_request` and `statics::forget()` go.
-- A3. After a request ended by `request-timeout` or `heap-hard-limit`, `App::handle` calls `statics::cut()`, which empties `APP`, so a half-run initial value never reaches the next request, while a request in flight keeps its app.
-- A4. A new compile starts a new generation, whose threads start with `APP` empty.
-- A5. The analyzer refuses, in PHP# code outside a static's initial value and `static lazy` body, each write that `parallel-shared-write` counts as a change to a static or to what it holds, also through `self` and `static`, a static's `set` accessor and `via` on a static, with UX's error. A `SharedMap` or `SharedWeakMap` a static holds takes writes through its methods.
-- A8. The library gets `SharedMap<K, V>`, with `get`, `set`, `remove` and `count`, and `SharedWeakMap<K, V>`, with what `WeakMap` has.
-- A6. The library's seven writes to statics change: `EntityModel.built`, `DbContext.models` and `MetadataCache`'s cache per generation become `SharedMap`s, `Antiforgery.issued` a `SharedWeakMap`, `Hosts.loads` and `Hosts.sent` `static lazy`, and `Hosts.workers` a `SharedMap` by place.
-- A7. `docs/spec.md` changes as UX shows, and `$SHARP_LOOP/precedents.md` names uWebSockets for the whole native server: its connection, its write path, its threads and its apps.
+```mermaid
+flowchart TB
+  server["server: one generation per compile"] -->|builds once| app["app: statics and singletons"]
+  server -->|N threads| worker["worker thread: event loop, requests, scoped services"]
+  worker -->|reads| app
+```
 
-No object in an app's statics runs `__destruct` at a request's end: only the PHP-text interpreter arms one (`sharp/mago/crates/native/src/interpret.rs:1915`).
+- A1 `Generation::start` builds the app once, its singletons included, before its threads take a request. A thread's `start` sets up only that thread. A new compile builds a new app, and the old one ends with its last request.
+- A2 `holders` becomes an `AtomicI64`: a relaxed increment, and a release decrement with an acquire fence before the free, as `swift_release` does. Compiled code that changes a count inline does the same.
+- A3 A static with storage is a slot behind a lock of its own. A read takes the value under the lock. A write, a compound assignment, `++` and an element write through it run read, change and write under the lock, after the right side is computed, which PHP computes first. A get-only static and `static lazy` are set once through a `OnceLock`, and read with no lock.
+- A4 The analyzer in `sharp/mago` refuses a static, a `singleton` and a static's `via` behavior whose type isn't shareable: a value type, a `readonly` object of shareable fields, or a `synchronized` object, with UX's error. Its Capabilities and API stay as they are.
+- A5 A `synchronized` object runs one call at a time across threads, sync and async, Orleans' grain as its rules copy: a call from another thread pauses its request until the running call ends.
+- A6 Object handles take their numbers from one counter per process, and the cycle collector leaves app state alone, which lives until its count ends or its app does.
+- A7 In the library, `EntityModel.built` and `DbContext.models` hold readonly models, `Antiforgery.issued` becomes a scoped service, and `MetadataCache` becomes `synchronized`. `Hosts.*` pass as they are.
+- A8 `per_request`, `COPIED`, `Copied` and `statics::forget` go. Plain PHP statics stay per request, under PHP's rules.
+
+1. Each part copies one precedent: ASP.NET Core's host, Swift's runtime and `Sendable`, and Orleans for `synchronized`.
+2. Each Module's Precedent holds, and the runtime now copies Swift's whole.
+3. One app per process holds each static and singleton once, and a request holds only its scope.
+4. The app per thread worked around the host's precedent, and A1 changes it.
+5. A developer writes a static, a singleton and a `synchronized` class as before.
+
+### Breadboard
+
+none
 
 ## The native runtime, `sharp/runtime`
 
@@ -116,22 +106,22 @@ Unchanged.
 
 ### Precedent
 
-uWebSockets: one `App` per server thread, shared by every request that thread runs.
+Swift's runtime, atomic counts included, which it now copies whole.
 
 ### API
 
 - unchanged: PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`.
 - unchanged: PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
-- unchanged: The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object, and `shared` the value that variables hold together, as PHP's reference.
+- changed: The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object, and `shared` the value that variables hold together, as PHP's reference. <ins>Each count is atomic, so any thread may hold a value.</ins>
 - unchanged: What compiled code and interpreted code find each other by: `names` declares a function, a class and its methods, and calls one by its name.
-- unchanged: The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, or to PHP's output buffer when one is open, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other, and answers PHP's `gc_` functions. `any` makes a collection that goes into a `mixed` the array PHP reads it as. `any` puts a collection into a `mixed`: a `List` as the array PHP reads it as, a `Map` and a `Set` as themselves. `builtin` holds PHP's functions as compiled code calls them.
+- changed: The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, or to PHP's output buffer when one is open, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other, <ins>outside an app's statics and singletons,</ins> and answers PHP's `gc_` functions. `any` makes a collection that goes into a `mixed` the array PHP reads it as. `any` puts a collection into a `mixed`: a `List` as the array PHP reads it as, a `Map` and a `Set` as themselves. `builtin` holds PHP's functions as compiled code calls them.
 - unchanged: What a native test program says to `sharp test`, in `tests`: the tests of its share, then what each one threw.
-- unchanged: The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves. 
-- changed: A native web program links `web`, which holds the library, the server and the interpreter, and calls `sharp_serve` with the function that answers a request. What PHP writes while a request is answered is in its response, and a `Console` line or a warning goes to standard output. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`. <ins>Each server thread holds one app's statics, which every request it runs shares until a new compile.</ins>
+- unchanged: The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
+- changed: A native web program links `web`, which holds the library, the server and the interpreter, and calls `sharp_serve` with the function that answers a request. What PHP writes while a request is answered is in its response, and a `Console` line or a warning goes to standard output. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`. <ins>One app per process and compile holds the statics and singletons, which the requests of every thread share.</ins>
 
 ### Depends on
 
-unchanged.
+Unchanged.
 
 ## Related work
 
@@ -141,27 +131,27 @@ Other projects: none.
 
 ## Overlaps
 
-The data lane counts its DbContext pages beside Rust with `EntityModel.mappingOf` left in, so this design's share shows on its own.
+none
 
 ## Verification
 
-In `sharp/bin/native-program`, in place of its section where each of 64 waiting requests counts its own static:
+In `sharp/bin/native-program`:
 
-- A page that fills a static `Map` once answers from it on its second request, with no second fill.
-- A request cut by `request-timeout` inside a static's initial value leaves the next request to run it again.
-- A server that takes a new compile runs each initial value again.
-- `sharp check` gives UX's error for `Web.user = user;`, `Web.hits += 1;`, `self::$hits++`, `Web.users.set("current", user);` on a static `Map`, a field write through a static object, a static `set` accessor and `via` on a static, none for the same write on a static `SharedMap`, and none for plain PHP.
-- Two requests on one thread, the first waiting between a `SharedMap` write and its read, show the second's write, as the type's name says.
+- A page that fills a static `Map` once answers from it on its second request, on another thread, with no second fill.
+- 64 requests on 8 threads each run `Web.hits += 1`, and the count is 64.
+- A singleton built at start is the same object on every thread.
+- `sharp check` gives UX's error for a static `RuleSet`, a `singleton` of one and a static's `via` of one, and none for a value, a `readonly` object or a `synchronized` one.
+- A new compile runs each initial value again.
 
 ## Done when
 
-- The checks of Verification pass on the Mac test host and on Linux.
-- The 1-row DbContext page drops by the cost of `EntityModel.mappingOf`, counted in instructions with callgrind.
-- The bytes one app's statics hold after the 1-row page are stated, and resident memory under 96 clients beside today's.
+- Verification passes on the Mac test host and on Linux.
+- The 1-row DbContext page drops by `mappingOf`'s cost, counted with callgrind.
+- TechEmpower plaintext's instructions and processor seconds a request stand beside today's.
 
 ## Revisions
 
+- 8: one app per process, as ASP.NET Core's host runs it, with atomic counts and Swift 6's `Sendable` for app state. Refused in 7: an app per thread broke `SharedMap` and `singleton`, and PHP# lost static writes and `via` on statics.
+- 6, 7: an app per thread, copied from uWebSockets.
+- 5: an app per thread, copied from actix-web.
 - 1 to 4: a worker each request held, copied from FrankenPHP.
-- 5: one app per thread, copied from actix-web.
-- 6: the whole server copies uWebSockets, and a static is set by its initial value alone.
-- 7: nothing a static holds changes either, except through `SharedMap` and `SharedWeakMap`, and section 6.4 loses `via` on a static.
