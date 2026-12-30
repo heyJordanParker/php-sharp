@@ -421,7 +421,7 @@ mod text {
     /// The same of two `string`s, of which two that are numbers compare as those.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_order(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
-        numeric_order(&first, &second).unwrap_or_else(|| (**first).cmp(&**second)) as i64
+        numeric_order(&first, &second).unwrap_or_else(|| string::ordered(&first, &second)) as i64
     }
 
     /// # Safety
@@ -1633,7 +1633,7 @@ fn floats(left: &f64, right: &f64) -> Ordering {
 }
 
 fn texts(left: &Text, right: &Text) -> Ordering {
-    (**left).cmp(&**right)
+    crate::string::ordered(left, right)
 }
 
 /// The order of two keys that may be null, which a value of any type holds: null is before every other key.

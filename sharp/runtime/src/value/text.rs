@@ -39,6 +39,7 @@ use crate::heap::sharp_free;
 use crate::layout::Layout;
 use crate::string::are_same;
 use crate::string::find_byte;
+use crate::string::ordered;
 
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
@@ -1365,9 +1366,7 @@ pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: Man
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
-    let (left, right): (&[u8], &[u8]) = (&left, &right);
-
-    left.cmp(right) as i64
+    ordered(&left, &right) as i64
 }
 
 /// Where the part of `text` that starts at `start` ends: at the next `delimiter`, or at the end of the text.

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
@@ -86,6 +87,28 @@ pub(crate) fn are_same(one: &[u8], other: &[u8]) -> bool {
         8..=16 => ends::<8>(one, other),
         _ => one == other,
     }
+}
+
+/// The order of two texts by their bytes, with no call for two that differ in the first eight.
+#[inline(always)]
+pub(crate) fn ordered(one: &[u8], other: &[u8]) -> Ordering {
+    /// The first eight bytes as a number, in which zeros stand for those a shorter text lacks.
+    #[inline(always)]
+    #[expect(clippy::big_endian_bytes, reason = "the first byte decides before those after it")]
+    fn start(text: &[u8]) -> u64 {
+        if let Some(eight) = text.first_chunk::<8>() {
+            return u64::from_be_bytes(*eight);
+        }
+        if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+            let after = u32::from_be_bytes(*last).checked_shl(8 * (8 - text.len()) as u32).unwrap_or(0);
+
+            return (u64::from(u32::from_be_bytes(*first)) << 32) | u64::from(after);
+        }
+
+        text.iter().zip([56, 48, 40]).map(|(byte, place)| u64::from(*byte) << place).sum()
+    }
+
+    start(one).cmp(&start(other)).then_with(|| one.cmp(other))
 }
 
 /// How many places that start as `needle` does a search tries before it takes a linear one.
