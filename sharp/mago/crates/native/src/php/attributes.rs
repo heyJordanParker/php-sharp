@@ -15,6 +15,7 @@ use super::Front;
 use super::boxed;
 use super::full_name;
 use super::script::scripted;
+use super::visit_code;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -97,7 +98,7 @@ impl<'program> Front<'program> {
             _ => {}
         }
         let mut within = Vec::new();
-        node.visit_children(&mut |child| within.push(child));
+        visit_code(node, &mut |child| within.push(child));
         for child in within {
             self.attributes_within(child, top, found)?;
         }

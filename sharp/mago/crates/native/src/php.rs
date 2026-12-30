@@ -1041,6 +1041,22 @@ fn ends(statements: &[mir::Statement]) -> bool {
     }
 }
 
+/// Visits what stands in the node and may hold code: an entry of an array that is a literal, under a literal key or none,
+/// holds none, and a data file has tens of thousands of them.
+fn visit_code<'ast, 'arena>(node: Node<'ast, 'arena>, visit: &mut impl FnMut(Node<'ast, 'arena>)) {
+    node.visit_children(&mut |child| {
+        let literal = |expression: &Expression<'_>| matches!(expression, Expression::Literal(_));
+        let constant = match child {
+            Node::ArrayElement(ArrayElement::Value(entry)) => literal(entry.value),
+            Node::ArrayElement(ArrayElement::KeyValue(entry)) => literal(entry.key) && literal(entry.value),
+            _ => false,
+        };
+        if !constant {
+            visit(child);
+        }
+    });
+}
+
 /// What a `TypeError` says of the value a function returns, with a zero byte where the given type goes.
 fn told_return(of: &[u8], hint: &Hint<'_>) -> Vec<u8> {
     [of, b"(): Return value must be of type ", &type_written(hint), b", \0 returned"].concat()
