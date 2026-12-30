@@ -626,6 +626,9 @@ fn make(program: &mut Program, held: &PlainMade) {
     if let Some((_, signature)) = &held.construct {
         program.classes[held.class.0].signatures.push((made, signature.clone()));
     }
+    for (function, taken) in &held.methods {
+        program.classes[held.class.0].signatures.push((*function, taken.clone()));
+    }
     program.functions.push(Function {
         name,
         parameters,

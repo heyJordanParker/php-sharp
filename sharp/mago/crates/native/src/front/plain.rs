@@ -489,6 +489,8 @@ pub struct PlainMade {
     pub class: mir::ClassId,
     /// The constructor of the class, which `new` of its name runs, with what a call by name may leave out of it.
     pub construct: Option<(mir::FunctionId, Vec<mir::Taken>)>,
+    /// Each public instance method plain PHP calls on an object of the class, with what a call by name takes.
+    pub methods: Vec<(mir::FunctionId, Vec<mir::Taken>)>,
 }
 
 /// What a class of the program that extends a class of plain PHP declares again, as that class's code reaches it.
@@ -582,10 +584,36 @@ impl Tables {
         instance: &Instance,
         template: &Declared,
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
-        let signature = self.signatures.get(&(instance.clone(), CONSTRUCTOR.to_vec(), Vec::new()))?;
         let method = template.methods.iter().find(|method| method.name == CONSTRUCTOR)?;
+
+        self.method_taken(instance, template, method)
+    }
+
+    /// Each public instance method of the class that a call by name reaches, with what it takes.
+    fn methods_taken(&self, instance: &Instance, template: &Declared) -> Vec<(mir::FunctionId, Vec<mir::Taken>)> {
+        template
+            .methods
+            .iter()
+            .filter(|method| method.name != CONSTRUCTOR && !method.is_static && !method.is_abstract)
+            .filter(|method| method.type_parameters.is_empty() && !method.computed && !method.variadic)
+            .filter_map(|method| self.method_taken(instance, template, method))
+            .collect()
+    }
+
+    /// The method and what it takes of a call by name, which says what each last parameter has when the call leaves
+    /// it out, which classes an object parameter accepts, and what reads a collection parameter.
+    fn method_taken(
+        &self,
+        instance: &Instance,
+        template: &Declared,
+        method: &super::DeclaredMethod,
+    ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
+        let signature = self.signatures.get(&(instance.clone(), method.name.clone(), Vec::new()))?;
+        if signature.by_ref.is_some() || signature.is_static {
+            return None;
+        }
         let first = signature.parameters.len().saturating_sub(method.optional.len());
-        let arguments = super::bound(&template.type_parameters, &instance.arguments);
+        let arguments = super::bound(&template.type_parameters, &instance.arguments)?;
         let mut taken = Vec::new();
         for (at, kind) in signature.parameters.iter().enumerate() {
             let default = match at.checked_sub(first) {
@@ -593,14 +621,58 @@ impl Tables {
                 None => None,
             };
             let name = format!("$arg{at}").into_bytes();
-            let convert = arguments
-                .as_ref()
-                .and_then(|arguments| method.parameters.get(at)?.with(arguments))
-                .and_then(|written| self.collection_taken(&written));
-            taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object: None, convert });
+            let written = method.parameters.get(at)?.with(&arguments)?;
+            let convert = self.collection_taken(&written);
+            let object = match &written {
+                Concrete::Object(wanted) => {
+                    let shown = type_text(&self.templates, &self.interfaces, &written)?;
+                    let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                    let told = format!(
+                        "{}::{}(): Argument #{} must be of type {}, \0 given",
+                        lossy(&template.name).replace('.', "\\"),
+                        lossy(&method.name),
+                        at + 1,
+                        lossy(&shown),
+                    )
+                    .into_bytes();
+                    Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told })
+                }
+                _ => None,
+            };
+            let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
+            if !plain && convert.is_none() && object.is_none() {
+                return None;
+            }
+            taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object, convert });
         }
 
         Some((signature.id, taken))
+    }
+
+    /// The classes of the program an object of the class `wanted` names may be of, each with the type arguments `wanted`
+    /// gives where it is that class.
+    fn accepted(&self, wanted: &Instance) -> Vec<mir::ClassId> {
+        let interface = self.interfaces.contains_key(&wanted.class);
+        let implements = |key: &[u8]| {
+            interface
+                && super::inheritance::lineage(&self.templates, key).iter().any(|found| {
+                    super::closure(&self.interfaces, &found.implements, &[])
+                        .iter()
+                        .any(|held| held.class == wanted.class)
+                })
+        };
+        let mut found: Vec<mir::ClassId> = self
+            .classes
+            .iter()
+            .filter(|(held, _)| {
+                (super::inheritance::is_a(&self.templates, &held.class, &wanted.class) || implements(&held.class))
+                    && (held.class != wanted.class || held.arguments == wanted.arguments)
+            })
+            .map(|(_, info)| info.id)
+            .collect();
+        found.sort_by_key(|id| id.0);
+
+        found
     }
 
     /// Each interface of the program with a method a call goes through, with the columns of its methods.
@@ -666,6 +738,7 @@ impl Tables {
                 name: stub_name(&instance.class),
                 class: info.id,
                 construct: self.constructor_taken(instance, template),
+                methods: self.methods_taken(instance, template),
             });
         }
         made.sort_by_key(|held| held.class.0);
