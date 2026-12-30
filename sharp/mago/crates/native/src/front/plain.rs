@@ -603,16 +603,31 @@ impl Tables {
         self.method_taken(instance, template, method, checked)
     }
 
-    /// Each public instance method of the class that a call by name reaches, with what it takes. A generic method is the
+    /// Each public method of the class that a call by name reaches, with what it takes. A generic method is the
     /// one compiled for its bounds.
     fn methods_taken(&self, instance: &Instance, template: &Declared) -> Vec<(mir::FunctionId, Vec<mir::Taken>)> {
-        template
+        let reached = |method: &&super::DeclaredMethod| method.name != CONSTRUCTOR && !method.is_abstract;
+        let reached_own = |method: &&super::DeclaredMethod| !method.computed && !method.variadic;
+        let mut found: Vec<_> = template
             .methods
             .iter()
-            .filter(|method| method.name != CONSTRUCTOR && !method.is_static && !method.is_abstract)
-            .filter(|method| !method.computed && !method.variadic)
+            .filter(reached)
+            .filter(reached_own)
             .filter_map(|method| self.method_taken(instance, template, method, true))
-            .collect()
+            .collect();
+        // A method of a class above that reads `Self` has a copy for this class.
+        let mut above = template.base.as_ref().and_then(|base| self.templates.get(base));
+        while let Some(class) = above {
+            for method in class.methods.iter().filter(|method| class.late_clones.contains(&method.name)) {
+                if template.methods.iter().any(|own| own.name == method.name) {
+                    continue;
+                }
+                found.extend(self.method_taken(instance, template, method, true));
+            }
+            above = class.base.as_ref().and_then(|base| self.templates.get(base));
+        }
+
+        found
     }
 
     /// The method and what it takes of a call by name, which says what each last parameter has when the call leaves
@@ -626,7 +641,7 @@ impl Tables {
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
         let types = if method.type_parameters.is_empty() { Vec::new() } else { raw_bounds(&method.bounds)? };
         let signature = self.signatures.get(&(instance.clone(), method.name.clone(), types))?;
-        if signature.by_ref.is_some() || signature.is_static {
+        if signature.by_ref.is_some() {
             return None;
         }
         let first = signature.parameters.len().saturating_sub(method.optional.len());
