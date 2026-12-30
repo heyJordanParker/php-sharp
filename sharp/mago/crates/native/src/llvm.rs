@@ -79,6 +79,7 @@ mod coroutine;
 mod cycles;
 mod declared;
 mod direct;
+mod ends;
 mod entries;
 mod facts;
 mod goto;
@@ -443,15 +444,18 @@ fn emit<'context>(
         facts,
         coroutine: None,
         lender: None,
+        ends: ends::Ends::default(),
         framed: false,
         name: &[],
         served: settings.is_some(),
         closes,
         closing: false,
     };
+    let matters = closes || ends::end_matters(program);
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]));
-        let written = Writer { id, lender, ..writer(*value) };
+        let lender = borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]);
+        let ends = ends::ends(function, &lender, matters);
+        let written = Writer { id, lender: Some(lender), ends, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;
@@ -1719,6 +1723,8 @@ struct Writer<'context, 'program, 'body> {
     coroutine: Option<coroutine::Frame<'context>>,
     /// What the function lends, in a function of the program's.
     lender: Option<borrow::Lender<'body>>,
+    /// Where each local is read for the last time.
+    ends: ends::Ends,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
     /// Whether a release can run a `finally`, whose throw the next statement takes on.
@@ -1889,6 +1895,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
             goes_on = self.statement(statement)?;
             self.mark = outer;
+            if goes_on && let Some(ended) = self.ends.get(&std::ptr::from_ref(statement)) {
+                for local in ended {
+                    let slot = self.locals[local.0];
+                    let nothing = self.kinds[local.0].const_zero();
+                    self.store(slot, nothing)?;
+                }
+            }
             if goes_on && self.closes && !self.closing {
                 let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
                 self.rethrow(thrown)?;

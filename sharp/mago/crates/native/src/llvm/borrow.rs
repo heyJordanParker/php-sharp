@@ -380,7 +380,7 @@ pub(super) fn constructors(program: &Program) -> BTreeSet<usize> {
             found.insert(id);
         }
         each_in(&function.body, &mut |node| {
-            if let Node::Expression(Expression::New(_, constructor, _)) = node {
+            if let Node::Expression(Expression::New(_, constructor, _) | Expression::Value(_, constructor, _)) = node {
                 found.insert(constructor.0);
             }
         });
@@ -419,7 +419,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     called.insert(function.0);
                     None
                 }
-                Node::Expression(Expression::New(_, constructor, _)) => {
+                Node::Expression(Expression::New(_, constructor, _) | Expression::Value(_, constructor, _)) => {
                     called.insert(constructor.0);
                     None
                 }

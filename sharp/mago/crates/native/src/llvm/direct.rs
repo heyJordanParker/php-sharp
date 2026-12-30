@@ -107,7 +107,7 @@ impl Direct {
                             write(to.0, local, Some(value));
                         }
                     }
-                    Node::Expression(Expression::New(_, to, arguments)) => {
+                    Node::Expression(Expression::New(_, to, arguments) | Expression::Value(_, to, arguments)) => {
                         for (local, value) in arguments.iter().enumerate() {
                             write(to.0, local + 1, Some(value));
                         }
