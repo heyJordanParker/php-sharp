@@ -753,6 +753,10 @@ enum Instruction {
     Echo {
         from: Register,
     },
+    Literal {
+        to: Register,
+        literal: u32,
+    },
     NewArray {
         to: Register,
     },
@@ -950,6 +954,9 @@ struct Written {
     cases: Vec<Vec<Case>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
+    /// Each array the program writes whose entries are all literals, which every run of its expression shares until one
+    /// of them writes it.
+    literals: Vec<Mixed>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
     /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
@@ -2304,6 +2311,7 @@ fn turns(
                     output.write_all(text).map_err(|_| Fault::Output)?;
                 }
                 Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
+                Instruction::Literal { to, literal } => value!(to) = written.literals[literal as usize].clone(),
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
                     match object_entries(&value!(array)) {
