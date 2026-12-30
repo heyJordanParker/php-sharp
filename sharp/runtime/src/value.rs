@@ -4293,7 +4293,14 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u
 /// [`sharp_table_find`] of a key that is a number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
-    table.find(&ManuallyDrop::new(Key::Word(key))).map_or(std::ptr::null(), std::ptr::from_ref)
+    let entries = table.entries();
+    let word = key.cast_unsigned();
+    let Some(place) = entries.look_for(word, |entry| entry.mark == 0 && entry.word == word).0 else {
+        return std::ptr::null();
+    };
+    entries.recent.store(place as u32, Ordering::Relaxed);
+
+    std::ptr::from_ref(entries.listed.value(place))
 }
 
 /// [`sharp_table_find`] of a key that is a `string`.
