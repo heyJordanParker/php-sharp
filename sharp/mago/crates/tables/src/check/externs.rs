@@ -197,7 +197,8 @@ impl Checker<'_> {
             Some(class) => class.span,
             None => self.prelude.get_function(written)?.span,
         };
-        let file = self.prelude.file_name(span.file_id)?.as_bytes();
+        let file = self.prelude.file_name(span.file_id)?;
+        let file = file.as_bytes();
 
         Some(file[..file.iter().rposition(|&byte| byte == b'/').unwrap_or(0)].to_vec())
     }
