@@ -20,21 +20,46 @@ use crate::take::stripped;
 use crate::walk::Node;
 use crate::walk::blocks;
 use crate::walk::each;
+use crate::walk::each_in;
 
 pub(crate) fn extend(program: &mut Program) {
     for function in &mut program.functions {
         let own = function.parameters..function.locals.len();
-        block(&mut function.body, &mut function.locals, &own);
+        let mut uses = vec![0; own.end];
+        each_in(&function.body, &mut |node| {
+            if let Node::Expression(Expression::Local(local) | Expression::Assign(local, _)) = node {
+                uses[local.0] += 1;
+            }
+            let mut place = node.changes();
+            while let Some(changed) = place {
+                place = match changed {
+                    Place::Element(outer, _) => Some(outer),
+                    Place::Local(local) => {
+                        uses[local.0] += 1;
+                        None
+                    }
+                    Place::Field(..) => None,
+                };
+            }
+        });
+        let read_once: Vec<bool> = uses.iter().map(|uses| *uses == 1).collect();
+        block(&mut function.body, &mut function.locals, (&own, &read_once));
     }
 }
 
-/// `own` are the locals that nothing reads once the function returns.
-fn block(statements: &mut Vec<Statement>, locals: &mut Vec<Type>, own: &Range<usize>) {
+/// `own` are the locals that nothing reads once the function returns, and `read_once` says which locals one place reads.
+fn block(statements: &mut Vec<Statement>, locals: &mut Vec<Type>, (own, read_once): (&Range<usize>, &[bool])) {
     let mut at = 0;
     while at < statements.len() {
         // A `finally` can read what a `return` in its `try` leaves behind.
         let inside = if matches!(statements[at], Statement::Try { .. }) { &(0..0) } else { own };
-        blocks(&mut statements[at], &mut |statements| block(statements, locals, inside));
+        blocks(&mut statements[at], &mut |statements| block(statements, locals, (inside, read_once)));
+        if let Some((next, added)) = read_before(&statements[at..], locals, read_once) {
+            let count = added.len();
+            statements.splice(at..=at + next, added);
+            at += count;
+            continue;
+        }
         let added = returned(&statements[at], own)
             .or_else(|| added(&statements[at], locals))
             .unwrap_or_else(|| vec![statements[at].clone()]);
@@ -42,6 +67,34 @@ fn block(statements: &mut Vec<Statement>, locals: &mut Vec<Type>, own: &Range<us
         statements.splice(at..=at, added);
         at += count;
     }
+}
+
+/// The same where a statement before the write reads the entry of a `Map` for it alone, as
+/// `const held = map.get(key) ?? []; map[key] = [...held, item];` does, and how many statements after it the write is.
+fn read_before(
+    statements: &[Statement],
+    locals: &mut Vec<Type>,
+    read_once: &[bool],
+) -> Option<(usize, Vec<Statement>)> {
+    let (Statement::Set(local, read), rest) = statements.split_first()? else {
+        return None;
+    };
+    let next = rest.iter().position(|statement| !matches!(statement, Statement::Line(_)))?;
+    let Statement::Evaluate(write) = &rest[next] else {
+        return None;
+    };
+    let Expression::Put(table, key, Some(value), kind) = bare(write) else {
+        return None;
+    };
+    let (element, first, more) = joined(value)?;
+    if local_of(first) != Some(*local) || !*read_once.get(local.0)? {
+        return None;
+    }
+    let whole = more
+        .into_iter()
+        .fold(read.clone(), |list, more| Expression::ListJoin(element, Box::new(list), Box::new(more.clone())));
+
+    Some((next + 1, in_table(table, key, &whole, *kind, locals)?))
 }
 
 /// The statements that add to the list of a local in place, where the statement returns a longer one.

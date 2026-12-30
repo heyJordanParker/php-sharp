@@ -7447,6 +7447,8 @@ public class Commands
         return list[0] + list.last();
     }
 
+    private string name(int number) => `k${number}`;
+
     private int grouped(int count)
     {
         this.groups = [:];
@@ -7455,6 +7457,13 @@ public class Commands
             const held = this.groups.get(key) ?? [];
             this.groups[key] = [...held, at];
         }
+
+        let held = this.groups.get(this.name(1)) ?? [];
+        this.groups[this.name(1)] = [...held, 7];
+        held.add(8);
+        const last = this.groups.get(this.name(0)) ?? [];
+        this.groups[this.name(0)] = [...last, last.count()];
+        this.console.writeLine(`twice given ${held.last()} ${(this.groups.get(this.name(1)) ?? []).last()} ${last.count()}`);
 
         return this.groups.sumOf((List<int> group) => group.count());
     }
@@ -7631,7 +7640,9 @@ gridded 150 600
 placed 4957 79806
 rows 198 798
 swapped 1 1
-grouped 100 400
+twice given 8 7 50
+twice given 8 7 200
+grouped 102 402
 captured 100 400
 folded 150 600
 drained 4950 79800
