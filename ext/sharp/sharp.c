@@ -15810,10 +15810,11 @@ static void sharp_activity_ticker_end(void)
 
 ZEND_FUNCTION(Sharp_Internal_watchActivities)
 {
-	zval *check;
+	zend_fcall_info check;
+	zend_fcall_info_cache cache;
 
 	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_ZVAL(check)
+		Z_PARAM_FUNC(check, cache)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_ticker *ticker = &sharp_activity_ticker;
@@ -15834,7 +15835,7 @@ ZEND_FUNCTION(Sharp_Internal_watchActivities)
 		zend_throw_error(NULL, "A step's limit needs a thread, and the system gave none: %s", strerror(failed));
 		RETURN_THROWS();
 	}
-	ZVAL_COPY(&ticker->check, check);
+	ZVAL_COPY(&ticker->check, &check.function_name);
 	ticker->running = true;
 }
 
