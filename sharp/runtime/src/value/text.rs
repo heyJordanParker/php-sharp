@@ -591,6 +591,18 @@ impl Text {
         self.view_of(part)
     }
 
+    /// Whether both are holders of one object.
+    pub(super) fn same_object(&self, other: &Self) -> bool {
+        self.0.same(&other.0)
+    }
+
+    /// Says that the bytes are UTF-8 of so many characters.
+    pub(super) fn keep_utf8(&self, characters: usize) {
+        if self.bytes().known() & UTF8_CHECKED == 0 {
+            self.bytes().keep(if self.len() == characters { UTF8_ASCII } else { UTF8_VALID });
+        }
+    }
+
     /// The text, some bytes of one whose word was `whole`: its characters are one byte each where all of that one's are.
     #[inline(always)]
     fn plain_as(self, whole: u64) -> Self {

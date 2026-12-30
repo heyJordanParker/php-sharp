@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7147,6 +7147,123 @@ no yes yes
  a ab abc abcd abcde abcdefg abcdefgh abcdefghi abcdefgz abce b é
 OUTPUT
 echo "A native build takes the first element of a list and keeps the others."
+}
+
+wide_characters() {
+# Reading a text by the numbers of its characters where some take several bytes, in a native build.
+cd "$project"
+"$sharp" new console wide-characters-app
+cd wide-characters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string source(string word)
+    {
+        List<string> all = [];
+        for (let at = 0; at < 60; at++) {
+            all.add(at % 7 == 0 ? `${at}` : `${word}${at}`);
+        }
+
+        return all.join(" ");
+    }
+
+    private void looked(string text)
+    {
+        const letters = text.characters();
+        let same = 0;
+        for (let at = 0; at < text.length(); at++) {
+            same += text.substring(at, at + 1) == letters[at] ? 1 : 0;
+        }
+        for (let step = 1; step <= text.length(); step += 3) {
+            const at = text.length() - step;
+            same += text.substring(at) == letters.slice(at).join("") ? 1 : 0;
+            same += text.substring(0, at) == letters.slice(0, at).join("") ? 1 : 0;
+        }
+        let seed = 7;
+        for (let turn = 0; turn < 300; turn++) {
+            seed = seed * 16807 % 2147483647;
+            const one = seed % letters.count();
+            seed = seed * 16807 % 2147483647;
+            const other = seed % letters.count();
+            const start = one < other ? one : other;
+            const end = one < other ? other : one;
+            same += text.substring(start, end) == letters.slice(start, end).join("") ? 1 : 0;
+            same += text.substring(start, end).length() == end - start ? 1 : 0;
+            const found = text.indexOf("1", start);
+            const wanted = letters.slice(start).indexOfFirst((string letter) => letter.startsWith("1"));
+            same += found == (wanted == null ? null : wanted + start) ? 1 : 0;
+        }
+        let rest = text;
+        let words = 0;
+        while (rest.indexOf(" ") is int gap) {
+            words += rest.substring(0, gap).length();
+            rest = rest.substring(gap + 1);
+        }
+        this.console.writeLine(`${letters.count()} ${text.length()} ${same} ${words} ${rest} ${text.substring(text.length())}|`);
+        this.console.writeLine(`${text.indexOf("né 9") ?? -1} ${text.indexOf("zz") ?? -1} ${text.indexOf("5", text.length()) ?? -1}`);
+    }
+
+    public void main()
+    {
+        for (const word of ["word", "é", "né ", "漢字", "a😀b", "e"]) {
+            this.looked(this.source(word));
+        }
+        this.looked("é");
+        this.looked("né to");
+        let grown = "é".repeat(100);
+        let sum = 0;
+        for (let at = 0; at < 200; at++) {
+            grown += at % 2 == 0 ? "é" : "e";
+            sum += grown.length() + (grown.indexOf("e", 50) ?? 0);
+        }
+        this.console.writeLine(`${sum} ${grown.length()} ${grown.substring(297)}`);
+        let lines = ["", "", ""];
+        for (let at = 0; at < 30; at++) {
+            const before = lines;
+            lines[at % 3] = lines[at % 3] + `${at % 10}`;
+            lines[(at + 1) % 3] = `${lines[(at + 1) % 3]}-${before[at % 3].length()}`;
+        }
+        this.console.writeLine(lines.join(" "));
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/wide-characters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/wide-characters" > wide-characters.out
+diff - wide-characters.out <<'OUTPUT'
+373 373 1523 308 word59 |
+-1 -1 -1
+220 220 1268 158 é59 |
+-1 -1 -1
+322 322 1438 210 59 |
+39 -1 -1
+271 271 1353 208 漢字59 |
+-1 -1 -1
+322 322 1438 258 a😀b59 |
+-1 -1 -1
+220 220 1268 158 e59 |
+-1 -1 -1
+1 1 903 0 é |
+-1 -1 -1
+5 5 909 2 to |
+-1 -1 -1
+60199 300 eée
+0-23-56-89-122-165-208-241-284-327-36 -01-34-67-90-133-176-219-252-295-338 -22-55-88-111-154-197-230-273-316-359
+OUTPUT
+echo "A native build finds the characters of a text that take several bytes."
 }
 
 text_parse() {

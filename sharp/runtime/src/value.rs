@@ -47,6 +47,7 @@ pub use text::sharp_text_lines;
 
 mod fields;
 mod packed;
+pub(crate) mod places;
 mod text;
 
 /// One holder in an object's first word, which counts its holders above what the collector keeps of it. Compiled code

@@ -395,6 +395,7 @@ mod text {
     use crate::value::List;
     use crate::value::Slot;
     use crate::value::Text;
+    use crate::value::places;
 
     type Taken = ManuallyDrop<Text>;
 
@@ -671,10 +672,18 @@ mod text {
         **encoding == *b"UTF-8" && text.has_one_byte_each()
     }
 
+    /// Whether the encoding is UTF-8 and the text is of that.
+    fn is_utf8(text: &Text, encoding: &Text) -> bool {
+        **encoding == *b"UTF-8" && crate::value::Chars::utf8(text).is_some()
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
         if one_byte_each(&text, &encoding) {
             return text.len() as i64;
+        }
+        if is_utf8(&text, &encoding) {
+            return places::characters(&text) as i64;
         }
 
         quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
@@ -685,6 +694,11 @@ mod text {
         if one_byte_each(&text, &encoding) {
             return text.part(string::substr(&text, start, Some(count)));
         }
+        if let (Ok(start), Ok(count)) = (usize::try_from(start), usize::try_from(count))
+            && is_utf8(&text, &encoding)
+        {
+            return places::part(&text, start, count);
+        }
 
         Text::new(
             quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn))
@@ -694,7 +708,7 @@ mod text {
 
     /// The position PHP gives, or -1 where it gives `false`.
     macro_rules! positions {
-        ($($symbol:ident $function:ident |$given:ident| $bytes:expr,)*) => { $(
+        ($($symbol:ident $function:ident |$given:ident| $bytes:expr, $wide:expr,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
                 if one_byte_each(&text, &encoding) && crate::value::Chars::utf8(&*needle).is_some() {
@@ -702,6 +716,11 @@ mod text {
                     if let Some(found) = $bytes(&text, &needle) {
                         return found;
                     }
+                } else if is_utf8(&text, &encoding)
+                    && crate::value::Chars::utf8(&*needle).is_some()
+                    && let Some(found) = $wide(&text, &needle, offset)
+                {
+                    return found;
                 }
                 let found = quietly(|warn| mbstring::$function(&text[..], &needle, offset, Some(&encoding), warn));
 
@@ -713,10 +732,14 @@ mod text {
     positions! {
         sharp_mb_strpos mb_strpos |offset| |text: &[u8], needle: &[u8]| {
             Some(string::strpos(text, needle, offset).ok().flatten().unwrap_or(-1))
+        }, |text: &Text, needle: &[u8], offset: i64| {
+            let start = usize::try_from(offset).ok().filter(|start| *start <= places::characters(text))?;
+
+            (!needle.is_empty()).then(|| places::first(text, needle, start).map_or(-1, |found| found as i64))
         },
         sharp_mb_strrpos mb_strrpos |offset| |text: &[u8], needle: &[u8]| {
             (offset == 0).then(|| string::strrpos(text, needle).unwrap_or(-1))
-        },
+        }, |_: &Text, _: &[u8], _: i64| None,
     }
 
     #[unsafe(no_mangle)]
