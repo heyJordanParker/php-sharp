@@ -15,7 +15,7 @@ $root = compile_project('nesting', [
 require "$root/DeepMain.sharp";
 
 function run(string $where): void {
-    echo "$where: ", (new App\\DeepMain())->run(1), "\n";
+    echo "$where: ", (new App\DeepMain())->run(1), "\n";
 }
 
 run('Main');
