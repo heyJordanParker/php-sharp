@@ -501,9 +501,10 @@ impl Objects {
                     if path.extension().is_some_and(|extension| extension == "idx") {
                         match Pack::open(&path) {
                             Ok(pack) => loaded.push(pack),
-                            // As Git does, a store reads on without a pack whose index is damaged, so what only that
-                            // pack held is missing and a run makes it again.
-                            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+                            // As Git does, a store reads on without a pack whose index is damaged, or whose file another
+                            // collection deleted, so what only that pack held is missing and a run makes it again.
+                            Err(error)
+                                if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => {}
                             Err(error) => return Err(error),
                         }
                     }
@@ -841,14 +842,14 @@ impl Objects {
     fn repack(&self, reached: &HashSet<ObjectId>, before: Option<SystemTime>) -> io::Result<usize> {
         let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
         ids.sort_unstable();
-        let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
-        let old: Vec<PathBuf> = self.packs()?.iter().flat_map(|pack| pack.paths.clone()).collect();
+        let (pack_path, _) = self.write_pack(&ids, |id| self.read_any(id))?;
+        let old: Vec<[PathBuf; 2]> = self.packs()?.iter().map(|pack| pack.paths.clone()).collect();
         *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
         // Every reached object is in the new pack now, and no other is wanted but the ones written since `before`.
         let mut deleted = self.sweep(&HashSet::new(), before)?.0;
-        for path in old {
-            if path != pack_path && path != index_path {
-                deleted += usize::from(delete_unused_since(&path, before)?);
+        for paths in old {
+            if paths[0] != pack_path {
+                deleted += delete_pack_unused_since(&paths, before)?;
             }
         }
 
@@ -918,20 +919,39 @@ impl Objects {
     }
 }
 
-/// Deletes the file at `path` unless it was written, or found by a write, at `before` or later. Gives whether it deleted
-/// it: a file that is gone already, as another collection leaves it, is not one.
+/// Deletes the file at `path` unless it was [`used_since`] `before`. Gives whether it deleted it: a file that is gone
+/// already, as another collection leaves it, is not one.
 fn delete_unused_since(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
-    if let Some(before) = before {
-        let used = fs::metadata(path).and_then(|metadata| Ok(metadata.modified()?.max(metadata.accessed()?)));
-        match used {
-            Ok(used) if used >= before => return Ok(false),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(at(Operation::ReadFile, path)(error)),
-        }
+    if used_since(path, before)? {
+        return Ok(false);
     }
 
     remove_unless_gone(path)
+}
+
+/// Deletes a pack, whose pack file and index file are `paths`, unless either was [`used_since`] `before`, as a pack is
+/// one thing: a write marks its pack file alone, and a read its index. The index goes first, so a delete that stops
+/// between the two leaves no index that names a pack that is gone. Gives how many files it deleted.
+fn delete_pack_unused_since(paths: &[PathBuf; 2], before: Option<SystemTime>) -> io::Result<usize> {
+    let [pack, index] = paths;
+    if used_since(pack, before)? || used_since(index, before)? {
+        return Ok(0);
+    }
+
+    Ok(usize::from(remove_unless_gone(index)?) + usize::from(remove_unless_gone(pack)?))
+}
+
+/// Whether the file at `path` was written, or found by a write, at `before` or later. A file that is gone was not, and
+/// with no `before` none was.
+fn used_since(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
+    let Some(before) = before else {
+        return Ok(false);
+    };
+    match fs::metadata(path).and_then(|metadata| Ok(metadata.modified()?.max(metadata.accessed()?))) {
+        Ok(used) => Ok(used >= before),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(Operation::ReadFile, path)(error)),
+    }
 }
 
 /// Deletes the file at `path`. Gives whether it was there.
@@ -1469,6 +1489,59 @@ mod tests {
 
         assert_eq!(reopened.read_blob(kept).unwrap(), b"loose");
         reopened.read_blob(packed).unwrap_err();
+    }
+
+    /// A collection that lands between the delete of a pack and of its index, or one that ended there, leaves an index
+    /// with no pack.
+    #[test]
+    fn a_store_reads_on_without_a_pack_whose_file_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let kept = objects.write_blob(b"loose").unwrap();
+        let batch = objects.batch().unwrap();
+        let packed = batch.write_blob(b"packed").unwrap();
+        batch.finish().unwrap();
+        for file in fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "pack") {
+                fs::remove_file(&path).unwrap();
+            }
+        }
+
+        let reopened = Objects::at(objects.folder());
+
+        assert_eq!(reopened.read_blob(kept).unwrap(), b"loose");
+        reopened.read_blob(packed).unwrap_err();
+        reopened.write_blob(b"packed").unwrap();
+        assert_eq!(reopened.read_blob(packed).unwrap(), b"packed");
+    }
+
+    /// A pack file and its index carry their own times, as a write marks the pack and a read the index. The collection's
+    /// moment is ahead of the clock, so no read of its own counts as a use.
+    #[test]
+    fn a_collection_deletes_both_files_of_a_pack_or_neither() {
+        for used in [None, Some("pack"), Some("idx")] {
+            let folder = tempfile::tempdir().unwrap();
+            let objects = Objects::at(folder.path().join("objects"));
+            let root = old_store_over_gc_auto(&objects);
+            let batch = objects.batch().unwrap();
+            batch.write_blob(b"unreached, in a pack").unwrap();
+            batch.finish().unwrap();
+            let files: Vec<PathBuf> =
+                fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap().map(|file| file.unwrap().path()).collect();
+            let moment = SystemTime::now() + Duration::from_hours(1);
+            for file in &files {
+                let used = file.extension().and_then(|extension| extension.to_str()) == used;
+                let at = if used { moment } else { SystemTime::now() - Duration::from_hours(24) };
+                written(file, at);
+            }
+
+            objects.collect(&[root], moment).unwrap();
+
+            for file in &files {
+                assert_eq!(file.exists(), used.is_some(), "{file:?}, with the pack's {used:?} file used");
+            }
+        }
     }
 
     #[test]
