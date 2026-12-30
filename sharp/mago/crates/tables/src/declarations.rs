@@ -85,14 +85,14 @@ pub struct Member {
     pub field: bool,
     /// Whether it is declared with an effect.
     pub effect: bool,
-    /// The row of each effect its `uses` lists.
-    pub uses: Vec<At>,
 }
 
 #[derive(Default)]
 pub struct Declarations {
     pub classes: Vec<Class>,
     pub members: Vec<Member>,
+    /// The row of each effect the `uses` of a member lists, for those that list one.
+    pub uses: HashMap<u32, Box<[At]>>,
     pub by_name: HashMap<Name, u32>,
     /// PHP's functions, as the prelude declares them.
     pub functions: HashMap<Name, u32>,
@@ -339,7 +339,6 @@ impl Declarations {
             mutates: false,
             open: false,
             effect: false,
-            uses: Vec::new(),
             is_async: false,
             parameters: Vec::new(),
             type_parameters: Vec::new(),
@@ -374,21 +373,27 @@ impl Declarations {
         // Each method of an effect's object is that effect, and a method without a body has the ones its `uses` lists.
         let of_effect = !member.is_static
             && self.classes.get(class as usize).is_some_and(|one| class != 0 && modified(tables, one.at, b"effect"));
+        let mut uses = Vec::new();
         if let Some(written) = child(tables, at, NodeKind::Uses) {
             for one in children(tables, written) {
                 if tables.names.text(name(tables, one)) != b"none" {
-                    member.uses.push(one);
+                    uses.push(one);
                 }
             }
         }
-        member.effect = of_effect || !member.uses.is_empty();
+        member.effect = of_effect || !uses.is_empty();
         let interface = tables.files[at.file as usize].len() > at.row as usize
             && self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
         if class != 0 && !interface {
             member.private |= unwritten(tables, at);
         }
 
-        self.add(member)
+        let added = self.add(member);
+        if !uses.is_empty() {
+            self.uses.insert(added, uses.into_boxed_slice());
+        }
+
+        added
     }
 
     /// The properties a constructor's parameters declare.

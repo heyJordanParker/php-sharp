@@ -45,6 +45,14 @@ const TAKES_GIVEN: u32 = 1 << 27;
 pub(super) const TAKES_OTHER: u32 = 1 << 26;
 const FLAGS: u32 = THIS | OWN | ON_GIVEN | TAKES_THIS | TAKES_GIVEN | TAKES_OTHER;
 
+/// A call of a body that may have no effect, with where what it runs ends in [`Effects::ran`].
+struct HeldCall {
+    body: u32,
+    holds: Held,
+    at: At,
+    end: u32,
+}
+
 /// The member an entry calls, and the flags on the call.
 pub(super) fn called(entry: u32) -> (u32, u32) {
     if entry >= CHANGE_GIVEN { (entry, 0) } else { (entry & !FLAGS, entry & FLAGS) }
@@ -129,7 +137,9 @@ pub(super) struct Effects {
     pub(super) owed: Option<At>,
     bodies: u32,
     /// The calls of such bodies, with what running each one calls.
-    held: Vec<(u32, Held, At, Vec<u32>)>,
+    held: Vec<HeldCall>,
+    /// What each of them runs, one after another.
+    ran: Vec<u32>,
 }
 
 impl Checker<'_> {
@@ -281,16 +291,18 @@ impl Checker<'_> {
 
     /// The effects the `uses` of `member` lists.
     fn listed(&mut self, member: u32) -> Vec<u32> {
-        let written = self.declarations.members[member as usize].uses.clone();
+        let written = self.declarations.uses.get(&member).cloned().unwrap_or_default();
 
         written.into_iter().map(|one| self.effect_named(self.name(one), one)).collect()
     }
 
     /// Notes what each called member is declared with: its `uses`, and its class when that is an effect.
     pub(super) fn declare_effects(&mut self) {
-        let called: Vec<u32> = self.effects.calls.iter().map(|&(_, entry)| called(entry).0).collect();
+        let mut called: Vec<u32> = self.effects.calls.iter().map(|&(_, entry)| called(entry).0).collect();
+        called.sort_unstable();
+        called.dedup();
         for member in called {
-            if member as usize >= self.declarations.members.len() || self.effects.declared.contains_key(&member) {
+            if member as usize >= self.declarations.members.len() {
                 continue;
             }
             let mut declared = self.listed(member);
@@ -299,7 +311,9 @@ impl Checker<'_> {
             if held && class != 0 && self.is_effect_class(class) {
                 declared.push(class);
             }
-            self.effects.declared.insert(member, declared);
+            if !declared.is_empty() {
+                self.effects.declared.insert(member, declared);
+            }
         }
     }
 
@@ -350,14 +364,17 @@ impl Checker<'_> {
     }
 
     /// Refuses the first call of each overriding body that has an effect a declaration it overrides does not allow.
-    fn refuse_overrides(&mut self, held: &[(u32, Held, At, Vec<u32>)]) {
+    fn refuse_overrides(&mut self, held: &[HeldCall], pool: &[u32]) {
         if self.effects.allowed.is_empty() {
             return;
         }
         let reached = self.reaching_effects();
         let allowed = std::mem::take(&mut self.effects.allowed);
         let mut first: HashMap<u32, At> = HashMap::default();
-        for (body, _, at, ran) in held {
+        let mut start = 0;
+        for &HeldCall { ref body, at, end, .. } in held {
+            let ran = &pool[start..end as usize];
+            start = end as usize;
             let Some(lists) = allowed.get(body) else {
                 continue;
             };
@@ -365,9 +382,9 @@ impl Checker<'_> {
             found.retain(|&effect| lists.iter().any(|list| !self.covered(effect, list)));
             let outside = !found.is_empty();
             if outside {
-                let kept = first.entry(*body).or_insert(*at);
+                let kept = first.entry(*body).or_insert(at);
                 if at.row < kept.row {
-                    *kept = *at;
+                    *kept = at;
                 }
             }
         }
@@ -384,10 +401,11 @@ impl Checker<'_> {
         if let Some((body, held)) = self.effects.pure
             && self.lambdas == 0
         {
-            let mut ran = self.effects.made[start..].to_vec();
-            ran.push(callee);
+            self.effects.ran.extend_from_slice(&self.effects.made[start..]);
+            self.effects.ran.push(callee);
             let at = self.effects.owed.unwrap_or(at);
-            self.effects.held.push((body, held, at, ran));
+            let end = self.effects.ran.len() as u32;
+            self.effects.held.push(HeldCall { body, holds: held, at, end });
         }
         // The standard library builds the routes themselves.
         if self.in_library() {
@@ -601,6 +619,7 @@ impl Checker<'_> {
     fn judge_effects(&mut self) {
         let after = std::mem::take(&mut self.effects.after);
         let held = std::mem::take(&mut self.effects.held);
+        let pool = std::mem::take(&mut self.effects.ran);
         if after.is_empty() && held.is_empty() && self.sites.is_empty() {
             return;
         }
@@ -609,9 +628,12 @@ impl Checker<'_> {
         let writes = self.reaching_change();
         self.refuse_sites(&has, &writes);
         let effect = |entry: u32| is_effect(entry) || has.get(called(entry).0 as usize) == Some(&true);
-        self.refuse_overrides(&held);
+        self.refuse_overrides(&held, &pool);
         let mut first: HashMap<(u32, &'static str), At> = HashMap::default();
-        for (body, holds, at, ran) in held {
+        let mut start = 0;
+        for HeldCall { body, holds, at, end } in held {
+            let ran = &pool[start..end as usize];
+            start = end as usize;
             // A getter never writes `this`, and may change what else it is given.
             let writes_this = |entry: u32| {
                 let (callee, flags) = called(entry);
