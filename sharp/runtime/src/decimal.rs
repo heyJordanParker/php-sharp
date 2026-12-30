@@ -193,6 +193,33 @@ impl Decimal {
         self.scale
     }
 
+    /// The number of a text of a few digits, where [`is_canonical`] holds of it.
+    pub(crate) fn read_canonical(text: &[u8]) -> Option<Self> {
+        /// The most digits that fit in an `i64`.
+        const WORD: usize = 18;
+
+        let digits = text.strip_prefix(b"-").unwrap_or(text);
+        let is_led_by_a_zero = matches!(digits, [b'0', b'0'..=b'9', ..]);
+        if digits.len() > WORD || is_led_by_a_zero || !digits.first()?.is_ascii_digit() {
+            return None;
+        }
+        let (mut value, mut point) = (0, None);
+        for (at, &byte) in digits.iter().enumerate() {
+            match byte {
+                b'0'..=b'9' => value = value * 10 + i64::from(byte - b'0'),
+                b'.' if point.is_none() => point = Some(at),
+                _ => return None,
+            }
+        }
+        let is_below = digits.len() < text.len();
+        let scale = point.map_or(0, |at| digits.len() - at - 1);
+        if scale == 0 && point.is_some() || is_below && value == 0 {
+            return None;
+        }
+
+        Some(Self::of_a_word(if is_below { -value } else { value }, scale as u32))
+    }
+
     /// The number of a canonical text.
     pub(crate) fn read(text: &[u8]) -> Option<Self> {
         /// The most digits that fit in a `u64`.
@@ -400,6 +427,9 @@ mod tests {
             assert_eq!(&*read(one).text(), one.as_bytes());
             assert_eq!(bcmath::number(one.as_bytes()).unwrap(), one.as_bytes());
             assert!(is_canonical(one.as_bytes()));
+            if let Some(few) = Decimal::read_canonical(one.as_bytes()) {
+                assert_eq!(&*few.text(), one.as_bytes());
+            }
             for other in NUMBERS {
                 let (first, second) = (one.as_bytes(), other.as_bytes());
                 let most = scale(one).max(scale(other));
@@ -470,6 +500,7 @@ mod tests {
     fn a_text_bcmath_would_write_otherwise_is_not_canonical() {
         for text in ["", "-", "+1", "01", "00.5", "1.", ".5", "-0", "-0.00", "1e3", "1.2.3", " 1", "1 "] {
             assert!(!is_canonical(text.as_bytes()), "{text}");
+            assert!(Decimal::read_canonical(text.as_bytes()).is_none(), "{text}");
         }
     }
 }

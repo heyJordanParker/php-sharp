@@ -173,6 +173,9 @@ fn canonical(text: &Text) -> Option<Text> {
     if text.holds_number() {
         return Some(text.clone());
     }
+    if let Some(few) = Decimal::read_canonical(text) {
+        return Some(Text::of_number(Number::Few(few)));
+    }
     if !decimal::is_canonical(text) {
         return None;
     }
