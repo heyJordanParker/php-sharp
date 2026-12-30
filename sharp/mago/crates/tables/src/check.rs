@@ -143,13 +143,14 @@ pub fn check(tables: &mut Tables) -> Report {
         routes: Vec::new(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
+    for class in 1..checker.declarations.classes.len() as u32 {
+        checker.class(class);
+    }
+    // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.field_attributes();
     checker.route_paths();
     checker.mcp_tools();
     checker.project_shape();
-    for class in 1..checker.declarations.classes.len() as u32 {
-        checker.class(class);
-    }
     checker.report.types = checker.types.all.len();
 
     checker.report
