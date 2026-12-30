@@ -17,8 +17,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicI64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -43,6 +41,7 @@ use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// How many prepared statements a connection keeps.
@@ -199,16 +198,36 @@ fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// The number of the calling thread, which no other thread of the process has: each thread's connections are its own,
-/// so a `DriverConnection` keeps one for each.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_database_thread() -> i64 {
-    static THREADS: AtomicI64 = AtomicI64::new(0);
-    thread_local! {
-        static NUMBER: i64 = THREADS.fetch_add(1, Ordering::Relaxed);
-    }
+thread_local! {
+    /// What this thread keeps for a `DriverConnection`: its connection's number, and the turn on it.
+    static HELD: RefCell<HashMap<Vec<u8>, Mixed>> = RefCell::default();
+}
 
-    NUMBER.with(|number| *number)
+/// What [`sharp_database_hold`] keeps under `key` for this thread, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_held(key: ManuallyDrop<Text>) -> Words {
+    let held = HELD.with_borrow(|kept| kept.get(&key[..]).cloned());
+
+    Words::of(held.unwrap_or(Mixed::Null))
+}
+
+/// Keeps `value` under `key` for this thread alone, and nothing for null.
+///
+/// # Safety
+///
+/// `value` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_database_hold(key: ManuallyDrop<Text>, value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
+    // What it replaces is dropped after the borrow, since its end may run code that reads here.
+    let replaced = HELD.with_borrow_mut(|kept| match value {
+        Mixed::Null => kept.remove(&key[..]),
+        value => kept.insert(key.to_vec(), value),
+    });
+    drop(replaced);
+
+    true
 }
 
 /// Opens a connection of `driver` from PDO's settings, as "host=db;dbname=shop".
