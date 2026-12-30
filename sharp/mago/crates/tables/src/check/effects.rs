@@ -298,7 +298,9 @@ impl Checker<'_> {
 
     /// Notes what each called member is declared with: its `uses`, and its class when that is an effect.
     pub(super) fn declare_effects(&mut self) {
-        let mut called: Vec<u32> = self.effects.calls.iter().map(|&(_, entry)| called(entry).0).collect();
+        let of_values = self.values.sources.iter().flat_map(|calls| calls.iter().copied());
+        let entries = self.effects.calls.iter().map(|&(_, entry)| entry).chain(of_values);
+        let mut called: Vec<u32> = entries.map(|entry| called(entry).0).collect();
         called.sort_unstable();
         called.dedup();
         for member in called {
@@ -338,7 +340,7 @@ impl Checker<'_> {
     }
 
     /// The effects running `entry` has.
-    fn effects_of(&self, entry: u32, reached: &HashMap<u32, HashSet<u32>>) -> Vec<u32> {
+    pub(super) fn effects_of(&self, entry: u32, reached: &HashMap<u32, HashSet<u32>>) -> Vec<u32> {
         if is_effect(entry) {
             return self.effects.given[(entry - EFFECT) as usize].clone();
         }
@@ -349,7 +351,7 @@ impl Checker<'_> {
     }
 
     /// Whether the effect `effect`, or a class above it, is one of `allowed`.
-    fn covered(&mut self, effect: u32, allowed: &[u32]) -> bool {
+    pub(super) fn covered(&mut self, effect: u32, allowed: &[u32]) -> bool {
         if allowed.contains(&effect) {
             return true;
         }
@@ -364,11 +366,7 @@ impl Checker<'_> {
     }
 
     /// Refuses the first call of each overriding body that has an effect a declaration it overrides does not allow.
-    fn refuse_overrides(&mut self, held: &[HeldCall], pool: &[u32]) {
-        if self.effects.allowed.is_empty() {
-            return;
-        }
-        let reached = self.reaching_effects();
+    fn refuse_overrides(&mut self, held: &[HeldCall], pool: &[u32], reached: &HashMap<u32, HashSet<u32>>) {
         let allowed = std::mem::take(&mut self.effects.allowed);
         let mut first: HashMap<u32, At> = HashMap::default();
         let mut start = 0;
@@ -379,7 +377,7 @@ impl Checker<'_> {
             let Some(lists) = allowed.get(body) else {
                 continue;
             };
-            let mut found = ran.iter().flat_map(|&entry| self.effects_of(entry, &reached)).collect::<HashSet<u32>>();
+            let mut found = ran.iter().flat_map(|&entry| self.effects_of(entry, reached)).collect::<HashSet<u32>>();
             found.retain(|&effect| lists.iter().any(|list| !self.covered(effect, list)));
             let outside = !found.is_empty();
             if outside {
@@ -621,7 +619,7 @@ impl Checker<'_> {
         let after = std::mem::take(&mut self.effects.after);
         let held = std::mem::take(&mut self.effects.held);
         let pool = std::mem::take(&mut self.effects.ran);
-        if after.is_empty() && held.is_empty() && self.sites.is_empty() {
+        if after.is_empty() && held.is_empty() && self.sites.is_empty() && !self.holds_any() {
             return;
         }
         self.declare_effects();
@@ -629,7 +627,11 @@ impl Checker<'_> {
         let writes = self.reaching_change();
         self.refuse_sites(&has, &writes);
         let effect = |entry: u32| is_effect(entry) || has.get(called(entry).0 as usize) == Some(&true);
-        self.refuse_overrides(&held, &pool);
+        if !self.effects.allowed.is_empty() || self.holds_any() {
+            let reached = self.reaching_effects();
+            self.refuse_overrides(&held, &pool, &reached);
+            self.refuse_values(&reached);
+        }
         let mut first: HashMap<(u32, &'static str), At> = HashMap::default();
         let mut start = 0;
         for HeldCall { body, holds, at, end } in held {

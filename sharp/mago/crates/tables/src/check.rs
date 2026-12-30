@@ -16,6 +16,7 @@ mod ranges;
 mod routes;
 mod shape;
 mod stored;
+mod values;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -143,6 +144,7 @@ struct Checker<'tables> {
     /// The rows of the method being checked whose value is a `Routes`.
     routes: Vec<u32>,
     effects: effects::Effects,
+    values: values::Values,
 }
 
 /// Checks every body of the program.
@@ -187,6 +189,7 @@ pub fn check(tables: &mut Tables) -> Report {
         quiet: None,
         routes: Vec::new(),
         effects: effects::Effects::default(),
+        values: values::Values::default(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
@@ -342,13 +345,21 @@ impl Checker<'_> {
             // What it returns is written first, as in `Function<R(T)>`.
             NodeKind::FunctionHint => {
                 let mut all = Vec::new();
+                let mut uses = None;
                 for one in self.parts(at) {
-                    if self.kind(one) == NodeKind::Hint {
-                        all.push(self.hint(one, class, member));
+                    match self.kind(one) {
+                        NodeKind::Hint => {
+                            let part = self.hint(one, class, member);
+                            // The first is what it returns, and each later one a parameter.
+                            all.push(if all.is_empty() { part } else { self.taking(part) });
+                        }
+                        NodeKind::Uses => uses = Some(one),
+                        _ => {}
                     }
                 }
+                let key = self.function_cap(uses);
 
-                self.types.make(Shape::Function, 0, &all)
+                self.types.make(Shape::Function, key, &all)
             }
             NodeKind::GenericHint => {
                 let parts = self.parts(at);
@@ -499,6 +510,7 @@ impl Checker<'_> {
         let (hint, class) = (owner.parameters[at].hint, owner.class);
         let variadic = owner.parameters[at].variadic;
         let mut taken = hint.map_or(ANY, |hint| self.hint(hint, class, member));
+        taken = self.taking(taken);
         if variadic {
             taken = self.types.make(Shape::List, 0, &[taken]);
         }
@@ -726,6 +738,7 @@ impl Checker<'_> {
 
     fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
         if self.fits(value, wanted) {
+            self.holds_functions(value, wanted, at, code);
             return;
         }
         let rest = self.types.without(value, NULL);
@@ -2415,7 +2428,8 @@ impl Checker<'_> {
             for number in 0..count {
                 all.push(self.parameter_of(member, number));
             }
-            value = self.types.make(Shape::Function, 0, &all);
+            let source = self.method_source(member);
+            value = self.types.make(Shape::Function, source, &all);
             // A method taken as a value may run wherever it goes, so its effects count here.
             self.effects.made.push(member | effects::TAKES_OTHER);
         }
@@ -2848,6 +2862,7 @@ impl Checker<'_> {
     }
 
     fn lambda(&mut self, parts: &[At], wanted: TypeId, asynchronous: bool) -> TypeId {
+        let start = self.effects.made.len();
         let count = self.locals.len();
         let before = self.now.clone();
         self.lambdas += 1;
@@ -2890,6 +2905,9 @@ impl Checker<'_> {
         self.leave(count);
         self.restore(&before);
 
-        self.types.make(Shape::Function, 0, &taken)
+        let calls = self.effects.made[start.min(self.effects.made.len())..].to_vec();
+        let source = self.function_source(&calls);
+
+        self.types.make(Shape::Function, source, &taken)
     }
 }

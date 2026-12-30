@@ -561,4 +561,6 @@ public class Charged
     }
 
     public Function<int(int)> made() => (c) => this.noisy(c); // expect: invalid-return-statement
+
+    public Function<int(int)> last() => this.rates[0];
 }
