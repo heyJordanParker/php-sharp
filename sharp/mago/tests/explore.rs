@@ -1,0 +1,295 @@
+//! `sharp read`, `sharp search` and `sharp graph`: several whole files, matches and a class's surroundings at once.
+
+use std::process::Output;
+
+use crate::common::compiling::compile;
+use crate::common::compiling::printed;
+use crate::common::compiling::write;
+use crate::show::sharp;
+
+const CHECKOUT: &str = "namespace App.Shop;
+
+public class Checkout
+{
+    public Checkout(private Payments payments) {}
+
+    public async void pay()
+    {
+        this.payments.charge(3);
+        await emit new OrderPaid(3);
+    }
+}
+";
+
+fn shop() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"app/shop\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n");
+    write(root, ".gitignore", "/.sharp/\n/notes/\n");
+    write(root, "notes/todo.txt", "charge twice\n");
+    write(
+        root,
+        "app/Commands.sharp",
+        "namespace App;
+
+import App.Shop.Checkout;
+
+public class Commands
+{
+    public Commands(private Checkout checkout) {}
+
+    public async void main()
+    {
+        await this.checkout.pay();
+    }
+}
+",
+    );
+    write(
+        root,
+        "app/Module.sharp",
+        "namespace App;
+
+import App.Shop.Payments;
+import App.Shop.StripePayments;
+
+module
+{
+    singleton Payments = StripePayments;
+}
+",
+    );
+    write(root, "app/Shop/Checkout.sharp", CHECKOUT);
+    write(
+        root,
+        "app/Shop/Payments.sharp",
+        "namespace App.Shop;
+
+public interface Payments
+{
+    void charge(int amount);
+}
+",
+    );
+    write(
+        root,
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;
+
+public class StripePayments : Payments
+{
+    public void charge(int amount) {}
+}
+",
+    );
+    write(
+        root,
+        "app/Shop/OrderPaid.sharp",
+        "namespace App.Shop;
+
+internal event OrderPaid(int orderId);
+",
+    );
+    write(
+        root,
+        "app/Shop/Receipts.sharp",
+        "namespace App.Shop;
+
+internal class Receipts
+{
+    private void send(OrderPaid paid) on OrderPaid {}
+}
+",
+    );
+    write(
+        root,
+        "tests/Shop/CheckoutTests.sharp",
+        "namespace App.Tests.Shop;
+
+import App.Shop.Checkout;
+import Sharp.Testing.Test;
+
+public class CheckoutTests
+{
+    [Test]
+    public async void pays(Checkout checkout)
+    {
+        await checkout.pay();
+    }
+}
+",
+    );
+
+    directory
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn numbered(name: &str, contents: &str) -> String {
+    let lines: Vec<String> = (1..).zip(contents.lines()).map(|(number, line)| format!("{number}\t{line}\n")).collect();
+
+    format!("=== {name} ({} lines) ===\n{}", lines.len(), lines.concat())
+}
+
+#[test]
+fn read_prints_each_target_whole_and_once() {
+    let project = shop();
+    compile(project.path());
+
+    let output = sharp(project.path(), &["read", "Checkout", "app/Shop/Checkout.sharp", "App.Shop.Payments"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let payments = std::fs::read_to_string(project.path().join("app/Shop/Payments.sharp")).unwrap();
+    assert_eq!(
+        stdout(&output),
+        numbered("app/Shop/Checkout.sharp", CHECKOUT) + &numbered("app/Shop/Payments.sharp", &payments)
+    );
+}
+
+#[test]
+fn read_names_every_declaration_an_ambiguous_name_ends_and_reads_the_rest() {
+    let project = shop();
+    write(project.path(), "app/Other/Checkout.sharp", "namespace App.Other;\n\npublic class Checkout\n{\n}\n");
+
+    let output = sharp(project.path(), &["read", "Checkout", "Payments"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("2 declarations end in `Checkout`: App.Other.Checkout and App.Shop.Checkout."),
+        "{}",
+        printed(&output)
+    );
+    assert!(stdout(&output).starts_with("=== app/Shop/Payments.sharp (6 lines) ===\n"), "{}", printed(&output));
+}
+
+#[test]
+fn search_prints_the_lines_that_hold_a_pattern_outside_ignored_files_and_tests() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["search", "charge\\(int", "\\.pay\\(\\);"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        stdout(&output),
+        "app/Commands.sharp:11: await this.checkout.pay();\n\
+         app/Shop/Payments.sharp:5: void charge(int amount);\n\
+         app/Shop/StripePayments.sharp:5: public void charge(int amount) {}\n"
+    );
+}
+
+#[test]
+fn search_reads_each_file_it_found_whole_and_the_tests_when_asked() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["search", "\\.pay\\(", "--include-tests", "--files-only", "--read"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let shown = stdout(&output);
+    assert!(
+        shown.starts_with("app/Commands.sharp\ntests/Shop/CheckoutTests.sharp\n\n=== app/Commands.sharp"),
+        "{shown}"
+    );
+    assert!(shown.contains("=== tests/Shop/CheckoutTests.sharp (13 lines) ===\n"), "{shown}");
+}
+
+#[test]
+fn graph_shows_the_callers_what_is_reached_the_listeners_the_tests_and_the_file() {
+    let project = shop();
+    compile(project.path());
+
+    let output = sharp(project.path(), &["graph", "Checkout"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        stdout(&output),
+        "# Graph: App.Shop.Checkout (depth=3)\n\
+         Incoming: <- app/Commands.sharp\n\
+         Downstream: Payments, OrderPaid, StripePayments, Receipts\n\
+         Events: OrderPaid -> Receipts.send\n\
+         Related tests: tests/Shop/CheckoutTests.sharp\n"
+            .to_owned()
+            + &numbered("app/Shop/Checkout.sharp", CHECKOUT)
+    );
+}
+
+#[test]
+fn graph_leaves_out_what_it_is_told_to() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["graph", "Checkout", "--depth", "0", "--no-entry", "--no-tests"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(stdout(&output), "# Graph: App.Shop.Checkout (depth=0)\nIncoming: <- app/Commands.sharp\n");
+}
+
+#[test]
+fn graph_follows_what_a_module_binds_and_no_other_class_of_a_reached_parent() {
+    let project = shop();
+    write(project.path(), "app/Shop/Gateway.sharp", "namespace App.Shop;\n\ninternal abstract class Gateway\n{\n}\n");
+    write(
+        project.path(),
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;\n\npublic class StripePayments : Gateway, Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Refunds.sharp",
+        "namespace App.Shop;\n\ninternal class Refunds : Gateway, Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(shown.contains("Downstream: Payments, OrderPaid, StripePayments, Receipts, Gateway\n"), "{shown}");
+}
+
+#[test]
+fn graph_lists_the_listen_methods_of_a_reached_event() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Listen.sharp",
+        "namespace App.Shop;\n\nimport Attribute;\n\n[Attribute]\npublic class Listen\n{\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Shipping.sharp",
+        "namespace App.Shop;\n\ninternal class Shipping\n{\n    [Listen]\n    public void ship(OrderPaid paid) {}\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(shown.contains("Events: OrderPaid -> Receipts.send, Shipping.ship\n"), "{shown}");
+    assert!(shown.contains("Receipts, Shipping, Listen\n"), "{shown}");
+}
+
+#[test]
+fn graph_names_the_tests_that_use_anything_it_printed() {
+    let project = shop();
+    write(
+        project.path(),
+        "tests/Shop/StripePaymentsTests.sharp",
+        "namespace App.Tests.Shop;\n\nimport App.Shop.StripePayments;\nimport Sharp.Testing.Test;\n\npublic class StripePaymentsTests\n{\n    [Test]\n    public void charges(StripePayments payments)\n    {\n        payments.charge(1);\n    }\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(
+        shown.contains("Related tests: tests/Shop/CheckoutTests.sharp, tests/Shop/StripePaymentsTests.sharp\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn search_appends_only_the_sharp_files_and_lists_every_match() {
+    let project = shop();
+    write(project.path(), "docs/payments.md", "Call `.pay(` once.\n");
+
+    let shown = stdout(&sharp(project.path(), &["search", "\\.pay\\(", "--read"]));
+
+    assert!(shown.contains("docs/payments.md:1: Call `.pay(` once.\n"), "{shown}");
+    assert!(shown.contains("=== app/Commands.sharp ("), "{shown}");
+    assert!(!shown.contains("=== docs/"), "{shown}");
+}
