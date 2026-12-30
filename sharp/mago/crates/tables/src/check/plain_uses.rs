@@ -15,13 +15,16 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Variable;
 use mago_syntax::parser::parse_file;
 
+/// The class written before `::`, when one is, and the namespace of the code.
+pub(super) type Reach = (Option<Vec<u8>>, Vec<u8>);
+
 /// Each class plain PHP names and each member it reaches, in lowercase, with the namespaces of the code that does.
 #[derive(Default)]
 pub(super) struct PlainUses {
     pub(super) classes: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
     /// By the member's name, with the class written before `::`. Nothing here types an object, so a member reached
     /// with `->` names no class.
-    pub(super) members: HashMap<Vec<u8>, HashSet<(Option<Vec<u8>>, Vec<u8>)>>,
+    pub(super) members: HashMap<Vec<u8>, HashSet<Reach>>,
 }
 
 pub(super) fn read(files: &[File]) -> PlainUses {

@@ -2,4 +2,4 @@ namespace App.Migrations;
 
 import Sharp.Data.Migration;
 
-public class Users : Migration {} // expect: project-shape, unused-class
+public class Users : Migration {} // expect: project-shape, unused-class, too-wide-member

@@ -1,28 +1,28 @@
 namespace App;
 
-public class Idle // expect: unused-class
+public class Idle // expect: unused-class, too-wide-member
 {
 }
 
-public class Selfish // expect: unused-class
+public class Selfish // expect: unused-class, too-wide-member
 {
-    public Selfish? again() => new Selfish();
+    public Selfish? again() => new Selfish(); // expect: too-wide-member
 }
 
-public class Held
-{
-}
-
-public class Holder // expect: unused-class
-{
-    public void keep(Held one) {}
-}
-
-public class Parent
+public class Held // expect: too-wide-member
 {
 }
 
-public class Heiress : Parent // expect: unused-class
+public class Holder // expect: unused-class, too-wide-member
+{
+    public void keep(Held one) {} // expect: too-wide-member
+}
+
+public class Parent // expect: too-wide-member
+{
+}
+
+public class Heiress : Parent // expect: unused-class, too-wide-member
 {
 }
 
@@ -39,6 +39,6 @@ public class Documented
 {
 }
 
-public class Written // expect: unused-class
+public class Written // expect: unused-class, too-wide-member
 {
 }

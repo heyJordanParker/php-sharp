@@ -1,0 +1,22 @@
+namespace App;
+
+public class Counter // expect: too-wide-member
+{
+    public const int LIMIT = 1; // expect: too-wide-member
+    public int total { get; set; } = 0; // expect: too-wide-member
+    public void open() => this.shut(); // expect: too-wide-member
+    public void shut() {} // expect: too-wide-member
+    protected void kept() {}
+    internal void near() {}
+    private void own() => this.own();
+}
+
+public class Teller
+{
+    public void main()
+    {
+        const counter = new Counter();
+        counter.open();
+        const sum = counter.total + Counter.LIMIT;
+    }
+}
