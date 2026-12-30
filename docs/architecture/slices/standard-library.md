@@ -54,8 +54,8 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | Map: read or add | `getOrPut(key, defaultValue)` | |
 | Map: keys, values | `keys()`, `values()` | |
 | Set: union, intersection, difference, subset | `union(other)`, `intersect(other)`, `subtract(other)`, `isSubsetOf(other)` | |
-| Sorted map and set | `SortedMap<TKey, TValue>`, `SortedSet<T>`, with every `Map` and `Set` member, `first()`, `last()`, `floor(key)`, `ceiling(key)` and `range(from, to)` | a sorted `List`, and the engine's `Sharp\Internal\compare` for a key's `operator <=>` |
-| Queue, stack, double-ended queue | a `List` with `add`, `removeFirst` and `removeLast` | |
+| Sorted map and set | `SortedMap<TKey, TValue>`, `SortedSet<T>`, with every `Map` and `Set` member, `first()`, `last()`, `floor(key)`, `ceiling(key)` and `range(from, to)` | sorted short `List`s one after another, which `Internal/Blocks.sharp` holds, and the engine's `Sharp\Internal\compare` for a key's `operator <=>` |
+| Queue, stack, double-ended queue | a `List` with `add`, `removeFirst` and `removeLast` | a native build moves the start of the `List`, and none of its elements, for a change of the first one |
 | Priority queue | `PriorityQueue<TElement, TPriority>`: `enqueue`, `dequeue()`, `peek()`, `count()`, `isEmpty()` | a binary heap in a `List` |
 | Lazy sequences | an `Iterable`'s `filter`, `map`, `take`, `toList()` | |
 
