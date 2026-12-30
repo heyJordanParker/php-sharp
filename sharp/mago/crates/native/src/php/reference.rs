@@ -20,6 +20,7 @@ use super::Unsupported;
 use super::boxed;
 use super::included::lists_variables;
 use super::scope;
+use super::visit_code;
 use crate::mir;
 
 /// Gives each variable that `$one = &$other`, `$one = &$array[$key]`, `$array[$key] = &$other` or a closure's
@@ -223,7 +224,7 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
     if let Node::Static(declared) = node {
         names.extend(declared.items.iter().map(|item| item.variable().name));
     }
-    node.visit_children(&mut |child| referenced(child, names));
+    visit_code(node, &mut |child| referenced(child, names));
 }
 
 /// Adds the name of each property that `$object->name = &$value` binds, which holds a shared value.

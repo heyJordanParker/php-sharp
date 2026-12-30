@@ -19,6 +19,7 @@ use super::Front;
 use super::Unit;
 use super::Value;
 use super::full_name;
+use super::visit_code;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -65,7 +66,7 @@ pub(super) fn find_anonymous<'program>(
             parent,
         });
     }
-    node.visit_children(&mut |child| find_anonymous(child, unit, arena, found));
+    visit_code(node, &mut |child| find_anonymous(child, unit, arena, found));
 }
 
 /// Takes everything from each anonymous class of a file that no `new` has reached, so that no check of what it extends,
