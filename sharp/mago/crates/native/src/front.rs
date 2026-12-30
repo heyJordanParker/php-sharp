@@ -120,6 +120,9 @@ use crate::web;
 /// sharp/runtime's driver.
 pub const DRIVER_CONNECTION: &[u8] = include_bytes!("library/DriverConnection.sharp");
 
+/// A class the native `DriverConnection` uses and the library has no file of.
+pub const PER_THREAD: &[u8] = include_bytes!("library/PerThread.sharp");
+
 /// The `Sharp.Data.EntityCode` a native program compiles in place of the library's, which calls the functions the
 /// build writes for its entity classes.
 pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");

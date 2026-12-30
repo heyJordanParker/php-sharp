@@ -163,7 +163,8 @@ public effect abstract class Database
         this.held = null;
     }
 
-    private DatabaseTurn turn() => this.held ??= new DatabaseTurn();
+    // The library's own databases give each thread the turn on its own connection.
+    internal virtual DatabaseTurn turn() => this.held ??= new DatabaseTurn();
 
     private string scopeKey() => `transaction.${global.spl_object_id(this)}`;
 
