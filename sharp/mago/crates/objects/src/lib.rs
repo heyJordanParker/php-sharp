@@ -353,6 +353,46 @@ fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
     Some((kind, size, length))
 }
 
+/// The folder of a store that holds one file for each run that reads or writes the store now.
+const LIVE_FOLDER: &str = "live";
+
+/// What a run that restores nothing writes in its live file, in place of a base.
+const NO_BASE: &str = "-\n";
+
+/// A run that reads or writes a store now, as [`Objects::live`] starts one.
+///
+/// Its file is in [`LIVE_FOLDER`], under a shared lock for as long as the run holds it, and the run's end deletes it. A
+/// collection spares what was written since the oldest such run started and the trees each one names as its base.
+#[derive(Debug)]
+pub struct Live {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl Live {
+    /// Names the trees the run restores from, none for a run that starts from nothing, once it has read which they are.
+    /// Until then a collection deletes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing the run's file.
+    pub fn base(&mut self, trees: &[ObjectId]) -> io::Result<()> {
+        let mut named: String = trees.iter().flat_map(|tree| [tree.to_string(), "\n".to_owned()]).collect();
+        if named.is_empty() {
+            named.push_str(NO_BASE);
+        }
+
+        self.file.write_all(named.as_bytes()).map_err(at(Operation::WriteFile, &self.path))
+    }
+}
+
+impl Drop for Live {
+    /// Deletes the run's file. One it can't delete holds no lock once the run ends, so a later collection deletes it.
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.path));
+    }
+}
+
 /// A store of objects in a folder, as `.git/objects` holds them.
 ///
 /// Each loose object is in a file of the fan-out folder its ID's first two digits name, named by the rest of its ID, and
@@ -540,6 +580,63 @@ impl Objects {
         self.folder.join(&hex[..2]).join(&hex[2..])
     }
 
+    /// Starts a run, which holds what it returns until it has published what it writes. It starts before the run reads
+    /// which trees it restores from.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating, locking or renaming the run's file.
+    pub fn live(&self) -> io::Result<Live> {
+        let folder = self.folder.join(LIVE_FOLDER);
+        fs::create_dir_all(&folder).map_err(at(Operation::CreateFolder, &folder))?;
+        // Locked before a collection can find it, so none takes it for a run that ended.
+        let (file, temporary) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        file.lock_shared().map_err(at(Operation::WriteFile, &temporary))?;
+        let path = folder.join(temporary.file_name().unwrap_or_default());
+        fs::rename(&temporary, &path).map_err(at(Operation::RenameFile, &temporary))?;
+
+        Ok(Live { file, path })
+    }
+
+    /// The base trees of the runs that hold their file now, and `before`, or the start of the oldest of those runs when
+    /// that is earlier. None while one of them has not named its base. Deletes the file of each run that ended. It takes
+    /// each lock with `try_lock`, so it never waits.
+    fn live_runs(&self, mut before: SystemTime) -> io::Result<Option<(Vec<ObjectId>, SystemTime)>> {
+        let folder = self.folder.join(LIVE_FOLDER);
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some((Vec::new(), before))),
+            Err(error) => return Err(at(Operation::OpenFolder, &folder)(error)),
+        };
+        let mut bases = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(at(Operation::WalkFolder, &folder))?.path();
+            let file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(at(Operation::ReadFile, &path)(error)),
+            };
+            if file.try_lock().is_ok() {
+                remove_unless_gone(&path)?;
+                continue;
+            }
+            let named = io::read_to_string(&file).map_err(at(Operation::ReadFile, &path))?;
+            if !named.ends_with('\n') {
+                return Ok(None);
+            }
+            bases.extend(named.lines().filter_map(ObjectId::from_hex));
+            // The run started when its file was created, or, where the filesystem keeps no creation time, no later than
+            // the write that named its base.
+            let started = file
+                .metadata()
+                .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()))
+                .map_err(at(Operation::ReadFile, &path))?;
+            before = before.min(started);
+        }
+
+        Ok(Some((bases, before)))
+    }
+
     /// The moment a collection starts, by the clock of the store's filesystem: it spares each file written from then on,
     /// so a run that writes beside it loses nothing. The caller takes it before it reads the collection's roots.
     ///
@@ -562,7 +659,8 @@ impl Objects {
     /// file a write left behind, and once more loose objects than `gc.auto` remain, or more packs than
     /// `gc.autoPackLimit`, packs every object the roots reach into one pack and deletes the loose objects and the other
     /// packs, as `git gc --auto` repacks. It deletes no file written since `before`, its [`Self::moment`], as
-    /// `git gc --prune` spares what is newer than its cutoff. Gives how many files it deleted.
+    /// `git gc --prune` spares what is newer than its cutoff. It also spares what was written since the oldest run that
+    /// is [`Self::live`] started, and what that run's base reaches. Gives how many files it deleted.
     ///
     /// # Errors
     ///
@@ -571,7 +669,10 @@ impl Objects {
         if !self.over_gc_auto()? {
             return Ok(0);
         }
-        let reached = self.reached(roots)?;
+        let Some((bases, before)) = self.live_runs(before)? else {
+            return Ok(0);
+        };
+        let reached = self.reached(&[roots, &bases].concat())?;
         let (mut deleted, loose) = self.sweep(&reached, Some(before))?;
         if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
             deleted += self.repack(&reached, Some(before))?;
@@ -1230,6 +1331,66 @@ mod tests {
         objects.keep_only(&[root]).unwrap();
 
         assert_eq!(reader.read_blob(blob).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_collection_spares_what_a_live_run_wrote_before_the_collection_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let mut run = objects.live().unwrap();
+        run.base(&[]).unwrap();
+        let unpublished = objects.write_blob(b"not yet named by a ref").unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert_eq!(objects.read_blob(unpublished).unwrap(), b"not yet named by a ref");
+    }
+
+    #[test]
+    fn a_collection_keeps_the_base_a_live_run_restores_from() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let blob = objects.write_blob(b"of the base").unwrap();
+        let mut tree = Tree::new();
+        tree.insert("kept", Kind::Blob, blob);
+        let base = objects.write_tree(&tree).unwrap();
+        let yesterday = SystemTime::now() - Duration::from_hours(24);
+        written(&objects.path(blob), yesterday);
+        written(&objects.path(base), yesterday);
+        let mut run = objects.live().unwrap();
+        run.base(&[base]).unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert_eq!(objects.read_blob(blob).unwrap(), b"of the base");
+        drop(run);
+        assert_eq!(fs::read_dir(objects.folder().join(LIVE_FOLDER)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_collection_deletes_nothing_while_a_live_run_has_not_named_its_base() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let _run = objects.live().unwrap();
+
+        assert_eq!(objects.collect(&[root], after_every_write()).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_collection_deletes_the_file_of_a_run_that_ended_without_deleting_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let left = objects.folder().join(LIVE_FOLDER).join("left");
+        fs::create_dir_all(objects.folder().join(LIVE_FOLDER)).unwrap();
+        fs::write(&left, b"").unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert!(!left.exists());
     }
 
     #[test]
