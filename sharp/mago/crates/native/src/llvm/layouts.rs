@@ -80,10 +80,7 @@ pub(super) const SHARED_DROP: u32 = 6;
 pub(super) fn handles(context: &Context) -> StructType<'_> {
     let number = context.i32_type();
 
-    context.struct_type(
-        &[number.into(), number.into(), number.into(), context.ptr_type(AddressSpace::default()).into()],
-        false,
-    )
+    context.struct_type(&[number.into(), number.into(), context.ptr_type(AddressSpace::default()).into()], false)
 }
 
 /// Where [`table`] holds the class value.
