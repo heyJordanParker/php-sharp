@@ -100,16 +100,17 @@ fn read(value: &Expression, uses: &[usize]) -> Option<Read> {
 /// Whether the statements write what the local holds back to the place of the read, and nothing before that looks at
 /// the place or changes what says where it is.
 fn is_written_back(statements: &[Statement], local: Local, read: &Read, caught: bool) -> bool {
-    let mut names = vec![];
-    each(&read.key, &mut |node| {
-        if let Node::Expression(Expression::Local(name)) = node {
-            names.push(*name);
-        }
+    let (mut names, mut reads_field) = (vec![], false);
+    each(&read.key, &mut |node| match node {
+        Node::Expression(Expression::Local(name)) => names.push(*name),
+        Node::Expression(Expression::Field(..)) => reads_field = true,
+        _ => {}
     });
     if names.contains(&local) || read.place == Place::Local(local) {
         return false;
     }
-    let is_own = matches!(read.place, Place::Local(_));
+    // The program's code can write a field that the key is read from, too.
+    let is_own = matches!(read.place, Place::Local(_)) && !reads_field;
     for (at, statement) in statements.iter().enumerate() {
         if writes_back(statement, local, read) {
             // A throw would leave the place empty, which nobody sees where the function's own local is the place.
@@ -233,7 +234,7 @@ fn is_calm(expression: &Expression) -> bool {
 fn is_plain(key: &Expression) -> bool {
     match key {
         Expression::Local(_) | Expression::Int(_) | Expression::Text(_) => true,
-        Expression::At(_, key) | Expression::IntToText(key) => is_plain(key),
+        Expression::At(_, key) | Expression::IntToText(key) | Expression::Field(key, ..) => is_plain(key),
         Expression::Binary(_, _, one, other) => is_plain(one) && is_plain(other),
         Expression::Join(parts) => parts.iter().all(is_plain),
         _ => false,

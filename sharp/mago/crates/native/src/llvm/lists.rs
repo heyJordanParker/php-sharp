@@ -377,23 +377,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Gives each list a loop adds to on every turn the room for all of it, so it neither moves nor keeps room it never
     /// fills.
-    pub(super) fn make_room(&self, growth: &borrow::Growth) -> Result<(), Failure> {
+    pub(super) fn make_room(&mut self, growth: &borrow::Growth<'body>) -> Result<(), Failure> {
+        if !self.is_quiet(growth.end) {
+            return Ok(());
+        }
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let index = self.load(growth.index.0)?.into_int_value();
-        let end = match &growth.end {
-            Expression::Int(end) => integer.const_int(end.cast_unsigned(), true),
-            Expression::Count(list) => {
-                let Expression::Local(list) = **list else {
-                    return Ok(());
-                };
-                let list = self.load(list.0)?.into_pointer_value();
-
-                self.part(list, LENGTH, Memory::Length)?
-            }
-            Expression::Local(end) => self.load(end.0)?.into_int_value(),
-            _ => return Ok(()),
-        };
+        let end = self.value(growth.end)?.into_int_value();
         let turns = self.builder.build_int_sub(end, index, "")?;
         let one = integer.const_int(u64::from(growth.through), false);
         let turns = self.builder.build_int_add(turns, one, "")?;

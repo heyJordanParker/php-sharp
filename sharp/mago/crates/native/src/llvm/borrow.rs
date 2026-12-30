@@ -279,17 +279,21 @@ pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[
 }
 
 /// How many elements a loop adds to a list, where code before it can tell.
-pub(super) struct Growth {
+pub(super) struct Growth<'body> {
     /// Each list, with how many elements a turn adds to it.
     pub(super) lists: Vec<(Local, u64)>,
     /// The local that counts the turns, and what it stays below, or gets to where `through` is set.
     pub(super) index: Local,
-    pub(super) end: Expression,
+    pub(super) end: &'body Expression,
     pub(super) through: bool,
 }
 
 /// What a loop that counts up by one adds to each list on every turn.
-pub(super) fn growth(condition: &Expression, body: &[Statement], step: &[Statement]) -> Option<Growth> {
+pub(super) fn growth<'body>(
+    condition: &'body Expression,
+    body: &[Statement],
+    step: &[Statement],
+) -> Option<Growth<'body>> {
     fn bare(mut expression: &Expression) -> &Expression {
         while let Expression::At(_, inner) = expression {
             expression = inner;
@@ -313,16 +317,12 @@ pub(super) fn growth(condition: &Expression, body: &[Statement], step: &[Stateme
     let &Expression::Local(index) = bare(index) else {
         return None;
     };
-    let end = bare(end);
-    let steady = match end {
-        Expression::Int(_) => None,
-        Expression::Local(local) => Some(*local),
-        Expression::Count(list) => match bare(list) {
-            Expression::Local(local) => Some(*local),
-            _ => return None,
-        },
-        _ => return None,
-    };
+    let mut steady = Vec::new();
+    each(end, &mut |node| {
+        if let Node::Expression(Expression::Local(local)) = node {
+            steady.push(*local);
+        }
+    });
     let (stepped, next) = match step {
         [Statement::Set(stepped, next)] => (stepped, next),
         [Statement::Evaluate(value)] => match bare(value) {
@@ -347,11 +347,11 @@ pub(super) fn growth(condition: &Expression, body: &[Statement], step: &[Stateme
     });
     let kept = |local: Local| !changed.iter().any(|(found, _)| *found == local);
     lists.retain(|(list, _)| changed.iter().all(|(found, appends)| found != list || *appends));
-    if !whole || !kept(index) || !steady.is_none_or(kept) || lists.is_empty() {
+    if !whole || !kept(index) || !steady.into_iter().all(kept) || lists.is_empty() {
         return None;
     }
 
-    Some(Growth { lists, index, end: end.clone(), through: *operator == Binary::LessOrEqual })
+    Some(Growth { lists, index, end, through: *operator == Binary::LessOrEqual })
 }
 
 /// How the function uses each of its locals.
