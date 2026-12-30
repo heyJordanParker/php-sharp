@@ -258,11 +258,13 @@ fn cut(index: usize) -> *mut u8 {
     })
 }
 
-/// The last large memory that was given back, up to [`SPARED`] bytes, which the next large memory takes. So a program
-/// that gives one large list back for each it makes has the kernel clear no memory for it. It goes before anything
-/// else is mapped, so a program never holds more for it.
-static SPARE: Mutex<Spare> = Mutex::new(Spare { start: 0, size: 0 });
+/// The last large memory that was given back, up to [`SPARED`] bytes in all, which the next large memory takes. So a
+/// program that makes a few large lists over and over has the kernel clear no memory for them. What the next one leaves
+/// of it stays after it, so it grows into that. All of it goes before anything else is mapped, so a program never holds
+/// more for it.
+static SPARES: Mutex<[Spare; 4]> = Mutex::new([Spare::NONE; 4]);
 
+#[derive(Clone, Copy)]
 struct Spare {
     start: usize,
     size: usize,
@@ -271,40 +273,94 @@ struct Spare {
 /// The largest memory that is spared.
 const SPARED: usize = 64 * 1024 * 1024;
 
+impl Spare {
+    const NONE: Self = Self { start: 0, size: 0 };
+
+    fn end(self) -> usize {
+        self.start + self.size
+    }
+
+    /// Takes the first `size` bytes.
+    fn take(&mut self, size: usize) -> usize {
+        let start = self.start;
+        self.start += size;
+        self.size -= size;
+
+        start
+    }
+}
+
+fn spares<T>(with: impl FnOnce(&mut [Spare; 4]) -> T) -> T {
+    with(&mut SPARES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// Memory of `size` bytes, a multiple of a mapping's, which hold anything.
 fn mapped(size: usize) -> Option<NonNull<u8>> {
-    let spare = {
-        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+    let spared = spares(|spares| {
+        let fits = |spare: &&mut Spare| spare.size >= size;
+        // One that is hardly larger was given back by memory of the same size. Else the largest has most room to grow.
+        let same = spares.iter().position(|spare| (size..=size + size / 8).contains(&spare.size));
+        let spare = match same {
+            Some(same) => Some(&mut spares[same]),
+            None => spares.iter_mut().filter(fits).max_by_key(|spare| spare.size),
+        };
 
-        std::mem::replace(&mut *spare, Spare { start: 0, size: 0 })
-    };
-    if spare.size < size {
-        unmap(spare.start, spare.size);
-
-        return map(size);
+        spare.map(|spare| spare.take(size))
+    });
+    if let Some(start) = spared {
+        return NonNull::new(start as *mut u8);
     }
-    unmap(spare.start + size, spare.size - size);
+    give_spares();
 
-    NonNull::new(spare.start as *mut u8)
+    map(size)
+}
+
+/// Whether spared memory gave the mapping that ends at `end` its next `more` bytes.
+fn grows_into_spare(end: usize, more: usize) -> bool {
+    spares(|spares| {
+        let after = spares.iter_mut().find(|spare| spare.start == end && spare.size >= more);
+
+        after.map(|spare| spare.take(more)).is_some()
+    })
 }
 
 /// Takes back what [`mapped`] gave for `size` bytes.
 fn give_back(start: usize, size: usize) {
-    if size > SPARED {
-        unmap(start, size);
-        return;
-    }
-    let before = {
-        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut given = Spare { start, size };
+    let gone = spares(|spares| {
+        for spare in spares.iter_mut().filter(|spare| spare.size > 0) {
+            if spare.start == given.end() || spare.end() == given.start {
+                given = Spare { start: spare.start.min(given.start), size: spare.size + given.size };
+                *spare = Spare::NONE;
+            }
+        }
+        let held: usize = spares.iter().map(|spare| spare.size).sum();
+        if held + given.size > SPARED {
+            return std::mem::replace(spares, [given, Spare::NONE, Spare::NONE, Spare::NONE]);
+        }
+        let mut gone = [Spare::NONE; 4];
+        if let Some(least) = spares.iter_mut().min_by_key(|spare| spare.size) {
+            gone[0] = std::mem::replace(least, given);
+        }
 
-        std::mem::replace(&mut *spare, Spare { start, size })
-    };
-    unmap(before.start, before.size);
+        gone
+    });
+    unmap_each(gone);
+    if given.size > SPARED {
+        give_spares();
+    }
+}
+
+fn unmap_each(spares: [Spare; 4]) {
+    for spare in spares {
+        unmap(spare.start, spare.size);
+    }
 }
 
 /// Gives the spared memory back to the kernel.
-fn give_spare() {
-    give_back(0, 0);
+fn give_spares() {
+    let gone = spares(|spares| std::mem::replace(spares, [Spare::NONE; 4]));
+    unmap_each(gone);
 }
 
 fn unmap(start: usize, size: usize) {
@@ -316,7 +372,7 @@ fn unmap(start: usize, size: usize) {
 
 /// Maps an area. A small one takes no huge pages, as the last one it touches would stay almost empty.
 fn area_of(size: usize) -> Option<NonNull<u8>> {
-    give_spare();
+    give_spares();
     let area = map_plain(size)?;
     if size >= 4 * HUGE {
         widen(area.as_ptr(), size);
@@ -493,7 +549,7 @@ unsafe impl GlobalAlloc for Heap {
             Source::Mapping(size) => {
                 chunks::give_empty(size);
                 count(signed(layout.size()));
-                give_spare();
+                give_spares();
 
                 (map(size).map_or(null_mut(), NonNull::as_ptr), true)
             }
@@ -531,7 +587,12 @@ unsafe impl GlobalAlloc for Heap {
             #[cfg(target_os = "linux")]
             (Source::Mapping(old), Source::Mapping(new)) => {
                 if new > old {
-                    give_spare();
+                    if grows_into_spare(memory as usize + old, new - old) {
+                        count(signed(size) - signed(layout.size()));
+
+                        return memory;
+                    }
+                    give_spares();
                     chunks::give_empty(new - old);
                 }
                 count(signed(size) - signed(layout.size()));
@@ -654,7 +715,12 @@ fn large(size: usize) -> *mut u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::GlobalAlloc;
+    use std::alloc::Layout;
+
+    use super::Heap;
     use super::LARGEST;
+    use super::MAPPED;
     use super::bin_of;
     use super::size_of_bin;
 
@@ -665,6 +731,67 @@ mod tests {
             assert!(piece >= size, "{size} bytes take {piece}");
             assert!(size < 16 || piece < size * 5 / 4 + 8, "{size} bytes take {piece}");
             assert!(!size.is_multiple_of(16) || piece.is_multiple_of(16), "{size} bytes take {piece}");
+        }
+    }
+
+    #[test]
+    fn large_memory_keeps_what_is_written_and_never_overlaps() {
+        let mut state = 88_172_645_463_325_252_u64;
+        let mut next = |most: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+
+            (state % most as u64) as usize
+        };
+        let layout = |size: usize| Layout::from_size_align(size, 8).unwrap();
+        // SAFETY: the memory is this test's own, and holds as many bytes.
+        let bytes = |start: *mut u8, size: usize| unsafe { std::slice::from_raw_parts_mut(start, size) };
+        let mark = |start: *mut u8, size: usize, byte: u8| {
+            bytes(start, size).iter_mut().step_by(4096).for_each(|at| *at = byte);
+            bytes(start, size)[size - 1] = byte;
+        };
+        let holds =
+            |start: *mut u8, size: usize, byte: u8| bytes(start, size).iter().step_by(4096).all(|&found| found == byte);
+        let mut held: Vec<(*mut u8, usize, u8)> = Vec::new();
+        for round in 0..2000 {
+            let byte = (round % 251) as u8 + 1;
+            let size = MAPPED + next(MAPPED * 8);
+            match next(4) {
+                0 | 1 if held.len() > 4 => {
+                    let (start, size, byte) = held.swap_remove(next(held.len()));
+                    assert!(holds(start, size, byte), "memory given back holds what was written");
+                    // SAFETY: the test reads it no more.
+                    unsafe { Heap.dealloc(start, layout(size)) };
+                }
+                2 if !held.is_empty() => {
+                    let at = next(held.len());
+                    let (start, old, byte) = held[at];
+                    // SAFETY: the test reads the memory where it is then.
+                    let moved = unsafe { Heap.realloc(start, layout(old), size) };
+                    assert!(holds(moved, old.min(size), byte), "memory that grows keeps its bytes");
+                    mark(moved, size, byte);
+                    held[at] = (moved, size, byte);
+                }
+                3 => {
+                    // SAFETY: the layout has some bytes.
+                    let start = unsafe { Heap.alloc_zeroed(layout(size)) };
+                    assert!(bytes(start, size).iter().all(|&byte| byte == 0), "memory asked for as zeros is");
+                    mark(start, size, byte);
+                    held.push((start, size, byte));
+                }
+                _ => {
+                    // SAFETY: as above.
+                    let start = unsafe { Heap.alloc(layout(size)) };
+                    mark(start, size, byte);
+                    held.push((start, size, byte));
+                }
+            }
+        }
+        for (start, size, byte) in held {
+            assert!(holds(start, size, byte), "memory holds what was written to the end");
+            // SAFETY: as above.
+            unsafe { Heap.dealloc(start, layout(size)) };
         }
     }
 }

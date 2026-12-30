@@ -3,13 +3,22 @@
 //! A region holds runs of pages one after another, and a table at its start says how long each run is. A run that is
 //! given back joins the free ones beside it, as dlmalloc's pieces do, so memory that grows mostly finds the pages after
 //! it free and stays where it is.
+//!
+//! The kernel takes a while to clear a page, so free pages that were written to are kept for the next run. The kernel
+//! gets them back before the program would hold more than it ever did, and, as tcmalloc's caches do it, those that no
+//! run needed for a while.
 
 use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
+use super::HELD as HELD_BYTES;
+use super::MOST;
 use super::map_plain;
+use super::signed;
 use super::unmap;
 
 pub(super) const PAGE: usize = 4096;
@@ -22,8 +31,11 @@ const PAGES: usize = REGION / PAGE;
 /// The pages of the table.
 const TABLE: usize = (PAGES * size_of::<Run>()).div_ceil(PAGE);
 
-/// How many pages are given back before the kernel gets the run they are in.
-const KEPT: usize = 256;
+/// How many pages are given back before the kernel gets those that no run needed in the meantime.
+const WHILE: usize = 4096;
+
+/// How much more than the program ever held it may hold for the pages it keeps, so few of them come and go.
+const SLACK: isize = 256 * 1024;
 
 /// The longest run of which a thread keeps one for itself.
 const OWN: usize = 8;
@@ -34,33 +46,30 @@ struct Run {
     next: *mut Run,
     before: *mut Run,
     pages: u32,
-    state: State,
+    /// How many pages from its first on may hold anything, where the run is free. The others are all zeros.
+    written: u32,
 }
 
-/// What the pages of a run hold.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub(super) enum State {
-    Used,
-    /// The run is free, and all zeros.
-    Zeros,
-    /// The run is free, and some of its pages were written to.
-    Written,
-}
+/// What a run in use has in place of how many of its pages were written to.
+const USED: u32 = u32::MAX;
 
 /// The free runs, those of 2^n pages and more in the n-th list.
 struct Free {
     lists: [*mut Run; LISTS],
-    /// The pages given back since the last were given to the kernel.
-    kept: usize,
+    /// The pages given back in this while, and the fewest that were free and written to in it.
+    given: usize,
+    fewest: usize,
 }
+
+/// How many free pages may hold anything, so that the program has their memory.
+static WRITTEN: AtomicUsize = AtomicUsize::new(0);
 
 const LISTS: usize = PAGES.ilog2() as usize + 1;
 
 // SAFETY: the runs are the program's, and only who holds the lock reads or writes the table.
 unsafe impl Send for Free {}
 
-static FREE: Mutex<Free> = Mutex::new(Free { lists: [null_mut(); LISTS], kept: 0 });
+static FREE: Mutex<Free> = Mutex::new(Free { lists: [null_mut(); LISTS], given: 0, fewest: 0 });
 
 thread_local! {
     /// One free run of each length up to [`OWN`] pages, which no other thread sees.
@@ -96,14 +105,15 @@ impl Free {
     /// # Safety
     ///
     /// The pages are nobody's.
-    unsafe fn add(&mut self, run: *mut Run, pages: usize, state: State) {
+    unsafe fn add(&mut self, run: *mut Run, pages: usize, written: usize) {
+        WRITTEN.fetch_add(written, Ordering::Relaxed);
         let first = &mut self.lists[Self::list_of(pages)];
-        let held = Run { next: *first, before: null_mut(), pages: pages as u32, state };
+        let held = Run { next: *first, before: null_mut(), pages: pages as u32, written: written as u32 };
         // SAFETY: each entry is of the region's table, and the lock is held.
         unsafe {
             let last = run.add(pages - 1);
             (*last).pages = pages as u32;
-            (*last).state = state;
+            (*last).written = written as u32;
             run.write(held);
             if let Some(first) = first.as_mut() {
                 first.before = run;
@@ -112,12 +122,12 @@ impl Free {
         *first = run;
     }
 
-    /// Takes the run out of its list, and gives how many pages it has and what they hold.
+    /// Takes the run out of its list, and gives how many pages it has and how many were written to.
     ///
     /// # Safety
     ///
     /// The run is a free one.
-    unsafe fn remove(&mut self, run: *mut Run) -> (usize, State) {
+    unsafe fn remove(&mut self, run: *mut Run) -> (usize, usize) {
         // SAFETY: the caller's contract above, and the lock is held.
         unsafe {
             let (next, before, pages) = ((*run).next, (*run).before, (*run).pages as usize);
@@ -128,8 +138,11 @@ impl Free {
             if let Some(next) = next.as_mut() {
                 next.before = before;
             }
+            let written = (*run).written as usize;
+            let left = WRITTEN.fetch_sub(written, Ordering::Relaxed) - written;
+            self.fewest = self.fewest.min(left);
 
-            (pages, (*run).state)
+            (pages, written)
         }
     }
 
@@ -143,7 +156,7 @@ impl Free {
         unsafe {
             for end in [run, run.add(pages - 1)] {
                 (*end).pages = pages as u32;
-                (*end).state = State::Used;
+                (*end).written = USED;
             }
         }
     }
@@ -162,13 +175,45 @@ impl Free {
         }
         // SAFETY: the run is free and long enough, and what is left of it is nobody's.
         unsafe {
-            let (all, state) = self.remove(found);
+            let (all, written) = self.remove(found);
             if all > pages {
-                self.add(found.add(pages), all - pages, state);
+                self.add(found.add(pages), all - pages, written.saturating_sub(pages));
             }
             Self::hold(found, pages);
+            self.keep_within(pages.saturating_sub(written));
 
-            Some((start_of(found), state == State::Zeros))
+            Some((start_of(found), written == 0))
+        }
+    }
+
+    /// Gives free pages to the kernel where the program would hold more than ever with `more` pages.
+    fn keep_within(&self, more: usize) {
+        if more > 0 && is_beyond(more * PAGE) {
+            self.give_to_kernel(usize::MAX);
+        }
+    }
+
+    /// Has the kernel take the memory of `most` free pages back, or of a few more.
+    fn give_to_kernel(&self, most: usize) {
+        let mut left = most;
+        for first in self.lists.iter().rev() {
+            let mut run = *first;
+            // SAFETY: a list holds entries of free runs, and the lock is held.
+            while let Some(free) = unsafe { run.as_mut() } {
+                if left == 0 {
+                    return;
+                }
+                let written = free.written as usize;
+                // SAFETY: the pages are free, so nothing reads what they hold.
+                if written > 0 && unsafe { give_to_kernel(start_of(run), written * PAGE) } {
+                    WRITTEN.fetch_sub(written, Ordering::Relaxed);
+                    left = left.saturating_sub(written);
+                    // SAFETY: the last page's entry is of the same table.
+                    unsafe { (*run.add(free.pages as usize - 1)).written = 0 };
+                    free.written = 0;
+                }
+                run = free.next;
+            }
         }
     }
 
@@ -182,7 +227,7 @@ impl Free {
         // SAFETY: the region is new, and its table is in use for as long as the program runs.
         unsafe {
             Self::hold(start as *mut Run, TABLE);
-            self.add(first, PAGES - TABLE, State::Zeros);
+            self.add(first, PAGES - TABLE, 0);
         }
 
         Some(first)
@@ -194,26 +239,32 @@ impl Free {
     ///
     /// Nothing reads or writes the pages after this.
     unsafe fn give(&mut self, start: usize, pages: usize) {
-        let (mut run, mut all) = (entry_of(start), pages);
-        self.kept += pages;
+        let (mut run, mut all, mut written) = (entry_of(start), pages, pages);
         // SAFETY: the entries before and after the run are of the same table: the table's own is in use, and a run that
         // ends its region has none after it.
         unsafe {
             let before = run.sub(1);
-            if (*before).state != State::Used {
+            if (*before).written != USED {
                 run = run.sub((*before).pages as usize);
-                all += self.remove(run).0;
+                let before = self.remove(run).0;
+                all += before;
+                written += before;
             }
             let after = start + pages * PAGE;
-            if !after.is_multiple_of(REGION) && (*entry_of(after)).state != State::Used {
-                all += self.remove(entry_of(after)).0;
+            if !after.is_multiple_of(REGION) && (*entry_of(after)).written != USED {
+                let (after, of) = self.remove(entry_of(after));
+                if of > 0 {
+                    written = all + of;
+                }
+                all += after;
             }
-            let mut state = State::Written;
-            if self.kept > KEPT {
-                self.kept = 0;
-                state = give_to_kernel(start_of(run), all * PAGE);
-            }
-            self.add(run, all, state);
+            self.add(run, all, written);
+        }
+        self.given += pages;
+        if self.given > WHILE {
+            self.give_to_kernel(self.fewest);
+            self.given = 0;
+            self.fewest = WRITTEN.load(Ordering::Relaxed);
         }
     }
 
@@ -231,32 +282,49 @@ impl Free {
         let more = wanted - pages;
         // SAFETY: the entry is of the same table, and a free run's says how long it is.
         unsafe {
-            if (*next).state == State::Used || ((*next).pages as usize) < more {
+            if (*next).written == USED || ((*next).pages as usize) < more {
                 return false;
             }
-            let (all, state) = self.remove(next);
+            let (all, written) = self.remove(next);
             if all > more {
-                self.add(next.add(more), all - more, state);
+                self.add(next.add(more), all - more, written.saturating_sub(more));
             }
             Self::hold(entry_of(start), wanted);
+            self.keep_within(more.saturating_sub(written));
         }
 
         true
     }
 }
 
-/// Has the kernel take the memory of free pages back, and says what they hold then.
+/// Whether the program would hold more than it ever did with `more` bytes and the free pages it keeps.
+fn is_beyond(more: usize) -> bool {
+    let kept = WRITTEN.load(Ordering::Relaxed) * PAGE;
+    let most = MOST.load(Ordering::Relaxed);
+
+    kept > 0 && HELD_BYTES.load(Ordering::Relaxed).saturating_add(signed(kept + more)) > most + most / 32 + SLACK
+}
+
+/// Has the kernel take the memory of the free pages back where the program would hold more than it ever did with
+/// `more` bytes.
+pub(super) fn keep_within(more: usize) {
+    if is_beyond(more) {
+        free(|free| free.give_to_kernel(usize::MAX));
+    }
+}
+
+/// Has the kernel take the memory of free pages back, and says whether they are zeros then.
 ///
 /// # Safety
 ///
 /// Nothing reads what the pages hold.
-pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> State {
+pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> bool {
     let zeros = cfg!(target_os = "linux");
     let advice = if zeros { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     // SAFETY: the caller's contract above.
     let done = unsafe { libc::madvise(start as *mut libc::c_void, size, advice) } == 0;
 
-    if done && zeros { State::Zeros } else { State::Written }
+    done && zeros
 }
 
 fn free<T>(with: impl FnOnce(&mut Free) -> T) -> T {

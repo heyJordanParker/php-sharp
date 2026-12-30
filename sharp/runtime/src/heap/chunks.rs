@@ -24,6 +24,7 @@ use super::count;
 use super::hand_on;
 use super::pages::PAGE;
 use super::pages::give_to_kernel;
+use super::pages::keep_within;
 use super::signed;
 use super::size_of_bin;
 
@@ -115,6 +116,7 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
     let pieces = (CHUNK - HEAD) / size;
     let chunk = empty().map_or_else(
         || {
+            keep_within(CHUNK);
             count(signed(CHUNK));
 
             AREA.lock().unwrap_or_else(PoisonError::into_inner).chunk(pieces)
@@ -174,6 +176,7 @@ fn look_where_worth() {
 /// Has the kernel take the memory of the chunks in no use back, where the program never held as much as it will with
 /// `more` bytes.
 pub(super) fn give_empty(more: usize) {
+    keep_within(more);
     if HELD.load(Ordering::Relaxed).saturating_add(signed(more)) <= MOST.load(Ordering::Relaxed) {
         return;
     }
