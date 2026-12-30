@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7805,6 +7805,236 @@ month=07
 0000000000000000000010000000000000000000
 OUTPUT
 echo "The native program's cut texts came as expected."
+}
+
+# Tuples a function keeps in lists of its own.
+lists_of_tuples() {
+cd "$project"
+"$sharp" new console listsoftuples-app
+cd listsoftuples-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int walked(int size)
+    {
+        List<[int, int]> sides = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        List<[int, int]> waiting = [[0, 0]];
+        Set<int> seen = [];
+        let sum = 0;
+        while (waiting.isNotEmpty()) {
+            const [x, y] = waiting.removeFirst();
+            sum = sum * 3 % 1000003 + x * 10 + y;
+            for (const side of sides) {
+                const toX = x + side[0];
+                const toY = y + side[1];
+                if (toX < 0 || toY < 0 || toX >= size || toY >= size || seen.contains(toX * size + toY)) {
+                    continue;
+                }
+                seen.add(toX * size + toY);
+                waiting.add([toX, toY]);
+            }
+        }
+
+        return sum;
+    }
+
+    private static string named()
+    {
+        List<[string, int, bool]> found = [];
+        for (let i = 0; i < 5; i++) {
+            found.add([`name${i}`, i * i, i % 2 == 0]);
+        }
+        const copy = found;
+        found[1] = ["changed", -1, true];
+        found[2] = found[1];
+        let last = found.removeLast();
+        const [text, number, even] = last;
+        last = [text + "!", number + 1, !even];
+        let all = `${last[0]} ${last[1]} ${last[2]} ${found.count()} ${copy.count()}`;
+        for (const row of found) {
+            all += ` ${row[0]}:${row[1]}:${row[2]}`;
+        }
+        for (const row of copy) {
+            all += ` ${row[0]}:${row[1]}:${row[2]}`;
+        }
+        let one = found[0];
+        const [first, second, third] = one;
+        one = [first, second + 5, third];
+        found.clear();
+
+        return `${all} ${one[1]} ${found.isEmpty()}`;
+    }
+
+    private static int past(int at)
+    {
+        List<[int, float]> pairs = [[1, 1.5], [2, 2.5]];
+        const [whole, part] = pairs[at];
+
+        return whole + (part > 2.0 ? 10 : 20);
+    }
+
+    private static List<[int, int]> kept(int count)
+    {
+        List<[int, int]> pairs = [];
+        for (let i = 0; i < count; i++) {
+            pairs.add([i, count - i]);
+        }
+
+        return pairs;
+    }
+
+    private static int swapped()
+    {
+        List<[int, int]> stack = [[1, 2]];
+        let pair = stack[0];
+        for (let i = 0; i < 5; i++) {
+            pair = [pair[1], pair[0] + pair[1]];
+            stack.add(pair);
+        }
+        let sum = 0;
+        while (stack.count() > 0) {
+            const top = stack.removeLast();
+            sum = sum * 7 + top[0] - top[1];
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${Commands.walked(17)} ${Commands.swapped()}`);
+        this.console.writeLine(Commands.named());
+        this.console.writeLine(`${Commands.past(0)} ${Commands.past(1)}`);
+        try {
+            Commands.past(2);
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        let sum = 0;
+        for (const [one, two] of Commands.kept(4)) {
+            sum = sum * 10 + one * two;
+        }
+        List<[int, int]> none = [];
+        try {
+            sum += none.removeFirst()[0];
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/listsoftuples" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/listsoftuples" > listsoftuples.out
+diff - listsoftuples.out <<'OUTPUT'
+937619 -147596
+name4! 17 false 4 5 name0:0:true changed:-1:true changed:-1:true name3:9:false name0:0:true name1:1:false name2:4:true name3:9:false name4:16:true 5 true
+21 12
+Undefined array key 2
+The list is empty.
+343
+OUTPUT
+echo "The native program's lists_of_tuples came as expected."
+}
+
+# Lists whose first elements go.
+queues() {
+cd "$project"
+"$sharp" new console queues-app
+cd queues-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<string> names = [];
+
+    private static int numbers(int seed)
+    {
+        List<int> queue = [];
+        List<List<int>> kept = [];
+        let x = seed;
+        let sum = 0;
+        for (let i = 0; i < 3000; i++) {
+            x = x * 48271 % 2147483647;
+            const does = x % 11;
+            if (does < 5 || queue.isEmpty()) {
+                queue.add(x % 1000);
+            } else if (does < 9) {
+                sum = (sum * 31 + queue.removeFirst()) % 1000003;
+            } else if (does == 9) {
+                sum = (sum * 31 + queue.removeLast()) % 1000003;
+            } else if (x % 7 == 0) {
+                kept.add(queue);
+            } else if (x % 5 == 0) {
+                queue.insert(queue.count() / 2, 7);
+            } else {
+                queue[queue.count() / 2] = i;
+            }
+        }
+        for (const list of kept) {
+            sum = (sum * 31 + list.count() + list.sumOf((value) => value)) % 1000003;
+        }
+        while (!queue.isEmpty()) {
+            sum = (sum * 31 + queue.removeFirst()) % 1000003;
+        }
+
+        return sum;
+    }
+
+    private int texts(int count)
+    {
+        let length = 0;
+        for (let i = 0; i < count; i++) {
+            this.names.add(`name ${i}`);
+            this.names.add(`other name ${i}`);
+            if (i % 3 != 0) {
+                length += this.names.removeFirst().length() * i % 17;
+            }
+        }
+        const copy = this.names;
+        while (this.names.count() > 0) {
+            length += this.names.removeFirst().length();
+        }
+
+        return length * 1000 + copy.count();
+    }
+
+    public ExitCode main()
+    {
+        for (let seed = 1; seed < 40; seed++) {
+            this.console.write(`${Commands.numbers(seed)} `);
+        }
+        this.console.writeLine(`${this.texts(100)} ${this.texts(7)}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/queues" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/queues" > queues.out
+diff - queues.out <<'OUTPUT'
+847272 990539 109794 283266 619488 100609 850533 875961 817581 802424 210452 357587 604678 921937 336359 624926 957389 577167 691603 413384 847658 746901 126972 92086 792140 282226 350634 217817 527539 435491 282707 468887 518327 881648 938153 832056 667265 176138 980002 1900134 119010
+OUTPUT
+echo "The native program's queues came as expected."
 }
 
 # A value only a field nothing reads would hold is worked out where that does something, and JSON, a comparison and an interface read theirs.

@@ -85,6 +85,7 @@ mod goto;
 mod grouped;
 mod keys;
 mod known;
+mod lanes;
 mod lasting;
 mod layouts;
 mod letters;
@@ -445,6 +446,7 @@ fn emit<'context>(
         unused::with_used,
         sources::with_sources,
         grouped::with_grouped,
+        lanes::with_lanes,
         rooms::with_rooms,
         flows::with_stored,
         letters::with_letters,
@@ -457,6 +459,7 @@ fn emit<'context>(
     let program = &program;
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
+    let queues = program.functions.iter().any(takes_first);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -657,6 +660,7 @@ fn emit<'context>(
         program: &program.functions,
         runs: &runs,
         keys_throw,
+        queues,
         objects: Vec::new(),
         locals: Vec::new(),
         kinds: Vec::new(),
@@ -1114,6 +1118,17 @@ fn keep_arguments<'context>(
     builder.build_call(handed, &[table.into()], "")?;
 
     Ok(())
+}
+
+/// Whether the function takes the first element out of a list.
+fn takes_first(function: &Function) -> bool {
+    let mut found = false;
+    borrow::each_in(&function.body, &mut |node| {
+        found |= matches!(node, borrow::Node::Expression(Expression::Mutate(symbol, _, given, Some(_)))
+            if symbol.starts_with("sharp_list_remove_at_") && matches!(given.as_slice(), [Expression::Int(0)]));
+    });
+
+    found
 }
 
 /// Whether the `finally` runs code, and does more than let go of a paused body the method read. A method that is closed
@@ -2005,6 +2020,8 @@ struct Writer<'context, 'program, 'body> {
     runs: &'program [BTreeSet<usize>],
     /// Whether an object's own `==` or `hash()` can throw as the runtime looks for it as a key.
     keys_throw: bool,
+    /// Whether the program takes the first element out of a list, whose room is then written in another way.
+    queues: bool,
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
@@ -3779,14 +3796,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
         let room = self.builder.build_load(integer, room, "")?;
         self.tag(room, Memory::Room)?;
-        // The runtime alone knows the room of a list whose room is negative.
+        // The room of a list whose first elements went is negative, and holds more than how much is left.
         let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room.into_int_value(), "")?;
         let fits = match place {
             Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
         };
         let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
-        self.expect(fits, writes, grows)?;
+        if self.queues {
+            let negative = self.block("negative");
+            self.expect(fits, writes, negative)?;
+            self.builder.position_at_end(negative);
+            let room = room.into_int_value();
+            let is_queue = self.builder.build_int_compare(IntPredicate::SLT, room, integer.const_zero(), "")?;
+            let left = self.builder.build_and(room, integer.const_int((1 << layouts::BEFORE) - 1, false), "")?;
+            let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, left, "")?;
+            let fits = self.builder.build_and(is_queue, has_room, "")?;
+            let fits = self.builder.build_and(fits, self.held_alone(list)?, "")?;
+            self.expect(fits, writes, grows)?;
+        } else {
+            self.expect(fits, writes, grows)?;
+        }
         self.builder.position_at_end(writes);
         // SAFETY: the list has room for one more past its last.
         let end = unsafe { self.builder.build_gep(value.get_type(), start, &[length], "")? };
@@ -3861,6 +3891,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let is_last = self.builder.build_int_compare(IntPredicate::EQ, index, rest, "")?;
         let (ends, shortens) = (self.block("ends"), self.block("shortens"));
         let (calls, after) = (self.block("calls"), self.block("after"));
+        let first = if index.is_const() && index.get_zero_extended_constant() == Some(0) {
+            Some(self.remove_first(list, (start, length), kind, after)?)
+        } else {
+            None
+        };
         self.builder.build_conditional_branch(is_last, ends, calls)?;
         self.builder.position_at_end(ends);
         if alone {
@@ -3889,8 +3924,53 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(after);
         let phi = self.builder.build_phi(held, "")?;
         phi.add_incoming(&[(&taken, shortens), (&called, calls)]);
+        if let Some((taken, block)) = first {
+            phi.add_incoming(&[(&taken, block)]);
+        }
 
         Ok(phi.as_basic_value())
+    }
+
+    /// Takes the first element out of a list that lost its first one before, by its start alone, and goes to `after`.
+    /// Goes on where the list is another one: the runtime notes the first that goes, and moves the others back once in a
+    /// while. Gives the element and the block it comes from.
+    fn remove_first(
+        &self,
+        list: PointerValue<'context>,
+        (start, length): (PointerValue<'context>, IntValue<'context>),
+        kind: Type,
+        after: BasicBlock<'context>,
+    ) -> Result<(BasicValueEnum<'context>, BasicBlock<'context>), Failure> {
+        let integer = self.context.i64_type();
+        let held = value_type(self.context, kind);
+        let layout = layouts::list(self.context);
+        let place = self.builder.build_struct_gep(layout, list, 4, "")?;
+        let room = self.builder.build_load(integer, place, "")?;
+        self.tag(room, Memory::Room)?;
+        let room = room.into_int_value();
+        let most = integer.const_int(layouts::MOST_ROOM, false);
+        let goes = self.builder.build_int_compare(IntPredicate::SLT, room, most, "")?;
+        let stays = self.builder.build_int_compare(IntPredicate::UGT, length, integer.const_int(1, false), "")?;
+        let goes = self.builder.build_and(goes, stays, "")?;
+        let goes = self.builder.build_and(goes, self.held_alone(list)?, "")?;
+        let (moves, other) = (self.block("moves"), self.block("other"));
+        self.builder.build_conditional_branch(goes, moves, other)?;
+        self.builder.position_at_end(moves);
+        let taken = self.builder.build_load(held, start, "")?;
+        self.tag(taken, Memory::of_element(kind.element()))?;
+        // SAFETY: the list has another element after its first.
+        let next = unsafe { self.builder.build_in_bounds_gep(held, start, &[integer.const_int(1, false)], "")? };
+        let slot = self.builder.build_struct_gep(layout, list, 2, "")?;
+        self.tag_store(self.builder.build_store(slot, next)?, Memory::Start)?;
+        let rest = self.builder.build_int_sub(length, integer.const_int(1, false), "")?;
+        let counted = self.builder.build_struct_gep(layout, list, 3, "")?;
+        self.tag_store(self.builder.build_store(counted, rest)?, Memory::Length)?;
+        let left = self.builder.build_int_add(room, integer.const_int((1 << layouts::BEFORE) - 1, false), "")?;
+        self.tag_store(self.builder.build_store(place, left)?, Memory::Room)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(other);
+
+        Ok((taken, moves))
     }
 
     /// Makes the slot the only holder of the list in it, which becomes a copy where it has another.

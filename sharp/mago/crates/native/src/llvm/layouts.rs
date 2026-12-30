@@ -258,6 +258,13 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
     context.struct_type(&[count, table, pointer.into(), integer.into(), integer.into()], false)
 }
 
+/// The bit of a list's room from which on it says how many of the first elements went, where any did, which its sign
+/// says. What is left of the room is below it.
+pub(super) const BEFORE: u32 = 40;
+
+/// The room of a list whose next first element is one the runtime takes, as a room holds no higher count.
+pub(super) const MOST_ROOM: u64 = (1 << 63) | (((1 << (63 - BEFORE)) - 2) << BEFORE);
+
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries, where they are, and how many
 /// places they take, those of the removed ones among them, and the bytes from one to the next.
 pub(super) fn keyed(context: &Context) -> StructType<'_> {

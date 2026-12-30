@@ -1559,7 +1559,8 @@ pub(crate) struct Elements<T> {
     capacity: isize,
 }
 
-/// The bit of a capacity from which on it holds how many elements went from the front, and the most it holds.
+/// The bit of a capacity from which on it holds how many elements went from the front, and the most it holds. Compiled
+/// code reads and writes it as well.
 const BEFORE: u32 = 40;
 const MOST_BEFORE: usize = (1 << (isize::BITS - 1 - BEFORE)) - 1;
 
