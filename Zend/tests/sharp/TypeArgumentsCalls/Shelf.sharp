@@ -11,7 +11,12 @@ public class Shelf
 
     public Shelf() {}
 
-    public Box<T> make<T>(T item) => new Box<T>();
+    public Box<T> make<T>(T item)
+    {
+        const made = new Box<T>();
+
+        return made;
+    }
 
     public Box<Order> stock(Order order) => this.make<Order>(order);
 

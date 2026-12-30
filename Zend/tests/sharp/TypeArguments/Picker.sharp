@@ -2,5 +2,11 @@ namespace App;
 
 public class Picker
 {
-    public Box<T> pick<T>(T item) => new Box<T>();
+    public Box<T> pick<T>(T item)
+    {
+        const box = new Box<T>();
+        const picked = box;
+
+        return picked;
+    }
 }

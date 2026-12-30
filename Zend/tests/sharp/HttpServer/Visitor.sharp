@@ -32,6 +32,10 @@ public class Visitor
         }
     }
 
-    private static string get(HttpRequest request, string key) =>
-        Query.values(request.url.split("?", 2).getOrNull(1) ?? "")[key] is string value ? value : "-";
+    private static string get(HttpRequest request, string key)
+    {
+        const values = Query.values(request.url.split("?", 2).getOrNull(1) ?? "");
+
+        return values[key] is string value ? value : "-";
+    }
 }

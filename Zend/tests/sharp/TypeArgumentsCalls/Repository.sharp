@@ -19,7 +19,10 @@ public class Repository
         return true;
     }
 
-    public static Box<T> box<T>(T item) => new Box<T>();
+    public static Box<T> box<T>(T item)
+    {
+        return new Box<T>();
+    }
 
     public static Box<Order> written(Order order) => Repository.box<Order>(order);
 

@@ -11681,7 +11681,9 @@ Return a `Result` for an expected failure, and throw only for a bug.
 
 An expected failure, such as a declined card, is returned as a value. An exception means a bug, and it fails loudly. A method throws `ArgumentException` for an argument that breaks the precondition it states, and `InvalidOperationException` for a call its object's state doesn't allow, as `unwrap()` of an `Err` does (section 23).
 
-<!-- example result-enum: members -->
+<!-- example result-enum: members
+private CheckoutGateway gateway = new CheckoutGateway();
+-->
 ```csharp
 public enum Result<out T, out TError : Error>
 {
@@ -11689,12 +11691,12 @@ public enum Result<out T, out TError : Error>
     case Err(TError error);                       // Err, so the case never shares a name with the Error interface
 }
 
-public Result<Order, PaymentError> charge(Cart cart) => Result.Err(PaymentError.Declined("card expired"));
+public Result<Order, PaymentError> charge(Cart cart) => this.gateway.charge(cart);
 ```
 
 `Result` is an ordinary enum with data from the standard library, so `match`, `is` and the exhaustive-case check work on it unchanged.
 
-**A case of `Result` is the type `Result<Order, PaymentError>.Ok`.** `Result.Ok(…)` and `Result.Err(…)` take their type arguments from their arguments and from the declared type their result goes into, as `charge` above does. A type argument that neither fixes is written on the enum, as in `Result<int, PaymentError>.Ok(5)`. A pattern names the bare case, as in `Result.Ok(Order order)`, and takes the type arguments of the value it tests.
+**A case of `Result` is the type `Result<Order, PaymentError>.Ok`.** `Result.Ok(…)` and `Result.Err(…)` take their type arguments from their arguments and from the declared type their result goes into, as `checkout` below does. A type argument that neither fixes is written on the enum, as in `Result<int, PaymentError>.Ok(5)`. A pattern names the bare case, as in `Result.Ok(Order order)`, and takes the type arguments of the value it tests.
 
 **`try` passes a failure up to the caller.** If the call returns `Err`, the enclosing method returns an `Err` holding the same error immediately. Otherwise `try` gives the `Ok` value.
 

@@ -28,10 +28,15 @@ public static class Constructions
 
     private static Class<Object> pure() => typeof(PureConnection);
 
-    private static string read(Result<Object, ParseError> result) => match (result) {
+    private static string read(Result<Object, ParseError> result)
+    {
+        const read = match (result) {
             Result.Ok(Object built) => "Ok",
             Result.Err(ParseError error) => `Err ${error.message}`,
         };
+
+        return read;
+    }
 
     private static string create(Class<Object> kind)
     {
