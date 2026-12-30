@@ -43,11 +43,16 @@ impl Checker<'_> {
                 used.insert(on);
             }
         }
-        let mut unused: Vec<u32> = checked
-            .into_iter()
-            .filter(|class| !used.contains(class) && !self.reached_by_name(*class) && !self.listens(*class))
-            .filter(|&class| self.table_of(class).is_none_or(|table| table == class))
-            .collect();
+        let mut unused = Vec::new();
+        for class in checked {
+            // A query makes each class below a table's class from its row.
+            if used.contains(&class) || self.table_of(class).is_some_and(|table| table != class) {
+                continue;
+            }
+            if !self.reached_by_name(class) && !self.listens(class) {
+                unused.push(class);
+            }
+        }
         self.written_in_plain_code(&mut unused);
         for class in unused {
             let at = self.declarations.classes[class as usize].at;
