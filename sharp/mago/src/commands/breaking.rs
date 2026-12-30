@@ -93,7 +93,7 @@ public class Till
         let all = breaks(parse_file(&arena, &file), file.contents(), &|_, _| false);
         let asked = u32::try_from(TILL.lines().position(|line| line.contains("return asked;")).unwrap()).unwrap() + 1;
 
-        let kept = on_changed_lines(&file, &[asked..asked + 1], all);
+        let kept = on_changed_lines(&file, &[Range { start: asked, end: asked + 1 }], all);
 
         // The `return`, and the `if` around it, whose statement holds the line.
         let kept: Vec<String> = kept.into_iter().map(|broken| broken.from).collect();

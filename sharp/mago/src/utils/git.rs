@@ -167,6 +167,7 @@ pub type ChangedLines = HashMap<PathBuf, Vec<Range<u32>>>;
 /// # Errors
 ///
 /// Returns [`Error::RunningGit`] when git can't start, and [`Error::GitFailed`] with git's reason when it fails.
+#[cfg_attr(not(test), expect(dead_code, reason = "`--break` enters the parser with its laws"))]
 pub fn changed_lines(workspace: &Path) -> Result<Option<ChangedLines>, Error> {
     let Some(head) = commit(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])? else {
         return Ok(None);
@@ -203,7 +204,7 @@ pub fn changed_lines(workspace: &Path) -> Result<Option<ChangedLines>, Error> {
         Command::new("git").args(["ls-files", "--others", "--exclude-standard", "-z"]).current_dir(workspace),
     )?;
     for path in untracked.stdout.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
-        changed.insert(PathBuf::from(String::from_utf8_lossy(path).into_owned()), vec![1..u32::MAX]);
+        changed.insert(PathBuf::from(String::from_utf8_lossy(path).into_owned()), vec![Range { start: 1, end: u32::MAX }]);
     }
 
     Ok(Some(changed))
@@ -558,12 +559,12 @@ mod tests {
             changed,
             ChangedLines::from_iter([
                 (PathBuf::from("app/Refund.sharp"), vec![2..3, 5..6]),
-                (PathBuf::from("app/New.sharp"), vec![1..u32::MAX]),
+                (PathBuf::from("app/New.sharp"), vec![Range { start: 1, end: u32::MAX }]),
             ])
         );
         // Without the remote, only what the last commit lacks.
         git(&root, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
-        assert_eq!(changed_lines(&root).unwrap().unwrap()[&PathBuf::from("app/Refund.sharp")], vec![5..6]);
+        assert_eq!(changed_lines(&root).unwrap().unwrap()[&PathBuf::from("app/Refund.sharp")], vec![Range { start: 5, end: 6 }]);
     }
 
     /// Git holds a file of the last commit that has no change since, and neither an untracked file, a staged one, one
