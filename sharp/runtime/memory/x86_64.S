@@ -6,11 +6,15 @@
 .type sharp_memmove, @function
 sharp_memcpy:
 sharp_memmove:
-    cmp $2048, %rdx
+    cmp $512, %rdx
     jb sharp_bionic_memmove
     mov %rdi, %rax
     sub %rsi, %rax
-    cmp %rdx, %rax
+    lea -1(%rax,%rdx), %rcx
+    lea -1(%rdx,%rdx), %r8
+    cmp %r8, %rcx
+    jb 3f
+    cmp $2048, %rdx
     jb sharp_bionic_memmove
     mov %rdi, %rax
 1:  test $7, %edi
@@ -25,6 +29,7 @@ sharp_memmove:
     and $7, %ecx
     rep movsb
     ret
+3:  jmp *sharp_shift(%rip)
 .size sharp_memcpy, . - sharp_memcpy
 .size sharp_memmove, . - sharp_memmove
 
