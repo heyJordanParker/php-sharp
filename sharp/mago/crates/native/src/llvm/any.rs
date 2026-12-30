@@ -87,9 +87,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mut one = self.context.bool_type().const_zero();
         for class in classes {
             let layout = &self.classes[class.0];
-            let (header, table) = (layout.object, layout.table);
-            let slot = self.builder.build_struct_gep(header, object, 1, "")?;
-            let held = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let table = layout.table;
+            let held = self.table_of(object)?;
             let held = self.builder.build_ptr_to_int(held, self.context.i64_type(), "")?;
             let table = self.builder.build_ptr_to_int(table, self.context.i64_type(), "")?;
             let same = self.builder.build_int_compare(IntPredicate::EQ, held, table, "")?;

@@ -4,6 +4,7 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::value::Header;
 use crate::value::List;
 use crate::value::Text;
 
@@ -39,8 +40,7 @@ struct Variant {
 /// of an object no release ends.
 #[repr(C)]
 pub struct Records {
-    holders: i64,
-    table: usize,
+    header: Header,
     count: usize,
     all: *const Facts,
     /// `mask` and one more slots, each empty as 0 or the place of a record and one more, as the compiler writes them.

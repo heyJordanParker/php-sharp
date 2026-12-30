@@ -32,7 +32,7 @@ fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
     unsafe { parallel::each(ITEMS, cores(), Duration::ZERO, &item) };
 
     assert!(lengths.iter().enumerate().all(|(index, length)| length.load(Ordering::Relaxed) == index % 7 + 6));
-    assert_eq!((items.holders(), shared.holders()), (1, 1 + i64::try_from(ITEMS).unwrap_or(0)));
+    assert_eq!((items.holders(), shared.holders()), (1, 1 + u32::try_from(ITEMS).unwrap_or(0)));
 }
 
 #[test]
@@ -53,8 +53,8 @@ fn the_first_item_that_throws_is_what_the_caller_catches() {
     // SAFETY: what was raised is a `string`, with its holder.
     let caught = unsafe { std::mem::transmute::<*const c_void, Text>(caught) };
     assert_eq!(&*caught, b"999");
-    let held: Vec<i64> = thrown.iter().map(Text::holders).collect();
-    assert_eq!(held.iter().sum::<i64>(), i64::try_from(ITEMS).unwrap_or(0) + 1);
+    let held: Vec<u32> = thrown.iter().map(Text::holders).collect();
+    assert_eq!(held.iter().sum::<u32>(), u32::try_from(ITEMS).unwrap_or(0) + 1);
 }
 
 #[test]

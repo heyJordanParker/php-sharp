@@ -1329,7 +1329,7 @@ impl Array {
     }
 
     /// How many hold the array.
-    pub(crate) fn holders(&self) -> i64 {
+    pub(crate) fn holders(&self) -> u32 {
         self.0.holders()
     }
 

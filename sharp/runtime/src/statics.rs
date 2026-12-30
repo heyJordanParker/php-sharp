@@ -8,11 +8,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStringExt;
+use std::ptr::NonNull;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::shared::Shared;
+use crate::value::Header;
 use crate::value::Key;
 use crate::value::Text;
 use crate::value::no_object_key;
@@ -207,23 +209,14 @@ fn first_of(name: &[u8]) -> Mixed {
     Mixed::Array(held)
 }
 
-/// A compiled object's header, whose table starts with what frees the object and what it holds. A statics object's
-/// count starts where no release can end it, since the code that reads it counts no holder.
-#[repr(C)]
-struct Header {
-    count: i64,
-    table: *const unsafe extern "C" fn(*mut Header),
-}
-
 /// A compiled class's statics as one request has them: the object the program holds them in, and the request's copy.
-struct Copied(*const u8, *mut Header);
+/// Its count starts where no release can end it, since the code that reads it counts no holder.
+struct Copied(*const u8, NonNull<Header>);
 
 impl Drop for Copied {
     fn drop(&mut self) {
         // SAFETY: the copy is a compiled object, which only this holds.
-        let header = unsafe { &*self.1 };
-        // SAFETY: an object's table is there as long as the program.
-        let free = unsafe { header.table.read() };
+        let free = unsafe { self.1.as_ref() }.table.get().free;
         // SAFETY: the first entry of an object's table frees it and releases what it holds.
         unsafe { free(self.1) };
     }
@@ -242,7 +235,7 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 {
     if let Some(copy) = COPIED.with_borrow(|copied| copied.iter().find(|one| one.0 == held).map(|one| one.1)) {
-        return copy.cast();
+        return copy.cast().as_ptr();
     }
     // What a web program's compiled code frees is counted against its memory budget.
     #[cfg(feature = "budget")]
@@ -250,14 +243,12 @@ pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 
     // SAFETY: mimalloc takes any size.
     #[cfg(not(feature = "budget"))]
     let copy = unsafe { mi_malloc(size) }.cast::<u8>();
-    if copy.is_null() {
+    let Some(object) = NonNull::new(copy.cast::<Header>()) else {
         crate::throw::sharp_out_of_memory();
-    }
+    };
     // SAFETY: the caller's contract above, and mimalloc just gave `size` bytes.
     unsafe { copy.copy_from_nonoverlapping(held, size) };
-    #[expect(clippy::cast_ptr_alignment, reason = "mimalloc aligns for every type")]
-    let header = copy.cast::<Header>();
-    COPIED.with_borrow_mut(|copied| copied.push(Copied(held, header)));
+    COPIED.with_borrow_mut(|copied| copied.push(Copied(held, object)));
 
     copy
 }

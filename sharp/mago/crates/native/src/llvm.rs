@@ -539,8 +539,7 @@ fn emit<'context>(
         layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
-            let count = context.i64_type().const_int(1 << 62, false);
-            let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
+            let mut fields = layouts::constant_start(context, layouts::LASTS, layout.table).to_vec();
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
             fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
@@ -548,14 +547,15 @@ fn emit<'context>(
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
-            let case = module.add_global(layout.object, None, "case");
-            case.set_initializer(&layout.object.const_named_struct(&fields));
+            let case = module.add_global(context.const_struct(&fields, false).get_type(), None, "case");
+            case.set_initializer(&context.const_struct(&fields, false));
             case.set_linkage(Linkage::Private);
             // Each thread that answers requests keeps its own singletons.
             let kept = program.worker.is_some_and(|worker| worker.kept.0 == index);
             case.set_thread_local(kept);
             // A web program's other object of this kind holds a class's statics, which each request starts anew.
             layout.per_request = settings.is_some() && !kept;
+            layouts::place_later(context, module, case, layout.table);
             layout.cases.push(case.as_pointer_value());
         }
     }
@@ -991,6 +991,7 @@ fn emit<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
     keep_arguments(context, module, &builder, main)?;
+    layouts::place_tables(context, module, &builder)?;
     if let Some(declare) = names_declared {
         builder.build_call(declare, &[], "")?;
     }
@@ -1200,18 +1201,21 @@ fn literal_object<'context>(
         return global.as_pointer_value();
     }
     let [bytes, length] = constant_text(context, module, text);
-    let object = layouts::string(context).const_named_struct(&[
-        integer.const_int(1 << 62, false).into(),
-        table.into(),
+    let [count, held_table] = layouts::constant_start(context, layouts::LASTS, table);
+    let parts: [BasicValueEnum<'context>; 5] = [
+        count,
+        held_table,
         bytes.into_pointer_value().into(),
         length.into_int_value().into(),
         // The hash, which the runtime writes once a `Map` asks for it.
         integer.const_zero().into(),
-    ]);
+    ];
+    let object = context.const_struct(&parts, false);
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, &name);
     global.set_initializer(&object);
     global.set_linkage(Linkage::Private);
+    layouts::place_later(context, module, global, table);
 
     global.as_pointer_value()
 }
@@ -1490,11 +1494,10 @@ impl<'context, 'module> Counting<'context, 'module> {
         shared: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
-        let integer = context.i64_type();
+        let integer = context.i32_type();
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
-        let header = layouts::header(context);
         for (function, step) in [(retain, 1i64), (release, -1)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
@@ -1513,8 +1516,8 @@ impl<'context, 'module> Counting<'context, 'module> {
                     load.set_atomic_ordering(AtomicOrdering::Monotonic)
                         .map_err(|_| Failure::new("a load takes no ordering"))?;
                 }
-                let lasting = integer.const_int(1 << 61, false);
-                let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
+                let lasting = builder.build_and(held, integer.const_int(layouts::LASTING, false), "")?;
+                let lasts = builder.build_int_compare(IntPredicate::NE, lasting, integer.const_zero(), "")?;
                 let changes = context.append_basic_block(function, "changes");
                 builder.build_conditional_branch(lasts, done, changes)?;
                 builder.position_at_end(changes);
@@ -1536,20 +1539,20 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let roots = context.append_basic_block(function, "roots");
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!(1 << 60), false), "")?;
+                let holders = builder.build_and(count, integer.const_int(layouts::BUFFERED, false).const_not(), "")?;
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
-                let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                let held = layouts::held_table(context, &builder, object)?;
+                let table = layouts::table_at(context, module, &builder, held)?;
                 let own = if shared { layouts::SHARED_DROP } else { 0 };
                 let drop = builder.build_struct_gep(entries, table, own, "")?;
                 let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
-                let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                let held = layouts::held_table(context, &builder, object)?;
+                let table = layouts::table_at(context, module, &builder, held)?;
                 let entry = builder.build_struct_gep(entries, table, 1, "")?;
                 let visit = builder.build_load(pointer, entry, "")?.into_pointer_value();
                 let alone = builder.build_is_null(visit, "")?;
@@ -2703,10 +2706,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             if element == Element::Byte { self.context.bool_type().into() } else { integer.into() };
         let array = self.array(slot, &values)?;
         let length = integer.const_int(values.len() as u64, false);
-        let parts: [BasicValueEnum<'context>; 5] =
-            [integer.const_int(1 << 62, false).into(), self.literal.into(), array.into(), length.into(), length.into()];
+        let list = self.room(layouts::list(self.context).into())?;
+        self.start_object(list, self.literal)?;
+        self.builder.build_store(list, self.context.i32_type().const_int(layouts::LASTS, false))?;
+        for (index, part) in [(2, array.into()), (3, BasicValueEnum::from(length)), (4, length.into())] {
+            let slot = self.builder.build_struct_gep(layouts::list(self.context), list, index, "")?;
+            self.builder.build_store(slot, part)?;
+        }
 
-        Ok(self.array(integer.into(), &parts)?.into())
+        Ok(list.into())
     }
 
     fn list_join(
@@ -3593,16 +3601,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let BasicValueEnum::PointerValue(value) = value else {
             return Ok(());
         };
-        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
+        let integer = self.context.i64_type();
         let word = |object: PointerValue<'context>, place: u64| -> Result<_, Failure> {
-            let layout = self.context.struct_type(&[integer.into(), pointer.into()], false);
-            let table = self.builder.build_struct_gep(layout, object, 1, "")?;
-            let table = self.builder.build_load(pointer, table, "")?;
-            self.tag(table, Memory::Table)?;
+            let table = self.table_of(object)?;
             // SAFETY: a table holds more words than that.
             let slot = unsafe {
                 let place = integer.const_int(place, false);
-                self.builder.build_in_bounds_gep(integer, table.into_pointer_value(), &[place], "")?
+                self.builder.build_in_bounds_gep(integer, table, &[place], "")?
             };
             let word = self.builder.build_load(integer, slot, "")?;
             self.tag(word, Memory::TableWord)?;
@@ -3685,12 +3690,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Writes the header of a new object, which has one holder.
+    fn start_object(&self, object: PointerValue<'context>, table: PointerValue<'context>) -> Result<(), Failure> {
+        self.builder.build_store(object, self.context.i32_type().const_int(1, false))?;
+        let slot = self.builder.build_struct_gep(layouts::header(self.context), object, 1, "")?;
+        let table = layouts::keep_table(self.context, self.module, &self.builder, table)?;
+        self.builder.build_store(slot, table)?;
+
+        Ok(())
+    }
+
+    /// The table of the object.
+    fn table_of(&self, object: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let held = layouts::held_table(self.context, &self.builder, object)?;
+        self.tag(held, Memory::Table)?;
+
+        Ok(layouts::table_at(self.context, self.module, &self.builder, held)?)
+    }
+
     /// Whether the object has one holder, whatever the collector knows of it.
     fn held_alone(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
-        let integer = self.context.i64_type();
+        let integer = self.context.i32_type();
         let holders = self.builder.build_load(integer, object, "")?;
         self.tag(holders, Memory::Holders)?;
-        let holders = self.builder.build_and(holders.into_int_value(), integer.const_int(!(1 << 60), false), "")?;
+        let others = integer.const_int(layouts::BUFFERED, false).const_not();
+        let holders = self.builder.build_and(holders.into_int_value(), others, "")?;
 
         Ok(self.builder.build_int_compare(IntPredicate::EQ, holders, integer.const_int(1, false), "")?)
     }
@@ -3950,9 +3974,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let layout = *self.exception;
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
-        self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
-        let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
-        self.builder.build_store(table, layout.table)?;
+        self.start_object(object, layout.table)?;
         if self.declared.iter().any(|class| class.numbered) {
             self.number(layout.object, object)?;
         }
@@ -4411,9 +4433,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::ClassOf(object) => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let object = self.value(object)?;
-                let header = layouts::header(self.context);
-                let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
-                let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+                let table = self.table_of(object.into_pointer_value())?;
                 let entries = layouts::table(self.context);
                 let entry = self.builder.build_struct_gep(entries, table, layouts::CLASS_VALUE, "")?;
                 let value = self.builder.build_load(pointer, entry, "")?;
@@ -5626,7 +5646,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// A new object of the class, with one holder and every field zero.
     fn allocate(&self, class: ClassId) -> Result<PointerValue<'context>, Failure> {
-        let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let (table, header) = (layout.table, layout.object);
@@ -5637,9 +5656,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let slot = self.builder.build_struct_gep(header, object, index, "")?;
             self.builder.build_store(slot, kind.const_zero())?;
         }
-        self.builder.build_store(object, integer.const_int(1, false))?;
-        let slot = self.builder.build_struct_gep(header, object, 1, "")?;
-        self.builder.build_store(slot, table)?;
+        self.start_object(object, table)?;
         if self.classes[class.0].numbered {
             self.number(header, object)?;
         }
@@ -5751,9 +5768,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let values = self.passed(arguments)?;
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
-        let header = layouts::header(self.context);
-        let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
-        let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+        let table = self.table_of(object.into_pointer_value())?;
         // An object's table starts with `layouts::table`'s entries, so the slots start after them.
         let entries = layouts::table(self.context).count_fields();
         // The copies' methods come after all the program's.
@@ -5764,7 +5779,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             0
         };
         let position = self.context.i64_type().const_int((row + slot) as u64 + u64::from(entries), false);
-        self.tag(table.into(), Memory::Table)?;
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();

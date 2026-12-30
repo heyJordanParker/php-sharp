@@ -78,8 +78,8 @@ impl Class {
 /// Whether one holder has the array or object, besides the `reads` that reading it added.
 fn sole(value: &Mixed, reads: i64) -> bool {
     match value {
-        Mixed::Object(object) => object.holders() == 1 + reads,
-        Mixed::Array(array) => array.holders() == 1 + reads,
+        Mixed::Object(object) => i64::from(object.holders()) == 1 + reads,
+        Mixed::Array(array) => i64::from(array.holders()) == 1 + reads,
         Mixed::Map(_) | Mixed::Set(_) => false,
         _ => true,
     }

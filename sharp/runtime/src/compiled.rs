@@ -637,10 +637,10 @@ pub extern "C" fn sharp_check_classes(word: u64, tag: u64, classes: Text, told: 
 fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
     // A value tagged an object holds one.
     tag == crate::mixed::OBJECT && {
-        // SAFETY: an object starts with its holders and then its table.
-        let slot = unsafe { (word as usize as *const *const c_void).add(1) };
-        // SAFETY: the slot is inside the object.
-        tables.contains(&unsafe { slot.read() })
+        // SAFETY: the word of such a value is its object's address.
+        let table = unsafe { crate::value::table_of(std::ptr::with_exposed_provenance(word as usize)) };
+
+        tables.iter().any(|one| one.addr() == table)
     }
 }
 

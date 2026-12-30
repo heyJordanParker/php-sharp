@@ -4,12 +4,13 @@ use std::mem::offset_of;
 
 use crate::layout::Layout;
 use crate::value;
+use crate::value::Header;
+use crate::value::Table;
 
 /// An exception object, as compiled code lays it out.
 #[repr(C)]
 pub struct Exception {
-    count: i64,
-    table: *const u8,
+    header: Header,
     /// PHP's number and flags of the object.
     word: u64,
     kind: i64,
@@ -29,8 +30,8 @@ struct Text {
 pub const EXCEPTION: Layout = Layout {
     name: "exception",
     offsets: &[
-        offset_of!(Exception, count),
-        offset_of!(Exception, table),
+        offset_of!(Exception, header.holders),
+        offset_of!(Exception, header.table),
         offset_of!(Exception, word),
         offset_of!(Exception, kind),
         offset_of!(Exception, name),
@@ -185,8 +186,7 @@ pub fn raise_ending() {
     thread_local! {
         /// The one object a thread ends its requests with. Its holders are more than any request takes.
         static OBJECT: *const Exception = Box::into_raw(Box::new(Exception {
-            count: i64::MAX / 2,
-            table: std::ptr::null(),
+            header: Header::lasting(&Table::NOTHING),
             word: 0,
             kind: ENDING,
             name: Text { bytes: b"Exit".as_ptr(), length: 4 },

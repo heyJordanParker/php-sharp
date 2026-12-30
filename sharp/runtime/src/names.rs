@@ -958,11 +958,8 @@ pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
 
 /// The address of the table the object holds after its count.
 fn table(object: *const c_void) -> usize {
-    let header = object.cast::<*const c_void>();
-    // SAFETY: the table follows the count.
-    let table = unsafe { header.add(1) };
-    // SAFETY: the object lives while the caller holds it.
-    unsafe { table.read() }.addr()
+    // SAFETY: a caller asks this of a live object alone.
+    unsafe { crate::value::table_of(object) }
 }
 
 /// What every object of a class the interpreter runs is stored by, so `serialize` reads it once for the class.

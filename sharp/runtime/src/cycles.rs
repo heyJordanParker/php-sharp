@@ -36,9 +36,6 @@ const THRESHOLD_STEP: usize = 10_000;
 const THRESHOLD_MOST: usize = 1_000_000_000;
 const TOO_FEW: i64 = 100;
 
-/// A count no program releases down to zero.
-const HELD_FOR_GOOD: i64 = 1 << 62;
-
 /// What a visit calls on each slot that holds a counted object or null.
 pub type Each = unsafe extern "C" fn(slot: *mut *mut Header, context: *mut c_void);
 
@@ -50,13 +47,13 @@ pub type Visit = unsafe extern "C" fn(object: NonNull<Header>, each: Each, conte
 
 /// What a collection knows of an object, in two bits of its count that no holder reaches. An object with neither is one
 /// it has not seen, or one that something outside the garbage holds.
-const COLORS: i64 = GRAY | WHITE;
+const COLORS: u32 = GRAY | WHITE;
 
 /// It is seen, and its count is without the holders inside what the roots reach.
-const GRAY: i64 = 1 << 58;
+const GRAY: u32 = 1 << 30;
 
 /// No holder outside what the roots reach is left.
-const WHITE: i64 = 1 << 59;
+const WHITE: u32 = 1 << 31;
 
 thread_local! {
     static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
@@ -392,7 +389,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
-    let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };
+    let nothing = Header::lasting(&Table::NOTHING);
     for &object in &garbage {
         // SAFETY: no object is freed yet, and only the collector reads its slots now.
         unsafe { each_child(object, &mut |slot, _| slot.write(std::ptr::from_ref(&nothing).cast_mut())) };
@@ -447,13 +444,13 @@ unsafe fn hold_again(object: NonNull<Header>) {
 }
 
 /// The color of a live object.
-fn color(object: NonNull<Header>) -> i64 {
+fn color(object: NonNull<Header>) -> u32 {
     // SAFETY: a collection names live objects alone.
     unsafe { object.as_ref() }.holders.get() & COLORS
 }
 
 /// Gives a live object the color, or none.
-fn paint(object: NonNull<Header>, color: i64) {
+fn paint(object: NonNull<Header>, color: u32) {
     // SAFETY: a collection names live objects alone.
     let held = unsafe { &object.as_ref().holders };
     held.set(held.get() & !COLORS | color);
@@ -462,10 +459,10 @@ fn paint(object: NonNull<Header>, color: i64) {
 /// # Safety
 ///
 /// `object` is live.
-unsafe fn add_holders(object: NonNull<Header>, holders: i64) {
+unsafe fn add_holders(object: NonNull<Header>, holders: i32) {
     // SAFETY: the caller's contract above.
     let held = unsafe { &object.as_ref().holders };
-    held.set(held.get() + holders);
+    held.set(held.get().wrapping_add_signed(holders));
 }
 
 /// Calls `found` with each slot of `object` that holds an object which takes part, and with that object.

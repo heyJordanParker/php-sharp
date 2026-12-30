@@ -1,7 +1,6 @@
 //! `parse` of a collection, and `Json.parse` of a type with a plan, which sharp/runtime reads.
 
 use inkwell::AddressSpace;
-use inkwell::types::BasicType;
 use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
@@ -9,6 +8,7 @@ use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 
 use super::Failure;
+use super::layouts;
 use super::Writer;
 use super::borrow::without_site;
 use super::trace::private;
@@ -199,10 +199,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some(image) = image.into_iter().collect::<Option<Vec<_>>>() else {
             return Ok(None);
         };
-        let header = [integer.const_int(1, false).into(), layout.table.into()];
+        let header = layouts::constant_start(self.context, 1, layout.table);
         let image: Vec<BasicValueEnum<'context>> = header.into_iter().chain(image).collect();
-        let image = layout.object.const_named_struct(&image);
-        let image = private(self.module, layout.object.as_basic_type_enum(), &image).as_pointer_value();
+        let image = self.context.const_struct(&image, false);
+        let image = private(self.module, image.get_type().into(), &image);
+        layouts::place_later(self.context, self.module, image, layout.table);
+        let image = image.as_pointer_value();
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let count = integer.const_int(fields.len() as u64, false);
 

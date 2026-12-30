@@ -18,7 +18,6 @@ use std::ptr::NonNull;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -36,29 +35,92 @@ use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
 
-/// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
-const LASTING: i64 = 1 << 61;
+/// The bit of the count of an object that is never freed. It is the first no count reaches: 268 million holders take
+/// two gigabytes themselves, and an object that has more is never freed either.
+const LASTING: u32 = 1 << 28;
+
+/// The count compiled code gives an object that is never freed, as far as can be from where the bit would go.
+const HELD_FOR_GOOD: u32 = LASTING | LASTING >> 1;
 
 /// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
 /// holder. Compiled code leaves it out as it asks whether an object lost its last one.
-const BUFFERED: i64 = 1 << 60;
+const BUFFERED: u32 = 1 << 29;
 
-/// The start of every object, as compiled code lays it out.
-#[repr(C)]
+/// The start of every object, as compiled code lays it out: one word, as an object is mostly a few of them.
+#[repr(C, align(8))]
 pub struct Header {
-    pub(crate) holders: Cell<i64>,
+    pub(crate) holders: Cell<u32>,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
-    pub(crate) table: Cell<&'static Table>,
+    pub(crate) table: TableCell,
+}
+
+/// The table of an object, as how far it is from where the program lies in memory.
+pub(crate) struct TableCell(Cell<u32>);
+
+/// Where the program lies. An executable that links musl is not moved from the place the linker gave it, which the low
+/// half of an address reaches.
+#[cfg(target_env = "musl")]
+const fn program() -> usize {
+    0
+}
+
+/// As above, for one that the system puts anywhere.
+#[cfg(not(target_env = "musl"))]
+fn program() -> usize {
+    unsafe extern "C" {
+        #[cfg_attr(target_os = "macos", link_name = "_mh_execute_header")]
+        safe static __executable_start: u8;
+    }
+
+    (&raw const __executable_start).expose_provenance()
+}
+
+impl TableCell {
+    #[inline]
+    pub(crate) fn new(table: &'static Table) -> Self {
+        Self(Cell::new(Self::place(table)))
+    }
+
+    #[inline]
+    fn place(table: &'static Table) -> u32 {
+        (std::ptr::from_ref(table).expose_provenance() - program()) as u32
+    }
+
+    #[inline]
+    pub(crate) fn get(&self) -> &'static Table {
+        // SAFETY: the place is that of a table, which lives as long as the program.
+        unsafe { &*std::ptr::with_exposed_provenance(program() + self.0.get() as usize) }
+    }
+
+    #[inline]
+    pub(crate) fn set(&self, table: &'static Table) {
+        self.0.set(Self::place(table));
+    }
+}
+
+/// The address of the table of a live object.
+///
+/// # Safety
+///
+/// `object` is a live object.
+pub(crate) unsafe fn table_of(object: *const c_void) -> usize {
+    // SAFETY: the caller's contract above, and every object starts with its header.
+    std::ptr::from_ref(unsafe { &*object.cast::<Header>() }.table.get()).addr()
 }
 
 impl Header {
-    /// The count of holders as threads that share the object read and write it.
-    fn counted(&self) -> &AtomicI64 {
-        // SAFETY: a `Cell<i64>` is one aligned `i64`, and while threads share the object, each reads and writes it here.
-        unsafe { AtomicI64::from_ptr(self.holders.as_ptr()) }
+    /// The header of an object that is never freed.
+    pub(crate) fn lasting(table: &'static Table) -> Self {
+        Self { holders: Cell::new(HELD_FOR_GOOD), table: TableCell::new(table) }
     }
 
-    pub(crate) fn holders(&self) -> i64 {
+    /// The count of holders as threads that share the object read and write it.
+    fn counted(&self) -> &AtomicU32 {
+        // SAFETY: a `Cell<u32>` is one aligned `u32`, and while threads share the object, each reads and writes it here.
+        unsafe { AtomicU32::from_ptr(self.holders.as_ptr()) }
+    }
+
+    pub(crate) fn holders(&self) -> u32 {
         self.counted().load(Ordering::Relaxed) & !BUFFERED
     }
 
@@ -83,16 +145,17 @@ impl Header {
     }
 
     /// Counts `holders` more, or fewer, and gives how many there are then.
-    fn count(&self, holders: i64) -> i64 {
+    fn count(&self, holders: i32) -> u32 {
         if parallel::running() {
             // A text the source writes and a case are never freed, so no thread writes their counts.
             let held = self.holders();
-            if held >= LASTING {
+            if held & LASTING != 0 {
                 return held;
             }
-            return (self.counted().fetch_add(holders, Ordering::AcqRel) + holders) & !BUFFERED;
+            let before = self.counted().fetch_add(holders.cast_unsigned(), Ordering::AcqRel);
+            return before.wrapping_add_signed(holders) & !BUFFERED;
         }
-        let counted = self.holders.get() + holders;
+        let counted = self.holders.get().wrapping_add_signed(holders);
         self.holders.set(counted);
 
         counted & !BUFFERED
@@ -386,7 +449,7 @@ impl Reference {
         T: Body,
     {
         let table = T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green);
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
     }
@@ -396,7 +459,7 @@ impl Reference {
     where
         T: 'static,
     {
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(table) };
         let object = Object { header, body: Numbered { number: Number::take(), held } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
@@ -456,7 +519,7 @@ impl Reference {
     }
 
     /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
-    pub(crate) fn let_go(self) -> i64 {
+    pub(crate) fn let_go(self) -> u32 {
         let left = self.holders() - 1;
         let held = &self.header().holders;
         held.set(held.get() - 1);
@@ -489,7 +552,7 @@ impl Reference {
 
     /// How many hold the object.
     #[must_use]
-    pub fn holders(&self) -> i64 {
+    pub fn holders(&self) -> u32 {
         self.header().holders()
     }
 
@@ -897,7 +960,7 @@ impl Text {
             unsafe { start.add(length.next_multiple_of(WORD)).cast::<u64>().write(0) };
         }
         write(start.as_ptr());
-        let header = Header { holders: Cell::new(1), table: Cell::new(&INLINE) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&INLINE) };
         let object = object.cast::<Object<Bytes>>();
         // SAFETY: the memory is the object's, and nothing else names it.
         unsafe { object.write(Object { header, body: Bytes { start, length } }) };
@@ -911,7 +974,7 @@ impl Text {
         let (length, capacity) = (bytes.len(), bytes.capacity());
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
-        let header = Header { holders: Cell::new(1), table: Cell::new(&GROWN) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&GROWN) };
         let body = Grown { held: Hashed { bytes: Bytes { start, length }, hash: AtomicU64::new(0) }, capacity };
 
         Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
@@ -1012,7 +1075,7 @@ impl Text {
         } else {
             self.clone()
         };
-        let header = Header { holders: Cell::new(1), table: Cell::new(&VIEW) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&VIEW) };
         let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len() };
         let object = Object { header, body: View { held: Hashed { bytes, hash: AtomicU64::new(0) }, of } };
 
@@ -1093,7 +1156,7 @@ impl Text {
 
     /// How many hold the text.
     #[must_use]
-    pub fn holders(&self) -> i64 {
+    pub fn holders(&self) -> u32 {
         self.0.holders()
     }
 
@@ -1525,7 +1588,7 @@ impl<T: Element> List<T> {
         }
         let table =
             if T::COUNTS && !leads { Object::<Elements<T>>::BESIDE_GREEN } else { Object::<Elements<T>>::BESIDE };
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(table) };
         let object = object.cast::<Object<Elements<T>>>();
         // SAFETY: the memory is the object's, and nothing else names it.
         unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
@@ -1549,7 +1612,7 @@ impl<T: Element> List<T> {
 
     /// How many hold the list.
     #[must_use]
-    pub fn holders(&self) -> i64 {
+    pub fn holders(&self) -> u32 {
         self.0.holders()
     }
 
@@ -2883,7 +2946,7 @@ impl Reference {
     /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&OWN) };
         let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
         let object = Object { header, body };
 
@@ -2917,7 +2980,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
         let number = if class == u32::MAX { Number::none() } else { Number::take() };
@@ -2928,7 +2991,7 @@ impl Reference {
 
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
         let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 

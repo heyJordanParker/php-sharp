@@ -43,6 +43,7 @@ use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
 
 use super::Failure;
+use super::layouts;
 use super::Scope;
 use super::Writer;
 use super::kind_word;
@@ -95,9 +96,9 @@ impl Frame<'_> {
 
 fn layout<'context>(context: &'context Context, gives: Option<Type>, taken: &[Type]) -> StructType<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
-    let (count, ran) = (context.i64_type().into(), context.i8_type().into());
-    let mut slots: Vec<BasicTypeEnum<'_>> =
-        vec![count, pointer.into(), pointer.into(), ran, pointer.into(), pointer.into()];
+    let mut slots = layouts::header(context).get_field_types();
+    let own: [BasicTypeEnum<'_>; 4] = [pointer.into(), context.i8_type().into(), pointer.into(), pointer.into()];
+    slots.extend(own);
     slots.extend(gives.into_iter().chain(taken.iter().copied()).map(|kind| value_type(context, kind)));
 
     context.struct_type(&slots, false)
@@ -178,13 +179,11 @@ impl<'context> Writer<'context, '_, '_> {
         let layout = layout(self.context, gives, taken);
         let size = layout.size_of().ok_or(Failure::new("an `Async` has no size"))?;
         let object = self.memory(size)?;
-        self.builder.build_store(object, integer.const_int(1, false))?;
-        let table = self.builder.build_struct_gep(layout, object, 1, "")?;
         let entries = match (generator, gives) {
             (true, Some(gives)) => self.table_of_generators(gives, taken)?,
             _ => self.table_of_asyncs(gives, taken)?,
         };
-        self.builder.build_store(table, entries)?;
+        self.start_object(object, entries)?;
         let source = self.builder.build_struct_gep(layout, object, SOURCE, "")?;
         self.builder.build_store(source, self.context.ptr_type(AddressSpace::default()).const_null())?;
         let owner = self.side();
