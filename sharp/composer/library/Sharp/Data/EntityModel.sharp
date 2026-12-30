@@ -48,9 +48,6 @@ internal final class EntityModel
     /// Whether a row of this class may be read as another class, so a read takes the tag's column too.
     internal bool isFamily { get; }
 
-    /// Where each column of `variant` stands in a row of this class.
-    private Map<string, List<int>> places = [:];
-
     /// How many values a row of this class holds, and where the tag of a family stands in it: after its columns.
     internal int width { get; }
 
@@ -63,20 +60,6 @@ internal final class EntityModel
             `The table ${this.table} holds a row whose ${this.tagColumn ?? ""} is ${written as string
      ?? "null"}, which no class of ${DbContext.shortName(this.type)} has.`,
         );
-
-    /// The row of `variant` that stands in the row `row` of this class.
-    internal List<Any?> rowOf(EntityModel variant, List<Any?> row)
-    {
-        const name = variant.type.name();
-        let found = this.places.get(name);
-        if (found == null) {
-            const names = this.columnNames();
-            found = variant.columnNames().map(column => global.array_search(column, names) as int ?? 0);
-            this.places.set(name, found);
-        }
-
-        return found.map(at => row[at]);
-    }
 
     /// Whether a new object read from a row gets its `TrackedEntry` only once one is asked for: the row itself still
     /// says then what the object held, and it is read as it stands.

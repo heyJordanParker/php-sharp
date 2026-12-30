@@ -5,6 +5,7 @@ use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::Assignment;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Closure;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::MethodBody;
@@ -20,6 +21,10 @@ use crate::scanner::Context;
 use crate::this_field::local_name;
 use crate::this_field::this_field;
 
+/// The members of a `List`, a `Map` or a `Set` that change the collection they are called on.
+const CHANGES_A_COLLECTION: [&[u8]; 8] =
+    [b"add", b"insert", b"remove", b"removeAt", b"removeFirst", b"removeLast", b"set", b"getOrPut"];
+
 /// What the method with `body` does with the fields of `this`.
 pub(crate) struct Keeps {
     /// The field of `this` it returns an object from, or `None` when it returns none of its own: the field a `return`
@@ -28,10 +33,18 @@ pub(crate) struct Keeps {
     pub kept_result: Option<Word>,
     /// Whether it assigns a field of `this`, or a part of one, as in `this.count++` and `this.pages[url] = page`.
     pub writes_this: bool,
+    /// The fields of `this` it calls a member on that would change a collection, as in `this.seen.add(id)`.
+    pub grows: Vec<Word>,
 }
 
 pub(crate) fn keeps(body: &MethodBody<'_>, context: &Context<'_, '_>) -> Keeps {
-    let mut found = Kept { names: context.resolved_names, stored: Vec::new(), returned: Vec::new(), writes: false };
+    let mut found = Kept {
+        names: context.resolved_names,
+        stored: Vec::new(),
+        returned: Vec::new(),
+        writes: false,
+        grows: Vec::new(),
+    };
     match body {
         MethodBody::Concrete(block) => found.walk_block(block, &mut ()),
         MethodBody::Expression(body) => found.note_return(body.expression),
@@ -43,7 +56,7 @@ pub(crate) fn keeps(body: &MethodBody<'_>, context: &Context<'_, '_>) -> Keeps {
         Returned::Local(name) => found.stored.iter().find(|(local, _)| local == name).map(|(_, field)| *field),
     });
 
-    Keeps { kept_result, writes_this: found.writes }
+    Keeps { kept_result, writes_this: found.writes, grows: found.grows }
 }
 
 enum Returned {
@@ -56,6 +69,7 @@ struct Kept<'names, 'arena> {
     stored: Vec<(Word, Word)>,
     returned: Vec<Returned>,
     writes: bool,
+    grows: Vec<Word>,
 }
 
 impl Kept<'_, '_> {
@@ -103,6 +117,11 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Kept<'_, 'arena> {
     fn walk_in_method_call(&mut self, call: &'ast MethodCall<'arena>, _: &mut ()) {
         if let Some(field) = this_field(self.names, call.object) {
             for_each_argument(&call.argument_list, |value| self.note_stored(field, value));
+            if let ClassLikeMemberSelector::Identifier(method) = &call.method
+                && CHANGES_A_COLLECTION.contains(&method.value)
+            {
+                self.grows.push(word(field));
+            }
         }
     }
 
