@@ -2698,7 +2698,8 @@ impl Checker<'_> {
         if alone && self.declarations.members[member as usize].mutates {
             self.frozen_write(before);
             self.change(before);
-            let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
+            let class = self.declarations.members[member as usize].class;
+            let owner = self.declarations.classes[self.declarations.classes[class as usize].outer as usize].name;
             // Each of these makes the list it leaves from the list it found.
             if self.text(owner) == b"Sharp\\ListMembers"
                 && matches!(

@@ -761,7 +761,7 @@ public class Tallied
     }
 }
 
-public class Shelf
+public class Cellar
 {
     public Tallied find() => new Tallied();
 }
@@ -773,7 +773,7 @@ public synchronized class Cashier
     private Tallied page = new Tallied();
     private List<int> seen = [];
 
-    public Cashier(private Database database, private Shelf shelf) {}
+    public Cashier(private Database database, private Cellar shelf) {}
 
     public void counts()
     {

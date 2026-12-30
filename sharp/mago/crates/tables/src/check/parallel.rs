@@ -146,7 +146,7 @@ impl Checker<'_> {
             let floor = self.sites_open[number].before;
             let again = self.sites_open[number].again;
             let taken =
-                receiver.is_none_or(|receiver| !self.owned(receiver, floor) && !(again && self.got(receiver, floor)));
+                receiver.is_none_or(|receiver| !(self.owned(receiver, floor) || again && self.got(receiver, floor)));
             if taken {
                 let site = &mut self.sites_open[number];
                 site.shared.push(callee);
