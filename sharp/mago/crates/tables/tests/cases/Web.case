@@ -80,3 +80,20 @@ public class Printed
 
     private void log() => this.printer.print("");
 }
+
+public static class Lists
+{
+    extension<T>(List<T>)
+    {
+        public static int none() => 0;
+    }
+}
+
+public class Counted
+{
+    public string count() => typeof(List<int>).none(); // expect: invalid-return-statement
+
+    public int size(Map<string, int> table) => Internal.size("table"); // expect: invalid-argument
+
+    public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
+}
