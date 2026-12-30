@@ -554,7 +554,7 @@ impl Checker<'_> {
         if self.kind(inner) == NodeKind::MethodAbstractBody {
             return;
         }
-        let member = self.declarations.members.iter().position(|one| one.at == at).map_or(u32::MAX, |at| at as u32);
+        let member = self.declarations.by_row.get(&(at.file, at.row)).copied().unwrap_or(u32::MAX);
         if member == u32::MAX {
             return;
         }
@@ -895,8 +895,9 @@ impl Checker<'_> {
         let Some(&condition) = parts.first() else {
             return;
         };
-        let count = self.locals.len();
         self.condition(condition);
+        // What a condition binds stays after the `if`, where only its true side gets there.
+        let count = self.locals.len();
         let before = self.now.clone();
         let known = self.known.len();
         self.assume(condition, true);
@@ -1415,6 +1416,15 @@ impl Checker<'_> {
             b"float" => return Some(FLOAT),
             _ => {}
         }
+        let collection = match self.text(short) {
+            b"List" => Some(Shape::List),
+            b"Map" => Some(Shape::Map),
+            b"Set" => Some(Shape::Set),
+            _ => None,
+        };
+        if let Some(shape) = collection {
+            return Some(self.types.make(shape, 0, &[]));
+        }
         let class = self.class_named(full)?;
 
         Some(self.instance(class))
@@ -1448,7 +1458,10 @@ impl Checker<'_> {
             let mut given = Given::new();
             self.learn(receiver, of, &mut given);
             let taken = self.apply(receiver, &given);
-            if self.fits(of, taken) {
+            // A collection named by itself has no element types yet, so its shape alone picks the member.
+            let bare =
+                self.types.all[of as usize].arguments.is_empty() && self.types.shape(of) == self.types.shape(taken);
+            if bare || self.fits(of, taken) {
                 return Some((member, given));
             }
         }
@@ -1476,6 +1489,9 @@ impl Checker<'_> {
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
         if parts.len() != 2 {
             return ANY;
+        }
+        if self.global(parts[0]) {
+            return self.unknown("a global constant");
         }
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, parts[0], guarded);
@@ -1563,6 +1579,9 @@ impl Checker<'_> {
         if parts.len() < 2 {
             return ANY;
         }
+        if self.global(parts[0]) {
+            return self.native_call(parts[1], self.child(at, NodeKind::ArgumentList));
+        }
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let (of, named, optional) = self.receiver(at, parts[0], guarded);
         let called = self.name(parts[1]);
@@ -1622,7 +1641,26 @@ impl Checker<'_> {
 
             return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
         }
-        let Some((taken, returned)) = native(self.text(short)) else {
+        self.loose(arguments);
+
+        self.unknown("a function whose types nothing declares")
+    }
+
+    /// Whether the row names `global`, which holds the functions and constants no class does.
+    fn global(&mut self, at: At) -> bool {
+        if self.kind(at) != NodeKind::ConstantAccess {
+            return false;
+        }
+        let full = self.parts(at).first().map_or(0, |&one| self.name(one));
+        let short = self.short_name(full);
+
+        self.text(short) == b"global" && self.local(short).is_none()
+    }
+
+    /// A call of a function the native runtime declares the types of.
+    fn native_call(&mut self, called: At, arguments: Option<At>) -> TypeId {
+        let called = self.name(called);
+        let Some((taken, returned)) = native(self.text(called)) else {
             self.loose(arguments);
 
             return self.unknown("a function whose types nothing declares");

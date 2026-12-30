@@ -61,6 +61,8 @@ pub struct Declarations {
     pub classes: Vec<Class>,
     pub members: Vec<Member>,
     pub by_name: HashMap<Name, u32>,
+    /// The first member each row declares.
+    pub by_row: HashMap<(u32, u32), u32>,
     /// The methods of extensions, by their name.
     pub extensions: HashMap<Name, Vec<u32>>,
 }
@@ -109,7 +111,7 @@ impl Declarations {
         for one in found {
             match kind(tables, one) {
                 NodeKind::Identifier => namespace = name(tables, one),
-                NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum | NodeKind::Extension => {
+                NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum => {
                     self.class(tables, one, namespace)
                 }
                 NodeKind::Namespace | NodeKind::NamespaceBody | NodeKind::NamespaceImplicitBody => {
@@ -123,21 +125,28 @@ impl Declarations {
     fn class(&mut self, tables: &mut Tables, at: At, namespace: Name) {
         let number = self.classes.len() as u32;
         let what = kind(tables, at);
+        self.classes.push(Class {
+            name: 0,
+            at,
+            kind: what,
+            parameters: Vec::new(),
+            above: Vec::new(),
+            members: HashMap::new(),
+        });
         let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
         let full = [tables.names.text(namespace), b"\\", tables.names.text(short)].concat();
         let full = tables.names.intern(&full);
         let mut class =
             Class { name: full, at, kind: what, parameters: Vec::new(), above: Vec::new(), members: HashMap::new() };
-        let mut receiver = None;
+        let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
+            .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
+            .and_then(|one| child(tables, one, NodeKind::Hint));
         let parts: Vec<At> = children(tables, at).collect();
         for part in parts {
             match kind(tables, part) {
                 NodeKind::TypeParameterList => class.parameters = type_parameters(tables, part),
+                NodeKind::Extension => self.class(tables, part, namespace),
                 NodeKind::Inheritance => class.above = children(tables, part).collect(),
-                NodeKind::FunctionLikeParameterList => {
-                    receiver = child(tables, part, NodeKind::FunctionLikeParameter)
-                        .and_then(|one| child(tables, one, NodeKind::Hint));
-                }
                 NodeKind::Method | NodeKind::Operator => {
                     let member = self.method(tables, part, number);
                     let called = self.members[member as usize].name;
@@ -161,17 +170,34 @@ impl Declarations {
             }
         }
 
-        self.by_name.insert(full, number);
-        if what != NodeKind::Extension {
-            self.by_name.entry(short).or_insert(number);
+        if what == NodeKind::Extension {
+            self.classes[number as usize] = class;
+            return;
         }
-        self.classes.push(class);
+        // Every enum's cases have these, the value only where the enum is backed by one.
+        if what == NodeKind::Enum {
+            let backing = child(tables, at, NodeKind::EnumBackingTypeHint);
+            for (called, hint) in
+                [("name", None), ("value", backing.and_then(|one| child(tables, one, NodeKind::Hint)))]
+            {
+                let called = tables.names.intern(called.as_bytes());
+                let mut member = Self::blank(number, called, Sort::Property, at);
+                member.hint = hint;
+                let member = self.add(member);
+                class.members.insert(called, member);
+            }
+        }
+        self.by_name.insert(full, number);
+        self.by_name.entry(short).or_insert(number);
+        self.classes[number as usize] = class;
     }
 
     fn add(&mut self, member: Member) -> u32 {
+        let number = self.members.len() as u32;
+        self.by_row.entry((member.at.file, member.at.row)).or_insert(number);
         self.members.push(member);
 
-        self.members.len() as u32 - 1
+        number
     }
 
     fn blank(class: u32, name: Name, sort: Sort, at: At) -> Member {
@@ -199,15 +225,7 @@ impl Declarations {
                 NodeKind::LocalIdentifier | NodeKind::BinaryOperator => member.name = name(tables, part),
                 NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part),
                 NodeKind::FunctionLikeReturnTypeHint => member.hint = child(tables, part, NodeKind::Hint),
-                NodeKind::FunctionLikeParameterList => {
-                    for one in children(tables, part) {
-                        member.parameters.push(Parameter {
-                            name: child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v)),
-                            hint: child(tables, one, NodeKind::Hint),
-                            default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
-                        });
-                    }
-                }
+                NodeKind::FunctionLikeParameterList => member.parameters = parameters(tables, part),
                 _ => {}
             }
         }
@@ -255,16 +273,29 @@ impl Declarations {
         };
         let mut shared = Self::blank(class, 0, sort, at);
         let mut named = Vec::new();
+        let mut data = None;
         let end = tables.files[at.file as usize][at.row as usize].end;
-        for row in at.row + 1..end {
+        let mut row = at.row + 1;
+        while row < end {
             let one = At { file: at.file, row };
+            row += 1;
             match kind(tables, one) {
                 NodeKind::Modifier => modifier(tables, one, &mut shared),
-                NodeKind::Hint if shared.hint.is_none() => shared.hint = Some(one),
-                NodeKind::DirectVariable if what == NodeKind::Property => named.push(name(tables, one)),
-                NodeKind::LocalIdentifier if named.is_empty() && what != NodeKind::Property => {
-                    named.push(name(tables, one));
+                NodeKind::Hint => {
+                    shared.hint = shared.hint.or(Some(one));
+                    row = tables.files[one.file as usize][one.row as usize].end;
                 }
+                NodeKind::ClassLikeConstantItem
+                | NodeKind::EnumCaseUnitItem
+                | NodeKind::EnumCaseBackedItem
+                | NodeKind::EnumCaseDataItem => {
+                    if let Some(called) = child(tables, one, NodeKind::LocalIdentifier) {
+                        named.push(name(tables, called));
+                    }
+                    data = child(tables, one, NodeKind::FunctionLikeParameterList);
+                    row = tables.files[one.file as usize][one.row as usize].end;
+                }
+                NodeKind::DirectVariable => named.push(name(tables, one)),
                 NodeKind::PropertyHookList
                 | NodeKind::PropertyHookConcreteExpressionBody
                 | NodeKind::FunctionLikeParameterList => break,
@@ -272,7 +303,7 @@ impl Declarations {
             }
         }
         if what == NodeKind::Indexer {
-            named.push(tables.names.intern(b"this"));
+            named = vec![tables.names.intern(b"this")];
         }
 
         named
@@ -282,10 +313,24 @@ impl Declarations {
                 member.hint = shared.hint;
                 member.private = shared.private;
                 member.is_static = shared.is_static || sort != Sort::Property;
+                if let Some(list) = data {
+                    member.parameters = parameters(tables, list);
+                    member.taken = vec![None; member.parameters.len()];
+                }
                 self.add(member)
             })
             .collect()
     }
+}
+
+fn parameters(tables: &Tables, list: At) -> Vec<Parameter> {
+    children(tables, list)
+        .map(|one| Parameter {
+            name: child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v)),
+            hint: child(tables, one, NodeKind::Hint),
+            default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
+        })
+        .collect()
 }
 
 fn modifier(tables: &Tables, at: At, member: &mut Member) {
