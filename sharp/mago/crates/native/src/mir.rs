@@ -488,6 +488,8 @@ pub enum Exception {
     ArgumentCount,
     /// PHP's `PDOException`, which a database's driver throws.
     Database,
+    /// `DeadlockError`, which a wait that would never end throws, spec section 34.
+    Deadlock,
 }
 
 impl Exception {
@@ -503,7 +505,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 12] = [
+    pub const ALL: [Exception; 13] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -516,6 +518,7 @@ impl Exception {
         Exception::Type,
         Exception::ArgumentCount,
         Exception::Database,
+        Exception::Deadlock,
     ];
 
     #[must_use]
@@ -533,6 +536,7 @@ impl Exception {
             Exception::Type => "TypeError",
             Exception::ArgumentCount => "ArgumentCountError",
             Exception::Database => "PDOException",
+            Exception::Deadlock => "DeadlockError",
         }
     }
 }
