@@ -1,8 +1,0 @@
-namespace Sharp.Psr;
-
-import Psr.Container.ContainerExceptionInterface;
-
-public class ContainerException : InvalidOperationException, ContainerExceptionInterface
-{
-    public ContainerException(string message, Throwable? previous = null) : super(message, previous) {}
-}
