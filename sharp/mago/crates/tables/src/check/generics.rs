@@ -76,8 +76,17 @@ impl Checker<'_> {
     }
 
     /// Whether a type parameter of the class or the member `owner` writes, which has `count` of them, takes a type from
-    /// neither `given` nor the type `wanted` of where `made`, a type that names them, goes.
-    pub(super) fn unfixed(&mut self, owner: u32, count: usize, given: &Given, made: TypeId, wanted: TypeId) -> bool {
+    /// neither `given` nor the type `wanted` of where `made`, a type that names them, goes. The first `written` of them
+    /// are written.
+    pub(super) fn unfixed(
+        &mut self,
+        owner: u32,
+        written: usize,
+        count: usize,
+        given: &Given,
+        made: TypeId,
+        wanted: TypeId,
+    ) -> bool {
         if count == 0 {
             return false;
         }
@@ -95,7 +104,7 @@ impl Checker<'_> {
         }
 
         // A plain value that fixes one as a type PHP# can't write leaves it unfixed.
-        (0..count as u32).any(|number| {
+        (written as u32..count as u32).any(|number| {
             let key = owner | number;
 
             // A type parameter is one by its key, readonly or not.
@@ -121,7 +130,7 @@ impl Checker<'_> {
             .filter(|&(number, &(parameter, to))| number < written || parameter != to)
             .map(|(_, &one)| one)
             .collect();
-        if self.unfixed(owner, count, &learned, instance, wanted) {
+        if self.unfixed(owner, written, count, &learned, instance, wanted) {
             self.found_once("missing-template-parameter", at);
         }
     }
@@ -135,7 +144,7 @@ impl Checker<'_> {
         }
         let count = self.declarations.members[member as usize].type_parameters().len();
         let written = self.child(at, NodeKind::TypeArgumentList).map_or(0, |list| self.parts(list).len());
-        if written < count && self.unfixed(member << 8, count, given, made, wanted) {
+        if written < count && self.unfixed(member << 8, written, count, given, made, wanted) {
             self.found_once("missing-template-parameter", at);
         }
     }
