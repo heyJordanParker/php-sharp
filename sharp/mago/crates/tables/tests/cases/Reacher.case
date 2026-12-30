@@ -1,0 +1,17 @@
+namespace App.Web;
+
+import App.Store.Hidden; // expect: internal-access
+import App.Store.Kept;
+
+public class Reacher
+{
+    public void run(Kept kept)
+    {
+        kept.secret(); // expect: internal-access
+        const limit = Kept.LIMIT; // expect: internal-access
+        kept.views = 2; // expect: internal-access
+        const views = kept.views;
+        kept.plain(); // expect: invalid-method-access
+        const quiet = kept.quiet; // expect: invalid-property-read
+    }
+}

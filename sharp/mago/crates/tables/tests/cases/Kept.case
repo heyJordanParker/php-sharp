@@ -1,0 +1,61 @@
+namespace App.Store;
+
+public class Kept
+{
+    private int hidden = 1; // expect: unused-property
+    private int stored = 1; // expect: write-only-property
+    private int counted = 1;
+    int quiet = 1;
+
+    internal const int LIMIT = 10;
+
+    public int views { get; internal set; } = 0;
+
+    public Kept() {}
+
+    private void unused() {} // expect: unused-method
+
+    private void first() => this.second(); // expect: unused-method
+
+    private void second() {} // expect: unused-method
+
+    internal void secret() {}
+
+    void plain() {}
+
+    public void run(int size, List<int> given)
+    {
+        this.stored = 2;
+        this.counted++;
+        this.plain();
+
+        let total = 0;
+        total = size; // expect: write-only-local
+
+        let sum = 0;
+        sum += size;
+
+        let next = 0;
+        next = size;
+        if (next > 0) {}
+
+        let sizes = given;
+        sizes[0] = size; // expect: write-only-local
+
+        let seen = given;
+        seen[0] = size;
+        this.run(size, seen);
+
+        let later = 0;
+        const read = () => later;
+        later = 2;
+        read();
+
+        if (size > 0) {
+            return;
+        }
+        if (size > 1) {} // expect: impossible-condition, redundant-comparison
+        if (size <= 0) {} // expect: redundant-condition, redundant-comparison
+        if (size < -1) {}
+    }
+}
