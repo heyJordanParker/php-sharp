@@ -416,6 +416,25 @@ pub extern "C" fn sharp_packed_find_text(
     hash: u64,
     size: usize,
 ) -> *mut u64 {
+    let entries = table.entries();
+    // SAFETY: the shift leaves a chain the table has, which starts with an entry of the table.
+    unsafe {
+        let place = entries.heads.add(chain(hash, entries.shift)).read();
+        if place == END {
+            return null_mut();
+        }
+        let first = entries.at(place as usize, size);
+        // Most lookups of a text that the program holds find the text itself.
+        if first.add(HEAD).cast::<NonNull<Header>>().read() == key.0.0 {
+            return first;
+        }
+    }
+
+    find_text(table, key, hash, size)
+}
+
+#[inline(never)]
+extern "C" fn find_text(table: ManuallyDrop<Packed>, key: ManuallyDrop<Text>, hash: u64, size: usize) -> *mut u64 {
     table.entries().find(hash, size, |entry| holds_text(entry, hash, &key))
 }
 
