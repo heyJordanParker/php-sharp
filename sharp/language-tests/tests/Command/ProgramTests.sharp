@@ -376,10 +376,10 @@ public class Commands
         const all = words.count() > 1 ? words[1] : "";
         await project.remove();
 
-        // As "700ms" or "1.3s": 100ms or more.
+        // As "700.0ms" or "1.3s": 100ms or more.
         return result.exitCode == 0
         && !result.errorOutput.contains("by the clock")
-        && (all.endsWith("s") && !all.endsWith("ms") || all.length() >= 5);
+        && (all.endsWith("s") && !all.endsWith("ms") || all.length() >= 7);
     }
 
     // A step and a test whose query works 1 second pass a limit of 2, beside a server too busy to run it in 2, and a

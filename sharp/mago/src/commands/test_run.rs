@@ -682,7 +682,7 @@ fn print_block(name: &str, outcome: &mut Outcome) {
         others => format!(", and {} more of its {} cases", grouped(others), grouped(outcome.cases)),
     };
     let waiting =
-        if took.waits < Duration::from_millis(1) { String::new() } else { format!(", {} waiting", span(took.waits)) };
+        if took.waits < Duration::from_micros(50) { String::new() } else { format!(", {} waiting", span(took.waits)) };
     println!("failed {class}.{method}{arguments}{others} ({} of work{waiting})", span(took.all_cores));
     for line in lines {
         println!("{line}");
@@ -708,10 +708,11 @@ fn nanoseconds(given: Option<u64>) -> Duration {
     Duration::from_nanos(given.unwrap_or_default())
 }
 
-/// A test's work or wait, as `20 ms` and `5.1 s`.
+/// A test's work or wait, as `20.0 ms` and `5.1 s`.
 fn span(duration: Duration) -> String {
-    if duration < Duration::from_secs(1) {
-        format!("{} ms", duration.as_millis())
+    let tenths = (duration.as_micros() + 50) / 100;
+    if tenths < 10_000 {
+        format!("{}.{} ms", tenths / 10, tenths % 10)
     } else {
         format!("{:.1} s", duration.as_secs_f64())
     }
@@ -809,6 +810,13 @@ mod tests {
             dealt_over_cores(tests.into_iter()),
             Counted { all_cores: ms(81), slowest_core: ms(1), waits: ms(499) }
         );
+    }
+
+    #[test]
+    fn a_test_says_its_work_and_waits_to_a_tenth_of_a_millisecond_under_one_second() {
+        assert_eq!(span(Duration::from_micros(3_040)), "3.0 ms");
+        assert_eq!(span(Duration::from_micros(999_900)), "999.9 ms");
+        assert_eq!(span(Duration::from_micros(999_960)), "1.0 s");
     }
 
     #[test]

@@ -166,11 +166,10 @@ pub(crate) fn table(name: &str, steps: &[Step]) -> Option<String> {
         }
     }
     let time: Duration = lines.iter().map(|line| line.2.time()).sum();
-    let tick = if time < Duration::from_secs(1) { Duration::from_millis(1) } else { Duration::from_millis(100) };
+    let tick = if time < Duration::from_secs(1) { Duration::from_micros(100) } else { Duration::from_millis(100) };
     let ticks = |duration: Duration| (duration.as_nanos() + tick.as_nanos() / 2) / tick.as_nanos();
-    let shown = |ticks: u128| {
-        if tick < Duration::from_millis(100) { format!("{ticks}ms") } else { format!("{}.{}s", ticks / 10, ticks % 10) }
-    };
+    let unit = if tick < Duration::from_millis(100) { "ms" } else { "s" };
+    let shown = |ticks: u128| format!("{}.{}{unit}", ticks / 10, ticks % 10);
     let cores = lines.iter().map(|line| line.1).max()?;
     let alone = lines.len() == 1 && lines[0].0 == name;
     let mut rows = Vec::new();
@@ -227,6 +226,10 @@ mod tests {
         Duration::from_millis(milliseconds)
     }
 
+    const fn us(microseconds: u64) -> Duration {
+        Duration::from_micros(microseconds)
+    }
+
     fn cores(cores: u32) -> NonZeroU32 {
         NonZeroU32::new(cores).unwrap()
     }
@@ -275,11 +278,11 @@ mod tests {
     }
 
     #[test]
-    fn a_task_of_one_step_is_one_line_in_milliseconds_under_one_second() {
+    fn a_task_of_one_step_is_one_line_in_tenths_of_a_millisecond_under_one_second() {
         let step = Step {
             name: "seed".to_owned(),
             cores: cores(1),
-            counted: counted(12, 12, 400),
+            counted: Counted { all_cores: us(12_340), slowest_core: us(12_340), waits: us(400_060) },
             limit: Some(ms(2_000)),
             ended: false,
         };
@@ -288,7 +291,7 @@ mod tests {
             table("seed", std::slice::from_ref(&step)).unwrap(),
             concat!(
                 "                  all cores   slowest core   waits    time\n",
-                "seed, on 1 core        12ms           12ms   400ms   412ms   of 2.0s\n",
+                "seed, on 1 core      12.3ms         12.3ms 400.1ms 412.4ms   of 2.0s\n",
             )
         );
         assert_eq!(table("seed", &[Step { counted: Counted::default(), ..step }]), None);

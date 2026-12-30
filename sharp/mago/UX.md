@@ -131,7 +131,7 @@ Sees: the last line alone when every test passes, as "✔ 3 tests passed. Skippe
 Goes to: the shell.
 
 ## Have an endless test stopped
-Sees: after 60 seconds on an idle computer, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it was ended after 60 s (200 ms of work, 59.8 s waiting)." The other tests run on, and the exit code is 1.
+Sees: after 60 seconds on an idle computer, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it was ended after 60 s (200.0 ms of work, 59.8 s waiting)." The other tests run on, and the exit code is 1.
 Goes to: the shell.
 
 ## Run the tests on each save

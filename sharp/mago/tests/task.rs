@@ -189,7 +189,7 @@ fn line(table: &str, name: &str) -> [u64; 4] {
     let columns: Vec<u64> = line
         .split_ascii_whitespace()
         .filter_map(|word| match word.strip_suffix("ms") {
-            Some(milliseconds) => milliseconds.parse().ok(),
+            Some(milliseconds) => milliseconds.parse::<f64>().ok().map(|milliseconds| milliseconds.round() as u64),
             None => word.strip_suffix('s')?.parse::<f64>().ok().map(|seconds| (seconds * 1000.0).round() as u64),
         })
         .collect();
