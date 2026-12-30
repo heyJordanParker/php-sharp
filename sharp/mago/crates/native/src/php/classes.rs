@@ -21,7 +21,6 @@ use super::Body;
 use super::Field;
 use super::Front;
 use super::Kind;
-use super::NEW;
 use super::Value;
 use super::boxed;
 use super::full_name;
