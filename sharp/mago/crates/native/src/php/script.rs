@@ -55,6 +55,7 @@ use super::lambda;
 use super::reference::declare_shared;
 use super::reference::declare_shared_at_top;
 use super::scope::STATIC_PROPERTY;
+use super::visit_code;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -73,7 +74,7 @@ fn find_nested<'program>(
         nested.push(found.len());
         find(std::slice::from_ref(statement), unit, found);
     }
-    node.visit_children(&mut |child| nested.extend(find_nested(child, unit, found)));
+    visit_code(node, &mut |child| nested.extend(find_nested(child, unit, found)));
 
     nested
 }
@@ -89,7 +90,7 @@ fn find_functions_within<'program>(node: Node<'program, 'program>, found: &mut V
     if let Node::Function(function) = node {
         found.push(function);
     }
-    node.visit_children(&mut |child| find_functions_within(child, found));
+    visit_code(node, &mut |child| find_functions_within(child, found));
 }
 
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);

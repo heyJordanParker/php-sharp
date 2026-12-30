@@ -9,6 +9,7 @@ use mago_syntax::cst::StaticItem;
 use super::Body;
 use super::Front;
 use super::scope;
+use super::visit_code;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -42,7 +43,7 @@ pub(super) fn lists_variables(node: Node<'_, '_>) -> bool {
         call.function,
         Expression::Identifier(name) if name.last_segment().eq_ignore_ascii_case(b"get_defined_vars")
     ));
-    node.visit_children(&mut |child| found = found || lists_variables(child));
+    visit_code(node, &mut |child| found = found || lists_variables(child));
 
     found
 }
