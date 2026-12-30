@@ -369,6 +369,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     | Expression::Field(..)
                     | Expression::Count(_)
                     | Expression::TextLength(_)
+                    | Expression::Numbers(..)
+                    | Expression::Number(..)
                     | Expression::IntToFloat(_)
                     | Expression::FloatToInt(_) => true,
                     Expression::Assign(local, _) => {

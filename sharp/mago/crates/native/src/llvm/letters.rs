@@ -19,12 +19,14 @@ use super::Writer;
 use super::borrow::Node;
 use super::borrow::each_in;
 use super::borrow::each_written;
+use super::borrow::is_quiet;
 use super::borrow::without_site;
 use super::layouts;
 use super::value_type;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -40,6 +42,7 @@ const TEXT: &str = "sharp_letter_text";
 const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
+const APPEND_CUT: &str = "sharp_text_append_cut";
 /// The number of the character that a text is.
 const OF_TEXT: &str = "sharp_letter_of";
 
@@ -614,6 +617,26 @@ fn part(value: &Expression) -> Option<&Expression> {
     }
 }
 
+/// Whether the function is `substring`, which gives the characters between two places, or up to the end of the text.
+fn is_substring(function: &Function) -> bool {
+    let local = |value: &Expression, place| *without_site(value) == Expression::Local(Local(place));
+    let mut statements = function.body.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
+    let (Some(Statement::Set(_, stop)), Some(Statement::If { then, .. }), Some(Statement::Return(Some(part))), None) =
+        (statements.next(), statements.next(), statements.next(), statements.next())
+    else {
+        return false;
+    };
+    let refuses = matches!(then.last(), Some(Statement::Throw(_)));
+    let ends = matches!(without_site(stop), Expression::Conditional(none, ..)
+        if matches!(without_site(none), Expression::IsNull(_)));
+
+    function.name.ends_with(b"StringMembers::substring")
+        && refuses
+        && ends
+        && matches!(without_site(part), Expression::Runtime("sharp_mb_substr", _, given)
+            if matches!(given.as_slice(), [text, start, ..] if local(text, 0) && local(start, 1)))
+}
+
 /// Whether [`Writer::append_one`] adds the part of a text.
 fn is_one(part: &Expression) -> bool {
     match part {
@@ -754,7 +777,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         written.set_alignment(1).map_err(|_| Failure::new("LLVM refuses an alignment of 1"))?;
         let more = self.builder.build_right_shift(letter, integer.const_int(LENGTH, false), false, "")?;
         self.builder.build_store(field(3)?, self.builder.build_int_add(length, more, "")?)?;
-        self.builder.build_store(field(4)?, integer.const_zero())?;
+        let kept = self.builder.build_load(integer, field(4)?, "")?.into_int_value();
+        // An ASCII text stays one with an ASCII character more, whose number is one byte below 128.
+        let point = self.builder.build_xor(letter, integer.const_int(1 << LENGTH, false), "")?;
+        let is_ascii = self.builder.build_int_compare(IntPredicate::ULT, point, integer.const_int(0x80, false), "")?;
+        let stays = self.builder.build_and(is_ascii, self.is_marked(kept)?, "")?;
+        let ascii = integer.const_int(layouts::ASCII, false);
+        self.builder.build_store(field(4)?, self.builder.build_select(stays, ascii, integer.const_zero(), "")?)?;
         self.builder.build_unconditional_branch(after)?;
 
         self.builder.position_at_end(calls);
@@ -819,10 +848,60 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let letter = self.context.i64_type().const_int(letter, false);
                 self.append_letter(slot, letter)?;
             }
+            Expression::Call(function, given) if self.cuts(*function, given) => {
+                self.append_cut(slot, part, given)?;
+            }
             _ => self.append_part(slot, part)?,
         }
 
         Ok(true)
+    }
+
+    /// Whether the call only gives a part of a text, and its arguments can be worked out twice.
+    fn cuts(&self, function: FunctionId, given: &[Expression]) -> bool {
+        let Some(function) = self.program.get(function.0) else {
+            return false;
+        };
+        let ends = given.get(2).map(without_site);
+        let is_known = match ends {
+            Some(Expression::Some(end)) => is_quiet(end),
+            Some(Expression::Null(_)) => true,
+            _ => false,
+        };
+
+        is_known && given[..2].iter().all(is_quiet) && is_substring(function)
+    }
+
+    /// Adds a part of a text with no text made of it. Where the runtime leaves that, the call gives the part, or throws.
+    fn append_cut(
+        &mut self,
+        slot: PointerValue<'context>,
+        part: &'body Expression,
+        given: &'body [Expression],
+    ) -> Result<(), Failure> {
+        let [text, start, end] = given else {
+            return Err(Failure::new("a part of a text with other than two places"));
+        };
+        let (text, lent) = self.lend_beside(text, &[start, end], false)?;
+        let start = self.value(start)?;
+        let (stop, ends) = match without_site(end) {
+            Expression::Some(end) => (self.value(end)?, true),
+            _ => (self.context.i64_type().const_zero().into(), false),
+        };
+        let ends = self.context.bool_type().const_int(ends.into(), false);
+        let moved = self.give_slot(slot)?;
+        let passed = [moved.into(), text, start, stop, ends.into()];
+        let function = self.letter_function(APPEND_CUT, &passed, Some(Type::Bool));
+        let done = self.called(function, &passed.map(Into::into))?.into_int_value();
+        self.take_slot(slot, moved)?;
+        let (asks, after) = (self.block("asks"), self.block("after"));
+        self.expect(done, after, asks)?;
+        self.builder.position_at_end(asks);
+        self.append_part(slot, part)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+
+        self.let_go(text, lent)
     }
 
     /// Adds the text that the part gives at the end of the text in the slot, one of a single byte as a character.
@@ -855,7 +934,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.let_go(added, lent)
     }
 
-    fn letter_function(
+    pub(super) fn letter_function(
         &self,
         symbol: &str,
         values: &[BasicValueEnum<'context>],

@@ -82,6 +82,7 @@ mod ending;
 mod facts;
 mod flattened;
 mod flows;
+mod fused;
 mod goto;
 mod grouped;
 mod joined;
@@ -95,11 +96,13 @@ mod lengths;
 mod letters;
 mod loops;
 mod made;
+mod measured;
 mod moves;
 mod parse;
 mod parted;
 mod ready;
 mod rooms;
+mod scattered;
 mod sources;
 mod spelled;
 mod trace;
@@ -235,6 +238,11 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         | Type::Async
         | Type::Array => context.ptr_type(AddressSpace::default()).into(),
         Type::Mixed => layouts::any(context).into(),
+        Type::Numbers(numbers) => {
+            let kinds: Vec<_> = numbers.kinds().map(|kind| value_type(context, kind)).collect();
+            // Packed, which says it is no `Any`.
+            context.struct_type(&kinds, true).into()
+        }
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
                 Type::MaybeInt => context.i64_type().into(),
@@ -261,9 +269,12 @@ fn is_mixed(value: BasicValueEnum<'_>) -> bool {
         return false;
     };
 
-    held.get_type()
-        .get_field_type_at_index(1)
-        .is_some_and(|kind| matches!(kind, BasicTypeEnum::IntType(integer) if integer.get_bit_width() == 64))
+    let kind = held.get_type();
+
+    !kind.is_packed()
+        && kind
+            .get_field_type_at_index(1)
+            .is_some_and(|kind| matches!(kind, BasicTypeEnum::IntType(integer) if integer.get_bit_width() == 64))
 }
 
 /// The least tag of a value of any type that is a counted object, as sharp/runtime writes it.
@@ -453,6 +464,7 @@ fn emit<'context>(
         unused::with_used,
         sources::with_sources,
         grouped::with_grouped,
+        made::with_allocated,
         lanes::with_lanes,
         spelled::with_spelled,
         last::with_last,
@@ -464,6 +476,8 @@ fn emit<'context>(
         letters::with_letters,
         |program| ready::with_ready(&program),
         |program| known::with_copies(&program),
+        fused::with_fused,
+        scattered::with_scattered,
         flattened::with_flattened,
         lasting::with_lasting,
         turns::with_turns,
@@ -1323,13 +1337,7 @@ fn short_literal<'context>(
     text: &[u8],
 ) -> PointerValue<'context> {
     let (integer, half) = (context.i64_type(), context.i32_type());
-    let table = module.get_global("sharp_inline_text").unwrap_or_else(|| {
-        let table = module.add_global(layouts::table(context), None, "sharp_inline_text");
-        table.set_constant(true);
-
-        table
-    });
-    let table = table.as_pointer_value();
+    let table = measured::inline_text(context, module).as_pointer_value();
     let mut whole = text.to_vec();
     whole.resize(text.len().next_multiple_of(8), 0);
     let bytes = context.const_string(&whole, false);
@@ -4552,6 +4560,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.let_go(array, lent)?;
                 length
             }
+            Expression::Numbers(kind, values) => {
+                let mut numbers = value_type(self.context, Type::Numbers(*kind)).into_struct_type().get_undef();
+                for (at, value) in values.iter().enumerate() {
+                    let value = self.value(value)?;
+                    let at = u32::try_from(at).map_err(|_| Failure::new("too many numbers in one value"))?;
+                    numbers = self.builder.build_insert_value(numbers, value, at, "")?.into_struct_value();
+                }
+                numbers.into()
+            }
+            Expression::Number(numbers, at) => {
+                let numbers = self.value(numbers)?.into_struct_value();
+                let at = u32::try_from(*at).map_err(|_| Failure::new("too many numbers in one value"))?;
+                self.builder.build_extract_value(numbers, at, "")?
+            }
             Expression::TextLength(text) => {
                 let (text, lent) = self.lend_beside(text, &[], false)?;
                 let [_, length] = self.held_text(text.into_pointer_value())?;
@@ -4867,6 +4889,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     | Type::Tuple(_)
                     | Type::Async
                     | Type::Array
+                    | Type::Numbers(_)
                     | Type::Mixed => {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
@@ -4985,6 +5008,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     return Err(Failure::new("the code point of other than one character"));
                 };
                 self.letter_point(letter)?
+            }
+            Expression::Runtime(measured::LENGTH, _, arguments) if measured::is_plain(arguments) => {
+                let [text, encoding] = arguments.as_slice() else {
+                    return Err(Failure::new("the length of other than one text"));
+                };
+                self.length_of(text, encoding)?
             }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:

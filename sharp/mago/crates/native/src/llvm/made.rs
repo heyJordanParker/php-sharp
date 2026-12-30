@@ -10,17 +10,62 @@ use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
+use crate::mir::Program;
 use crate::mir::Statement;
+use crate::walk;
+use crate::walk::Change;
+
+/// Has an object whose constructor does nothing be no more than its memory, so code can tell what each field holds.
+pub(super) fn with_allocated(mut program: Program) -> Program {
+    let is_empty = |function: &Function| {
+        function.parameters == 1
+            && function.body.iter().all(|statement| matches!(statement, Statement::Line(_) | Statement::Return(None)))
+    };
+    let empty = program.functions.iter().map(is_empty).collect::<Vec<_>>();
+    let plain = program.classes.iter().map(|class| class.exception.is_none() && !class.numbered).collect::<Vec<_>>();
+    for function in &mut program.functions {
+        walk::statements(&mut function.body, &mut Allocated { empty: &empty, plain: &plain });
+    }
+
+    program
+}
+
+/// Whether each constructor does nothing, and whether each class makes an object that needs no more than its memory.
+struct Allocated<'program> {
+    empty: &'program [bool],
+    plain: &'program [bool],
+}
+
+impl Change for Allocated<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        if let Expression::New(class, constructor, given) = found
+            && given.is_empty()
+            && self.plain[class.0]
+            && self.empty[constructor.0]
+        {
+            *found = Expression::Allocate(*class);
+        }
+
+        false
+    }
+}
 
 /// A field a constructor writes, and what it writes there.
-struct Kept<'body> {
+pub(super) struct Kept<'body> {
     class: ClassId,
     field: usize,
     value: &'body Expression,
 }
 
+impl Kept<'_> {
+    /// Whether the field at the place keeps the value the constructor takes at the same place after its object.
+    pub(super) fn keeps(&self, at: usize) -> bool {
+        self.field == at && *self.value == Expression::Local(Local(at + 1))
+    }
+}
+
 /// The fields the constructor writes, where it does nothing else, and keeps each value it takes in one field at most.
-fn kept_by(constructor: &Function) -> Option<Vec<Kept<'_>>> {
+pub(super) fn kept_by(constructor: &Function) -> Option<Vec<Kept<'_>>> {
     let mut kept: Vec<Kept<'_>> = Vec::new();
     for statement in &constructor.body {
         let value = match statement {

@@ -192,8 +192,9 @@ impl<'program> Moves<'program> {
             | Expression::Count(value)
             | Expression::Size(value)
             | Expression::IntToText(value)
+            | Expression::Number(value, _)
             | Expression::TextLength(value) => self.value(value, Target::Nowhere),
-            Expression::Join(values) => {
+            Expression::Join(values) | Expression::Numbers(_, values) => {
                 for value in values {
                     self.value(value, Target::Nowhere);
                 }

@@ -191,6 +191,7 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         }
         Expression::Allocate(class) | Expression::Case(class, _) | Expression::Statics(class) => change.class(class),
         Expression::Join(values)
+        | Expression::Numbers(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
         | Expression::List(_, values)
@@ -291,6 +292,7 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         | Expression::IntToFloat(value)
         | Expression::ArrayCount(value)
         | Expression::TextLength(value)
+        | Expression::Number(value, _)
         | Expression::Cast(_, value)
         | Expression::Checked(_, value, ..)
         | Expression::FloatToInt(value) => expression(value, change),

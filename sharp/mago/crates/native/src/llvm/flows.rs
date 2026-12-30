@@ -453,6 +453,8 @@ impl Flow<'_> {
             | Expression::At(..)
             | Expression::IntToFloat(_)
             | Expression::FloatToInt(_)
+            | Expression::Numbers(..)
+            | Expression::Number(..)
             | Expression::TextLength(_) => Effect::Nothing,
             // An object that is a key runs its own code as the table looks for it.
             Expression::Lookup(_, _, kind, _) | Expression::Has(_, _, kind) | Expression::Table { key: kind, .. } => {

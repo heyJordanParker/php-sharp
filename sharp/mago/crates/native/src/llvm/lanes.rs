@@ -267,7 +267,7 @@ impl Known<'_> {
 }
 
 /// The class and the parts of a tuple the expression makes.
-fn literal(value: &Expression) -> Option<(ClassId, &[(usize, Expression)])> {
+pub(super) fn literal(value: &Expression) -> Option<(ClassId, &[(usize, Expression)])> {
     let Expression::Initialize(made, class, parts) = without_site(value) else {
         return None;
     };
@@ -323,7 +323,7 @@ impl Change for Lanes {
 }
 
 /// `value` with the sites `like` stands at.
-fn sited(like: &Expression, value: Expression) -> Expression {
+pub(super) fn sited(like: &Expression, value: Expression) -> Expression {
     match like {
         Expression::At(site, inner) => Expression::At(site.clone(), Box::new(sited(inner, value))),
         _ => value,

@@ -776,7 +776,8 @@ fn first_word(rest: &[u8; WORD], length: usize) -> u64 {
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
-/// Both marks, as no text has both: each of the bytes is ASCII, so its places are its characters'.
+/// Both marks, as no text has both: each of the bytes is ASCII, so its places are its characters'. Compiled code reads
+/// them.
 const ASCII: u64 = UTF8_CHECKED;
 
 pub trait Chars {
@@ -1299,6 +1300,9 @@ impl Text {
         }
         let from = (part.as_ptr() as usize).wrapping_sub(self.as_ptr() as usize);
         let inside = from.checked_add(part.len()).is_some_and(|end| end <= self.len());
+        if let [byte] = part {
+            return Self::of_byte(*byte);
+        }
         if inside && part.len() >= self.len() / 2 { self.view(from..from + part.len()) } else { Self::copied(part) }
     }
 
@@ -1340,9 +1344,13 @@ impl Text {
     #[inline]
     fn checked(&self, kept: &AtomicU64) -> u64 {
         let word = kept.load(Ordering::Relaxed);
-        if word & UTF8_CHECKED != 0 {
-            return word & UTF8_CHECKED;
-        }
+
+        if word & UTF8_CHECKED != 0 { word & UTF8_CHECKED } else { self.check(kept) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check(&self, kept: &AtomicU64) -> u64 {
         let found = match &**self {
             bytes if bytes.is_ascii() => ASCII,
             bytes if std::str::from_utf8(bytes).is_ok() => UTF8_VALID,
@@ -1584,6 +1592,31 @@ pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, c
     // SAFETY: as above.
     unsafe { text.append(parts.length(), write) };
     drop(held);
+}
+
+/// Adds the characters of a text from `start` to `stop`, or to its end where nothing `ends` them, to the text in the
+/// slot. Gives false and adds none where a place is outside the text, or no byte of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_append_cut(
+    text: &mut Text,
+    of: ManuallyDrop<Text>,
+    start: i64,
+    stop: i64,
+    ends: bool,
+) -> bool {
+    let stop = if ends { usize::try_from(stop).ok() } else { Some(of.len()) };
+    let part = usize::try_from(start).ok().zip(stop).and_then(|(start, stop)| of.get(start..stop));
+    let Some(part) = part.filter(|_| !of.0.same(&text.0) && of.is_ascii()) else {
+        return false;
+    };
+    if part.len() > WORD || !text.add_word(|| word_of(part, 0), part.len()) {
+        // SAFETY: the room takes the bytes, which another text holds.
+        let write = |room: *mut u8| unsafe { copy_to(room, part) };
+        // SAFETY: the copy writes each of the bytes.
+        unsafe { text.append(part.len(), write) };
+    }
+
+    true
 }
 
 /// `value` in decimal.

@@ -10439,6 +10439,7 @@ impl<'program, 'check> Front<'program, 'check> {
                             mir::Part::Value(mir::Expression::Runtime("sharp_any_to_text", Type::Text, held))
                         }
                         Type::Array
+                        | Type::Numbers(_)
                         | Type::Mixed
                         | Type::Async
                         | Type::List(_)
@@ -12636,6 +12637,7 @@ impl<'program, 'check> Front<'program, 'check> {
             | Type::Tuple(_)
             | Type::Async
             | Type::Array
+            | Type::Numbers(_)
             | Type::Mixed => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)

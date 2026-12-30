@@ -1,0 +1,675 @@
+//! Works the values of a list out in the one loop that reads it, so the list is never made, as Rust's iterators do.
+//!
+//! `names.filter(name => name.isNotEmpty()).map(name => name.length())` makes a list that the next function reads once
+//! and frees. Where working out each value of it changes nothing and can't throw, no code tells whether that happens
+//! before the loop or in it, so the loop runs over what the list is made from.
+
+use mago_hash::HashMap;
+
+use super::borrow;
+use super::borrow::Node;
+use super::borrow::Written;
+use super::borrow::each;
+use super::borrow::each_in;
+use super::borrow::each_named;
+use super::borrow::each_statement;
+use super::borrow::each_written;
+use super::borrow::without_site;
+use super::flattened::Unset;
+use super::flattened::is_safe_where;
+use super::flattened::is_set;
+use super::flattened::unset;
+use super::lanes::literal;
+use crate::mir::Binary;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::FunctionId;
+use crate::mir::Local;
+use crate::mir::Place;
+use crate::mir::Program;
+use crate::mir::Statement;
+use crate::mir::Type;
+use crate::walk;
+use crate::walk::Change;
+
+const ROOM: &str = "sharp_list_room_";
+const MOST: &str = "sharp_list_most_";
+const FIT: &str = "sharp_list_fit_";
+
+pub(super) fn with_fused(mut program: Program) -> Program {
+    if program.classes.iter().any(|class| class.destructs) {
+        return program;
+    }
+    let written = borrow::written(&program, &borrow::constructors(&program));
+    let unset = unset(&program);
+    let mut fused = Fused { safe: Vec::new(), makers: Vec::new(), written, unset, joined: HashMap::default() };
+    fused.find_safe(&program.functions);
+    fused.makers = program.functions.iter().map(|function| fused.maker(function)).collect();
+    if fused.makers.iter().all(Option::is_none) {
+        return program;
+    }
+    for at in 0..program.functions.len() {
+        let mut body = std::mem::take(&mut program.functions[at].body);
+        walk::statements(&mut body, &mut Calls { fused: &mut fused, functions: &mut program.functions });
+        let mut function = program.functions[at].clone();
+        function.body = body;
+        if function.yields.is_none() {
+            while fused.joins(&mut function, &program.functions) {}
+        }
+        fused.makers[at] = fused.maker(&function);
+        program.functions[at] = function;
+    }
+
+    program
+}
+
+/// A function that makes a list in one loop over its parameters, and does nothing else that code can tell.
+struct Maker {
+    list: Local,
+    /// The parameters whose elements the loop reads, up to the end of the shortest.
+    reads: Vec<Local>,
+    /// Whether a turn may add nothing.
+    leaves_out: bool,
+    /// Whether it reads a field that some code writes, so that when it does matters.
+    sees_changes: bool,
+}
+
+struct Fused {
+    /// Which functions change nothing and can't throw, and whether each reads a field that some code writes.
+    safe: Vec<Option<bool>>,
+    makers: Vec<Option<Maker>>,
+    /// The fields that each function writes, and then those that any code does.
+    written: Vec<Written>,
+    unset: Unset,
+    /// The functions that read their parameter's values as they are worked out, by the one they are written from, the
+    /// place of the parameter and what makes the list. None where that can't be.
+    joined: HashMap<(usize, usize, usize), Option<FunctionId>>,
+}
+
+impl Fused {
+    /// Finds the functions that only give what they work out, and call no others.
+    fn find_safe(&mut self, functions: &[Function]) {
+        self.safe = vec![None; functions.len()];
+        loop {
+            let mut found = false;
+            for (at, function) in functions.iter().enumerate() {
+                if self.safe[at].is_none() && self.is_safe_function(function) {
+                    let mut sees = false;
+                    each_in(&function.body, &mut |node| sees |= self.sees_changes(node));
+                    self.safe[at] = Some(sees);
+                    found = true;
+                }
+            }
+            if !found {
+                return;
+            }
+        }
+    }
+
+    fn is_safe_function(&self, function: &Function) -> bool {
+        let Some((Statement::Return(Some(value)), before)) = function.body.split_last() else {
+            return false;
+        };
+
+        !function.asynchronous
+            && function.yields.is_none()
+            && self.is_safe(value, &[])
+            && before.iter().all(|statement| match statement {
+                Statement::Line(_) => true,
+                Statement::Set(local, value) => local.0 >= function.parameters && self.is_safe(value, &[]),
+                _ => false,
+            })
+    }
+
+    /// Whether working the expression out changes nothing and can't throw, in a turn that has not reached the end of
+    /// the lists in `reads`, whose index is the local beside each.
+    fn is_safe(&self, expression: &Expression, reads: &[(Local, Local)]) -> bool {
+        is_safe_where(expression, &|expression| match expression {
+            Expression::Index(list, index, _) => match (without_site(list), without_site(index)) {
+                (Expression::Local(list), Expression::Local(index)) => reads.contains(&(*list, *index)),
+                _ => false,
+            },
+            Expression::Call(function, given) => {
+                self.safe.get(function.0).is_some_and(Option::is_some)
+                    && given.iter().all(|given| self.is_safe(given, reads))
+            }
+            Expression::Field(..) => is_set(expression, &self.unset),
+            Expression::Runtime("sharp_mb_strlen", _, given) => given.iter().all(|given| self.is_safe(given, reads)),
+            _ => false,
+        })
+    }
+
+    /// Whether the node reads a field that some code writes.
+    fn sees_changes(&self, node: Node<'_>) -> bool {
+        match node {
+            Node::Expression(Expression::Field(_, class, field)) => {
+                self.written.last().is_none_or(|written| written.contains(&(class.0, *field)))
+            }
+            Node::Expression(Expression::Call(function, _)) => {
+                self.safe.get(function.0).copied().flatten().unwrap_or(true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether some of the statements may write a field.
+    fn writes(&self, statements: &[Statement]) -> bool {
+        let mut writes = false;
+        each_in(statements, &mut |node| {
+            writes |= match node {
+                Node::Expression(Expression::Call(function, _) | Expression::New(_, function, _)) => {
+                    // The last is what any code can write, and a function written here is after it.
+                    function.0 + 1 >= self.written.len() || !self.written[function.0].is_empty()
+                }
+                Node::Expression(Expression::Invoke(..) | Expression::SetField(..)) => true,
+                Node::Expression(
+                    Expression::Mutate(_, place, ..)
+                    | Expression::Put(place, ..)
+                    | Expression::Remove(place, ..)
+                    | Expression::SetElement(place, ..),
+                ) => !is_local(place),
+                Node::Statement(Statement::Append(place, _) | Statement::Clear(place)) => !is_local(place),
+                _ => false,
+            };
+        });
+
+        writes
+    }
+
+    fn maker(&self, function: &Function) -> Option<Maker> {
+        if function.asynchronous || function.yields.is_some() {
+            return None;
+        }
+        let mut statements = function.body.iter().filter(|statement| !matches!(statement, Statement::Line(_))).rev();
+        let Some(Statement::Return(Some(Expression::Local(list)))) = statements.next() else {
+            return None;
+        };
+        if list.0 < function.parameters || !matches!(function.locals[list.0], Type::List(_)) {
+            return None;
+        }
+        let mut ends = statements.next()?;
+        if fits(ends, *list) {
+            ends = statements.next()?;
+        }
+        let Statement::Loop { condition, body, step, test_first: true } = ends else {
+            return None;
+        };
+        let index = advanced(step)?;
+        let mut reads = Vec::new();
+        if !bounds(condition, index, &mut reads) || reads.iter().any(|read| read.0 >= function.parameters) {
+            return None;
+        }
+        let pairs: Vec<_> = reads.iter().map(|read| (*read, index)).collect();
+        let (mut begins, mut made) = (false, false);
+        for statement in statements {
+            match statement {
+                Statement::Set(local, value) if local == list => made = is_new(value),
+                Statement::Set(local, Expression::Int(0)) if *local == index => begins = true,
+                Statement::Set(local, value) if local.0 >= function.parameters && self.is_safe(value, &[]) => {}
+                _ => return None,
+            }
+        }
+        let mut changed = false;
+        let mut names = 0;
+        let mut sees_changes = false;
+        each_in(&function.body, &mut |node| {
+            each_written(node, &mut |local| changed |= local.0 < function.parameters);
+            each_named(node, &mut |local| names += usize::from(local == *list));
+            sees_changes |= self.sees_changes(node);
+        });
+        let fitted = usize::from(function.body.iter().any(|statement| fits(statement, *list)));
+        let given = self.gives(body, *list, index, &pairs)?;
+
+        // Where it is made, where a value goes to it, and where it is given back.
+        (begins && made && !changed && names == 3 + fitted).then_some(Maker {
+            list: *list,
+            reads,
+            leaves_out: given == Gives::Some,
+            sees_changes,
+        })
+    }
+
+    /// Whether the statements add one value to the list as the last thing they do, in every turn or in some.
+    fn gives(&self, body: &[Statement], list: Local, index: Local, reads: &[(Local, Local)]) -> Option<Gives> {
+        let (adds, before) = body.split_last()?;
+        let sets = |statement: &Statement| match statement {
+            Statement::Line(_) => true,
+            Statement::Set(local, value) => {
+                *local != list
+                    && *local != index
+                    && !reads.iter().any(|(read, _)| read == local)
+                    && self.is_safe(value, reads)
+            }
+            _ => false,
+        };
+        if !before.iter().all(sets) {
+            return None;
+        }
+        match adds {
+            Statement::Append(Place::Local(into), value) if *into == list => {
+                let is_safe = match literal(value) {
+                    Some((_, parts)) => parts.iter().all(|(_, part)| self.is_safe(part, reads)),
+                    None => self.is_safe(value, reads),
+                };
+
+                is_safe.then_some(Gives::Each)
+            }
+            Statement::If { condition, then, otherwise } if otherwise.is_empty() && self.is_safe(condition, reads) => {
+                self.gives(then, list, index, reads).map(|_| Gives::Some)
+            }
+            _ => None,
+        }
+    }
+
+    /// The function that works out the values of the list `function` takes at `place` where it reads them, and takes
+    /// what `maker` does in place of the list.
+    fn of(
+        &mut self,
+        (function, place, maker): (usize, usize, usize),
+        functions: &mut Vec<Function>,
+    ) -> Option<FunctionId> {
+        if let Some(known) = self.joined.get(&(function, place, maker)) {
+            return *known;
+        }
+        let made = self.join(&functions[function], place, maker, functions);
+        let id = made.map(|made| {
+            self.makers.push(self.maker(&made));
+            self.safe.push(None);
+            functions.push(made);
+
+            FunctionId(functions.len() - 1)
+        });
+        self.joined.insert((function, place, maker), id);
+
+        id
+    }
+
+    fn join(&self, reader: &Function, place: usize, maker: usize, functions: &[Function]) -> Option<Function> {
+        if reader.asynchronous || reader.yields.is_some() || !matches!(reader.locals[place], Type::List(_)) {
+            return None;
+        }
+        let made = &functions[maker];
+        let more = made.parameters;
+        let mut function = reader.clone();
+        function.parameters = reader.parameters - 1 + more;
+        function.locals.splice(place..=place, made.locals[..more].iter().copied());
+        function.locals.push(reader.locals[place]);
+        let list = Local(function.locals.len() - 1);
+        walk::statements(&mut function.body, &mut Taken { place, more, list });
+        let given = (place..place + more).map(|parameter| Expression::Local(Local(parameter))).collect();
+        function.body.insert(0, Statement::Set(list, Expression::Call(FunctionId(maker), given)));
+
+        self.joins(&mut function, functions).then_some(function)
+    }
+
+    /// Has one loop of the function work out what it reads, and gives whether one does.
+    fn joins(&self, function: &mut Function, functions: &[Function]) -> bool {
+        let mut names: HashMap<Local, usize> = HashMap::default();
+        let mut calls = false;
+        each_in(&function.body, &mut |node| {
+            each_named(node, &mut |local| *names.entry(local).or_default() += 1);
+            calls |= matches!(node, Node::Expression(Expression::Call(called, _)) if self.is_maker(*called));
+        });
+        if !calls {
+            return false;
+        }
+        let mut body = std::mem::take(&mut function.body);
+        let joined = self.joins_in(&mut body, function, &names, functions);
+        function.body = body;
+
+        joined
+    }
+
+    fn is_maker(&self, function: FunctionId) -> bool {
+        self.makers.get(function.0).is_some_and(Option::is_some)
+    }
+
+    fn joins_in(
+        &self,
+        list: &mut Vec<Statement>,
+        function: &mut Function,
+        names: &HashMap<Local, usize>,
+        functions: &[Function],
+    ) -> bool {
+        for at in 0..list.len() {
+            if self.joins_at(list, at, function, names, functions) {
+                return true;
+            }
+            let inside = match &mut list[at] {
+                Statement::If { then, otherwise, .. } => {
+                    self.joins_in(then, function, names, functions)
+                        || self.joins_in(otherwise, function, names, functions)
+                }
+                Statement::Loop { body, .. } => self.joins_in(body, function, names, functions),
+                Statement::Try { body, catches, finally } => {
+                    self.joins_in(body, function, names, functions)
+                        || catches.iter_mut().any(|catch| self.joins_in(&mut catch.body, function, names, functions))
+                        || self.joins_in(finally, function, names, functions)
+                }
+                _ => false,
+            };
+            if inside {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Joins the loop that reads the list which the statement `at` makes with the one that makes it.
+    fn joins_at(
+        &self,
+        list: &mut Vec<Statement>,
+        at: usize,
+        function: &mut Function,
+        names: &HashMap<Local, usize>,
+        functions: &[Function],
+    ) -> bool {
+        let Statement::Set(held, value) = &list[at] else {
+            return false;
+        };
+        let held = *held;
+        let Expression::Call(called, _) = without_site(value) else {
+            return false;
+        };
+        let Some(maker) = self.makers.get(called.0).and_then(Option::as_ref) else {
+            return false;
+        };
+        let Some(read) = read_after(&list[at + 1..], held, names) else {
+            return false;
+        };
+        let end = at + 1 + read.after;
+        let Statement::Loop { body, .. } = &list[end] else {
+            return false;
+        };
+        if held.0 < function.parameters || maker.sees_changes && self.writes(body) {
+            return false;
+        }
+        let made = &functions[called.0];
+        let first = function.locals.len();
+        function.locals.extend(&made.locals);
+        let mut own = made.body.clone();
+        walk::statements(&mut own, &mut Moved(first));
+        let result = Local(first + maker.list.0);
+        let source = || Expression::Count(Box::new(Expression::Local(Local(first + maker.reads[0].0))));
+
+        // The turn of the loop goes where the list was given a value.
+        let Statement::Loop { body, .. } = &mut list[end] else {
+            return false;
+        };
+        let mut turn = std::mem::take(body);
+        let Statement::Set(each, _) = turn.remove(read.at) else {
+            return false;
+        };
+        let mut before = Vec::new();
+        let mut joined = None;
+        for statement in own {
+            match statement {
+                Statement::Loop { condition, mut body, step, test_first } => {
+                    put_turn(&mut body, result, each, &mut turn);
+                    joined = Some(Statement::Loop { condition, body, step, test_first });
+                }
+                Statement::Set(local, value) if local != result => before.push(Statement::Set(local, value)),
+                _ => {}
+            }
+        }
+        let Some(joined) = joined else {
+            return false;
+        };
+        list[end] = joined;
+        // A list that takes as many values as the other one had takes at most as many as that was made from.
+        if let Some(room) = read.room
+            && let Statement::Set(filled, value) = &mut list[at + 1 + room]
+        {
+            let filled = *filled;
+            if let Expression::Runtime(symbol, _, given) = value {
+                *given = vec![source()];
+                if maker.leaves_out
+                    && let Some((most, fit)) = trimmed(symbol)
+                {
+                    *symbol = most;
+                    let place = Box::new(Place::Local(filled));
+                    list.insert(end + 1, Statement::Evaluate(Expression::Mutate(fit, place, Vec::new(), None)));
+                }
+            }
+        }
+        let Statement::Set(_, value) = list.remove(at) else {
+            return false;
+        };
+        let mut value = value;
+        while let Expression::At(_, inner) = value {
+            value = *inner;
+        }
+        if let Expression::Call(_, given) = value {
+            let given = given.into_iter().enumerate().map(|(place, given)| Statement::Set(Local(first + place), given));
+            let start: Vec<_> = given.chain(before).collect();
+            list.splice(at..at, start);
+        }
+
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Gives {
+    Each,
+    Some,
+}
+
+fn is_local(place: &Place) -> bool {
+    match place {
+        Place::Local(_) => true,
+        Place::Field(..) => false,
+        Place::Element(outer, _) => is_local(outer),
+    }
+}
+
+/// Whether the statement gives back the room the list did not take.
+fn fits(statement: &Statement, list: Local) -> bool {
+    matches!(statement, Statement::Evaluate(value)
+        if matches!(without_site(value), Expression::Mutate(symbol, place, ..)
+            if symbol.starts_with(FIT) && **place == Place::Local(list)))
+}
+
+/// Whether the expression makes a list with nothing in it.
+fn is_new(value: &Expression) -> bool {
+    match without_site(value) {
+        Expression::List(_, values) => values.is_empty(),
+        Expression::Runtime(symbol, ..) => symbol.starts_with(ROOM) || symbol.starts_with(MOST),
+        _ => false,
+    }
+}
+
+/// The names that make a list with room for the most values it may take, and that give back what it did not take.
+fn trimmed(symbol: &str) -> Option<(&'static str, &'static str)> {
+    Some(match symbol.strip_prefix(ROOM)? {
+        "words" => ("sharp_list_most_words", "sharp_list_fit_words"),
+        "bytes" => ("sharp_list_most_bytes", "sharp_list_fit_bytes"),
+        "references" => ("sharp_list_most_references", "sharp_list_fit_references"),
+        "mixed" => ("sharp_list_most_mixed", "sharp_list_fit_mixed"),
+        _ => return None,
+    })
+}
+
+/// The local a loop's step adds 1 to, where it does nothing else.
+fn advanced(step: &[Statement]) -> Option<Local> {
+    let [step] = step else {
+        return None;
+    };
+    let (local, value) = match step {
+        Statement::Set(local, value) => (*local, value),
+        Statement::Evaluate(value) => match without_site(value) {
+            Expression::Assign(local, value) => (*local, value.as_ref()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Expression::Binary(Binary::Add, Type::Int, from, by) = without_site(value) else {
+        return None;
+    };
+
+    (*without_site(from) == Expression::Local(local) && *without_site(by) == Expression::Int(1)).then_some(local)
+}
+
+/// Whether the condition only asks that the index is below the count of each list it adds to `lists`.
+fn bounds(condition: &Expression, index: Local, lists: &mut Vec<Local>) -> bool {
+    match without_site(condition) {
+        Expression::And(one, two) => bounds(one, index, lists) && bounds(two, index, lists),
+        Expression::Binary(Binary::Less, Type::Int, at, count) => {
+            if *without_site(at) == Expression::Local(index)
+                && let Expression::Count(list) = without_site(count)
+                && let Expression::Local(list) = without_site(list)
+            {
+                lists.push(*list);
+                return true;
+            }
+
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Where the loop that alone reads a list stands after the statement that makes it.
+struct Read {
+    after: usize,
+    /// The statement that makes a list with as much room as that one has values.
+    room: Option<usize>,
+    /// The statement of the turn that reads the value.
+    at: usize,
+}
+
+/// The loop that reads the list and does nothing else with it, where only statements come before it that make no
+/// difference to what the list holds.
+fn read_after(statements: &[Statement], held: Local, names: &HashMap<Local, usize>) -> Option<Read> {
+    let mut room = None;
+    let mut begins = Vec::new();
+    for (after, statement) in statements.iter().enumerate() {
+        match statement {
+            Statement::Line(_) => {}
+            Statement::Set(local, Expression::Int(0)) => begins.push(*local),
+            Statement::Set(_, value) if is_new(value) => {
+                let mut reads = false;
+                each(value, &mut |node| each_named(node, &mut |local| reads |= local == held));
+                if reads {
+                    let counts = matches!(without_site(value), Expression::Runtime(_, _, given)
+                        if *given == [Expression::Count(Box::new(Expression::Local(held)))]);
+                    if !counts || room.is_some() {
+                        return None;
+                    }
+                    room = Some(after);
+                }
+            }
+            Statement::Set(_, Expression::Float(_) | Expression::Bool(_) | Expression::Local(_)) => {}
+            Statement::Set(_, Expression::Table { entries, .. }) if entries.is_empty() => {}
+            Statement::Loop { condition, body, step, test_first: true } => {
+                let index = advanced(step)?;
+                let mut lists = Vec::new();
+                let walks = bounds(condition, index, &mut lists) && lists == [held] && begins.contains(&index);
+                let at = body.iter().position(|statement| !matches!(statement, Statement::Line(_)))?;
+                let reads = matches!(&body[at], Statement::Set(_, value)
+                    if matches!(without_site(value), Expression::Index(list, place, _)
+                        if *without_site(list) == Expression::Local(held)
+                            && *without_site(place) == Expression::Local(index)));
+                let mut inside = 0;
+                each_statement(statement, &mut |node| {
+                    each_named(node, &mut |local| inside += usize::from(local == index));
+                });
+                // The list is named where it is made, counted, and read, and the index where it begins and in the loop.
+                let list = 3 + usize::from(room.is_some());
+                let alone = names.get(&held) == Some(&list) && inside == 4 && names.get(&index) == Some(&5);
+
+                return (walks && reads && alone).then_some(Read { after, room, at });
+            }
+            _ => return None,
+        }
+    }
+
+    None
+}
+
+/// Runs the turn on the value where it went to the list.
+fn put_turn(body: &mut Vec<Statement>, list: Local, each: Local, turn: &mut Vec<Statement>) {
+    match body.pop() {
+        Some(Statement::Append(Place::Local(into), value)) if into == list => {
+            body.push(Statement::Set(each, value));
+            body.append(turn);
+        }
+        Some(Statement::If { condition, mut then, otherwise }) => {
+            put_turn(&mut then, list, each, turn);
+            body.push(Statement::If { condition, then, otherwise });
+        }
+        other => body.extend(other),
+    }
+}
+
+/// Has a call that passes a new list to a function pass what the list is made from.
+struct Calls<'program> {
+    fused: &'program mut Fused,
+    functions: &'program mut Vec<Function>,
+}
+
+impl Calls<'_> {
+    /// Has the call pass what the list at the place is made from, where a function takes that, and gives how many places
+    /// what it passes there now takes.
+    fn passes(&mut self, called: &mut FunctionId, given: &mut Vec<Expression>, place: usize) -> usize {
+        let Expression::Call(maker, parts) = without_site(&given[place]) else {
+            return 1;
+        };
+        if !self.fused.is_maker(*maker) {
+            return 1;
+        }
+        let parts = parts.clone();
+        let Some(joined) = self.fused.of((called.0, place, maker.0), self.functions) else {
+            return 1;
+        };
+        *called = joined;
+        let count = parts.len();
+        given.splice(place..=place, parts);
+
+        count
+    }
+}
+
+impl Change for Calls<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        let Expression::Call(called, given) = found else {
+            return false;
+        };
+        for given in given.iter_mut() {
+            walk::expression(given, self);
+        }
+        let mut place = 0;
+        while place < given.len() {
+            place += self.passes(called, given, place);
+        }
+
+        true
+    }
+}
+
+/// Moves each local of a function this many places on.
+struct Moved(usize);
+
+impl Change for Moved {
+    fn local(&mut self, local: &mut Local) {
+        local.0 += self.0;
+    }
+}
+
+/// Names the locals of a function whose parameter at `place` became `more` of them, and reads that one from `list`.
+struct Taken {
+    place: usize,
+    more: usize,
+    list: Local,
+}
+
+impl Change for Taken {
+    fn local(&mut self, local: &mut Local) {
+        if local.0 == self.place {
+            *local = self.list;
+        } else if local.0 > self.place {
+            local.0 = local.0 + self.more - 1;
+        }
+    }
+}

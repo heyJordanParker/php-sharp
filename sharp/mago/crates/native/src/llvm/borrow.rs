@@ -393,8 +393,10 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
         | Expression::Count(value)
         | Expression::Size(value)
         | Expression::TextLength(value)
+        | Expression::Number(value, _)
         | Expression::IntToFloat(value)
         | Expression::FloatToInt(value) => is_quiet(value),
+        Expression::Numbers(_, values) => values.iter().all(is_quiet),
         Expression::Binary(_, kind, one, two) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
         Expression::Index(one, two, kind) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
         Expression::And(one, two) | Expression::Or(one, two) => is_quiet(one) && is_quiet(two),
@@ -1126,6 +1128,7 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Statics(_)
         | Expression::Null(_) => {}
         Expression::Join(values)
+        | Expression::Numbers(_, values)
         | Expression::New(_, _, values)
         | Expression::Invoke(_, _, values)
         | Expression::Call(_, values)
@@ -1183,6 +1186,7 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::IntToFloat(value)
         | Expression::ArrayCount(value)
         | Expression::TextLength(value)
+        | Expression::Number(value, _)
         | Expression::Cast(_, value)
         | Expression::Checked(_, value, ..)
         | Expression::FloatToInt(value) => each(value, found),

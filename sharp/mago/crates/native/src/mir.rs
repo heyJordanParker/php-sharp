@@ -310,6 +310,50 @@ pub enum Type {
     MaybeBool,
     /// PHP's array, whose values and keys are of any type.
     Array,
+    /// The fields of an object that nothing holds, as a function gives them to code that only wants those.
+    Numbers(Numbers),
+}
+
+/// The types of a few numbers held as one value, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Numbers([Option<Number>; 4]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Number {
+    Int,
+    Float,
+    Bool,
+}
+
+impl Numbers {
+    /// Those of the types, where there are few enough and each is one of a number.
+    #[must_use]
+    pub fn of(kinds: &[Type]) -> Option<Self> {
+        let mut numbers = [None; 4];
+        for (at, kind) in kinds.iter().enumerate() {
+            *numbers.get_mut(at)? = Some(match kind {
+                Type::Int => Number::Int,
+                Type::Float => Number::Float,
+                Type::Bool => Number::Bool,
+                _ => return None,
+            });
+        }
+
+        Some(Self(numbers))
+    }
+
+    pub fn kinds(self) -> impl Iterator<Item = Type> {
+        self.0.into_iter().flatten().map(|number| match number {
+            Number::Int => Type::Int,
+            Number::Float => Type::Float,
+            Number::Bool => Type::Bool,
+        })
+    }
+
+    #[must_use]
+    pub fn count(self) -> usize {
+        self.0.iter().flatten().count()
+    }
 }
 
 /// How a `List` holds each element.
@@ -380,7 +424,8 @@ impl Type {
             | Type::Tuple(_)
             | Type::Async
             | Type::Array => Element::Counted,
-            Type::Mixed => Element::Mixed,
+            // No `List` holds the numbers of an object as one element.
+            Type::Mixed | Type::Numbers(_) => Element::Mixed,
         }
     }
 }
@@ -620,6 +665,10 @@ pub enum Expression {
     Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.
     Copy(ClassId, Box<Expression>),
+    /// The numbers held as one value.
+    Numbers(Numbers, Vec<Expression>),
+    /// The number at the place of those the value holds.
+    Number(Box<Expression>, usize),
     /// The object, once the values are written to its fields, in order.
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.

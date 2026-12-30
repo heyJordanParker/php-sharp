@@ -3,6 +3,8 @@
 //! `values.flatMap((value) => value > 0 ? [value] : [])` makes a list for each element, adds what it holds to the result,
 //! and frees it. Where the function does nothing but choose among such lists, each value goes to the result itself.
 
+use std::collections::BTreeSet;
+
 use super::borrow::Node;
 use super::borrow::each;
 use super::borrow::each_named;
@@ -20,10 +22,12 @@ use crate::walk;
 use crate::walk::Change;
 
 pub(super) fn with_flattened(mut program: Program) -> Program {
-    let chosen: Vec<Option<Chosen>> = program.functions.iter().map(chosen).collect();
+    let unset = unset(&program);
+    let chosen = program.functions.iter().map(|function| chosen(function, &unset)).collect();
+    let all = All { chosen, unset };
     for function in &mut program.functions {
         let mut body = std::mem::take(&mut function.body);
-        statements(&mut body, &mut function.locals, &chosen);
+        statements(&mut body, &mut function.locals, &all);
         function.body = body;
     }
 
@@ -39,15 +43,21 @@ struct Chosen {
     value: Expression,
 }
 
-fn chosen(function: &Function) -> Option<Chosen> {
+/// What the pass knows of the program.
+struct All {
+    chosen: Vec<Option<Chosen>>,
+    unset: Unset,
+}
+
+fn chosen(function: &Function, unset: &Unset) -> Option<Chosen> {
     let (last, before) = function.body.split_last()?;
     let Statement::Return(Some(value)) = last else {
         return None;
     };
     let sets = before.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
-    let reads = sets.clone().all(|statement| matches!(statement, Statement::Set(_, value) if is_safe(value)));
+    let reads = sets.clone().all(|statement| matches!(statement, Statement::Set(_, value) if is_safe(value, unset)));
 
-    (reads && !function.asynchronous && function.yields.is_none() && is_written(value)).then(|| Chosen {
+    (reads && !function.asynchronous && function.yields.is_none() && is_written(value, unset)).then(|| Chosen {
         parameters: function.parameters,
         locals: function.locals.clone(),
         before: sets.cloned().collect(),
@@ -56,18 +66,37 @@ fn chosen(function: &Function) -> Option<Chosen> {
 }
 
 /// Whether the expression is a list the source writes, or chooses among some, and no part of it can throw.
-fn is_written(expression: &Expression) -> bool {
+fn is_written(expression: &Expression, unset: &Unset) -> bool {
     match without_site(expression) {
-        Expression::List(_, values) => values.iter().all(is_safe),
+        Expression::List(_, values) => values.iter().all(|value| is_safe(value, unset)),
         Expression::Conditional(condition, then, otherwise) => {
-            is_safe(condition) && is_written(then) && is_written(otherwise)
+            is_safe(condition, unset) && is_written(then, unset) && is_written(otherwise, unset)
         }
         _ => false,
     }
 }
 
-/// Whether working the expression out changes nothing and can't throw.
-fn is_safe(expression: &Expression) -> bool {
+fn is_safe(expression: &Expression, unset: &Unset) -> bool {
+    is_safe_where(expression, &|expression| is_set(expression, unset))
+}
+
+/// The class and the index of each field a read may find unset, which throws.
+pub(super) type Unset = BTreeSet<(usize, usize)>;
+
+pub(super) fn unset(program: &Program) -> Unset {
+    let classes = program.classes.iter().enumerate();
+
+    classes.flat_map(|(at, class)| class.late.iter().map(move |late| (at, late.field))).collect()
+}
+
+/// Whether the expression reads a field that always holds a value.
+pub(super) fn is_set(expression: &Expression, unset: &Unset) -> bool {
+    matches!(expression, Expression::Field(_, class, field) if !unset.contains(&(class.0, *field)))
+}
+
+/// Whether working the expression out changes nothing and can't throw, where `holds` says so of others than these.
+pub(super) fn is_safe_where(expression: &Expression, holds: &dyn Fn(&Expression) -> bool) -> bool {
+    let is_safe = |expression: &Expression| is_safe_where(expression, holds);
     match expression {
         Expression::Int(_)
         | Expression::Float(_)
@@ -77,12 +106,14 @@ fn is_safe(expression: &Expression) -> bool {
         | Expression::Local(_) => true,
         Expression::At(_, value)
         | Expression::Unary(Unary::Not, value)
-        | Expression::Field(value, ..)
         | Expression::Count(value)
         | Expression::TextLength(value)
+        | Expression::IntToText(value)
         | Expression::IntToFloat(value) => is_safe(value),
+        Expression::Field(value, ..) => is_safe(value) && holds(expression),
+        Expression::Join(values) => values.iter().all(is_safe),
         Expression::Binary(operator, kind, one, two) => {
-            let holds = match operator {
+            let is_checked = match operator {
                 Binary::Equal | Binary::NotEqual => !kind.is_counted() || *kind == Type::Text,
                 Binary::Less
                 | Binary::LessOrEqual
@@ -98,35 +129,35 @@ fn is_safe(expression: &Expression) -> bool {
                 _ => false,
             };
 
-            holds && is_safe(one) && is_safe(two)
+            is_checked && is_safe(one) && is_safe(two)
         }
         Expression::And(one, two) | Expression::Or(one, two) => is_safe(one) && is_safe(two),
         Expression::Conditional(one, two, three) => is_safe(one) && is_safe(two) && is_safe(three),
-        _ => false,
+        other => holds(other),
     }
 }
 
-fn statements(list: &mut Vec<Statement>, locals: &mut Vec<Type>, chosen: &[Option<Chosen>]) {
+fn statements(list: &mut Vec<Statement>, locals: &mut Vec<Type>, all: &All) {
     for mut statement in std::mem::take(list) {
         match &mut statement {
             Statement::If { then, otherwise, .. } => {
-                statements(then, locals, chosen);
-                statements(otherwise, locals, chosen);
+                statements(then, locals, all);
+                statements(otherwise, locals, all);
             }
             Statement::Loop { body, step, .. } => {
-                statements(body, locals, chosen);
-                statements(step, locals, chosen);
+                statements(body, locals, all);
+                statements(step, locals, all);
             }
             Statement::Try { body, catches, finally } => {
-                statements(body, locals, chosen);
+                statements(body, locals, all);
                 for catch in catches {
-                    statements(&mut catch.body, locals, chosen);
+                    statements(&mut catch.body, locals, all);
                 }
-                statements(finally, locals, chosen);
+                statements(finally, locals, all);
             }
             Statement::Evaluate(value) => {
                 if let Some((into, more)) = taken_in(value)
-                    && let Some(written) = written(into, more, locals, chosen)
+                    && let Some(written) = written(into, more, locals, all)
                 {
                     list.extend(written);
                     continue;
@@ -151,16 +182,11 @@ fn taken_in(value: &Expression) -> Option<(Local, &Expression)> {
 }
 
 /// The statements that add each value of `more` to the list in the local `into`.
-fn written(
-    into: Local,
-    more: &Expression,
-    locals: &mut Vec<Type>,
-    chosen: &[Option<Chosen>],
-) -> Option<Vec<Statement>> {
+fn written(into: Local, more: &Expression, locals: &mut Vec<Type>, all: &All) -> Option<Vec<Statement>> {
     let mut before = Vec::new();
     let value = match without_site(more) {
         Expression::Call(function, given) => {
-            let chosen = chosen.get(function.0)?.as_ref()?;
+            let chosen = all.chosen.get(function.0)?.as_ref()?;
             if given.len() != chosen.parameters {
                 return None;
             }
@@ -177,7 +203,7 @@ fn written(
             before.extend(own);
             value
         }
-        value if is_written(value) => {
+        value if is_written(value, &all.unset) => {
             let mut reads = false;
             each(value, &mut |node: Node<'_>| each_named(node, &mut |local| reads |= local == into));
             if reads {

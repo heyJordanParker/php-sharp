@@ -77,6 +77,9 @@ pub(super) const LASTS: u64 = LASTING | (LASTING >> 1);
 /// The bit of the count that says the collector holds the object as a root.
 pub(super) const BUFFERED: u64 = 1 << 29;
 
+/// The bits of what a `string` keeps beside its hash that say each of its bytes is ASCII, which no other `string` has.
+pub(super) const ASCII: u64 = 0b11 << 55;
+
 /// Whether the executable stays where the linker puts it, as one that links musl whole does. The low half of an address
 /// then says where a table is, and LLVM sees through it to the table. Elsewhere a header holds how far the table is
 /// from the start of the executable.

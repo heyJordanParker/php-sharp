@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8793,6 +8793,354 @@ true false
 133 281371 nger part, üabababéababababa longer part
 OUTPUT
 echo "values sort by a comparison"
+}
+
+# A list that one loop reads is worked out in that loop, where no code can tell.
+joined_loops() {
+cd "$project"
+"$sharp" new console joinedloops-app
+cd joinedloops-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private int limit = 2;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int joined(List<int> left, List<int> right)
+    {
+        let sum = left.zip(right).sumOf(pair => pair[0] * pair[1]);
+        for (const [x, y] of left.zip(right)) {
+            if (x == 3) {
+                continue;
+            }
+            sum = sum * 10 + (x > y ? 1 : 0);
+        }
+        const pairs = left.zip(right).map(pair => `${pair[1]}:${pair[0]}`);
+        const kept = left.zip(right).filter(pair => pair[0] > pair[1]);
+        const any = left.zip(right).any(pair => pair[0] == pair[1]);
+
+        return sum * 100 + pairs.join(",").length() * 10 + kept.count() + (any ? 1000000 : 0);
+    }
+
+    private static string chained(List<string> names)
+    {
+        const sum = names.filter(name => name.length() > 2).map(name => name.length()).sumOf(length => length);
+        let text = `${sum}`;
+        for (const name of names.filter(name => name.length() < 5)) {
+            for (const other of names.filter(other => other.length() == name.length())) {
+                text += ` ${other}`;
+            }
+            if (name.startsWith("o") && name.endsWith("f")) {
+                break;
+            }
+        }
+        const long = names.filter(name => name.length() > 3).map(name => name.uppercase());
+
+        return `${text} ${long.join("/")} ${names.filter(name => name.length() > 9).map(name => name.length()).count()}`;
+    }
+
+    private string changing(List<int> numbers)
+    {
+        // What a lambda reads changes while the next one runs, so all of the first ones run before.
+        this.limit = 2;
+        const seen = numbers.filter(number => number > this.limit).map(number => {
+            this.limit += number;
+
+            return this.limit;
+        });
+        let turns = 0;
+        for (const number of numbers.filter(number => number > turns)) {
+            turns += number;
+        }
+        let order = "";
+        const said = (string what, int number) => {
+            order += `${what}${number}`;
+
+            return number;
+        };
+        const total = numbers.map(number => said("a", number)).map(number => said("b", number)).sumOf(number => number);
+
+        return `${seen.map(number => `${number}`).join(" ")} ${turns} ${order} ${total}`;
+    }
+
+    private static string thrown(List<int> numbers)
+    {
+        let text = "";
+        for (const by of [0, 1, 2]) {
+            try {
+                const parts = numbers.map(number => 100 % (number - by)).map(number => 10 % (number - 1));
+                text += `${parts.sumOf(part => part)} `;
+            } catch (DivideByZeroException) {
+                text += "zero ";
+            }
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${Commands.joined([1, 2, 3, 9], [3, 2, 5])} ${Commands.joined([], [1])}`);
+        this.console.writeLine(Commands.chained(["one", "three", "of", "seven", "ten", "often"]));
+        this.console.writeLine(this.changing([1, 3, 4, 2, 5]));
+        this.console.writeLine(Commands.thrown([3, 8, 5]));
+        let numbers = [5, 6, 7];
+        for (const number of numbers.filter(number => number != 6)) {
+            numbers.add(number * 2);
+        }
+        for (const number of numbers.map(number => number > 6 ? 1.5 : 0.5)) {
+            this.console.writeLine(`${number}`);
+        }
+        const shifted = numbers.map(number => [number, number > 9 ? 1 : 0]).map(pair => pair[0] + pair[1]);
+        this.console.writeLine(`${shifted.sumOf(number => number)} ${numbers.count()}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/joinedloops" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/joinedloops" > joinedloops.out
+diff - joinedloops.out <<'OUTPUT'
+1220110 0
+21 one ten of THREE/SEVEN/OFTEN 0
+5 9 14 15 a1a3a4a2a5b1b3b4b2b5 15
+zero 0 zero 
+0.5
+0.5
+1.5
+1.5
+1.5
+44 5
+OUTPUT
+echo "a loop works out the list it reads"
+}
+
+# A part of a text goes to the end of another with no text made of it.
+added_parts() {
+cd "$project"
+"$sharp" new console addedparts-app
+cd addedparts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private string held = "";
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string refused(string text, int start, int end)
+    {
+        let out = "<";
+        try {
+            out += text.substring(start, end);
+        } catch (ArgumentOutOfRangeException) {
+            out += "refused";
+        }
+
+        return out + ">";
+    }
+
+    public ExitCode main()
+    {
+        const plain = "the quick brown fox jumps over the lazy dog";
+        const other = "één zin met á en ü";
+        let text = "";
+        for (let at = 0; at + 9 < plain.length(); at += 5) {
+            text += plain.substring(at, at + 9);
+            text += plain.substring(at + 1, at + 2);
+            text += plain.substring(at, at);
+            text += other.substring(at % 9, at % 9 + 3);
+            this.held += plain.substring(at);
+            this.held += other.substring(at % 7);
+        }
+        text += text.substring(3, 40);
+        text += text.substring(100);
+        this.console.writeLine(`${text.length()} ${text}`);
+        this.console.writeLine(`${this.held.length()} ${this.held}`);
+        const cases = [[0, 3], [3, 3], [43, 43], [40, 44], [-1, 3], [5, 4], [44, 44], [42, 43]];
+        this.console.writeLine(cases.map(pair => Commands.refused(plain, pair[0], pair[1])).join(" "));
+        const others = [[0, 1], [17, 18], [18, 18], [18, 19], [-1, 0]];
+        this.console.writeLine(others.map(pair => Commands.refused(other, pair[0], pair[1])).join(" "));
+        let same = 0;
+        for (let at = 0; at < plain.length(); at++) {
+            same += plain.substring(at, at + 1) == plain.substring(plain.length() - 1 - at, plain.length() - at) ? 1 : 0;
+        }
+        this.console.writeLine(`${same}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/addedparts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/addedparts" > addedparts.out
+diff - addedparts.out <<'OUTPUT'
+156 the quickhéénuick browiin brown foxrén  fox jumpfn mjumps oveun z over theo me the lazyt zi quickhéénuick browiin brown foxrén  nuick browiin brown foxrén  
+301 the quick brown fox jumps over the lazy dogéén zin met á en üuick brown fox jumps over the lazy dogin met á en übrown fox jumps over the lazy dog zin met á en ü fox jumps over the lazy dogén zin met á en üjumps over the lazy dogn met á en ü over the lazy dogzin met á en ü the lazy dogn zin met á en ü
+<the> <> <> <refused> <refused> <refused> <refused> <g>
+<é> <ü> <> <refused> <refused>
+3
+OUTPUT
+echo "parts of texts add up"
+}
+
+# An object that code only reads the fields of is held as their values, and a function gives it as those.
+scattered_objects() {
+cd "$project"
+"$sharp" new console scatteredobjects-app
+cd scatteredobjects-app
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    internal int x { get; init; }
+    internal int y { get; init; }
+
+    internal static Spot of(int x, int y) => new Spot { x: x, y: y };
+
+    public static Spot operator +(Spot one, Spot two) => Spot.of(one.x + two.x, one.y + two.y);
+
+    public static Spot operator *(Spot one, int by) => new Spot { x: one.x * by, y: one.y * by };
+
+    internal Spot turned() => new Spot { x: -this.y, y: this.x };
+
+    internal Spot larger(Spot other) => this.size() >= other.size() ? Spot.of(this.x, this.y) : other + Spot.of(0, 0);
+
+    internal int size() => this.x * this.x + this.y * this.y;
+
+    internal static Spot checked(int x, int y)
+    {
+        if (x > 1000) {
+            throw new ArgumentOutOfRangeException("x", "A spot is too far.");
+        }
+        if (y < 0) {
+            return new Spot { x: x, y: 0 };
+        }
+
+        return Spot.of(x, y);
+    }
+}
+SHARP
+cat > app/Shade.sharp <<'SHARP'
+namespace App;
+
+internal class Shade
+{
+    internal Shade(
+        internal float light { get; },
+        internal string name { get; },
+        internal bool warm { get; },
+    ) {}
+
+    internal Shade mixed(Shade other) =>
+        new Shade((this.light + other.light) / 2.0, `${this.name}-${other.name}`, this.warm || other.warm);
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private int made = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int next()
+    {
+        this.made++;
+
+        return this.made;
+    }
+
+    private static int walked(int turns)
+    {
+        let at = Spot.of(1, 2);
+        let way = Spot.of(0, 1);
+        for (let i = 0; i < turns; i++) {
+            const last = at;
+            at = at + way * (i % 3);
+            way = i % 4 == 0 ? way.turned() : last.y > at.y ? Spot.of(at.y % 5, at.x % 5) : way;
+            at = new Spot { x: at.y % 97, y: at.x % 89 };
+        }
+
+        return at.x * 1000 + at.y * 10 + way.size();
+    }
+
+    private static int deep(Spot spot, int left) => left == 0 ? spot.size() : Commands.deep(spot.turned() + spot, left - 1);
+
+    private static Spot? found(List<Spot> spots, int x)
+    {
+        for (const spot of spots) {
+            if (spot.x == x) {
+                return spot;
+            }
+        }
+
+        return null;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${Commands.walked(50)} ${Commands.deep(Spot.of(1, 0), 7)}`);
+        // Each value is worked out in its turn.
+        const order = Spot.of(this.next(), this.next()) + Spot.of(this.next() * 10, this.next() * 10);
+        this.console.writeLine(`${order.x} ${order.y} ${(order + order).larger(order).size()} ${order.larger(order * 2).x}`);
+        let text = "";
+        for (const x of [5, 2000, 7]) {
+            try {
+                const spot = Spot.checked(x, x - 6) + Spot.checked(x, 1);
+                text += `${spot.x},${spot.y} `;
+            } catch (ArgumentOutOfRangeException error) {
+                text += `${error.getMessage()} `;
+            }
+        }
+        this.console.writeLine(text);
+        const spots = [Spot.of(1, 2), Spot.of(3, 4) + Spot.of(1, 1), Spot.of(5, 6).turned()];
+        const sum = spots.map(spot => spot * 2).sumOf(spot => spot.size());
+        this.console.writeLine(`${sum} ${Commands.found(spots, 4)?.y ?? 0} ${Commands.found(spots, 9) == null}`);
+        this.console.writeLine(`${Spot.of(1, 2) == Spot.of(0, 2) + Spot.of(1, 0)}`);
+        let shade = new Shade(0.5, "red", false);
+        for (let i = 0; i < 4; i++) {
+            const other = new Shade(i / 4.0, `s${i}`, i == 2);
+            shade = shade.mixed(other);
+            text = `${shade.name}${other.light}`;
+        }
+        this.console.writeLine(`${shade.light} ${shade.name} ${shade.warm} ${text}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/scatteredobjects" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/scatteredobjects" > scatteredobjects.out
+diff - scatteredobjects.out <<'OUTPUT'
+-84234 128
+31 42 10900 62
+10,1 A spot is too far. 14,2 
+428 5 true
+true
+0.5625 red-s0-s1-s2-s3 true red-s0-s1-s2-s30.75
+OUTPUT
+echo "objects come apart into their values"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.
