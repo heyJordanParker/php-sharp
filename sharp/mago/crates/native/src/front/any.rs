@@ -722,7 +722,7 @@ impl Tables {
         let test = collection_test(found, mir::Expression::Local(mir::Local(0)), mir::Local(1), mir::Local(2))?;
         // No array is a `null`, so PHP's own check of the value throws the `TypeError`, as it does for a class.
         let refused =
-            mir::Expression::Checked(NULL, Box::new(mir::Expression::Local(mir::Local(0))), Vec::new(), told.to_vec());
+            mir::Expression::Checked(NULL, Box::new(mir::Expression::Local(mir::Local(0))), told.to_vec(), Vec::new());
         let body = vec![mir::Statement::If {
             condition: test,
             then: vec![mir::Statement::Return(Some(mir::Expression::Local(mir::Local(1))))],
