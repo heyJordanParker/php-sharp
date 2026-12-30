@@ -780,6 +780,14 @@ impl Checker<'_> {
         if asked.is_empty() {
             return;
         }
+        // A value nothing types fixes each type parameter it stands for, so nothing refuses it a second time.
+        if value == ANY {
+            for one in asked {
+                self.learn(one, ANY, given);
+            }
+
+            return;
+        }
         if self.types.shape(wanted) == Shape::Union {
             let rest = self.types.without(value, NULL);
             for &one in &asked {
