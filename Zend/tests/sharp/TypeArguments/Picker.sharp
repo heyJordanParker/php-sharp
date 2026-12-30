@@ -2,10 +2,5 @@ namespace App;
 
 public class Picker
 {
-    public Box<T> pick<T>(T item)
-    {
-        Box<T> picked = new Box<T>();
-
-        return picked;
-    }
+    public Box<T> pick<T>(T item) => new Box<T>();
 }
