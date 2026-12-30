@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 
 use mago_hash::HashSet;
 
+use super::constant::is_constant;
 use super::stacked::stacked;
 use super::steady::Kills;
 use super::steady::steady;
@@ -47,6 +48,8 @@ pub(super) struct Lender<'program> {
     constructs: bool,
     /// Each list literal that stands on the function's stack, which nothing has to let go of.
     stacked: HashSet<*const Expression>,
+    /// Each list literal that is made anew, as [`super::alone`] says.
+    new: HashSet<*const Expression>,
     /// The locals that [`super::steady`] found. What is read from one is lent for a statement alone.
     steady: HashSet<Local>,
 }
@@ -76,6 +79,7 @@ impl<'program> Lender<'program> {
         written: &'program Written,
         taken: &[bool],
         kills: &Kills,
+        new: HashSet<*const Expression>,
     ) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
@@ -84,7 +88,7 @@ impl<'program> Lender<'program> {
         let uses = if lends && reads { uses(function) } else { vec![Use::default(); function.locals.len()] };
         let stacked = if lends && reads { stacked(function) } else { HashSet::default() };
         let mut lender =
-            Self { locals, uses, written, reads: lends && reads, constructs, stacked, steady: HashSet::default() };
+            Self { locals, uses, written, reads: lends && reads, constructs, stacked, new, steady: HashSet::default() };
         if !lends {
             return lender;
         }
@@ -115,6 +119,11 @@ impl<'program> Lender<'program> {
     /// Whether the expression is a list literal that stands on the function's stack.
     pub(super) fn stacks(&self, expression: &Expression) -> bool {
         self.stacked.contains(&std::ptr::from_ref(expression))
+    }
+
+    /// Whether the expression is a collection that is made once.
+    pub(super) fn is_constant(&self, expression: &Expression) -> bool {
+        is_constant(expression) && !self.new.contains(&std::ptr::from_ref(expression)) && !self.stacks(expression)
     }
 
     /// Whether the value of the expression is one that another holder keeps until its statement is done.
@@ -148,7 +157,7 @@ impl<'program> Lender<'program> {
             // The local reads what it is given from its holder.
             Expression::Assign(written, _) => self.local(*written),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
-            Expression::List(..) => self.stacks(expression),
+            Expression::List(..) | Expression::Table { .. } => self.stacks(expression) || self.is_constant(expression),
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
                 self.reads

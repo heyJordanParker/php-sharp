@@ -10,6 +10,7 @@ use inkwell::values::BasicValue;
 use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 
+use super::layouts;
 use super::literal_object;
 use crate::mir;
 use crate::mir::Facts;
@@ -83,7 +84,7 @@ pub(super) fn write<'context>(
     let slots = constant(module, slots.get_type().into(), &slots, "slots");
     let table = context.const_struct(
         &[
-            integer.const_int(1 << 62, false).into(),
+            integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
             literal.into(),
             integer.const_int(facts.len() as u64, false).into(),
             held.into(),
@@ -114,7 +115,13 @@ fn literal_list<'context>(
     let elements = constant(module, elements.get_type().into(), &elements, "family");
     let length = integer.const_int(texts.len() as u64, false);
     let object = context.const_struct(
-        &[integer.const_int(1 << 62, false).into(), literal.into(), elements.into(), length.into(), length.into()],
+        &[
+            integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
+            literal.into(),
+            elements.into(),
+            length.into(),
+            length.into(),
+        ],
         false,
     );
     // Each holder writes the count, so the object is no constant.

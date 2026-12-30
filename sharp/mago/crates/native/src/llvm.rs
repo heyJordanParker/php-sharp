@@ -88,6 +88,7 @@ mod bitcode;
 mod borrow;
 mod by_name;
 mod closing;
+mod constant;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -432,7 +433,7 @@ fn emit<'context>(
         layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
-            let count = context.i64_type().const_int(1 << 62, false);
+            let count = context.i64_type().const_int(layouts::HELD_FOR_GOOD, false);
             let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
@@ -484,7 +485,10 @@ fn emit<'context>(
         .iter()
         .enumerate()
         .map(|(id, function)| {
-            borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id], &kills)
+            let constructs = constructors.contains(&id);
+            let literals = lists.literals(id, function);
+
+            borrow::Lender::new(function, constructs, reads, &written_fields[id], &handed[id], &kills, literals)
         })
         .collect();
     let matters = matters::Matters::of(program);
@@ -833,6 +837,7 @@ fn emit<'context>(
                 &written_fields[id],
                 &handed[id],
                 &kills,
+                lists.literals(id, function),
             );
             let ends = ends::ends(id, function, &lender, &matters);
             let lender = Some(lender);
@@ -1114,7 +1119,7 @@ fn literal_object<'context>(
     }
     let [bytes, length] = constant_text(context, module, text);
     let object = layouts::string(context).const_named_struct(&[
-        integer.const_int(1 << 62, false).into(),
+        integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
         table.into(),
         bytes.into_pointer_value().into(),
         length.into_int_value().into(),
@@ -3641,6 +3646,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
+            Expression::List(..) | Expression::Table { .. } if self.is_constant(expression) => {
+                let constant = self.constant(expression)?;
+                self.retain(constant)?;
+                constant
+            }
             Expression::List(element, values) => {
                 let stacks = self.lender.as_ref().is_some_and(|lender| lender.stacks(expression));
                 self.list(*element, values, stacks)?
@@ -4300,11 +4310,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 phi.as_basic_value()
             }
+            Expression::List(..) | Expression::Table { .. } if self.is_constant(expression) => {
+                self.constant(expression)?
+            }
             // A text the source writes, the statics of a class and null have no count to take.
             _ => self.value(expression)?,
         };
 
         Ok((value, true))
+    }
+
+    fn is_constant(&self, expression: &Expression) -> bool {
+        self.lender.as_ref().is_some_and(|lender| lender.is_constant(expression))
     }
 
     /// What a local that is lent its values is given.

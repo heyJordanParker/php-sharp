@@ -7,6 +7,7 @@
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use super::borrow::changed_by;
 use super::direct;
 use crate::mir::Binary;
 use crate::mir::Expression;
@@ -126,6 +127,52 @@ impl Alone {
         }
 
         found.into_iter().filter(|(_, reads)| reads.is_alone()).map(|(local, _)| local).collect()
+    }
+
+    /// The list literals of the function that nothing else may hold: what holds each changes it in place without asking.
+    pub(super) fn literals(&self, id: usize, function: &Function) -> HashSet<*const Expression> {
+        let locals = self.locals(function);
+        let mut changed: HashSet<Local> = HashSet::default();
+        each_in(&function.body, &mut |node| match node {
+            Node::Statement(Statement::Set(..)) | Node::Expression(Expression::Assign(..)) => {}
+            Node::Statement(Statement::Return(Some(value))) if self.fresh.contains(&id) => {
+                if let Expression::Local(local) = bare(value) {
+                    changed.insert(*local);
+                }
+            }
+            _ => changed_by(node, &mut |local| _ = changed.insert(local)),
+        });
+        let mut found = HashSet::default();
+        let mut add = |value: &Expression| {
+            let value = bare(value);
+            if matches!(value, Expression::List(..)) {
+                found.insert(std::ptr::from_ref(value));
+            }
+        };
+        each_in(&function.body, &mut |node| match node {
+            Node::Statement(Statement::Set(local, value)) if locals.contains(local) && changed.contains(local) => {
+                add(value);
+            }
+            Node::Expression(Expression::Assign(local, value)) if locals.contains(local) && changed.contains(local) => {
+                add(value);
+            }
+            Node::Statement(Statement::Return(Some(value))) if self.fresh.contains(&id) => add(value),
+            Node::Expression(Expression::SetField(_, class, index, value))
+                if self.fields.contains(&(class.0, *index)) =>
+            {
+                add(value);
+            }
+            Node::Expression(Expression::Initialize(_, class, values)) => {
+                for (index, value) in values {
+                    if self.fields.contains(&(class.0, *index)) {
+                        add(value);
+                    }
+                }
+            }
+            _ => {}
+        });
+
+        found
     }
 
     fn gives_new(&self, function: &Function) -> bool {
@@ -274,7 +321,7 @@ fn gives(node: Node<'_>, given: &mut dyn FnMut(Local)) {
         // These change the list where it is.
         Node::Expression(Expression::Mutate(..) | Expression::SetElement(..))
         | Node::Statement(Statement::Append(..)) => {}
-        _ => super::borrow::changed_by(node, given),
+        _ => changed_by(node, given),
     }
 }
 
