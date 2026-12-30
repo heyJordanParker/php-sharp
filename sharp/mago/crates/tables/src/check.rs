@@ -820,7 +820,7 @@ impl Checker<'_> {
         }
         self.start(class, member);
         self.report.bodies += 1;
-        self.defaults(at, member);
+        self.default_values(at, member);
         if let Some(receiver) = self.declarations.members[member as usize].extends {
             self.this = self.hint(receiver, class, member);
             let called = self.declarations.classes[class as usize].receiver;
@@ -844,7 +844,7 @@ impl Checker<'_> {
     }
 
     /// The default of each parameter of the method at `at`, against what it takes.
-    fn defaults(&mut self, at: At, member: u32) {
+    fn default_values(&mut self, at: At, member: u32) {
         let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) else {
             return;
         };
