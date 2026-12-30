@@ -34,8 +34,6 @@ let_underscore_lock = "deny"
 large_enum_variant = "deny"
 
 [dependencies]
-# The red proof of the advisory check: a crate RUSTSEC-2020-0071 names, which no land merges.
-time01 = { package = "time", version = "=0.1.43" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 mago-database = { workspace = true }
