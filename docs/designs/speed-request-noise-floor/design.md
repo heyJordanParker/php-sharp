@@ -22,7 +22,7 @@ Deterministic-enough per-branch speed checks that never block unrelated merges o
 
 ## Current state
 
-`benchmark/sharp-perf/src/compare.rs` already supports both `bar: Option<f64>` and `floor: f64` (`growth > bar.max(noise) && metric.value - base > metric.floor`). However, `collector/cli.rs` and `collector/request.rs` set `bar = Some(1.0)` and `floor = 0.0`, and `compare` only compares a commit against its immediate base commit.
+`benchmark/sharp-perf/src/compare.rs` already supports both `bar: Option<f64>` and `floor: f64` (`growth > bar.max(noise) && metric.value - base > metric.floor`). However, `collector/cli.rs` sets `bar = Some(1.0)` and `floor = 0.0`, and `compare` only compares a commit against its immediate base commit. `collector/request.rs` counts ~40,000 instructions per request and has no measured `libxml2` jitter, so it keeps its existing bar unchanged.
 
 ## Root cause
 
@@ -32,7 +32,7 @@ Deterministic-enough per-branch speed checks that never block unrelated merges o
 
 Update `benchmark/sharp-perf/` with two small changes:
 
-1. **Per-branch noise floor:** Set `bar = Some(1.0005)` (0.05%) and `floor = 10_000.0` (10,000 instructions) on instruction-count metrics in `collector/cli.rs` and `collector/request.rs`. A branch rise is flagged only when `growth > bar.max(noise)` and `value - base > floor`.
+1. **Per-branch noise floor on `cli`:** Set `bar = Some(1.0005)` (0.05%) and `floor = 10_000.0` (10,000 instructions) on instruction-count metrics in `collector/cli.rs` only (`collector/request.rs` stays at its existing bar so its ~40,000-instruction count is never masked by a 10,000-instruction floor). A branch rise is flagged only when `growth > bar.max(noise)` and `value - base > floor`.
 2. **Pinned release baseline on `master`:** Record the last release commit in `history` (updated on each release). On `master` runs, compare against both the previous commit and the pinned release baseline using the same `0.05%` bar so twenty small sub-floor rises cannot accumulate unnoticed.
 
 ## Ways
@@ -55,7 +55,7 @@ Speed rise: cli.words_instructions: 4,240,000,000 is 1.0011 times the 4,235,391,
 
 ## Architecture
 
-`benchmark/sharp-perf/src/collector/{cli,request}.rs` sets `bar = Some(1.0005)` and `floor = 10_000.0` on instruction metrics. `benchmark/sharp-perf/src/compare.rs` and `history.rs` add an optional `--release-base <sha>` (or stored pinned release commit) checked on `master` runs.
+`benchmark/sharp-perf/src/collector/cli.rs` sets `bar = Some(1.0005)` and `floor = 10_000.0` on CLI instruction metrics (`collector/request.rs` is unchanged). `benchmark/sharp-perf/src/compare.rs` and `history.rs` add an optional `--release-base <sha>` (or stored pinned release commit) checked on `master` runs.
 
 ## sharp-perf, `benchmark/sharp-perf`
 
@@ -101,9 +101,10 @@ Owned by `benchmark/sharp-perf/` and CI workflow calls to `sharp-perf compare`.
 
 ## Done when
 
-1. `sharp-perf` uses `bar = Some(1.0005)` and `floor = 10_000.0` on instruction metrics and checks `master` against the pinned release baseline.
+1. `sharp-perf` uses `bar = Some(1.0005)` and `floor = 10_000.0` on `cli` instruction metrics (`request` unchanged) and checks `master` against the pinned release baseline.
 2. Unit tests and CI `SPEED_REQUEST` pass with no false rise on sub-10k jitter.
 
 ## Revisions
 
 - 1: First revision.
+- 2: Scope the 10,000-instruction floor and 0.05% bar to `collector/cli.rs` only; keep `collector/request.rs` at its existing bar since a 10,000-instruction floor would mask ~25% of a ~40,000-instruction request count.
