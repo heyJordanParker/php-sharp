@@ -60,6 +60,8 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
       lean: ${{ steps.lean.outputs.changed }}
+      cargo_deps: ${{ steps.cargo.outputs.changed }}
+      cargo_base: ${{ steps.cargo.outputs.base }}
       version: ${{ steps.version.outputs.version }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
@@ -100,7 +102,7 @@ jobs:
         with: *changes-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      # The root package's rust-version, which release.yml builds the binaries with, so MAGO_CHECKS and PLAIN_PHP test
+      # The root package's rust-version, which release.yml builds the binaries with, so SHARP_CHECKS and PLAIN_PHP test
       # that toolchain.
       - name: Read the toolchain sharp/mago/Cargo.toml's rust-version names
         id: rust
@@ -144,8 +146,24 @@ jobs:
           made_from="^sharp/mago/crates/sharp-lean/($library|$translator)\$"
           if grep -qE "$made_from" <<< "$files"; then changed=true; else changed=false; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      # SHARP_CHECKS scans the advisories a land adds only when the land changes a manifest, a lockfile or a deny.toml, so
+      # an advisory RustSec publishes after a branch started fails no land that leaves them alone. The commit it compares with
+      # is the one the push's changes start at, and a pull request's is its merge base with master.
+      - name: Find whether the commit changes a Cargo.toml, a Cargo.lock or a deny.toml
+        id: cargo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [[ -z $BASE ]]; then
+            BASE=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')
+          fi
+          files=$(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" --jq '.files[].filename')
+          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|deny\.toml)$' <<< "$files"; then changed=true; else changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
       # A commit of master builds at the version its release takes, which sharp/bin/version works out from its history,
-      # and BUILD_MAGO_ENGINE, BUILD_RELEASE, PLAIN_PHP and IMAGE build at it, so PUBLISH tags the images this run built.
+      # and BUILD_ENGINE, BUILD_RELEASE, PLAIN_PHP and IMAGE build at it, so PUBLISH tags the images this run built.
       # A land's own build is never released, so it carries a number no release uses.
       - name: Name the version the run builds at
         id: version
@@ -185,12 +203,12 @@ jobs:
   # where the bump rebuilt every Mago crate in each, so a run built the same code 8 times. The suites wait for it, so its
   # minutes are on every suite's path. sharp/bin/build-mago --engine --debug builds the one engine in the sharp/docker
   # image that the suites run on and sharp links, as the Mac job builds it, with the libphp.so php-http links, so it
-  # waits for no other build: it waited 4.8 minutes for BUILD_MAGO_ENGINE's on run 45834816959 (#955).
-  # sharp/bin/build-mago then builds sharp with every test binary, which MAGO's slices run, so Linux
+  # waits for no other build: it waited 4.8 minutes for BUILD_ENGINE's on run 45834816959 (#955).
+  # sharp/bin/build-mago then builds sharp with every test binary, which SHARP_TESTS' slices run, so Linux
   # builds Mago's dev target once per run, where Mago's own workflow's build job built it a second time for 122 seconds
   # on dfa6e7e2941's run. It also runs the checks of generated files, since one of them reads the header
   # the build generates, so they need this target: a job
-  # starts once every job it needs has ended, so the suites wait for them too. MAGO's slices run every test binary.
+  # starts once every job it needs has ended, so the suites wait for them too. SHARP_TESTS' slices run every test binary.
   BUILD_LINUX:
     needs: CHANGES
     runs-on: ubuntu-24.04
@@ -294,7 +312,7 @@ jobs:
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # Each library installs from its package, and a land run publishes the package of each one it built, as
-      # BUILD_MAGO_ENGINE's engine step does (#1568).
+      # BUILD_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -354,11 +372,11 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      # What MAGO's slices run: the test binaries build.json names, sharp and mago, which the tests run, build.json, and
+      # What SHARP_TESTS' slices run: the test binaries build.json names, sharp and mago, which the tests run, build.json, and
       # the standard library sharp compiled, which the tests install in their projects, and its code, which each test's
       # engine loads from beside the profile's folder. The binaries share most of their code,
       # and a 1 GB window over the whole tar compresses it once: zstd's default 128 MB window packed run 46666655279's
-      # 2.71 GB tar into 772 MB, and --long=30 packed it into 413 MB at 7.2 CPU-s against 6.8 (#1394). MAGO unpacks it
+      # 2.71 GB tar into 772 MB, and --long=30 packed it into 413 MB at 7.2 CPU-s against 6.8 (#1394). SHARP_TESTS unpacks it
       # with the same window.
       - name: Pack Mago's test binaries
         run: |
@@ -384,7 +402,7 @@ jobs:
         run: sharp/bin/check generated
       # sharp/bin/test's report of each suite's and each test's time, which the timeline shows as one step (#855). Its
       # run writes it to sharp/build/test-report.xml, in the checkout the sharp/docker image mounts.
-      # UPSTREAM_AND_HOSTS and ASAN repeat this step by its anchor, and LINUX's and MAGO's slices name theirs by their
+      # UPSTREAM_AND_HOSTS and ASAN repeat this step by its anchor, and LINUX's and SHARP_TESTS' slices name theirs by their
       # shard.
       - &upload-test-report
         name: Upload the test report
@@ -438,10 +456,10 @@ jobs:
       - *write-usage
 
   # The image of the .deb files .github/actions/engine-packages installs, made on each runner the engine builds on:
-  # BUILD_MAGO_ENGINE's and release.yml's x86_64 ubuntu-24.04, and release.yml's ubuntu-24.04-arm. BUILD_MAGO_ENGINE
+  # BUILD_ENGINE's and release.yml's x86_64 ubuntu-24.04, and release.yml's ubuntu-24.04-arm. BUILD_ENGINE
   # needs it, so the run's engine build installs the image its tree names, and
   # the land run makes the images release.yml's builds of its tree install: as base-images.yml's job in a workflow of
-  # its own, its push raced BUILD_MAGO_ENGINE's pull, which got "manifest unknown" 5 seconds before it (#1275). The
+  # its own, its push raced BUILD_ENGINE's pull, which got "manifest unknown" 5 seconds before it (#1275). The
   # action explains the tag, and a run whose tags the registry holds makes nothing.
   PACKAGES:
     if: *checked
@@ -487,12 +505,12 @@ jobs:
           end: true
 
   # The engine of each platform, which sharp/bin/build-mago --engine builds with the runtime image's flags from the
-  # static archives of the packages .github/actions/engine-packages installs. MAGO_CHECKS's release sharp links the
+  # static archives of the packages .github/actions/engine-packages installs. SHARP_CHECKS's release sharp links the
   # x86_64 engine, so SPEED counts a sharp on the engine users run, and IMAGE ships each platform's engine as built, so
   # the image compiles no PHP. It builds on Ubuntu 24.04, whose glibc 2.39 is older than the image's 2.41, so that sharp
   # and the engine's bin/php run in the image, where SPEED counts it, and on PLAIN_PHP's runner (#853). BUILD_LINUX's
   # sharp links BUILD_LINUX's own engine (#955).
-  BUILD_MAGO_ENGINE:
+  BUILD_ENGINE:
     needs: [CHANGES, PACKAGES]
     strategy:
       fail-fast: false
@@ -592,11 +610,11 @@ jobs:
   # builds the sharp and the mago, and writes the code with that mago, as it does for every engine it links. The sharp is
   # stripped here, once, and travels in the tar with its code: ARCHIVE lays the archive out from it, the runtime image
   # copies it as it is, and release.yml's archive takes it from master's run, kept as long as a release can read it,
-  # so the three hold one binary (#2825). Every run builds the x86_64 one, which MAGO_CHECKS' analyses, PLAIN_PHP and
+  # so the three hold one binary (#2825). Every run builds the x86_64 one, which SHARP_CHECKS' analyses, PLAIN_PHP and
   # a land run's SPEED run, so a pull request's run builds no aarch64 sharp.
   BUILD_RELEASE:
     name: BUILD_RELEASE (${{ matrix.architecture }})
-    needs: [CHANGES, BUILD_MAGO_ENGINE]
+    needs: [CHANGES, BUILD_ENGINE]
     if: *checked
     strategy:
       fail-fast: false
@@ -652,7 +670,7 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
-      # The sharp this job builds reports the run's version, as BUILD_MAGO_ENGINE's engine does, since the runtime images
+      # The sharp this job builds reports the run's version, as BUILD_ENGINE's engine does, since the runtime images
       # hold it and a project pinned to the release refuses one that reports another. A pull request's run has none, and
       # reports the tree's 0.0.0 (#2813).
       - name: Name the release the sharp reports
@@ -737,8 +755,8 @@ jobs:
   # 24.04, whose glibc 2.39 is older than the 2.41 of the sharp/docker image's Debian, so the sharp runs in that image,
   # where SPEED counts it, and on PLAIN_PHP's runner. On ubuntu-latest, Ubuntu 26.04 since November 2026, it needed
   # glibc 2.43, and SPEED failed on run 45139352435 with "version `GLIBC_2.43' not found". The workspace's tests run in
-  # MAGO, on BUILD_LINUX's build, and on macOS in MAC_TESTS.
-  MAGO_CHECKS:
+  # SHARP_TESTS, on BUILD_LINUX's build, and on macOS in MAC_TESTS.
+  SHARP_CHECKS:
     needs: [CHANGES, BUILD_RELEASE]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -756,15 +774,13 @@ jobs:
         timeout-minutes: 1 # its longest: 11 s
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &mago-checks-checkout
+        with: &sharp-checks-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
             /rust-toolchain.toml
             /sharp/bin/
-            # The tests of sharp/bin/land ask sharp/docker/publish which images a land needs.
-            /sharp/docker/
             /.gitignore
             /sharp/.gitignore
             /sharp/.cargo/
@@ -784,7 +800,7 @@ jobs:
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *mago-checks-checkout
+        with: *sharp-checks-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -808,7 +824,7 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
-      # Into the target folder sharp/bin/check mago-checks reads the release sharp from, as PLAIN_PHP downloads it.
+      # Into the target folder sharp/bin/check sharp-checks reads the release sharp from, as PLAIN_PHP downloads it.
       - name: Download the release sharp BUILD_RELEASE built
         env:
           GH_TOKEN: ${{ github.token }}
@@ -816,16 +832,23 @@ jobs:
       # The artifact keeps no file mode.
       - name: Make the binary executable
         run: chmod +x "$RUNNER_TEMP/target/release/sharp"
-      # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
-      # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
-      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the release sharp, which builds a
-      # copy of the standard library and of the PHP SDK and checks each tracked .sharp file's format, with the issues as
-      # annotations.
+      # The RustSec database is the live one, so a land that changes no manifest, lockfile or deny.toml reads none of it, and
+      # one that does fails only on an advisory its commits add, which sharp/bin/check advisories finds with the database
+      # fetched once. advisories.yml scans master every day, and release.yml scans each release.
+      - name: The lockfiles hold no advisory the commit before this land's changes lacked
+        if: needs.CHANGES.outputs.cargo_deps == 'true'
+        env:
+          BASE: ${{ needs.CHANGES.outputs.cargo_base }}
+        run: sharp/bin/check advisories --base "$BASE"
+      # sharp/bin/check sharp-checks runs them, as it does on a machine: typos, cargo hakari's check of the workspace-hack
+      # crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no file watcher in the bridge, the PHP SDK's generated
+      # NodeKind and rustfmt, then the release sharp, which builds a copy of the standard library and of the PHP SDK and
+      # checks each tracked .sharp file's format, with the issues as annotations.
       - name: Mago's checks, and the build and format check on the release sharp
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
           MAGO_REPORTING_FORMAT: github
-        run: sharp/bin/check mago-checks
+        run: sharp/bin/check sharp-checks
       # sharp/grammar's colors against the words the release sharp reads in every example of docs/spec.md.
       - name: The grammar colors each word as the parser reads it
         run: |
@@ -1009,7 +1032,7 @@ jobs:
   # sharp/bin/test explains. The last slice also runs the census, the differential and the projects sharp new writes. A hosted runner can be
   # 1.9 times slower than another on the same slice: LINUX (2/2) on an AMD EPYC 7763 ran its 246 s of modes in 474 s on
   # run 45038360121. The test jobs after BUILD_LINUX run in 8 slots, where 14 asked for a slot at once and waited up to
-  # 13 minutes for one on staging run 46050402034, and the MAGO_CHECKS chain or the Mac ends after them (#957).
+  # 13 minutes for one on staging run 46050402034, and the SHARP_CHECKS chain or the Mac ends after them (#957).
   # LINUX runs in every run, a pull request's too, so a change that breaks a PHP# test fails its own pull request and
   # never reaches a land run, whose failure holds its landing until a fix lands: from 12-05 to
   # 12-09, 19 of the 47 failed or cancelled staging runs failed on "Test PHP#" or "Test PHP# and sharp's workspace"
@@ -1135,8 +1158,8 @@ jobs:
   # the seconds sharp/baseline/seconds lists, by exact name, on BUILD_LINUX's test binaries. BUILD_LINUX runs the doc
   # tests, which need its target. When BUILD_LINUX ran a slice itself, the suites started 376 s
   # after its last upload, on run 45016081891. Three slices, as LINUX's two explain (#957).
-  MAGO:
-    name: MAGO (${{ matrix.shard }}/3)
+  SHARP_TESTS:
+    name: SHARP_TESTS (${{ matrix.shard }}/3)
     needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1319,7 +1342,7 @@ jobs:
   # master's own run counted it.
   SPEED_REQUEST:
     if: *land
-    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
+    needs: [CHANGES, BUILD_LINUX, SHARP_CHECKS]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1584,7 +1607,7 @@ jobs:
   # so neither waits on the other's job.
   PHP_HTTP:
     name: PHP_HTTP (${{ matrix.architecture }})
-    needs: [CHANGES, BUILD_MAGO_ENGINE]
+    needs: [CHANGES, BUILD_ENGINE]
     if: *checked
     strategy:
       fail-fast: false
@@ -1674,7 +1697,7 @@ jobs:
   # ARCHIVE.
   ARCHIVE:
     name: ARCHIVE (${{ matrix.architecture }})
-    needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_RELEASE, PHP_HTTP]
+    needs: [CHANGES, BUILD_ENGINE, BUILD_RELEASE, PHP_HTTP]
     if: *land
     strategy:
       fail-fast: false
@@ -1966,6 +1989,7 @@ jobs:
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
+            /sharp/mago/.rustfmt.toml
             /sharp/mago/Cargo.toml
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
@@ -2167,7 +2191,7 @@ jobs:
             fi
           done < "$RUNNER_TEMP/left"
   # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
-  # ARCHIVE, IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
+  # ARCHIVE, IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, SHARP_CHECKS and
   # PLAIN_PHP, which runs sharp from Composer on plain PHP, and SPEED, which counts what proving and compiling cost
   # (#853) and fails a rise past its bar, skipped on a pull request too, since it runs only in a land run (#2465).
   CI_PASSED:
@@ -2175,15 +2199,15 @@ jobs:
     needs:
       - CHANGES
       - PACKAGES
-      - BUILD_MAGO_ENGINE
+      - BUILD_ENGINE
       - BUILD_RELEASE
       - BUILD_LINUX
       - BUILD_LINUX_PACKAGES
-      - MAGO_CHECKS
+      - SHARP_CHECKS
       - PLAIN_PHP
       - SPEED
       - LINUX
-      - MAGO
+      - SHARP_TESTS
       - UPSTREAM_AND_HOSTS
       - SPEC
       - WORKFLOWS
@@ -2300,7 +2324,7 @@ jobs:
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
   # and calls into each one, at the run's version, and release.yml's PUBLISH tags the images master's run built.
   IMAGE:
-    needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_RELEASE, PHP_HTTP]
+    needs: [CHANGES, BUILD_ENGINE, BUILD_RELEASE, PHP_HTTP]
     if: *land
     uses: ./.github/workflows/image.yml
     with:
