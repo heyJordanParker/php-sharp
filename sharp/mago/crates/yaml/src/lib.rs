@@ -1,4 +1,5 @@
-//! Reads one YAML 1.2 document with its core schema, as a tree that knows where each node stands.
+//! Reads one YAML 1.2 document with its core schema, as a tree that knows where each node stands, and writes
+//! `sharp.lock`.
 
 use std::borrow::Cow;
 
@@ -12,6 +13,7 @@ use saphyr_parser::Span;
 use saphyr_parser::Tag;
 use serde::Serialize;
 use serde::Serializer;
+use serde_json::Value as Json;
 
 /// How deep a document nests at most.
 const DEPTH: usize = 512;
@@ -219,6 +221,115 @@ impl<'text> Reader<'text> {
 
         Ok(node)
     }
+}
+
+/// Writes `value` as a block document, each map's keys in the order it holds them. A string is plain where it reads
+/// back as itself, and single-quoted where it wouldn't.
+#[must_use]
+pub fn write(value: &Json) -> String {
+    let mut text = String::new();
+    match value {
+        Json::Object(entries) if !entries.is_empty() => write_map(&mut text, entries, 0, false),
+        Json::Array(values) if !values.is_empty() => write_list(&mut text, values, 0, false),
+        _ => {
+            text.push_str(&inline(value));
+            text.push('\n');
+        }
+    }
+
+    text
+}
+
+/// The entries of a map, each on its line at `indent`, the first one behind a list's dash when `dashed`.
+fn write_map(text: &mut String, entries: &serde_json::Map<String, Json>, indent: usize, dashed: bool) {
+    for (at, (key, value)) in entries.iter().enumerate() {
+        if at > 0 || !dashed {
+            text.extend(std::iter::repeat_n(' ', indent));
+        }
+        text.push_str(&quoted(key));
+        text.push(':');
+        match value {
+            Json::Object(inner) if !inner.is_empty() => {
+                text.push('\n');
+                write_map(text, inner, indent + 2, false);
+            }
+            // A list under a key stands at the key's own indent.
+            Json::Array(values) if !values.is_empty() => {
+                text.push('\n');
+                write_list(text, values, indent, false);
+            }
+            _ => {
+                text.push(' ');
+                text.push_str(&inline(value));
+                text.push('\n');
+            }
+        }
+    }
+}
+
+fn write_list(text: &mut String, values: &[Json], indent: usize, dashed: bool) {
+    for (at, value) in values.iter().enumerate() {
+        if at > 0 || !dashed {
+            text.extend(std::iter::repeat_n(' ', indent));
+        }
+        text.push_str("- ");
+        match value {
+            Json::Object(entries) if !entries.is_empty() => write_map(text, entries, indent + 2, true),
+            Json::Array(inner) if !inner.is_empty() => write_list(text, inner, indent + 2, true),
+            _ => {
+                text.push_str(&inline(value));
+                text.push('\n');
+            }
+        }
+    }
+}
+
+/// A value that stands on its line: a scalar, or an empty list or map.
+fn inline(value: &Json) -> Cow<'_, str> {
+    match value {
+        Json::String(text) => quoted(text),
+        other => Cow::Owned(other.to_string()),
+    }
+}
+
+fn quoted(text: &str) -> Cow<'_, str> {
+    // JSON's escapes are those of a double-quoted YAML scalar.
+    if text.chars().any(char::is_control) {
+        return Cow::Owned(Json::from(text).to_string());
+    }
+    if is_plain(text) {
+        return Cow::Borrowed(text);
+    }
+
+    Cow::Owned(format!("'{}'", text.replace('\'', "''")))
+}
+
+/// Whether `text`, written as it is in a block, reads back as this string.
+fn is_plain(text: &str) -> bool {
+    let mut characters = text.chars();
+    let first = characters.next();
+    let second = characters.next();
+    let indicated = match first {
+        Some('#' | ',' | '[' | ']' | '{' | '}' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`') => true,
+        Some('?' | ':' | '-') => second.is_none_or(|next| next == ' '),
+        Some(_) => false,
+        None => true,
+    };
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    // A signed `0x`, `0o` or `0b` number, and `0b` alone, are whole numbers to a YAML 1.1 reader, so they are quoted.
+    let radix = [("0x", 16), ("0o", 8), ("0b", 2)].into_iter().any(|(prefix, radix)| {
+        unsigned.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|d| d.is_digit(radix)))
+    });
+
+    !indicated
+        && !text.starts_with(' ')
+        && !text.ends_with([' ', ':'])
+        && !text.starts_with("---")
+        && !text.starts_with("...")
+        && !text.contains(": ")
+        && !text.contains(" #")
+        && !radix
+        && matches!(plain(text), Value::Text(_))
 }
 
 /// The text a key stands under: a whole number's digits are the same key as the text of them.

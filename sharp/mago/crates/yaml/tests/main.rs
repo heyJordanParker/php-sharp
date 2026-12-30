@@ -56,3 +56,20 @@ fn aliases_that_grow_past_the_limit_are_refused() {
 
     assert!(refused(&text).ends_with("holds more than 10000000 values, its aliases included"));
 }
+
+#[test]
+fn writes_a_block_document_that_quotes_only_what_would_read_as_something_else() {
+    let lock = serde_json::json!({
+        "version": 1,
+        "packages": [{"composer": "a/b", "version": "1.0", "features": [], "require": {"php": ">=8.1", "c/d": "*"}}],
+        "others": ["3.0.2", "yes", "007", "true", "a: b", "it's", "h1:x="],
+        "a:": {}
+    });
+
+    assert_eq!(
+        sharp_yaml::write(&lock),
+        "version: 1\npackages:\n- composer: a/b\n  version: '1.0'\n  features: []\n  require:\n    \
+         php: '>=8.1'\n    c/d: '*'\nothers:\n- 3.0.2\n- yes\n- '007'\n- 'true'\n- 'a: b'\n- it's\n\
+         - h1:x=\n'a:': {}\n"
+    );
+}

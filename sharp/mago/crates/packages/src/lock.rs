@@ -312,12 +312,9 @@ impl Lock {
     ///
     /// When the lock can't be written as YAML.
     pub fn text(&self) -> Result<String, String> {
-        // YAML 1.2's quoting, each string on its own line.
-        let options =
-            serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true, prefer_block_scalars: false };
+        let lock = serde_json::to_value(self).map_err(|error| format!("sharp.lock can't be written: {error}."))?;
 
-        serde_saphyr::to_string_with_options(self, options)
-            .map_err(|error| format!("sharp.lock can't be written: {error}."))
+        Ok(sharp_yaml::write(&lock))
     }
 
     /// The version each package is locked at, for a solve to keep.
