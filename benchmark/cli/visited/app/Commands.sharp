@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Set<string> seen = [];
+        let x = 0;
+        let y = 0;
+        let turn = 9;
+        let repeats = 0;
+        for (let i = 0; i < 200000; i++) {
+            turn = turn * 48271 % 2147483647;
+            const way = turn % 4;
+            x += way == 0 ? 1 : way == 1 ? -1 : 0;
+            y += way == 2 ? 1 : way == 3 ? -1 : 0;
+            const key = `${x},${y}`;
+            if (seen.contains(key)) {
+                repeats++;
+            } else {
+                seen.add(key);
+            }
+        }
+        this.console.writeLine(`${seen.count()} ${repeats} ${x} ${y}`);
+
+        return ExitCode.success;
+    }
+}

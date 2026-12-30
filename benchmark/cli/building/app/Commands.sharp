@@ -1,0 +1,58 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const needs = new Map<string, List<string>>();
+        let x = 23;
+        for (let i = 0; i < 12000; i++) {
+            List<string> before = [];
+            for (let j = 0; j < 3 && i > 0; j++) {
+                x = x * 48271 % 2147483647;
+                before.add(`part${x % i}`);
+            }
+            needs[`part${i}`] = before;
+        }
+        const waits = new Map<string, int>();
+        const feeds = new Map<string, List<string>>();
+        for (const [name, before] of needs) {
+            waits[name] = before.count();
+            for (const other of before) {
+                let next = feeds[other] ?? [];
+                next.add(name);
+                feeds[other] = next;
+            }
+        }
+        List<string> ready = [];
+        for (const [name, count] of waits) {
+            if (count == 0) {
+                ready.add(name);
+            }
+        }
+        let sum = 0;
+        let order = 0;
+        while (ready.isNotEmpty()) {
+            const name = ready.removeLast();
+            order++;
+            sum = (sum * 31 + name.length() * order) % 1000000007;
+            for (const next of feeds[name] ?? []) {
+                const left = (waits[next] ?? 0) - 1;
+                waits[next] = left;
+                if (left == 0) {
+                    ready.add(next);
+                }
+            }
+        }
+        this.console.writeLine(`${order} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

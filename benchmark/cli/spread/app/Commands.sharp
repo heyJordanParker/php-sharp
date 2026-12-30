@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Math;
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<float> values = [];
+        let x = 29;
+        for (let i = 0; i < 200000; i++) {
+            x = x * 48271 % 2147483647;
+            values.add(x % 100000 / 7.0);
+        }
+        const count = values.count();
+        const mean = values.sumOf(value => value) / count;
+        const spread = Math.sqrt(values.sumOf(value => (value - mean) * (value - mean)) / count);
+        const ordered = values.sortedBy(value => value);
+        const middle = (ordered[count / 2 - 1] + ordered[count / 2]) / 2;
+        const high = ordered[count * 95 / 100];
+        const near = values.filter(value => value > mean - spread && value < mean + spread).count();
+        const largest = values.maxBy(value => value) - values.minBy(value => value);
+        this.console.writeLine(`${mean.round(3)} ${spread.round(3)} ${middle.round(3)} ${high.round(3)} ${near} ${largest.round(3)}`);
+
+        return ExitCode.success;
+    }
+}

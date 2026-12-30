@@ -1,0 +1,62 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Vector seen(List<Sphere> spheres, Vector from, Vector way, int depth)
+    {
+        let nearest = -1.0;
+        let found = -1;
+        for (let at = 0; at < spheres.count(); at++) {
+            const far = spheres[at].reached(from, way);
+            if (far > 0.0 && (found < 0 || far < nearest)) {
+                nearest = far;
+                found = at;
+            }
+        }
+        if (found < 0) {
+            const height = 0.5 * (way.y + 1.0);
+
+            return Vector.of(1.0, 1.0, 1.0) * (1.0 - height) + Vector.of(0.5, 0.7, 1.0) * height;
+        }
+        const sphere = spheres[found];
+        const spot = from + way * nearest;
+        const normal = (spot - sphere.center).unit();
+        const light = normal.dot(Vector.of(0.5, 0.8, -0.4));
+        const own = sphere.color * (0.1 + (light > 0.0 ? light : 0.0));
+        if (depth == 0) {
+            return own;
+        }
+        const other = Commands.seen(spheres, spot, way.mirrored(normal), depth - 1);
+
+        return own * (1.0 - sphere.shine) + other * sphere.shine;
+    }
+
+    public ExitCode main()
+    {
+        const spheres = [
+            new Sphere(Vector.of(0.0, 0.0, 4.0), 1.0, Vector.of(1.0, 0.3, 0.2), 0.4),
+            new Sphere(Vector.of(1.5, 0.5, 5.0), 1.2, Vector.of(0.2, 0.9, 0.3), 0.3),
+            new Sphere(Vector.of(-1.6, 0.2, 3.5), 0.7, Vector.of(0.2, 0.4, 1.0), 0.5),
+            new Sphere(Vector.of(0.0, -101.2, 4.0), 100.0, Vector.of(0.8, 0.8, 0.7), 0.1),
+        ];
+        const width = 160;
+        const height = 100;
+        let sum = Vector.of(0.0, 0.0, 0.0);
+        for (let row = 0; row < height; row++) {
+            for (let column = 0; column < width; column++) {
+                const way = Vector.of((column - 80) / 80.0, (50 - row) / 80.0, 1.5).unit();
+                sum = sum + Commands.seen(spheres, Vector.of(0.0, 0.0, 0.0), way, 4);
+            }
+        }
+        this.console.writeLine(`${sum.x.round(6)} ${sum.y.round(6)} ${sum.z.round(6)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,66 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<[string, string]> named(Node node, string code)
+    {
+        const left = node.left;
+        const right = node.right;
+        if (left == null || right == null) {
+            return [[node.letter, code]];
+        }
+
+        let codes = Commands.named(left, `${code}0`);
+        for (const other of Commands.named(right, `${code}1`)) {
+            codes.add(other);
+        }
+
+        return codes;
+    }
+
+    public ExitCode main()
+    {
+        const letters = "abcdefghijklmnopqrstuvwxyz    eeeettaao".characters();
+        let text = "";
+        let x = 5;
+        for (let i = 0; i < 60000; i++) {
+            x = x * 48271 % 2147483647;
+            text += letters[x % 39];
+        }
+        const counts = new Map<string, int>();
+        for (const letter of text.characters()) {
+            counts[letter] = (counts[letter] ?? 0) + 1;
+        }
+        List<Node> nodes = [];
+        for (const [letter, count] of counts) {
+            nodes.add(new Node(count, letter, null, null));
+        }
+        while (nodes.count() > 1) {
+            nodes = nodes.sortedBy(node => -node.weight * 1000 - (node.letter.isEmpty() ? 0 : 1));
+            const one = nodes.removeLast();
+            const two = nodes.removeLast();
+            nodes.add(new Node(one.weight + two.weight, "", one, two));
+        }
+        const codes = new Map<string, string>();
+        for (const [letter, code] of Commands.named(nodes[0], "")) {
+            codes[letter] = code;
+        }
+        let bits = 0;
+        let ones = 0;
+        for (const letter of text.characters()) {
+            const code = codes[letter] ?? "";
+            bits += code.length();
+            ones += code.startsWith("1") ? 1 : 0;
+        }
+        this.console.writeLine(`${bits} ${ones} ${codes.count()}`);
+
+        return ExitCode.success;
+    }
+}

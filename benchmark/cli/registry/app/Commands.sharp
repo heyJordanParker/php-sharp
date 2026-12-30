@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const names = new Map<string, int>();
+        let x = 7;
+        for (let i = 0; i < 300000; i++) {
+            x = x * 48271 % 2147483647;
+            names[`customer-${x}@example.com`] = i;
+        }
+        let sum = 0;
+        x = 7;
+        for (let i = 0; i < 300000; i++) {
+            x = x * 48271 % 2147483647;
+            sum = (sum + (names[`customer-${x + i % 2}@example.com`] ?? 1) * 7) % 1000000007;
+        }
+        this.console.writeLine(`${names.count()} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

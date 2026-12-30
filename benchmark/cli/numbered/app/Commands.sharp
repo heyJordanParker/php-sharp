@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const squares = new Map<int, int>();
+        let x = 7;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            squares[x] = i;
+        }
+        let sum = 0;
+        x = 7;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            sum = (sum + (squares[x] ?? 0) * (i % 5)) % 1000000007;
+            sum += (squares[i] ?? -1) >= 0 ? 1 : 0;
+        }
+        this.console.writeLine(`${squares.count()} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

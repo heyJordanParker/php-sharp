@@ -1,0 +1,28 @@
+namespace App;
+
+internal class Complex
+{
+    internal Complex(
+        internal float real { get; },
+        internal float other { get; },
+    ) {}
+
+    internal Complex plus(Complex by) => new Complex(this.real + by.real, this.other + by.other);
+
+    internal Complex minus(Complex by) => new Complex(this.real - by.real, this.other - by.other);
+
+    internal Complex times(Complex by) =>
+        new Complex(this.real * by.real - this.other * by.other, this.real * by.other + this.other * by.real);
+
+    internal Complex over(Complex by)
+    {
+        const size = by.size();
+
+        return new Complex(
+            (this.real * by.real + this.other * by.other) / size,
+            (this.other * by.real - this.real * by.other) / size,
+        );
+    }
+
+    internal float size() => this.real * this.real + this.other * this.other;
+}

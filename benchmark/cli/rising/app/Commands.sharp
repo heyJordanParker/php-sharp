@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> ends = [];
+        let x = 11;
+        for (let i = 0; i < 300000; i++) {
+            x = x * 48271 % 2147483647;
+            const value = x % 1000000 + i;
+            let low = 0;
+            let high = ends.count();
+            while (low < high) {
+                const middle = (low + high) / 2;
+                if (ends[middle] < value) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            if (low == ends.count()) {
+                ends.add(value);
+            } else {
+                ends[low] = value;
+            }
+        }
+        this.console.writeLine(`${ends.count()} ${ends[ends.count() / 2]}`);
+
+        return ExitCode.success;
+    }
+}

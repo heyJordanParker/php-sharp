@@ -1,0 +1,22 @@
+namespace App;
+
+internal struct Vector
+{
+    internal float x { get; init; }
+    internal float y { get; init; }
+    internal float z { get; init; }
+
+    internal static Vector of(float x, float y, float z) => new Vector { x: x, y: y, z: z };
+
+    public static Vector operator +(Vector one, Vector two) => Vector.of(one.x + two.x, one.y + two.y, one.z + two.z);
+
+    public static Vector operator -(Vector one, Vector two) => Vector.of(one.x - two.x, one.y - two.y, one.z - two.z);
+
+    public static Vector operator *(Vector one, float by) => Vector.of(one.x * by, one.y * by, one.z * by);
+
+    internal float dot(Vector other) => this.x * other.x + this.y * other.y + this.z * other.z;
+
+    internal Vector unit() => this * (1.0 / Math.sqrt(this.dot(this)));
+
+    internal Vector mirrored(Vector normal) => this - normal * (2.0 * this.dot(normal));
+}

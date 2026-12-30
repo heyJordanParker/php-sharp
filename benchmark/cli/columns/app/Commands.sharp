@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let last = "";
+        for (let i = 0; i < 40000; i++) {
+            const price = i * 37 % 100000 / 7.0;
+            const name = `item ${i % 1000}`;
+            last = `${name.padEnd(12)}|${price.format(2).padStart(12)}|${(i * 7919).format().padStart(14, ".")}|${price.round(1)}`;
+            sum += last.length();
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

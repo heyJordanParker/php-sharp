@@ -1,0 +1,29 @@
+namespace App;
+
+internal struct Fraction
+{
+    internal int over { get; init; }
+    internal int under { get; init; }
+
+    internal static Fraction of(int over, int under)
+    {
+        let one = over.abs();
+        let two = under;
+        while (two != 0) {
+            const rest = one % two;
+            one = two;
+            two = rest;
+        }
+        const by = one == 0 ? 1 : one;
+
+        return new Fraction { over: over / by, under: under / by };
+    }
+
+    public static Fraction operator +(Fraction one, Fraction two) =>
+        Fraction.of(one.over * two.under + two.over * one.under, one.under * two.under);
+
+    public static Fraction operator *(Fraction one, Fraction two) =>
+        Fraction.of(one.over * two.over, one.under * two.under);
+
+    internal bool isBelow(Fraction other) => this.over * other.under < other.over * this.under;
+}

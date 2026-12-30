@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int checked(string line)
+    {
+        List<int> stack = [];
+        let at = 0;
+        for (const letter of line.characters()) {
+            at++;
+            const opens = "([{".indexOf(letter);
+            const closes = ")]}".indexOf(letter);
+            if (opens != null) {
+                stack.add(opens);
+            } else if (closes != null && (stack.isEmpty() || stack.removeLast() != closes)) {
+                return at;
+            }
+        }
+
+        return stack.count() * 100;
+    }
+
+    public ExitCode main()
+    {
+        const kinds = ["(", "[", "{", ")", "]", "}", "a", "b"];
+        let x = 17;
+        let sum = 0;
+        for (let round = 0; round < 3000; round++) {
+            let line = "";
+            let open = 0;
+            for (let i = 0; i < 40; i++) {
+                x = x * 48271 % 2147483647;
+                line += kinds[open > 0 && x % 3 == 0 ? 3 + x % 5 : x % 8];
+                open += x % 2;
+            }
+            sum += Commands.checked(line);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}
