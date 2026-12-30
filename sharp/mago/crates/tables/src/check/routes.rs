@@ -33,10 +33,8 @@ impl Checker<'_> {
                     continue;
                 };
                 let called = self.name(class);
-                if {
-                    let short = self.short_name(called);
-                    self.text(short) != b"RoutePath"
-                } {
+                let short = self.short_name(called);
+                if self.text(short) != b"RoutePath" {
                     continue;
                 }
                 let first = self
