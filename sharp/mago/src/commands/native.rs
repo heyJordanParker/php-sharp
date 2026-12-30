@@ -216,6 +216,7 @@ impl NativeCommand {
                             used.extend(raw);
                             continue 'program;
                         }
+                        eprintln!("DEBUG2 made {:?} classes {:?}", made.iter().map(|m| String::from_utf8_lossy(&m.name).into_owned()).collect::<Vec<_>>(), program.classes.iter().filter(|c| c.name.to_ascii_lowercase().windows(9).any(|w| w == b"paginated")).map(|c| String::from_utf8_lossy(&c.name).into_owned()).collect::<Vec<_>>());
                         let made: Vec<_> =
                             made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
                         mago_native::package::join(
