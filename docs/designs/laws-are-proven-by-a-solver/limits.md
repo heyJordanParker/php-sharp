@@ -50,7 +50,11 @@ Settings tried on that case, each with the same 641,000 steps:
 - `smt.array.weak=true`: 9.85 seconds, no change.
 - `smt.array.extensional=false`: ends at 27,163 steps in 0.006 seconds, with `incomplete (theory_array)`, which is no verdict.
 
-The last one ends the case, and costs verdicts: with it the 830 true laws are still proven, but the false twins leave 14 laws open in place of 8 and 3 laws lose all their values, and the small project `s-filter-twice` ends open at 278,654 steps. So no setting I tried makes the array work count, and I do not propose one. Whether a part of Z3 reports a count of that work is not answered here, since it needs Z3's own source and a patch to it.
+The last one ends the case, and costs verdicts: with it the 830 true laws are still proven, but the false twins leave 14 laws open in place of 8 and 3 laws lose all their values, and the small project `s-filter-twice` ends open at 278,654 steps. It stays out.
+
+**Where Z3 counts, read in its source at tag z3-5.5.0.** A step is one call of `reslimit::inc` (`src/util/rlimit.cpp:41`). The solver makes it in `context::get_cancel_flag` (`src/smt/smt_context.cpp:105-111`, the call on line 110), which the search, each item of the propagation queues (lines 1440 and 1458) and each round of final checks call once. `theory_array_full.cpp` and `theory_array_base.cpp` never call it, so when the array theory builds the axioms of a lambda (`instantiate_default_lambda_def_axiom`, `theory_array_full.cpp:794`, called at line 1074 of `propagate`), each axiom is a clause and costs no step of its own. A case that builds 26,000 of them is charged for the few propagations that follow. The rest of Z3 that charges (`theory_lra.cpp:4722`, `smt_model_finder.cpp:471`) is not on this path.
+
+**Why our laws make lambdas.** A list is an array and a length. The operations that build a list from another one, the join of two lists (`list_join`), the slice (`seq.extract`), the merge of two maps and the values of a map, define the new array point by point, and a lambda is the only way to say that without a quantifier. An encoding with no lambda would say it with a `forall` over the place, which Z3 instantiates by its own search, and that is another part of Z3 that I have not measured. So the lambdas are not an accident of the encoding. Whether a quantified one gives the same verdicts within the count is the next thing to measure, and it is not measured yet.
 
 ## What the laws cost, and what they do not
 
