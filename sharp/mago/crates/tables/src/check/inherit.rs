@@ -1,6 +1,7 @@
 //! What a class takes from the classes and interfaces above it, spec sections 6.1 and 22.
 
 use super::*;
+use crate::declarations::Access;
 
 impl Checker<'_> {
     pub(super) fn inheritance(&mut self) {
@@ -33,7 +34,7 @@ impl Checker<'_> {
         (self.declarations.classes[class as usize].at.file as usize) < self.tables.files.len()
     }
 
-    fn written(&self, member: u32, word: &[u8]) -> bool {
+    fn says(&self, member: u32, word: &[u8]) -> bool {
         let declared = &self.declarations.members[member as usize];
         match declared.sort {
             Sort::Method => self.modified(declared.at, word),
@@ -65,12 +66,12 @@ impl Checker<'_> {
             return false;
         }
         if declared.sort == Sort::Constant {
-            return self.written(member, b"final");
+            return self.says(member, b"final");
         }
 
-        !(self.written(member, b"virtual")
-            || self.written(member, b"abstract")
-            || self.written(member, b"override") && !self.written(member, b"final"))
+        !(self.says(member, b"virtual")
+            || self.says(member, b"abstract")
+            || self.says(member, b"override") && !self.says(member, b"final"))
     }
 
     /// How widely `member` is reached, from `private` up to `public`.
@@ -82,7 +83,7 @@ impl Checker<'_> {
             0
         } else if declared.internal {
             1
-        } else if self.written(member, b"protected") {
+        } else if self.says(member, b"protected") {
             2
         } else {
             3
@@ -115,7 +116,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let overrides = sort != Sort::Constant && self.written(member, b"override");
+        let overrides = sort != Sort::Constant && self.says(member, b"override");
         // A method with no body in an interface is implemented, and is replaced by nothing.
         if overrides
             && above.iter().all(|&(one, _)| self.of_interface(one) && self.bodiless(one))
