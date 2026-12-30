@@ -2537,7 +2537,8 @@ impl Tables {
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
-        let start = if entry == web::ENTRY { mir::Function { name: web::START.to_vec(), ..start } } else { start };
+        let start =
+            if entry == web::ENTRY && !tests { mir::Function { name: web::START.to_vec(), ..start } } else { start };
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
 
