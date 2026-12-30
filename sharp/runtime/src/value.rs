@@ -887,6 +887,24 @@ impl<T: 'static> Deref for List<T> {
     }
 }
 
+impl<T: 'static> List<T> {
+    /// The list of the `count` elements at `values`, copied as one piece of memory: a program that writes a few of them
+    /// takes this in, and knows them and their number then.
+    ///
+    /// # Safety
+    ///
+    /// `values` points at `count` elements, which the caller gives up.
+    unsafe fn copied(values: *const T, count: usize) -> Self {
+        let mut elements = Vec::with_capacity(count);
+        // SAFETY: there is room for `count` elements, and the caller's contract is above.
+        unsafe { std::ptr::copy_nonoverlapping(values, elements.as_mut_ptr(), count) };
+        // SAFETY: the elements were just written.
+        unsafe { elements.set_len(count) };
+
+        Self::new(elements)
+    }
+}
+
 /// The `List` of the `count` values at `values`, each an `int` or the bits of a `float`.
 ///
 /// # Safety
@@ -895,7 +913,7 @@ impl<T: 'static> Deref for List<T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> List<i64> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    unsafe { List::copied(values, count) }
 }
 
 /// The `List<bool>` of the `count` values at `values`.
@@ -906,7 +924,7 @@ pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> L
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> List<bool> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    unsafe { List::copied(values, count) }
 }
 
 /// The `List` of the `count` objects at `values`, whose holder it becomes.
@@ -916,10 +934,8 @@ pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> 
 /// `values` points at `count` references, which the caller gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: usize) -> List<Reference> {
-    // SAFETY: the caller's contract above.
-    let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
-    List::new(values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })).collect())
+    unsafe { List::copied(values, count) }
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.

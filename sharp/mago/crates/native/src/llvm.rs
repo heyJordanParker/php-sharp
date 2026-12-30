@@ -386,9 +386,10 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
-    let counting = Counting::new(context, module, &runtime, program.acyclic, false)?;
+    let destructs = program.classes.iter().any(|class| class.destructs);
+    let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, false)?;
     // The counts of the copy that `parallel()` runs.
-    let atomic = Counting::new(context, module, &runtime, program.acyclic, true)?;
+    let atomic = Counting::new(context, module, &runtime, program.acyclic, destructs, true)?;
     let mut classes = program
         .classes
         .iter()
@@ -1410,6 +1411,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         module: &'module Module<'context>,
         runtime: &Runtime<'context>,
         acyclic: bool,
+        destructs: bool,
         shared: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
@@ -1472,7 +1474,13 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let own = if shared { layouts::SHARED_DROP } else { 0 };
                 let drop = builder.build_struct_gep(entries, table, own, "")?;
                 let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
-                builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                let frees = builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                // What frees an object keeps no address of it, but a `__destruct` may. LLVM knows then what stands in a new
+                // object that nothing else holds, whatever the code calls.
+                if function == release_plain || !destructs {
+                    let captures = Attribute::get_named_enum_kind_id("captures");
+                    frees.add_attribute(AttributeLoc::Param(0), context.create_enum_attribute(captures, 0));
+                }
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
                 if quiet {

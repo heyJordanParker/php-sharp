@@ -531,7 +531,7 @@ unsafe impl GlobalAlloc for Heap {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if let Source::Piece(size) = source(layout) {
-            return take(size);
+            return sharp_allocate(size);
         }
 
         larger(layout)
@@ -540,7 +540,7 @@ unsafe impl GlobalAlloc for Heap {
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let (memory, zeros) = match source(layout) {
-            Source::Piece(size) => (take(size), false),
+            Source::Piece(size) => (sharp_allocate(size), false),
             Source::Pages(pages) => {
                 count(signed(layout.size()));
 
@@ -567,7 +567,7 @@ unsafe impl GlobalAlloc for Heap {
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         if let Source::Piece(size) = source(layout) {
             // SAFETY: the caller's contract.
-            return unsafe { give(memory, size) };
+            return unsafe { sharp_free(memory, size) };
         }
         // SAFETY: the caller's contract.
         unsafe { give_larger(memory, layout) };
@@ -681,7 +681,11 @@ unsafe fn give_larger(memory: *mut u8, layout: Layout) {
 }
 
 /// The memory of one of compiled code's objects, which holds anything. It gives no null.
+///
+/// It stays a call until a program and the runtime are optimized, so LLVM knows that the memory is new, and leaves out an
+/// object that nothing reads.
 #[unsafe(no_mangle)]
+#[inline(never)]
 pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
     if size <= LARGEST { take(size) } else { large(size) }
 }
@@ -692,6 +696,7 @@ pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
 ///
 /// [`sharp_allocate`] gave it for as many bytes, and nothing reads or writes it after this.
 #[unsafe(no_mangle)]
+#[inline(never)]
 pub unsafe extern "C" fn sharp_free(object: *mut u8, size: usize) {
     if size <= LARGEST {
         // SAFETY: the caller's contract above.

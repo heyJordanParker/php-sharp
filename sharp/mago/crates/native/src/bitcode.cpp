@@ -23,6 +23,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/IPO/ElimAvailExtern.h"
+#include "llvm/Transforms/IPO/FunctionAttrs.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
@@ -38,6 +39,10 @@ namespace {
 
 // The most instructions a function a program takes in has. The inliner decides about each call of it.
 constexpr unsigned Largest = 400;
+
+// The functions that give and take back memory. LLVM drops an object no code reads as long as it sees both as calls, so
+// their code is taken in once all else is optimized, in a program as in the runtime itself.
+constexpr StringLiteral Allocate = "sharp_allocate", Free = "sharp_free";
 
 char *refuse(const Twine &why) { return LLVMCreateMessage(why.str().c_str()); }
 
@@ -109,6 +114,61 @@ std::error_code writeModule(const Module &module, const char *path) {
   return failed;
 }
 
+void describeMemory(Module &module) {
+  LLVMContext &context = module.getContext();
+  auto kind = [&](AllocFnKind kind) { return Attribute::get(context, Attribute::AllocKind, uint64_t(kind)); };
+  if (Function *allocate = module.getFunction(Allocate)) {
+    allocate->addFnAttr(kind(AllocFnKind::Alloc | AllocFnKind::Uninitialized));
+    allocate->addFnAttr(Attribute::getWithAllocSizeArgs(context, 0, std::nullopt));
+    allocate->addFnAttr("alloc-family", "sharp");
+    allocate->setMemoryEffects(MemoryEffects::inaccessibleMemOnly());
+    allocate->addRetAttr(Attribute::NoAlias);
+    allocate->addRetAttr(Attribute::NonNull);
+    allocate->addRetAttr(Attribute::getWithAlignment(context, Align(8)));
+    allocate->setWillReturn();
+    allocate->setDoesNotThrow();
+  }
+  if (Function *free = module.getFunction(Free)) {
+    free->addFnAttr(kind(AllocFnKind::Free));
+    free->addFnAttr("alloc-family", "sharp");
+    free->setMemoryEffects(MemoryEffects::inaccessibleOrArgMemOnly());
+    free->addParamAttr(0, Attribute::AllocatedPointer);
+    free->addParamAttr(0, Attribute::getWithCaptureInfo(context, CaptureInfo::none()));
+    free->setWillReturn();
+    free->setDoesNotThrow();
+  }
+}
+
+void run(TargetMachine &target, Module &module, const PipelineTuningOptions &tuning,
+         function_ref<ModulePassManager(PassBuilder &)> passes) {
+  LoopAnalysisManager loops;
+  FunctionAnalysisManager functions;
+  CGSCCAnalysisManager components;
+  ModuleAnalysisManager modules;
+  PassBuilder builder(&target, tuning);
+  builder.registerModuleAnalyses(modules);
+  builder.registerCGSCCAnalyses(components);
+  builder.registerFunctionAnalyses(functions);
+  builder.registerLoopAnalyses(loops);
+  builder.crossRegisterProxies(loops, functions, components, modules);
+  passes(builder).run(module, modules);
+}
+
+// Writes the code that gives and takes back memory into each function that calls it.
+ModulePassManager takeMemoryIn(Module &module) {
+  for (StringRef name : {Allocate, Free})
+    if (Function *function = module.getFunction(name))
+      function->addFnAttr(Attribute::AlwaysInline);
+  ModulePassManager passes;
+  passes.addPass(AlwaysInlinerPass(/*InsertLifetimeIntrinsics=*/false));
+  FunctionPassManager cleans;
+  cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
+  cleans.addPass(InstCombinePass());
+  cleans.addPass(SimplifyCFGPass());
+  passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
+  return passes;
+}
+
 } // namespace
 
 // Splits the bitcode at `path` into the object at `object`, which holds all of it, and the bitcode at `inlined`, which
@@ -129,6 +189,9 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   module.setTargetTriple(target.getTargetTriple());
   module.setDataLayout(target.createDataLayout());
   share(module);
+  for (StringRef name : {Allocate, Free})
+    if (Function *function = module.getFunction(name))
+      function->removeFnAttr(Attribute::NoInline);
   // On Linux the runtime is always part of the executable, where a thread's own memory is at a fixed place.
   if (target.getTargetTriple().isOSLinux())
     for (GlobalVariable &variable : module.globals())
@@ -139,6 +202,7 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   {
     // The code generator changes the module, so it writes a copy.
     auto copy = CloneModule(module);
+    run(target, *copy, PipelineTuningOptions(), [&](PassBuilder &) { return takeMemoryIn(*copy); });
     raw_fd_ostream out(object, failed, sys::fs::OF_None);
     if (failed)
       return refuse(Twine(object) + ": " + failed.message());
@@ -160,6 +224,13 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
     if (named)
       Function::Create(named->getFunctionType(), GlobalValue::ExternalLinkage, name, module)->copyAttributesFrom(named);
   }
+  // What a function does with the memory it is given is worked out again now, for the calls of those whose code stays here.
+  describeMemory(module);
+  run(target, module, PipelineTuningOptions(), [](PassBuilder &) {
+    ModulePassManager passes;
+    passes.addPass(createModuleToPostOrderCGSCCPassAdaptor(PostOrderFunctionAttrsPass()));
+    return passes;
+  });
   for (Function &function : module) {
     if (function.isDeclaration())
       continue;
@@ -205,35 +276,6 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
 
 namespace {
 
-// The functions that give and take back an object's memory. LLVM drops an object no code reads as long as it sees both as
-// calls, so the program takes their code in once it is optimized.
-constexpr StringLiteral Allocate = "sharp_allocate", Free = "sharp_free";
-
-void describeMemory(Module &module) {
-  LLVMContext &context = module.getContext();
-  auto kind = [&](AllocFnKind kind) { return Attribute::get(context, Attribute::AllocKind, uint64_t(kind)); };
-  if (Function *allocate = module.getFunction(Allocate)) {
-    allocate->addFnAttr(kind(AllocFnKind::Alloc | AllocFnKind::Uninitialized));
-    allocate->addFnAttr(Attribute::getWithAllocSizeArgs(context, 0, std::nullopt));
-    allocate->addFnAttr("alloc-family", "sharp");
-    allocate->setMemoryEffects(MemoryEffects::inaccessibleMemOnly());
-    allocate->addRetAttr(Attribute::NoAlias);
-    allocate->addRetAttr(Attribute::NonNull);
-    allocate->addRetAttr(Attribute::getWithAlignment(context, Align(8)));
-    allocate->setWillReturn();
-    allocate->setDoesNotThrow();
-  }
-  if (Function *free = module.getFunction(Free)) {
-    free->addFnAttr(kind(AllocFnKind::Free));
-    free->addFnAttr("alloc-family", "sharp");
-    free->setMemoryEffects(MemoryEffects::inaccessibleOrArgMemOnly());
-    free->addParamAttr(0, Attribute::AllocatedPointer);
-    free->addParamAttr(0, Attribute::getWithCaptureInfo(context, CaptureInfo::none()));
-    free->setWillReturn();
-    free->setDoesNotThrow();
-  }
-}
-
 // Takes what the module calls of the runtime at `path` into it, as copies LLVM drops once it inlined them, but for the
 // two functions of an object's memory, or those two alone.
 Error take(Module &module, const char *path, bool memory) {
@@ -264,10 +306,6 @@ Error take(Module &module, const char *path, bool memory) {
   };
   if (Error failed = IRMover(module).move(std::move(*runtime), called, reached, /*IsPerformingImport=*/true))
     return failed;
-  if (memory)
-    for (StringRef name : {Allocate, Free})
-      if (Function *function = module.getFunction(name))
-        function->addFnAttr(Attribute::AlwaysInline);
   return Error::success();
 }
 
@@ -298,11 +336,10 @@ static void askByName(Module &module) {
 extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   Module &module = *unwrap(program);
-  describeMemory(module);
   if (path)
     if (Error failed = take(module, path, /*memory=*/false))
       return refuse(Twine(path) + ": " + toString(std::move(failed)));
-
+  describeMemory(module);
   askByName(module);
   // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
   static bool ordered = [] {
@@ -313,12 +350,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
   (void)ordered;
   PipelineTuningOptions tuning;
   tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
-  auto run = [&](function_ref<ModulePassManager(PassBuilder &)> passes) {
-    LoopAnalysisManager loops;
-    FunctionAnalysisManager functions;
-    CGSCCAnalysisManager components;
-    ModuleAnalysisManager modules;
-    PassBuilder builder(&target, tuning);
+  run(target, module, tuning, [](PassBuilder &builder) {
     builder.registerCGSCCOptimizerLateEPCallback(
         [](CGSCCPassManager &passes, OptimizationLevel) { passes.addPass(ShortFunctions()); });
     builder.registerOptimizerEarlyEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
@@ -337,26 +369,14 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       passes.addPass(EarlyCSEPass());
       passes.addPass(InstCombinePass());
     });
-    builder.registerModuleAnalyses(modules);
-    builder.registerCGSCCAnalyses(components);
-    builder.registerFunctionAnalyses(functions);
-    builder.registerLoopAnalyses(loops);
-    builder.crossRegisterProxies(loops, functions, components, modules);
-    passes(builder).run(module, modules);
-  };
-  run([](PassBuilder &builder) { return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3); });
+    return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
+  });
   if (!path)
     return nullptr;
   if (Error failed = take(module, path, /*memory=*/true))
     return refuse(Twine(path) + ": " + toString(std::move(failed)));
-  run([](PassBuilder &) {
-    ModulePassManager passes;
-    passes.addPass(AlwaysInlinerPass(/*InsertLifetimeIntrinsics=*/false));
-    FunctionPassManager cleans;
-    cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
-    cleans.addPass(InstCombinePass());
-    cleans.addPass(SimplifyCFGPass());
-    passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
+  run(target, module, tuning, [&](PassBuilder &) {
+    ModulePassManager passes = takeMemoryIn(module);
     passes.addPass(EliminateAvailableExternallyPass());
     passes.addPass(GlobalDCEPass());
     return passes;
