@@ -5661,6 +5661,43 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: an array of many literals holds each entry under the key it is written with.
+#[test]
+fn a_compiled_package_reads_a_large_array_of_literals() -> Result<(), Box<dyn std::error::Error>> {
+    let listed = "'a\\0b\"', 7, -3, 1.5, 1.0E+25, true, null, [], ".repeat(10);
+    let keyed = (0..70).map(|at| format!("'{at}' => [{at} => 'n{at}'], ")).collect::<Vec<_>>().concat();
+    let source = format!(
+        "<?php
+namespace App;
+
+class Posting
+{{
+    public static function run(int $turns): string
+    {{
+        $listed = [{listed}];
+        $keyed = [{keyed}'x' => 'first', 'x' => 'last'];
+        $told = [count($listed), strlen($listed[72]), $listed[75] === 1.5, $listed[76] === 1.0E+25, $listed[78]];
+
+        return json_encode($told) . count($keyed) . $keyed[69][69] . $keyed['x'];
+    }}
+}}
+"
+    );
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Posting.php", source.as_bytes())], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
+        (Some(0), "[80,5,true,true,null]71n69last\n")
+    );
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
