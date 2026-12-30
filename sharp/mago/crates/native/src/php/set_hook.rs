@@ -30,7 +30,10 @@ pub(super) const SET_HOOK: &[u8] = b"set hook ";
 pub(super) const GET_HOOK: &[u8] = b"get hook ";
 
 /// The hook of the declaration with that name.
-fn hook_named<'program>(hooked: &HookedProperty<'program>, name: &[u8]) -> Option<&'program PropertyHook<'program>> {
+fn hook_named<'program>(
+    hooked: &'program HookedProperty<'program>,
+    name: &[u8],
+) -> Option<&'program PropertyHook<'program>> {
     hooked.hook_list.hooks.iter().find(|hook| hook.name.value.eq_ignore_ascii_case(name))
 }
 
