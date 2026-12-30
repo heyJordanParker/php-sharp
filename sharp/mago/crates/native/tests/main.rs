@@ -3273,6 +3273,48 @@ class Kept
 }
 
 #[test]
+fn a_package_s_type_parent_is_the_class_it_extends() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    public function __construct(public string $name) {}
+}
+
+class Kept extends Base
+{
+    public function same(parent $other): parent
+    {
+        return $other;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $kept = new Kept('a' . $i);
+            $out = $out . $kept->same(new Base('b' . $i))->name . $kept->same($kept)->name;
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(2)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "b0a0b1a1\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let shared = b"<?php
 
