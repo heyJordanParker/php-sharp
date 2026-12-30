@@ -1792,6 +1792,16 @@ impl Checker<'_> {
 
                 all
             }
+            // A `yield` is a statement in PHP#, so it has no value.
+            NodeKind::Yield => {
+                for one in parts {
+                    for inner in self.parts(one) {
+                        self.value(inner, ANY);
+                    }
+                }
+
+                VOID
+            }
             // `typeof(X)` is the class value of `X`, and its name wherever text is asked for.
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
@@ -2156,6 +2166,23 @@ impl Checker<'_> {
         outer(class).name == outer(self.class).name
     }
 
+    /// The property `called` of a value of any of the classes of the union `of`, when each has it.
+    fn shared_property(&mut self, of: TypeId, called: Name, at: At) -> Option<TypeId> {
+        if self.types.shape(of) != Shape::Union {
+            return None;
+        }
+        let classes = self.types.all[of as usize].arguments.clone();
+
+        classes.into_iter().try_fold(NEVER, |all, one| {
+            let (member, given) = self.find(one, called)?;
+            self.reach(member, false, at, "invalid-property-read");
+            let value = self.value_of(member);
+            let value = self.apply(value, &given);
+
+            Some(self.types.unite(all, value))
+        })
+    }
+
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
         let &[before, after] = parts else {
             return ANY;
@@ -2173,6 +2200,9 @@ impl Checker<'_> {
                 self.found("non-existent-property", at);
 
                 return ANY;
+            }
+            if let Some(value) = self.shared_property(of, called, at) {
+                return if optional { self.types.unite(value, NULL) } else { value };
             }
 
             return self.unknown("a property of another type");

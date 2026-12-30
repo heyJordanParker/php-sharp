@@ -99,6 +99,17 @@ public class Counted
 
     public string largest() => global.PHP_INT_MAX; // expect: invalid-return-statement
 
+    public int either(List<[int, Lists|Shelf]> pairs, Lit|Unlit lamp)
+    {
+        for (const [hook, shelf] of pairs) {
+            return shelf; // expect: invalid-return-statement
+        }
+
+        return lamp.watts;
+    }
+
+    public string watts(Lit|Unlit lamp) => lamp.watts; // expect: invalid-return-statement
+
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
 }
 
@@ -108,4 +119,14 @@ public class Shelf
     {
         get => "";
     }
+}
+
+public class Lit
+{
+    public int watts { get; } = 9;
+}
+
+public class Unlit
+{
+    public int watts { get; } = 0;
 }
