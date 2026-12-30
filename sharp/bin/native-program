@@ -194,7 +194,7 @@ public class CommandsTests
 }
 SHARP
 output="$("$project/install/bin/sharp" test)"
-if [[ $output != *"1 test passed."* ]]; then
+if [[ $output != *"1 test passed"* ]]; then
   echo "sharp test of a native project printed: $output" >&2
   exit 1
 fi
