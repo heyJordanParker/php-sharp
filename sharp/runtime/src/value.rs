@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::mem::needs_drop;
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::DerefMut;
@@ -31,6 +32,7 @@ use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
 
+pub(crate) use text::push_int;
 pub use text::Chars;
 pub use text::STRING;
 pub use text::Text;
@@ -681,7 +683,8 @@ impl<T: Clone> Clone for Elements<T> {
 }
 
 impl<T: 'static> Body for Elements<T> {
-    const VISIT: Option<Visit> = Some(visit_elements::<T>);
+    // A list of numbers holds no object, so losing a holder never makes it one to look at.
+    const VISIT: Option<Visit> = if needs_drop::<T>() { Some(visit_elements::<T>) } else { None };
 }
 
 /// Visits each element of a list of counted objects. A list of anything else holds no object.

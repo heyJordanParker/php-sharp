@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7856,6 +7856,166 @@ if "$sharp" debug native "$project/refusedjson" --runtime "$SHARP_RUNTIME_ARCHIV
 fi
 grep -F 'returns `Function<int()>`, which `Json.encode` does not write yet.' refused.out
 echo "The native build's refusal of a jsonSerialize ran as expected."
+}
+
+# `Json.parse` reads a type straight from the text, and gives what it gives through a value of any type, spec section 22.
+typedjson() {
+cd "$project"
+"$sharp" new console typedjson-app
+cd typedjson-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string said(Result<List<Item>, ParseError> read)
+    {
+        return match (read) {
+            Result.Ok(List<Item> items) => Json.encode(items),
+            Result.Err(ParseError error) => Json.encode(error.fields),
+        };
+    }
+
+    // Reads the text as the type, and as a value of any type that is then read as the type.
+    private void show(string text)
+    {
+        const straight = this.said(Json.parse<List<Item>>(text));
+        match (Json.parse<Holder>(`{"held":${text}}`)) {
+            Result.Ok(Holder holder) => {
+                const other = this.said(List<Item>.parse(holder.held));
+                this.console.writeLine(straight == other ? straight : `${straight} is not ${other}`);
+            },
+            Result.Err(ParseError _) => this.console.writeLine(`no JSON: ${straight}`),
+        }
+    }
+
+    public ExitCode main()
+    {
+        const texts = [
+            "[]",
+            " [ ] ",
+            "[{}]",
+            "[{\"the_name\":\"a\"}]",
+            "[{\"the_name\" : \"a\\u00e9\\n\\\"x\", \"count\" : -12 , \"price\":1e3}, {\"count\":0,\"the_name\":\"é\"}]",
+            "[{\"the_name\":\"a\",\"level\":\"high\",\"below\":[{\"the_name\":\"b\",\"price\":0.1}],\"counts\":{\"x\":1,\"12\":null,\"x\":2}}]",
+            "[{\"the_name\":\"a\",\"level\":\"none\"}]",
+            "[{\"the_name\":\"a\",\"the_name\":\"b\"}]",
+            "[{\"\\u0074he_name\":\"escaped\"}]",
+            "[{\"the_name\":\"a\",\"extra\":{\"a\":[1,2,{\"b\":null}]},\"count\":4,\"more\":1}]",
+            "[{\"the_name\":\"a\",\"extra\":[1,]}]",
+            "[{\"the_name\":\"a\",\"count\":1.0}]",
+            "[{\"the_name\":\"a\",\"count\":01}]",
+            "[{\"the_name\":\"a\",\"count\":9223372036854775807},{\"the_name\":\"a\",\"count\":-9223372036854775808}]",
+            "[{\"the_name\":\"a\",\"count\":9223372036854775808}]",
+            "[{\"the_name\":\"a\",\"price\":-0},{\"the_name\":\"a\",\"price\":-0.0},{\"the_name\":\"a\",\"price\":123456789012345678901234567890}]",
+            "[{\"the_name\":\"a\",\"rates\":[1,2.5,0.30000000000000004,1.7976931348623157e308,12345678.12345678901234]}]",
+            "[{\"the_name\":\"a\",\"tags\":[\"x\",\"\",\"a long text with more than eight bytes\"],\"flags\":[true,false]}]",
+            "[{\"the_name\":\"a\",\"other\":{\"k\":[1,\"two\",{}]},\"least\":7,\"on\":false}]",
+            "[{\"the_name\":\"a\",\"on\":1}]",
+            "[{\"the_name\":\"a\"},]",
+            "[{\"the_name\":\"a\"}",
+            "[{\"the_name\":\"a\"}] x",
+            "[{\"the_name\":null}]",
+            "[{\"the_name\":\"a\",\"tags\":{}}]",
+            "[{\"the_name\":\"a\",\"counts\":[]}]",
+            "{\"the_name\":\"a\"}",
+            "",
+            "[1]",
+        ];
+        for (const text of texts) {
+            this.show(text);
+        }
+        this.console.writeLine(Json.encode(Json.parse<Map<string, Item>>("{\"a\":{\"the_name\":\"x\"}}").unwrap()));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal struct Holder
+{
+    public Holder(
+        internal Any? held { get; },
+    ) {}
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal struct Item
+{
+    public Item(
+        [Key("the_name")]
+        internal string name { get; },
+        internal int? least { get; },
+        internal Any? other { get; },
+        internal int count { get; } = 3,
+        internal float? price { get; } = null,
+        internal Level level { get; } = Level.Low,
+        internal List<Item> below { get; } = [],
+        internal Map<string, int?> counts { get; } = [:],
+        internal bool on { get; } = true,
+        internal List<float> rates { get; } = [],
+        internal List<string> tags { get; } = [],
+        internal List<bool> flags { get; } = [],
+    ) {}
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : string
+{
+    case Low = "low";
+    case High = "high";
+}
+
+SHARP
+"$sharp" debug native "$project/typedjson" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/typedjson" > typedjson.out
+diff - typedjson.out <<'OUTPUT'
+[]
+[]
+{"[0].the_name":"missing"}
+[{"the_name":"a","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+[{"the_name":"aé\n\u0022x","least":null,"other":null,"count":-12,"price":1000.0,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]},{"the_name":"é","least":null,"other":null,"count":0,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+[{"the_name":"a","least":null,"other":null,"count":3,"price":null,"level":"high","below":[{"the_name":"b","least":null,"other":null,"count":3,"price":0.1,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}],"counts":{"x":2,"12":null},"on":true,"rates":[],"tags":[],"flags":[]}]
+{"[0].level":"expected low or high, got string \u0027none\u0027"}
+[{"the_name":"b","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+[{"the_name":"escaped","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+[{"the_name":"a","least":null,"other":null,"count":4,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+no JSON: {"":"Syntax error"}
+{"[0].count":"expected int, got float 1"}
+no JSON: {"":"Syntax error"}
+[{"the_name":"a","least":null,"other":null,"count":9223372036854775807,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]},{"the_name":"a","least":null,"other":null,"count":-9223372036854775808,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+{"[0].count":"expected int, got float 9.223372036854776E+18"}
+[{"the_name":"a","least":null,"other":null,"count":3,"price":0.0,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]},{"the_name":"a","least":null,"other":null,"count":3,"price":-0.0,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]},{"the_name":"a","least":null,"other":null,"count":3,"price":1.2345678901234568e+29,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+[{"the_name":"a","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[1.0,2.5,0.30000000000000004,1.7976931348623157e+308,12345678.12345679],"tags":[],"flags":[]}]
+[{"the_name":"a","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":["x","","a long text with more than eight bytes"],"flags":[true,false]}]
+[{"the_name":"a","least":7,"other":{"k":[1,"two",{}]},"count":3,"price":null,"level":"low","below":[],"counts":{},"on":false,"rates":[],"tags":[],"flags":[]}]
+{"[0].on":"expected bool, got int 1"}
+no JSON: {"":"Syntax error"}
+no JSON: {"":"Syntax error"}
+no JSON: {"":"Syntax error"}
+{"[0].the_name":"expected string, got null"}
+{"[0].tags":"expected List\u003Cstring\u003E, got object Sharp.Map"}
+[{"the_name":"a","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}]
+{"":"expected List\u003CApp.Item\u003E, got Map"}
+no JSON: {"":"Syntax error"}
+{"[0]":"expected App.Item, got int 1"}
+{"a":{"the_name":"x","least":null,"other":null,"count":3,"price":null,"level":"low","below":[],"counts":{},"on":true,"rates":[],"tags":[],"flags":[]}}
+OUTPUT
+echo "The native program read its types straight from JSON."
 }
 
 # A struct that holds a null, a collection or itself compares what each holds.

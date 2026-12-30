@@ -155,6 +155,7 @@ mod reflect;
 mod request;
 mod tasks;
 mod type_of;
+mod typed;
 mod values;
 
 /// The class that matches a request's route.
@@ -7571,6 +7572,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 let then = vec![mir::Statement::Evaluate(watcher.call(vec![object, value]))];
                 shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
             }
+        }
+        if self.checked.file().is_standard_library && owner == b"Json" && method.name == b"parse" {
+            shared.extend(self.typed_first(&mut body, signature));
         }
         shared.extend(statements);
         if let Some(observer) = method.observer {

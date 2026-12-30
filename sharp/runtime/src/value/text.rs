@@ -456,6 +456,18 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     unsafe { text.longer(length, |room| write_parts(parts, room)) }
 }
 
+/// Adds `value` in decimal to `out`, digit by digit where they end up.
+#[inline(always)]
+pub(crate) fn push_int(out: &mut Vec<u8>, value: i64) {
+    let length = digits_of(value);
+    out.reserve(length);
+    // SAFETY: there is room for as many bytes as the number takes, which `write_int` writes.
+    unsafe {
+        write_int(value, length, out.as_mut_ptr().add(out.len()));
+        out.set_len(out.len() + length);
+    }
+}
+
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
