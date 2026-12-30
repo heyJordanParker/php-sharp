@@ -20,7 +20,11 @@ mod given;
 pub mod interpret;
 pub mod mir;
 pub mod package;
+#[cfg(feature = "llvm")]
+mod paused;
 pub mod php;
+#[cfg(feature = "llvm")]
+mod settled;
 #[cfg(feature = "llvm")]
 mod sums;
 #[cfg(feature = "llvm")]

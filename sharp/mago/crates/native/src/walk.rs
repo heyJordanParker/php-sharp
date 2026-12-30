@@ -36,6 +36,7 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
         Statement::Reframe(arguments) => each(arguments, found),
         Statement::Instance
         | Statement::Shown(_)
+        | Statement::Inline(_)
         | Statement::Start(_)
         | Statement::Resume(_)
         | Statement::Label(_)
@@ -295,6 +296,29 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
     }
 }
 
+/// Calls `found` on each run of statements that stands directly inside the statement.
+pub(crate) fn blocks(statement: &mut Statement, found: &mut dyn FnMut(&mut Vec<Statement>)) {
+    match statement {
+        Statement::If { then, otherwise, .. } => {
+            found(then);
+            found(otherwise);
+        }
+        Statement::Loop { body, step, .. } => {
+            found(body);
+            found(step);
+        }
+        Statement::ForEach { body, .. } => found(body),
+        Statement::Try { body, catches, finally } => {
+            found(body);
+            for caught in catches {
+                found(&mut caught.body);
+            }
+            found(finally);
+        }
+        _ => {}
+    }
+}
+
 /// What stands directly inside an expression.
 pub(crate) enum Child<'body> {
     Expression(&'body mut Expression),
@@ -544,6 +568,7 @@ pub(crate) fn parts(statement: &mut Statement, found: &mut dyn FnMut(Child<'_>))
         | Statement::Line(_)
         | Statement::Instance
         | Statement::Shown(_)
+        | Statement::Inline(_)
         | Statement::Global(_)
         | Statement::Break(_)
         | Statement::Continue(_)

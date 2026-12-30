@@ -18,6 +18,8 @@ use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
 use inkwell::context::Context;
 use inkwell::debug_info::AsDIScope;
+use inkwell::debug_info::DILocation;
+use inkwell::debug_info::DISubprogram;
 use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
@@ -61,6 +63,7 @@ use crate::mir::Expression;
 use crate::mir::Flat;
 use crate::mir::Function;
 use crate::mir::FunctionId;
+use crate::mir::Inline;
 use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
@@ -73,6 +76,8 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::paused;
+use crate::settled;
 use crate::take;
 
 use memory::Memory;
@@ -82,6 +87,7 @@ mod any;
 mod bitcode;
 mod borrow;
 mod by_name;
+mod closing;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -178,8 +184,10 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
+    settled::settle(&mut program);
     fuse::fuse(&mut program);
     given::give(&mut program);
+    paused::unpause(&mut program);
     take::take(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
@@ -470,6 +478,15 @@ fn emit<'context>(
     }
     let direct = direct::Direct::of(program);
     let lists = alone::Alone::of(program);
+    let lenders: Vec<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| {
+            borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id], &kills)
+        })
+        .collect();
+    let lets_go = closing::Closing::of(program, &lenders, closes);
     let writer = |value| Writer {
         copies: &copies,
         shared: false,
@@ -498,6 +515,8 @@ fn emit<'context>(
         kept: Vec::new(),
         mark: 0,
         site: None,
+        inlines: Vec::new(),
+        inlined: 0,
         called_at: None,
         exception: &exception,
         literal,
@@ -509,13 +528,12 @@ fn emit<'context>(
         framed: false,
         name: &[],
         served: settings.is_some(),
-        closes,
+        lets_go: &lets_go,
+        body: None,
         closing: false,
     };
     let matters = closes || ends::end_matters(program);
-    for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender =
-            borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id], &kills);
+    for (id, ((function, value), lender)) in program.functions.iter().zip(&functions).zip(lenders).enumerate() {
         let ends = ends::ends(function, &lender, matters);
         let alone = lists.locals(function);
         let written = Writer { id, lender: Some(lender), ends, alone, ..writer(*value) };
@@ -1333,6 +1351,16 @@ const EXCEPTION_HEADER: u32 = 9;
 /// The slot of an object's number and flags, which every exception and every object of a PHP class has.
 const NUMBER: u32 = 2;
 
+/// A function whose code stands in the code of another.
+#[derive(Clone, Copy)]
+struct Inlined<'context> {
+    scope: Option<DISubprogram<'context>>,
+    /// Where the other calls it.
+    called: Option<DILocation<'context>>,
+    /// Where its code stopped for the other's.
+    left: Option<DILocation<'context>>,
+}
+
 /// A class's objects.
 struct Layout<'context> {
     object: StructType<'context>,
@@ -1836,6 +1864,9 @@ struct Writer<'context, 'program, 'body> {
     mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
+    /// The functions whose code this one's holds, the outermost first, and how many of them the code being written is in.
+    inlines: Vec<Inlined<'context>>,
+    inlined: usize,
     /// Where PHP's code makes the call by name whose value is being worked out.
     called_at: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
@@ -1853,8 +1884,10 @@ struct Writer<'context, 'program, 'body> {
     ends: ends::Ends,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
-    /// Whether a release can run a `finally`, whose throw the next statement takes on.
-    closes: bool,
+    /// What can run a `finally` as it lets go of a paused body, whose throw the statement after it takes on.
+    lets_go: &'program closing::Closing<'program>,
+    /// The function being written.
+    body: Option<&'body Function>,
     /// Whether the statements being written run as their paused body is closed.
     closing: bool,
 }
@@ -1864,6 +1897,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
         self.types = &function.locals;
+        self.body = Some(function);
         // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
         // paused.
         let generator = match function.yields {
@@ -2018,6 +2052,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for (index, statement) in statements.iter().enumerate() {
             // Past a statement that leaves, only a `goto` to a label reaches what follows.
             if !goes_on && !matches!(statement, Statement::Label(_)) {
+                if let Statement::Inline(inline) = statement {
+                    self.inline(*inline);
+                }
                 continue;
             }
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
@@ -2029,19 +2066,56 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 None => self.statement(statement)?,
             };
             self.mark = outer;
+            let lets_go = goes_on && !self.closing && self.lets_go_in(statement);
             if goes_on && let Some(ended) = self.ends.after.get(&std::ptr::from_ref(statement)) {
                 for local in ended {
                     let nothing = self.kinds[local.0].const_zero();
                     self.store_local(*local, nothing)?;
                 }
             }
-            if goes_on && self.closes && !self.closing {
-                let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
-                self.rethrow(thrown)?;
+            if lets_go {
+                self.throw_pending()?;
             }
         }
 
         Ok(goes_on)
+    }
+
+    /// Whether the statement, or the end of a local after it, can let go of a paused body.
+    fn lets_go_in(&self, statement: &'body Statement) -> bool {
+        let (Some(function), Some(lender)) = (self.body, &self.lender) else {
+            return true;
+        };
+        let ended = self.ends.after.get(&std::ptr::from_ref(statement));
+
+        self.lets_go.statements(std::slice::from_ref(statement), function, lender)
+            || ended.is_some_and(|ended| ended.iter().any(|local| self.lets_go.is_let_go(*local, function, lender)))
+    }
+
+    /// Throws what a `finally` of a body that was let go threw.
+    fn throw_pending(&self) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pending = self
+            .module
+            .get_global("sharp_pending")
+            .unwrap_or_else(|| self.module.add_global(integer, None, "sharp_pending"));
+        let count = self.builder.build_load(integer, pending.as_pointer_value(), "")?;
+        let count = Memory::Pending.read(self.context, count)?.into_int_value();
+        if let Some(load) = count.as_instruction() {
+            // One other statement's look can stand for this one's, where nothing between them can have thrown.
+            load.set_atomic_ordering(AtomicOrdering::Unordered)
+                .map_err(|_| Failure::new("a load takes no ordering"))?;
+        }
+        let (asks, goes_on) = (self.block("pending"), self.block("goes_on"));
+        let none = self.builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
+        self.builder.build_conditional_branch(none, goes_on, asks)?;
+        self.builder.position_at_end(asks);
+        let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
+        self.rethrow(thrown)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
     }
 
     /// The field the statement reads into a local of its own, where the next one writes the same field: the local, the
@@ -2093,12 +2167,44 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Writes what follows as the line's code.
     fn located(&self, line: u32) {
-        let Some(scope) = self.function.get_subprogram() else {
+        let (scope, called) = match self.inlined.checked_sub(1).map(|at| self.inlines[at]) {
+            Some(inlined) => (inlined.called.and(inlined.scope), inlined.called),
+            None => (self.function.get_subprogram(), None),
+        };
+        let Some(scope) = scope else {
             return;
         };
         let scope = scope.as_debug_info_scope();
-        let location = self.debug.create_debug_location(self.context, line, 0, scope, None);
+        let location = self.debug.create_debug_location(self.context, line, 0, scope, called);
         self.builder.set_current_debug_location(location);
+    }
+
+    /// Writes what follows as the code of another function that this one calls, or as this one's again.
+    fn inline(&mut self, inline: Inline) {
+        let here = self.builder.get_current_debug_location();
+        let goes_on = |at: Option<DILocation<'context>>| match at {
+            Some(at) => self.builder.set_current_debug_location(at),
+            None => self.builder.unset_current_debug_location(),
+        };
+        match inline {
+            Inline::Enter(function) => {
+                self.inlines.truncate(self.inlined);
+                let scope = self.functions[function.0].get_subprogram();
+                self.inlines.push(Inlined { scope, called: here, left: here });
+                self.inlined += 1;
+                self.located(0);
+            }
+            Inline::Leave => {
+                self.inlined -= 1;
+                let inlined = &mut self.inlines[self.inlined];
+                inlined.left = here;
+                goes_on(inlined.called);
+            }
+            Inline::Return => {
+                goes_on(self.inlines[self.inlined].left);
+                self.inlined += 1;
+            }
+        }
     }
 
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
@@ -2108,6 +2214,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Resume(local) => self.resume(*local)?,
             Statement::Line(site) => self.located(site.line),
             Statement::Instance | Statement::Shown(_) => {}
+            Statement::Inline(inline) => self.inline(*inline),
             Statement::Frame(object, arguments) if self.framed => self.enter_frame(object, arguments)?,
             Statement::Reframe(arguments) if self.framed => {
                 self.call_runtime("sharp_frame_again", &[])?;

@@ -25,6 +25,7 @@ use crate::mir::Type;
 use crate::mir::Unary;
 use crate::walk::Child;
 use crate::walk::Node;
+use crate::walk::blocks;
 use crate::walk::children;
 use crate::walk::each_in;
 use crate::walk::parts;
@@ -401,6 +402,7 @@ impl Chains {
                     | Expression::Bool(_)
                     | Expression::Text(_)
                     | Expression::Join(_)
+                    | Statement::Inline(_)
                     | Expression::IntToText(_)
                     | Expression::Local(_)
                     | Expression::Assign(..)
@@ -647,29 +649,6 @@ fn adds_last(body: &[Statement], made: Local) -> bool {
             }
             _ => false,
         }
-}
-
-/// Calls `found` on each run of statements that stands directly inside the statement.
-fn blocks(statement: &mut Statement, found: &mut dyn FnMut(&mut Vec<Statement>)) {
-    match statement {
-        Statement::If { then, otherwise, .. } => {
-            found(then);
-            found(otherwise);
-        }
-        Statement::Loop { body, step, .. } => {
-            found(body);
-            found(step);
-        }
-        Statement::ForEach { body, .. } => found(body),
-        Statement::Try { body, catches, finally } => {
-            found(body);
-            for caught in catches {
-                found(&mut caught.body);
-            }
-            found(finally);
-        }
-        _ => {}
-    }
 }
 
 /// The call or the list below what only says where it is written.

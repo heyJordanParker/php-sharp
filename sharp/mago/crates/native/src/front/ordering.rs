@@ -129,7 +129,10 @@ impl Tables {
         let mut answer = None;
         for statement in &function.body {
             match statement {
-                mir::Statement::Line(_) | mir::Statement::Shown(_) | mir::Statement::Instance => {}
+                mir::Statement::Line(_)
+                | mir::Statement::Shown(_)
+                | mir::Statement::Inline(_)
+                | mir::Statement::Instance => {}
                 mir::Statement::Return(Some(value)) if answer.is_none() => answer = Some(value.clone()),
                 _ => return None,
             }

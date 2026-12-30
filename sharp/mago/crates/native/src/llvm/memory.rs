@@ -24,6 +24,8 @@ pub(super) enum Memory<'context> {
     Capacity,
     /// An element of a list, by its type.
     Element(BasicTypeEnum<'context>),
+    /// How many threads have something to throw that a `finally` threw as its body was let go.
+    Pending,
     /// A field of an object, by its place and its type.
     Field(usize, BasicTypeEnum<'context>),
 }
@@ -38,6 +40,7 @@ impl<'context> Memory<'context> {
             Self::Start => "start".to_owned(),
             Self::Length => "length".to_owned(),
             Self::Capacity => "capacity".to_owned(),
+            Self::Pending => "pending".to_owned(),
             Self::Element(kind) => format!("element {}", kind_of(kind)?),
             Self::Field(index, kind) => format!("field {index} {}", kind_of(kind)?),
         })

@@ -474,6 +474,8 @@ pub enum Statement {
     Instance,
     /// The name a trace lists the function by, where it is not the function's own, as a closure's.
     Shown(Vec<u8>),
+    /// Which function's code follows, where a pass wrote the body of one into another.
+    Inline(Inline),
     /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
     Frame(Expression, Expression),
     /// Keeps the arguments again, after a parameter was written to.
@@ -544,6 +546,17 @@ pub enum Statement {
         catches: Vec<Catch>,
         finally: Vec<Statement>,
     },
+}
+
+/// Where the code of a function starts and stops inside the code of the one that calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inline {
+    /// The code of the function follows, called from the line before it.
+    Enter(FunctionId),
+    /// The caller's code goes on.
+    Leave,
+    /// The code of the function that was left last goes on.
+    Return,
 }
 
 /// Where a `List` that grows is held.

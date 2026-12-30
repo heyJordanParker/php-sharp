@@ -13,6 +13,8 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -304,16 +306,29 @@ pub extern "C" fn sharp_resumed(object: NonNull<Header>) {
     let _ = PAUSED.try_with(|paused| paused.borrow_mut().remove(&object));
 }
 
+/// How many threads have something to throw on, which compiled code reads before it asks [`sharp_pending_take`].
+#[unsafe(export_name = "sharp_pending")]
+static ALL_PENDING: AtomicUsize = AtomicUsize::new(0);
+
 /// Keeps what a `finally` threw as its body was closed. The first one is thrown on, and the rest are released.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_pending_throw(exception: Reference) {
-    PENDING.set(PENDING.take().or(Some(exception)));
+    let first = PENDING.take();
+    if first.is_none() {
+        ALL_PENDING.fetch_add(1, Ordering::Relaxed);
+    }
+    PENDING.set(first.or(Some(exception)));
 }
 
 /// What to throw on, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_pending_take() -> Option<Reference> {
-    PENDING.take()
+    let pending = PENDING.take();
+    if pending.is_some() {
+        ALL_PENDING.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pending
 }
 
 /// Closes what is still paused, in the order each paused, as the program or the request ends.

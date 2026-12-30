@@ -107,6 +107,7 @@ impl Kills {
                 | Statement::Instance
                 | Statement::WriteLine(_)
                 | Statement::Respond(_)
+                | Statement::Inline(_)
                 | Statement::Try { .. } => false,
                 _ => true,
             },

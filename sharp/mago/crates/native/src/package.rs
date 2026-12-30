@@ -175,6 +175,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
         Statement::Reframe(value) => expression(value, offsets),
         Statement::Instance
         | Statement::Shown(_)
+        | Statement::Inline(_)
         | Statement::Start(_)
         | Statement::Resume(_)
         | Statement::Label(_)
