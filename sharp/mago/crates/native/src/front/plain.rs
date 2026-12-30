@@ -598,10 +598,11 @@ impl Tables {
         &self,
         instance: &Instance,
         template: &Declared,
+        checked: bool,
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
         let method = template.methods.iter().find(|method| method.name == CONSTRUCTOR)?;
 
-        self.method_taken(instance, template, method)
+        self.method_taken(instance, template, method, checked)
     }
 
     /// Each public instance method of the class that a call by name reaches, with what it takes. A generic method is the
@@ -612,7 +613,7 @@ impl Tables {
             .iter()
             .filter(|method| method.name != CONSTRUCTOR && !method.is_static && !method.is_abstract)
             .filter(|method| !method.computed && !method.variadic)
-            .filter_map(|method| self.method_taken(instance, template, method))
+            .filter_map(|method| self.method_taken(instance, template, method, true))
             .collect()
     }
 
@@ -623,6 +624,7 @@ impl Tables {
         instance: &Instance,
         template: &Declared,
         method: &super::DeclaredMethod,
+        checked: bool,
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
         let types = if method.type_parameters.is_empty() { Vec::new() } else { raw_bounds(&method.bounds)? };
         let signature = self.signatures.get(&(instance.clone(), method.name.clone(), types))?;
@@ -654,6 +656,10 @@ impl Tables {
                 Concrete::Object(wanted) => Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told }),
                 _ => None,
             };
+            let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
+            if checked && !plain && convert.is_none() && object.is_none() {
+                return None;
+            }
             taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object, convert });
         }
 
@@ -748,7 +754,7 @@ impl Tables {
             made.push(PlainMade {
                 name: stub_name(&instance.class),
                 class: info.id,
-                construct: self.constructor_taken(instance, template),
+                construct: self.constructor_taken(instance, template, true),
                 methods: self.methods_taken(instance, template),
             });
         }
@@ -785,7 +791,7 @@ impl Tables {
             children.push(PlainChild {
                 name: stub_name(&instance.class),
                 class: info.id,
-                construct: self.constructor_taken(instance, template),
+                construct: self.constructor_taken(instance, template, false),
                 parent: plain.name.clone(),
                 methods,
                 properties,
