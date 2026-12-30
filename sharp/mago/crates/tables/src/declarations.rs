@@ -31,6 +31,8 @@ pub struct Class {
     /// The hints of the classes and interfaces above it.
     pub above: Vec<At>,
     pub members: HashMap<Name, u32>,
+    /// What an extension's methods call the value they are called on.
+    pub receiver: Name,
 }
 
 pub struct Parameter {
@@ -63,6 +65,8 @@ pub struct Declarations {
     pub by_name: HashMap<Name, u32>,
     /// The first member each row declares.
     pub by_row: HashMap<(u32, u32), u32>,
+    /// What each file's short names are imported as.
+    pub imports: HashMap<(u32, Name), Name>,
     /// The methods of extensions, by their name.
     pub extensions: HashMap<Name, Vec<u32>>,
 }
@@ -117,8 +121,33 @@ impl Declarations {
                 NodeKind::Namespace | NodeKind::NamespaceBody | NodeKind::NamespaceImplicitBody => {
                     self.walk(tables, one, namespace);
                 }
+                NodeKind::Use => self.import(tables, one),
                 _ => {}
             }
+        }
+    }
+
+    fn import(&mut self, tables: &mut Tables, at: At) {
+        let end = tables.files[at.file as usize][at.row as usize].end;
+        for row in at.row + 1..end {
+            let item = At { file: at.file, row };
+            if kind(tables, item) != NodeKind::UseItem {
+                continue;
+            }
+            let Some(full) = child(tables, item, NodeKind::Identifier).map(|one| name(tables, one)) else {
+                continue;
+            };
+            let alias = child(tables, item, NodeKind::UseItemAlias)
+                .and_then(|one| child(tables, one, NodeKind::LocalIdentifier));
+            let short = match alias {
+                Some(alias) => name(tables, alias),
+                None => {
+                    let text = tables.names.text(full);
+                    let part = text.rsplit(|&byte| byte == b'\\').next().unwrap_or(text).to_vec();
+                    tables.names.intern(&part)
+                }
+            };
+            self.imports.insert((at.file, short), full);
         }
     }
 
@@ -132,15 +161,27 @@ impl Declarations {
             parameters: Vec::new(),
             above: Vec::new(),
             members: HashMap::new(),
+            receiver: 0,
         });
         let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
         let full = [tables.names.text(namespace), b"\\", tables.names.text(short)].concat();
         let full = tables.names.intern(&full);
-        let mut class =
-            Class { name: full, at, kind: what, parameters: Vec::new(), above: Vec::new(), members: HashMap::new() };
+        let mut class = Class {
+            name: full,
+            at,
+            kind: what,
+            parameters: Vec::new(),
+            above: Vec::new(),
+            members: HashMap::new(),
+            receiver: 0,
+        };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
             .and_then(|one| child(tables, one, NodeKind::Hint));
+        class.receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
+            .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
+            .and_then(|one| child(tables, one, NodeKind::DirectVariable))
+            .map_or(0, |one| name(tables, one));
         let parts: Vec<At> = children(tables, at).collect();
         for part in parts {
             match kind(tables, part) {

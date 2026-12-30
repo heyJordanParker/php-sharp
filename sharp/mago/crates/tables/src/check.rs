@@ -200,13 +200,22 @@ impl Checker<'_> {
         child(self.tables, at, wanted)
     }
 
-    fn class_named(&mut self, called: Name) -> Option<u32> {
+    /// The class `called` names in the file of the row `at`: as resolved, as imported there, or of `Sharp`.
+    fn class_named(&mut self, called: Name, at: At) -> Option<u32> {
         if let Some(&class) = self.declarations.by_name.get(&called) {
             return Some(class);
         }
         let short = self.short_name(called);
-
-        self.declarations.by_name.get(&short).copied()
+        if let Some(full) = self.declarations.imports.get(&(at.file, short)) {
+            return self.declarations.by_name.get(full).copied();
+        }
+        let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
+        let prelude = self.tables.names.intern(&prelude);
+        if let Some(&class) = self.declarations.by_name.get(&prelude) {
+            return Some(class);
+        }
+        // Only a name the reader did not resolve is looked up by itself.
+        (short == called).then(|| self.declarations.by_name.get(&short).copied()).flatten()
     }
 
     /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
@@ -235,21 +244,13 @@ impl Checker<'_> {
 
                 self.types.make(Shape::Tuple, 0, &all)
             }
+            // What it returns is written first, as in `Function<R(T)>`.
             NodeKind::FunctionHint => {
-                let mut taken: Vec<TypeId> = self
-                    .parts(at)
-                    .iter()
-                    .filter(|&&one| self.kind(one) == NodeKind::Hint)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .map(|&one| self.hint(one, class, member))
-                    .collect();
-                if let Some(returned) = taken.pop() {
-                    taken.insert(0, returned);
-                }
+                let hints: Vec<At> =
+                    self.parts(at).into_iter().filter(|&one| self.kind(one) == NodeKind::Hint).collect();
+                let all: Vec<TypeId> = hints.into_iter().map(|one| self.hint(one, class, member)).collect();
 
-                self.types.make(Shape::Function, 0, &taken)
+                self.types.make(Shape::Function, 0, &all)
             }
             NodeKind::GenericHint => {
                 let parts = self.parts(at);
@@ -261,17 +262,17 @@ impl Checker<'_> {
                     .iter()
                     .map(|&one| self.hint(one, class, member))
                     .collect();
-                self.named(called, &given, class, member)
+                self.named(called, &given, at, class, member)
             }
             NodeKind::LocalIdentifier | NodeKind::Identifier => {
                 let called = self.name(at);
-                self.named(called, &[], class, member)
+                self.named(called, &[], at, class, member)
             }
             _ => ANY,
         }
     }
 
-    fn named(&mut self, called: Name, given: &[TypeId], class: u32, member: u32) -> TypeId {
+    fn named(&mut self, called: Name, given: &[TypeId], at: At, class: u32, member: u32) -> TypeId {
         let short = self.short_name(called);
         match self.text(short) {
             b"int" => return INT,
@@ -288,6 +289,7 @@ impl Checker<'_> {
             b"Map" => return self.types.make(Shape::Map, 0, given),
             b"Set" => return self.types.make(Shape::Set, 0, given),
             b"Iterable" => return self.types.make(Shape::Iterable, 0, given),
+            b"Function" => return given.first().copied().unwrap_or(ANY),
             _ => {}
         }
         let parameter = self.declarations.members.get(member as usize).and_then(|owner| {
@@ -299,7 +301,7 @@ impl Checker<'_> {
         if let Some(at) = self.declarations.classes[class as usize].parameters.iter().position(|one| one.0 == short) {
             return self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | at as u32, &[]);
         }
-        match self.class_named(called) {
+        match self.class_named(called, at) {
             Some(found) => self.types.make(Shape::Class, found, given),
             None => self.unknown("a class the sources do not declare"),
         }
@@ -585,6 +587,10 @@ impl Checker<'_> {
         self.report.bodies += 1;
         if let Some(receiver) = self.declarations.members[member as usize].extends {
             self.this = self.hint(receiver, class, member);
+            let called = self.declarations.classes[class as usize].receiver;
+            if called != 0 {
+                self.declare(called, self.this, self.this);
+            }
         }
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
@@ -1106,7 +1112,7 @@ impl Checker<'_> {
                 if self.text(short) == b"this" {
                     return self.this;
                 }
-                if self.class_named(full).is_some() {
+                if self.class_named(full, at).is_some() {
                     return self.unknown("a class as a value");
                 }
                 if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
@@ -1455,7 +1461,7 @@ impl Checker<'_> {
         if let Some(shape) = collection {
             return Some(self.types.make(shape, 0, &[]));
         }
-        let class = self.class_named(full)?;
+        let class = self.class_named(full, at)?;
 
         Some(self.instance(class))
     }
@@ -1481,6 +1487,7 @@ impl Checker<'_> {
             return None;
         }
         let candidates = self.declarations.extensions.get(&called)?.clone();
+        let mut chosen: Option<(u32, Given)> = None;
         for member in candidates {
             let owner = &self.declarations.members[member as usize];
             let (receiver, class) = (owner.extends, owner.class);
@@ -1495,11 +1502,17 @@ impl Checker<'_> {
             let bare =
                 self.types.all[of as usize].arguments.is_empty() && self.types.shape(of) == self.types.shape(taken);
             if bare || self.fits(of, taken) {
-                return Some((member, given));
+                let same = self.types.shape(of) == self.types.shape(taken);
+                if same || chosen.is_none() {
+                    chosen = Some((member, given));
+                }
+                if same {
+                    break;
+                }
             }
         }
 
-        None
+        chosen
     }
 
     /// What stands before a member's name: its type, whether a class was named, and whether `?.` guards it.
@@ -1718,7 +1731,7 @@ impl Checker<'_> {
         let class = match written {
             Some(named) => {
                 let full = self.name(named);
-                self.class_named(full)
+                self.class_named(full, named)
             }
             None => {
                 let wanted = self.types.without(wanted, NULL);
