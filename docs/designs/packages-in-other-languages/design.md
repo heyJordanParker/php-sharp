@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core for C, Rust, and Go (Revision 12)
+# Foreign packages: one C ABI core for C, Rust, and Go (Revision 13)
 
 ## Request
 
@@ -38,10 +38,10 @@ That is why Zig (`@cImport`), Rust (`bindgen`), Go (`cgo`), and Bun (`bun:ffi`) 
 One mechanism for every native foreign language: **C ABI core (Zig `@cImport` precedent)**.
 
 1. **C header importer (`libclang`):** Read `.h` headers and emit PHP# `extern` declarations with raw, unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`). No runtime borrow-checker and no mutex wrapper.
-2. **One ABI for all four languages:**
+2. **One ABI for all four languages, plus idiomatic PHP# wrapper packages:**
    - **C:** imported directly from `.h` headers (zero wrappers).
    - **C++:** imported via its `extern "C"` header (as SQLite, DuckDB, and LLVM C APIs expose).
-   - **Rust:** linked as a `staticlib`/`cdylib` exporting a C header (`cbindgen` / `extern "C"`).
+   - **Rust:** linked as a `staticlib`/`cdylib` exporting a C header (`cbindgen` / `extern "C"`). For generic or trait-heavy Rust crates, a library author wraps the crate in a thin PHP# package (matching Python's `polars`/`pydantic-core` and Node's `sharp`) that calls the C ABI underneath and exposes idiomatic PHP# types, `Result`, and `Disposable`.
    - **Go:** linked via `go build -buildmode=c-archive`, which emits a standard `.h` + `.a`.
 3. **Lean toolchains (no `conda-forge`):** Use system or vendored C libraries (`pkg-config` / local C sources) and system `cargo`/`go` when already on `PATH` (downloading only on demand when absent). No `conda-forge` package manager or glibc `lib/` sidecar directory.
 
@@ -248,6 +248,7 @@ On CI's Mac and Linux runners, Slice 1 passes all C verification checks (SQLite,
 
 ## Revisions
 
+- 13: Documented the idiomatic thin PHP# wrapper package pattern for generic/trait-heavy Rust crates (matching `polars`/`pydantic-core`), built on the same single C ABI core.
 - 12: Tightened to one mechanism (C ABI core only, dropping deferred UniFFI Layer 2) and documented the ABI first principles for why Rust and C++ cross via C ABI.
 - 11: Reset to C ABI core + UniFFI; cut raw C++ ABI, `rustdoc` JSON scraping, `axum` auto-import, runtime borrow-checker, and `conda-forge`.
 - 1 to 10: Swift C++ importer, `rustdoc` scraping, runtime borrow-checker, `conda-forge` (replaced).
