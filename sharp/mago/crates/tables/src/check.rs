@@ -2104,7 +2104,7 @@ impl Checker<'_> {
         match self.types.shape(of) {
             Shape::Class => {}
             // A value of a type parameter has the members its bound has.
-            Shape::Parameter => return self.bound(of).and_then(|bound| self.find(bound, called)),
+            Shape::Parameter => return self.bound_of(of).and_then(|bound| self.find(bound, called)),
             // A value of one class or another has the member both give the same type.
             Shape::Union => {
                 let mut one_of = self.types.all[of as usize].arguments.clone().into_iter();
@@ -2240,7 +2240,7 @@ impl Checker<'_> {
     }
 
     /// The hint a type parameter is bound by.
-    fn bound(&mut self, of: TypeId) -> Option<TypeId> {
+    fn bound_of(&mut self, of: TypeId) -> Option<TypeId> {
         let key = self.types.all[of as usize].key;
         let at = (key & 0xff) as usize;
         if key & 0x8000_0000 != 0 {
