@@ -1485,25 +1485,25 @@ jobs:
           path: sharp/build/perf/sharp-perf.sqlite
           if-no-files-found: error
 
-  # Each library a native program links, on each Linux platform, built beside the others and handed to NATIVE, which
-  # links all three, so none of them waits for sharp to compile.
+  # The three libraries a native program links, on each Linux platform, built in one folder and handed to NATIVE, which
+  # links them, so none of them waits for sharp to compile. They share their third-party crates, which
+  # sharp/bin/build-mago installs from their package, and the workspace crates they share, runtime and interpreter, compile
+  # once.
   NATIVE_LIBRARY:
-    name: NATIVE_LIBRARY (${{ matrix.library }}, ${{ matrix.architecture }})
+    name: NATIVE_LIBRARY (${{ matrix.architecture }})
     needs: CHANGES
     if: *land
     strategy:
       fail-fast: false
       matrix:
-        library: [runtime, interpreter, web]
-        architecture: [x86_64, aarch64]
         include:
-          - { architecture: x86_64, runner: ubuntu-24.04 }
-          - { architecture: aarch64, runner: ubuntu-24.04-arm }
+          - { runner: ubuntu-24.04, architecture: x86_64 }
+          - { runner: ubuntu-24.04-arm, architecture: aarch64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
       actions: write
-      contents: read
+      contents: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -1514,15 +1514,18 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      - name: Build the library
-        run: sharp/docker/run sharp/bin/native-program --library ${{ matrix.library }}
-      - name: Pack the library
-        run: tar --zstd -cf "$RUNNER_TEMP/native-library.tar.zst" sharp/build/linux-${{ matrix.architecture }}/native-libraries
-      - name: Upload the library
+      - name: Build the libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+        run: sharp/docker/run sharp/bin/native-program --libraries
+      - name: Pack the libraries
+        run: tar --zstd -cf "$RUNNER_TEMP/native-libraries.tar.zst" sharp/build/linux-${{ matrix.architecture }}/native-libraries
+      - name: Upload the libraries
         uses: ./.github/actions/upload-artifact
         with:
-          name: native-library-${{ matrix.library }}-linux-${{ matrix.architecture }}
-          path: ${{ runner.temp }}/native-library.tar.zst
+          name: native-libraries-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/native-libraries.tar.zst
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -1563,10 +1566,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for library in runtime interpreter web; do
-            sharp/bin/download-artifact "native-library-$library-linux-${{ matrix.architecture }}" "$RUNNER_TEMP/$library"
-            tar --zstd -xf "$RUNNER_TEMP/$library/native-library.tar.zst"
-          done
+          sharp/bin/download-artifact "native-libraries-linux-${{ matrix.architecture }}" "$RUNNER_TEMP/libraries"
+          tar --zstd -xf "$RUNNER_TEMP/libraries/native-libraries.tar.zst"
       - name: Compile a program with the native compiler
         env:
           GH_TOKEN: ${{ github.token }}
