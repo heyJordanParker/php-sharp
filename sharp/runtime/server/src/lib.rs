@@ -463,9 +463,13 @@ impl Drop for Looping {
     }
 }
 
+/// How many ready sockets a loop of one thread takes at a time. The room for them stays as long as the thread does.
+const EVENTS: usize = 128;
+
 /// Starts a worker thread on a loop of its own, and gives the loop's handle once the thread has run its start.
 fn looping(generation: Weak<Generation>, workers: Workers) -> std::io::Result<(tokio::runtime::Handle, Looping)> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    let runtime = builder.enable_io().enable_time().max_io_events_per_tick(EVENTS).build()?;
     let handle = runtime.handle().clone();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let thread = std::thread::Builder::new().name("php-http-worker".to_owned()).spawn(move || {
@@ -1485,10 +1489,23 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
 /// The room a read of a connection has.
 const READ: usize = 16 * 1024;
 
+/// The room the first read of a request has, which most requests don't fill.
+const FEW: usize = 4 * 1024;
+
 thread_local! {
     /// The buffers of the connections the thread serves that wait for a request, which the next one to read takes. A
     /// connection that waits holds none, so many of them take little memory.
     static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Reads into the thread's stack first, so the buffer has the room a request takes and not the most one may.
+fn read_few(stream: &TcpStream, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+    let mut held = [MaybeUninit::<u8>::uninit(); FEW];
+    let read = stream.try_read_buf(&mut &mut held[..])?;
+    // SAFETY: the read wrote as many bytes.
+    buffer.extend_from_slice(unsafe { held[..read].assume_init_ref() });
+
+    Ok(read)
 }
 
 /// Reads what the transport holds into `buffer`, once it holds anything: 0 when the peer closed it. Over TLS, it reads
@@ -1509,8 +1526,12 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
                 if buffer.capacity() == 0 {
                     *buffer = BUFFERS.with_borrow_mut(Vec::pop).unwrap_or_default();
                 }
-                buffer.reserve(READ);
-                stream.try_read_buf(buffer)
+                if buffer.len() < FEW {
+                    read_few(stream, buffer)
+                } else {
+                    buffer.reserve(READ);
+                    stream.try_read_buf(buffer)
+                }
             }
         };
         match read {
