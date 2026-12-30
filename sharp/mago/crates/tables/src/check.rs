@@ -171,6 +171,12 @@ impl Checker<'_> {
     /// The class `called` names in the file of the row `at`: as resolved, as imported there, or of `Sharp`.
     fn class_named(&mut self, called: Name, at: At) -> Option<u32> {
         let short = self.short_name(called);
+        // A row of a resolved name says which class it is, also when that class has no namespace.
+        if self.kind(at) == NodeKind::Identifier
+            && let Some(&class) = self.declarations.by_name.get(&called)
+        {
+            return Some(class);
+        }
         // What the file imports under a name comes before a class of no namespace with that name.
         if short == called
             && let Some(full) = self.declarations.imports.get(&(at.file, short))
