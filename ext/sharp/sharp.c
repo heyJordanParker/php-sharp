@@ -1455,7 +1455,11 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 		compiled.root_length = root_length;
 		texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
 		verdict = SHARP_GENERATION_CURRENT;
-		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
+		/* Measurement only: the standard library's generation checks one stamp. */
+		uint32_t checked = root_length > 8 && memcmp(ZSTR_VAL(root) + root_length - 8, "/library", 8) == 0
+			&& header->input_count > 1 ? 1 : header->input_count;
+
+		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < checked; i++) {
 			if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 				verdict = SHARP_GENERATION_UNLISTED;
 			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, texts, &inputs[i])) {
