@@ -87,7 +87,7 @@ impl Checker<'_> {
         if let (Some(path), Some(defaults)) = (path, defaults)
             && self.kind(defaults) == NodeKind::Array
         {
-            self.defaults(path, defaults);
+            self.route_defaults(path, defaults);
         }
     }
 
@@ -170,7 +170,7 @@ impl Checker<'_> {
 
     /// Each key of `defaults` is a literal naming a field of the struct `path` reads, which the pattern doesn't give,
     /// and each value has that field's type.
-    fn defaults(&mut self, path: At, defaults: At) {
+    fn route_defaults(&mut self, path: At, defaults: At) {
         let pattern = self.pattern(path).unwrap_or_default();
         let count = self.report.found.len();
         let given = self.value(path, crate::types::ANY);
