@@ -42,7 +42,7 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 ## The answer
 
 - **"Yes, with values"** is a candidate. `evaluate` runs the case on those values, every call to its end within its own step count. A false goal makes the law broken, and `fails for` prints the values. A true goal, or a run that reaches its step count or something the conditions don't define, such as plain PHP, ends the law unproven.
-- **Smaller values to print** are searched with 400,000 steps in all. The refusal shows the smallest found until then.
+- **Smaller values to print** are searched with what the law's count leaves. The refusal shows the smallest found until then.
 - **A law over an enum** is asked whole first, and case by case only where that doesn't prove it, so the refusal names the case.
 - **Unknown:** the law is unproven, and the build prints today's text.
 - **"Still to show"** is the claim with each method replaced by the branch the case decides. The solver says which branch that is.
@@ -51,10 +51,11 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 ## One check, with one count
 
-A law is asked once. **One count of 641,000 Z3 steps serves the whole law,** all its cases and the search for values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says.
+A law is asked once. **One count of 1,466,000 Z3 steps serves the whole law,** all its cases and the search for values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says.
 
 - **The check:** the count, on a first build and on a save. A true law of the large project ends within 34,325 steps, and a false twin's model comes within 217,161.
-- **The values of a refusal:** the lists of 1, 2 and 3 items took at most 29,762 steps, and the search for smaller values at most 400,018, its own limit of 400,000. A case that finds a model and then its values took 585,343 steps at most.
+- **The values of a refusal take what the count leaves,** with no number of their own. The lists of 1, 2 and 3 items took at most 29,762 steps, and the search for smaller values at most 789,881, which was the whole of what it was given; a case that finds a model and then its values took 847,756 steps at most.
+- **The check that the facts don't contradict each other** takes what the count leaves too. The 874 cases of the true laws used at most 29,903 steps.
 - **No later round.** I ran the large project's 830 true laws and 830 false twins, and 40 small law projects, with a short check, a search over lists of 1, 2 and 3 items, and a long check. A model or a proof came from the first check every time, and 13 false twin cases and 3 small projects, `n-cubes`, `n-triple` and `s-filter-twice`, ended open after the later rounds too. A round without a law that needs it goes.
 
 Dafny stops a proof the same way, after 30 seconds by default, and counts its resource limit in solver steps. All 830 are proven under each of 10 random seeds, Dafny's own test of a fragile proof.
