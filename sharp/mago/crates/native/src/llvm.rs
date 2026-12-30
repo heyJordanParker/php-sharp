@@ -221,6 +221,7 @@ struct Runtime<'context> {
     end_line: FunctionValue<'context>,
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
+    app_written: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
     shutdown: FunctionValue<'context>,
     paused: FunctionValue<'context>,
@@ -313,6 +314,11 @@ fn emit<'context>(
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
+        app_written: module.add_function(
+            "sharp_app_written",
+            nothing.fn_type(&[pointer.into(), pointer.into()], false),
+            None,
+        ),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
         paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
@@ -1273,6 +1279,9 @@ struct Layout<'context> {
     cases: Vec<PointerValue<'context>>,
 }
 
+/// The bit of an object's count that says it is app state, as sharp/runtime lays the count out.
+const APP: u64 = 1 << 59;
+
 /// The object a place's slot is in, and the slot.
 type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context>);
 
@@ -1334,8 +1343,9 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let lives = context.append_basic_block(function, "lives");
                 let roots = context.append_basic_block(function, "roots");
                 let entries = layouts::table(context);
-                // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!(1 << 60), false), "")?;
+                // Bit 60 says the collector holds the object as a root, and bit 59 that it is app state, as
+                // sharp/runtime lays the count out.
+                let holders = builder.build_and(count, integer.const_int(!(1 << 60 | APP), false), "")?;
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
@@ -2057,10 +2067,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Clear(place) => {
                 let (object, slot) = self.place_late(None, place)?;
                 self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
+                self.place_end(place, (object, slot), &[])?;
                 if let Some(object) = object {
                     self.release(object)?;
                 }
-                self.place_end(place)?;
             }
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
@@ -2715,9 +2725,116 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.place(place)
     }
 
-    fn place_end(&mut self, place: &Place) -> Result<(), Failure> {
+    fn place_end(
+        &mut self,
+        place: &Place,
+        placed: Placed<'context>,
+        written: &[BasicValueEnum<'context>],
+    ) -> Result<(), Failure> {
+        self.published_place(place, placed, written)?;
         if self.shared_place(place).is_some() {
             self.unlock()?;
+        }
+
+        Ok(())
+    }
+
+    /// Makes app state of what a change wrote at the place, where the object that holds the place is app state: what
+    /// the field and the changed slot hold now, either of which may be a new copy, and the values written there.
+    fn published_place(
+        &mut self,
+        place: &Place,
+        (object, slot): Placed<'context>,
+        written: &[BasicValueEnum<'context>],
+    ) -> Result<(), Failure> {
+        let mut root = place;
+        while let Place::Element(outer, _) = root {
+            root = outer;
+        }
+        let (Place::Field(_, class, index), Some(object)) = (root, object) else {
+            return Ok(());
+        };
+        if !self.shares() {
+            return Ok(());
+        }
+        let layout = &self.classes[class.0];
+        let holder = (!layout.shared).then(|| object.into_pointer_value());
+        let kind = value_type(self.context, layout.fields[*index]);
+        let field = self.slot(object.into_pointer_value(), *class, *index)?;
+        let held = self.builder.build_load(kind, field, "")?;
+        self.published(holder, held)?;
+        if matches!(place, Place::Element(..)) {
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let held = self.builder.build_load(pointer, slot, "")?;
+            self.published(holder, held)?;
+        }
+        for value in written {
+            self.published(holder, *value)?;
+        }
+
+        Ok(())
+    }
+
+    /// Whether the threads of an app share anything in the program.
+    fn shares(&self) -> bool {
+        self.classes.iter().any(|class| class.shared)
+    }
+
+    /// Makes app state of the objects the value holds, where the object it was written into is app state. No holder
+    /// stands for a class's statics, which always are.
+    fn published(
+        &mut self,
+        holder: Option<PointerValue<'context>>,
+        value: BasicValueEnum<'context>,
+    ) -> Result<(), Failure> {
+        if !self.shares() {
+            return Ok(());
+        }
+        match value {
+            BasicValueEnum::PointerValue(written) => self.call_published(holder, written, None),
+            // A value of any type holds an object past the tag of a `string`.
+            BasicValueEnum::StructValue(held) if is_mixed(value) => {
+                let [word, tag] = self.words(held.into())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let written = self.builder.build_int_to_ptr(word, pointer, "")?;
+                let strings = tag.get_type().const_int(COUNTED_TAG, false);
+                let counted = self.builder.build_int_compare(IntPredicate::UGT, tag, strings, "")?;
+                self.call_published(holder, written, Some(counted))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn call_published(
+        &mut self,
+        holder: Option<PointerValue<'context>>,
+        written: PointerValue<'context>,
+        mut only_where: Option<IntValue<'context>>,
+    ) -> Result<(), Failure> {
+        if let Some(holder) = holder {
+            let integer = self.context.i64_type();
+            let count = self.builder.build_load(integer, holder, "")?.into_int_value();
+            let marked = self.builder.build_and(count, integer.const_int(APP, false), "")?;
+            let app = self.builder.build_int_compare(IntPredicate::NE, marked, integer.const_zero(), "")?;
+            only_where = Some(match only_where {
+                Some(before) => self.builder.build_and(before, app, "")?,
+                None => app,
+            });
+        }
+        let after = match only_where {
+            Some(condition) => {
+                let (publishes, after) = (self.block("publishes"), self.block("published"));
+                self.builder.build_conditional_branch(condition, publishes, after)?;
+                self.builder.position_at_end(publishes);
+                Some(after)
+            }
+            None => None,
+        };
+        let holder = holder.unwrap_or_else(|| self.context.ptr_type(AddressSpace::default()).const_null());
+        self.builder.build_call(self.runtime.app_written, &[holder.into(), written.into()], "")?;
+        if let Some(after) = after {
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(after);
         }
 
         Ok(())
@@ -2982,11 +3099,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let new = self.called(self.runtime.tables.put, &arguments)?;
         let held: Vec<_> = object.into_iter().chain(value).collect();
         self.key_threw(kind, &held)?;
+        let written: Vec<_> = value.into_iter().collect();
+        self.place_end(place, (object, slot), &written)?;
         if let Some(object) = object {
             self.release(object)?;
         }
-
-        self.place_end(place)?;
 
         Ok(value.unwrap_or(new))
     }
@@ -3009,11 +3126,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held: Vec<_> = object.into_iter().chain([key]).collect();
         self.key_threw(kind, &held)?;
         self.release(key)?;
+        self.place_end(place, (object, slot), &[])?;
         if let Some(object) = object {
             self.release(object)?;
         }
-
-        self.place_end(place)?;
 
         Ok(had)
     }
@@ -3064,11 +3180,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.retain(value)?;
         let (element, held) = self.element(value)?;
         self.builder.build_call(self.runtime.sets[element as usize], &[slot.into(), index.into(), held.into()], "")?;
+        self.place_end(place, (object, slot), &[value])?;
         if let Some(object) = object {
             self.release(object)?;
         }
-
-        self.place_end(place)?;
 
         Ok(value)
     }
@@ -3081,13 +3196,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = self.value(value)?;
         self.kept.truncate(mark);
         let (object, slot) = self.place_late(early, place)?;
-        let (element, value) = self.element(value)?;
-        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), value.into()], "")?;
-        if let Some(object) = object {
-            self.release(object)?;
-        }
+        let (element, held) = self.element(value)?;
+        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), held.into()], "")?;
+        self.place_end(place, (object, slot), &[value])?;
 
-        self.place_end(place)
+        self.released(object)
     }
 
     fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
@@ -3550,12 +3663,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         let held = self.builder.build_load(value.get_type(), slot, "")?;
                         self.builder.build_store(slot, value)?;
                         self.flag_write(object.into_pointer_value(), *class, *index)?;
+                        self.published(None, value)?;
                         self.unlock()?;
                         self.release(held)?;
                     }
                     None => {
                         self.store(slot, value)?;
                         self.flag_write(object.into_pointer_value(), *class, *index)?;
+                        self.published(Some(object.into_pointer_value()), value)?;
                     }
                 }
                 self.let_go(object, lent)?;
@@ -3817,6 +3932,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 });
                 let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
                 let call = self.builder.build_call(function, &passed, "")?;
+                self.published_place(place, (object, slot), &arguments)?;
                 // The function keeps what it takes by holding it once more.
                 for argument in arguments {
                     self.release(argument)?;
@@ -4306,10 +4422,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let arguments = [slot.into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
         self.builder.build_call(self.runtime.arrays.set, &arguments, "")?;
         self.release(key)?;
+        self.place_end(place, (object, slot), &[value])?;
 
-        self.released(object)?;
-
-        self.place_end(place)
+        self.released(object)
     }
 
     fn array_push(&mut self, place: &'body Place, value: &'body Expression) -> Result<(), Failure> {
@@ -4321,10 +4436,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (object, slot) = self.place_late(early, place)?;
         let [word, tag] = self.words(value)?;
         self.builder.build_call(self.runtime.arrays.push, &[slot.into(), word.into(), tag.into()], "")?;
+        self.place_end(place, (object, slot), &[value])?;
 
-        self.released(object)?;
-
-        self.place_end(place)
+        self.released(object)
     }
 
     fn array_increment(&mut self, place: &'body Place, key: &'body Expression) -> Result<(), Failure> {
@@ -4337,10 +4451,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let [word, tag] = self.words(key)?;
         self.builder.build_call(self.runtime.arrays.increment, &[slot.into(), word.into(), tag.into()], "")?;
         self.release(key)?;
+        self.place_end(place, (object, slot), &[])?;
 
-        self.released(object)?;
-
-        self.place_end(place)
+        self.released(object)
     }
 
     fn released(&self, object: Option<BasicValueEnum<'context>>) -> Result<(), Failure> {
