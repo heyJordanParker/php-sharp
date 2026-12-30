@@ -709,8 +709,6 @@ public class Climber
         run();
     }
 
-    public string named(readonly Rung rung) => Class.of(rung).name();
-
     public void orNull(readonly Rung? rung)
     {
         rung?.bump(); // expect: missing-readonly-marker
