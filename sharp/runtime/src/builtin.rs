@@ -927,6 +927,39 @@ mod text {
         texts(string::explode(&separator, &text, limit).unwrap_or_default())
     }
 
+    /// The part of the text from `place` to the next `delimiter`, and moves the place past it, or below 0 at the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_part(place: &mut i64, text: Taken, delimiter: Taken) -> Text {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+        let found = match **delimiter {
+            [byte] => memchr::memchr(byte, rest),
+            _ => memchr::memmem::find(rest, &delimiter),
+        };
+
+        cut(place, rest, found.map(|at| (at, delimiter.len())))
+    }
+
+    /// The line of the text from `place`, and moves the place past where it ends, or below 0 at the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_line(place: &mut i64, text: Taken) -> Text {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+        let found = memchr::memchr2(b'\n', b'\r', rest);
+
+        cut(place, rest, found.map(|at| (at, 1 + usize::from(rest[at..].starts_with(b"\r\n")))))
+    }
+
+    /// The bytes of `rest` before what was found, which gives where it is and its length, with `place` moved past both.
+    fn cut(place: &mut i64, rest: &[u8], found: Option<(usize, usize)>) -> Text {
+        let Some((at, length)) = found else {
+            *place = -1;
+
+            return Text::copied(rest);
+        };
+        *place += (at + length) as i64;
+
+        Text::copied(&rest[..at])
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_replace(search: Taken, replace: Taken, subject: Taken) -> Text {
         Text::new(string::str_replace(&[&search], &[&replace], &subject))

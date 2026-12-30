@@ -8633,6 +8633,9 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(());
         }
+        if self.each_piece(body, each, written)? {
+            return Ok(());
+        }
         if self.keyed_by_members(body, each.expression) {
             return self.refuse(each.expression, "A read of the keys of a `Map` or a `Set` of members");
         }
@@ -8736,6 +8739,69 @@ impl<'program, 'check> Front<'program, 'check> {
         written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
         Ok(())
+    }
+
+    /// A loop over what `split` or `lines` gives, which cuts each part as its turn comes and so never holds them all.
+    /// Gives whether it was one.
+    fn each_piece(
+        &self,
+        body: &mut Body<'_>,
+        each: &ForOf<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<bool, Unsupported> {
+        let on_text = self
+            .checked
+            .types()
+            .call_target(each.expression.unparenthesized())
+            .is_some_and(|target| target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\StringMembers"));
+        let Expression::Call(Call::Method(call)) = each.expression.unparenthesized() else {
+            return Ok(false);
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return Ok(false);
+        };
+        if !on_text || !matches!(name.value, b"split" | b"lines") {
+            return Ok(false);
+        }
+        let mut called = self.expression(body, each.expression)?;
+        while let mir::Expression::At(_, inner) = called {
+            called = *inner;
+        }
+        let mir::Expression::Call(_, mut values) = called else {
+            return Ok(false);
+        };
+        let cuts = match values.as_slice() {
+            [_, mir::Expression::Text(delimiter), mir::Expression::Int(0)] => !delimiter.is_empty(),
+            [_] => true,
+            _ => false,
+        };
+        if !cuts {
+            return Ok(false);
+        }
+        let read = |local| Box::new(mir::Expression::Local(local));
+        body.scopes.push(HashMap::default());
+        let text = body.temporary(Type::Text);
+        written.push(mir::Statement::Set(text, values.remove(0)));
+        let place = body.temporary(Type::Int);
+        written.push(mir::Statement::Set(place, mir::Expression::Int(0)));
+        values.truncate(1);
+        let cut = if values.is_empty() { "sharp_text_next_line" } else { "sharp_text_next_part" };
+        values.insert(0, *read(text));
+        let part = mir::Expression::Mutate(cut, Box::new(mir::Place::Local(place)), values, Some(Type::Text));
+        let mut turn = Vec::new();
+        self.bind(body, each, vec![(Type::Text, part)], &mut turn)?;
+        turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
+        body.scopes.pop();
+        // The place is below 0 once the last part was cut.
+        let condition = mir::Expression::Binary(
+            mir::Binary::GreaterOrEqual,
+            Type::Int,
+            read(place),
+            Box::new(mir::Expression::Int(0)),
+        );
+        written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
+
+        Ok(true)
     }
 
     /// The type of the elements of the `Iterable` `expression` gives, and the paused body that gives them: itself, or

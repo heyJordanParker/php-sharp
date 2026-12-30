@@ -21,8 +21,9 @@ unsafe extern "C" {
 /// The size from which an allocation is a mapping of its own.
 const MAPPED: usize = 1 << 20;
 
-/// The alignment mimalloc gives every block that is at least as large.
-const ALIGNED: usize = 16;
+/// The alignment mimalloc gives every block. sharp/mago/.cargo/config.toml builds it so, which leaves 8 bytes less of
+/// an object unused than its own 16 would.
+const ALIGNED: usize = 8;
 
 /// The bytes of every mapping, and the most they were.
 static HELD: AtomicUsize = AtomicUsize::new(0);
@@ -50,7 +51,7 @@ fn is_mapped(layout: Layout) -> bool {
 }
 
 fn is_plain(layout: Layout) -> bool {
-    layout.align() <= ALIGNED && (layout.align() <= size_of::<usize>() || layout.size() >= layout.align())
+    layout.align() <= ALIGNED
 }
 
 #[cfg(target_os = "linux")]

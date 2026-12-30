@@ -2,3 +2,10 @@
 # built once for the web library and once without them would compile twice.
 [build]
 rustflags = ["--cfg", "tokio_unstable"]
+
+# A program's allocator, mimalloc, rounds each block up to a multiple of 8 bytes, not of 16: nothing a program holds asks
+# for more, and most of what it holds is small. C code of a program that does ask has the C library's own malloc.
+[env]
+CFLAGS_x86_64_unknown_linux_musl = "-DMI_MAX_ALIGN_SIZE=8"
+CFLAGS_aarch64_unknown_linux_musl = "-DMI_MAX_ALIGN_SIZE=8"
+CFLAGS_aarch64_apple_darwin = "-DMI_MAX_ALIGN_SIZE=8"
