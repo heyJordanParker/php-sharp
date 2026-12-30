@@ -1,4 +1,4 @@
-//! The order the linker puts the runtime's functions in: those most programs run come first, side by side.
+//! The order the linker puts the runtime's functions and its data in: what most programs use comes first, side by side.
 //!
 //! Linux gives a program sixteen pages of its file for each one it touches. The runtime has megabytes of code of which a
 //! program runs a few tens of kilobytes, so in the order the archive has them, each function takes memory of its own.
@@ -11,10 +11,10 @@ use object::ObjectSymbol;
 use object::SymbolKind;
 use object::read::archive::ArchiveFile;
 
-/// The functions, one on each line, which sharp/bin/code-order writes from programs it runs.
+/// The functions and the data, one on each line, which sharp/bin/code-order writes from programs it runs.
 const ORDER: &str = include_str!("../../../../../runtime/order.txt");
 
-/// The names the functions have in the archives, one on each line, in the order of [`ORDER`].
+/// The names these have in the archives, one on each line, in the order of [`ORDER`].
 ///
 /// # Errors
 ///
@@ -32,7 +32,8 @@ pub(super) fn of(archives: &[&Path]) -> Result<String, String> {
             let Ok(object) = object::File::parse(member) else {
                 continue;
             };
-            for symbol in object.symbols().filter(|symbol| symbol.kind() == SymbolKind::Text) {
+            for symbol in object.symbols().filter(|symbol| matches!(symbol.kind(), SymbolKind::Text | SymbolKind::Data))
+            {
                 if let Ok(name) = symbol.name()
                     && let Some(place) = places.get(plain(name).as_str())
                 {

@@ -644,7 +644,7 @@ static void mi_process_init_once(void) mi_attr_noexcept {
   _mi_prim_thread_associate_default_heap(NULL);
   #endif
 
-  mi_stats_reset();  // only call stat reset *after* thread init (or the heap tld == NULL)
+  // PHP#: no `mi_stats_reset()`, as the counts are 0 when a program starts, and writing them takes two pages of memory
   mi_track_init();
 
   if (mi_option_is_enabled(mi_option_reserve_huge_os_pages)) {

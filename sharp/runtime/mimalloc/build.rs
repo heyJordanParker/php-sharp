@@ -120,6 +120,8 @@ fn main() {
 
     // PHP#: no program looks for `MIMALLOC_` variables as it starts, which took most of a short one's instructions.
     build.define("MI_NO_GETENV", None);
+    // PHP#: the system takes back the memory of a program that ends, so no program frees it block by block first.
+    build.define("MI_SKIP_COLLECT_ON_EXIT", None);
 
     build.compile("mimalloc");
 

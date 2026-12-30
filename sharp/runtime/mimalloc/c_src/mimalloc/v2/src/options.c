@@ -606,6 +606,11 @@ void _mi_error_message(int err, const char* fmt, ...) {
 
 
 static void mi_option_init(mi_option_desc_t* desc) {
+  #ifdef MI_NO_GETENV
+  // PHP#: with no environment to read, each option stays what the source says.
+  if (!_mi_preloading()) { desc->init = DEFAULTED; }
+  return;
+  #endif
   // Read option value from the environment
   char s[64 + 1];
   char buf[64+1];
