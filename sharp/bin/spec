@@ -1669,8 +1669,11 @@ function native_externs(string $root, array $named): string
 
 function native(string $root, string $runtime, string $system, string $sharp): int
 {
-    $work = build_folder($root) . '/spec-native-' . getmypid();
-    remove($work);
+    $work = build_folder($root) . '/spec-native';
+    // A run that was killed leaves its folder, so each run removes this one and every older one beside it.
+    foreach (glob("$work*") ?: [] as $left) {
+        remove($left);
+    }
     mkdir($work, 0777, true);
     register_shutdown_function(remove(...), $work);
     $harness = harness_files($root);
