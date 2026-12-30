@@ -903,7 +903,7 @@ public class Note
         Note other = new Note();
         try {
             return other.shown();
-        } catch (Error error) {
+        } catch (Throwable error) {
             return error.getMessage();
         }
     }

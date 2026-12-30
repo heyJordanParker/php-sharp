@@ -4257,6 +4257,31 @@ pub fn lower(
         for (instance, info) in instances {
             if let Some(statics) = &info.statics {
                 functions.extend(front.statics(tables, class, instance, info, statics)?);
+                // Plain PHP reads a static property by a function of its own name, as `static$name`.
+                let mut fields: Vec<_> = statics.fields.iter().filter(|(_, (index, _))| *index > FAILURE).collect();
+                fields.sort_by_key(|(_, (index, _))| *index);
+                for (name, (index, kind)) in fields {
+                    if !matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Object) {
+                        continue;
+                    }
+                    let held = mir::Expression::Field(
+                        Box::new(mir::Expression::Call(statics.function, Vec::new())),
+                        statics.class,
+                        *index,
+                    );
+                    let value = if *kind == Type::Mixed { held } else { mir::Expression::Boxed(*kind, Box::new(held)) };
+                    let function = mir::Function {
+                        name: [class.name.value, b"::static$", name.as_slice()].concat(),
+                        parameters: 0,
+                        locals: Vec::new(),
+                        returns: Some(Type::Mixed),
+                        asynchronous: false,
+                        yields: None,
+                        body: vec![mir::Statement::Return(Some(value))],
+                    };
+                    let number = tables.number_function();
+                    tables.write_function(number, function);
+                }
             }
             functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
