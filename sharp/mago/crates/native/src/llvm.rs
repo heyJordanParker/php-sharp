@@ -83,6 +83,7 @@ use crate::mir::Unary;
 use crate::mir::Unset;
 use crate::numbers;
 use crate::paused;
+use crate::php::library::row_alone;
 use crate::settled;
 use crate::spent;
 use crate::take;
@@ -236,6 +237,9 @@ fn finds_by_name(program: &Program) -> bool {
     for function in &program.functions {
         each_in(&function.body, &mut |node| {
             finds |= match node {
+                Node::Expression(Expression::Runtime("sharp_library_row", _, arguments)) => {
+                    !matches!(arguments.first(), Some(Expression::Int(number)) if row_alone(*number).is_some())
+                }
                 Node::Expression(Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..)) => {
                     BY_NAME.contains(symbol)
                 }
@@ -4768,6 +4772,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some((callers, arguments)) = arguments.split_at_checked(callers) else {
             return Err(Failure::new("a call of the library names no caller"));
         };
+        let alone = row_alone(*number).filter(|_| callers.is_empty());
         let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
         let mark = self.kept.len();
         let values = self.values(arguments)?;
@@ -4779,6 +4784,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let row = self.context.i32_type();
         let integer = self.context.i64_type();
+        if let Some(symbol) = alone {
+            let function = self.module.get_function(&symbol).unwrap_or_else(|| {
+                let signature = value_type(self.context, Type::Mixed).fn_type(&[pointer.into(), integer.into()], false);
+                self.module.add_function(&symbol, signature, None)
+            });
+            let result = self.called(function, &[held.into(), integer.const_int(count, false).into()])?;
+            self.crossed()?;
+
+            return Ok(result);
+        }
         let mut passed: Vec<BasicMetadataValueEnum<'context>> =
             vec![row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
         passed.extend(callers.iter().map(|class| BasicMetadataValueEnum::from(*class)));

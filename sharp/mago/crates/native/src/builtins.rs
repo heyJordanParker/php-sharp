@@ -48,6 +48,18 @@ pub(crate) fn of_floats(name: &[u8]) -> Option<Builtin> {
     Some(Builtin { symbol, parameters: &[Type::Float, Type::Float], returns: Type::Float, missing: false })
 }
 
+/// The function that runs `hash` of `values`, where the program names the algorithm of the one text it digests.
+pub(crate) fn digest(values: &[Expression]) -> Option<&'static str> {
+    let [_, Expression::Boxed(Type::Text, algorithm), Expression::Boxed(Type::Text, _)] = values else {
+        return None;
+    };
+    match &**algorithm {
+        Expression::Text(name) if name == b"sha256" => Some("sharp_hash_sha256"),
+        Expression::Text(name) if name == b"sha512" => Some("sharp_hash_sha512"),
+        _ => None,
+    }
+}
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
@@ -86,6 +98,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"max" if arguments == 2 => ("sharp_greater_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 2 => ("sharp_lesser_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
+        b"hash_equals" => ("sharp_hash_equals", TEXTS, Type::Bool),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
         // `Decimal` and `BigInteger` check that both texts are numbers first, and give a scale of 0 or more.
         b"bccomp" if arguments == 3 => ("sharp_bccomp", &[Type::Text, Type::Text, Type::Int], Type::Int),

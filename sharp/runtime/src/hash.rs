@@ -525,6 +525,18 @@ pub fn hash(algorithm: &[u8], data: &[u8]) -> Result<Vec<u8>, ValueError> {
         .ok_or(ValueError("hash(): Argument #1 ($algo) must be a valid hashing algorithm"))
 }
 
+/// PHP's `hash` of `sha256`, in hex digits.
+#[must_use]
+pub fn sha256(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha256>(&[data]))
+}
+
+/// PHP's `hash` of `sha512`, in hex digits.
+#[must_use]
+pub fn sha512(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha512>(&[data]))
+}
+
 /// PHP's `md5`: the digest as 32 lowercase hex digits, or its 16 bytes when `binary`.
 #[must_use]
 pub fn md5(data: &[u8], binary: bool) -> Vec<u8> {

@@ -14,6 +14,7 @@ use crate::decimal;
 use crate::decimal::Decimal;
 use crate::decimal::Number;
 use crate::file;
+use crate::hash;
 use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
@@ -101,6 +102,8 @@ macro_rules! of_one_string {
 of_one_string! {
     sharp_base64_encode base64::base64_encode,
     sharp_bin2hex string::bin2hex,
+    sharp_hash_sha256 hash::sha256,
+    sharp_hash_sha512 hash::sha512,
     sharp_rawurldecode url::rawurldecode,
     sharp_rawurlencode url::rawurlencode,
     sharp_strtolower string::strtolower,
@@ -349,6 +352,7 @@ macro_rules! of_two_strings {
 }
 
 of_two_strings! {
+    sharp_hash_equals hash::hash_equals,
     sharp_str_contains string::str_contains,
     sharp_str_ends_with string::str_ends_with,
     sharp_str_starts_with string::str_starts_with,

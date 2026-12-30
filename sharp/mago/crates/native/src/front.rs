@@ -8186,8 +8186,15 @@ impl<'program, 'check> Front<'program, 'check> {
             passed.push(mir::Expression::Null(Type::Mixed));
             outputs.push((place, local, (kind, answer)));
         }
-        let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
         let (kind, answer) = self.table_kind(body, expression);
+        if name == b"hash"
+            && kind == Type::Text
+            && let Some(symbol) = builtins::digest(&passed)
+            && let Some(mir::Expression::Boxed(_, text)) = passed.pop()
+        {
+            return Ok(Some(mir::Expression::Runtime(symbol, Type::Text, vec![*text])));
+        }
+        let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
         if outputs.is_empty() {
             return Ok(Some(table_answer(body, name, called, kind, answer)));
         }
