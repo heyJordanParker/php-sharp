@@ -289,9 +289,12 @@ impl Decimal {
         self.aligned(other).map(|(one, other, _)| one.cmp(&other))
     }
 
-    /// The number with `scale` decimals, of which it has more.
+    /// The number with `scale` decimals.
     pub(crate) fn round(self, scale: u32, mode: RoundingMode) -> Option<Self> {
-        let unit = power(self.scale.checked_sub(scale).filter(|cut| *cut > 0)?)?;
+        if self.scale <= scale {
+            return Self::within(self.value.checked_mul(power(scale - self.scale)?)?, scale);
+        }
+        let unit = power(self.scale - scale)?;
         let whole = self.value / unit;
         let rest = self.value - whole * unit;
         let half = (rest.abs() * 2).cmp(&unit);
