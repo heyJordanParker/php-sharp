@@ -264,6 +264,9 @@ pub(crate) fn check_internal_import(context: &mut Context<'_, '_>, name: &Identi
     if context.source_file.is_standard_library || !is_sharp_internal(&php_name(name)) {
         return;
     }
+    if context.settings.breaking_files.iter().any(|held| held.as_bytes() == context.source_file.name.as_ref()) {
+        return;
+    }
 
     context.collector.report_with_code(
         IssueCode::InternalOutsideLibrary,

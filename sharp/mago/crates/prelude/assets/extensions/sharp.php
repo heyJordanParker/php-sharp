@@ -437,6 +437,13 @@ function processorCount(): int {}
  */
 function timeInLine(): int {}
 
+/**
+ * The number of the break `sharp test --break` runs, or 0. Only the sources that command writes call it.
+ *
+ * @return non-negative-int
+ */
+function breakNumber(): int {}
+
 function serversUsed(bool $switchOn, bool $running): string {}
 
 /**

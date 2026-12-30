@@ -1,19 +1,103 @@
 //! The breaks `sharp test --break` runs: those of the analyzer, of a changed statement, that the type checker takes.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use clap::ColorChoice;
+use mago_allocator::LocalArena;
 use mago_analyzer::breaks::Break;
+use mago_analyzer::breaks::breaks;
+use mago_analyzer::breaks::together;
+use mago_database::DatabaseReader;
 use mago_database::file::File;
+use mago_database::file::FileType;
+use mago_sharp_bridge::unit;
+use mago_syntax::dialect::Dialect;
+use mago_syntax::parser::parse_file;
 
+use crate::commands::compile::compile_breaks;
 use crate::commands::edit::Change;
 use crate::commands::edit::Project;
 use crate::config::Configuration;
 use crate::error::Error;
+use crate::utils::git;
+
+/// The folder of the project's compiled folder that holds the build with every break.
+const BREAKS_FOLDER: &str = "breaks";
+
+/// Makes every break of the lines the branch changed in the project at `root`, and builds them all at once. Returns
+/// the folder that holds the build, and the breaks in the order of their numbers, the first numbered 1.
+///
+/// # Errors
+///
+/// Returns the error of reading git, of loading or analyzing the project, or of writing the build.
+pub(crate) fn build(
+    configuration: &Configuration,
+    root: &Path,
+    color_choice: ColorChoice,
+) -> Result<(PathBuf, Vec<(String, Break)>), Error> {
+    let changed = git::changed_lines(root)?;
+    let mut project = Project::load(configuration, color_choice)?;
+    let mut files: Vec<Arc<File>> = project
+        .server
+        .database()
+        .files()
+        .filter(|file| file.file_type == FileType::Host && file.name.starts_with(b"app/"))
+        .filter(|file| Dialect::of(file).is_sharp())
+        .collect();
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut numbered = Vec::new();
+    let mut broken = BTreeMap::new();
+    for file in files {
+        let name = String::from_utf8_lossy(&file.name).into_owned();
+        // Without git, every line counts as changed.
+        let lines = match &changed {
+            Some(changed) => match changed.get(Path::new(&name)) {
+                Some(lines) => Some(lines.as_slice()),
+                None => continue,
+            },
+            None => None,
+        };
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        let mut found = breaks(program, file.contents(), &|_, _| false);
+        if let Some(lines) = lines {
+            found = on_changed_lines(&file, lines, found);
+        }
+        let found = built(&mut project, configuration, &file, found)?;
+        if found.is_empty() {
+            continue;
+        }
+        let first = numbered.len() + 1;
+        let of_file: Vec<(usize, &Break)> = (first..).zip(&found).collect();
+        let source = together(file.contents(), &of_file, "Internal.breakNumber()");
+        broken.insert(name.clone(), importing_internal(&source));
+        numbered.extend(found.into_iter().map(|found| (name.clone(), found)));
+    }
+    let folder = root.join(unit::COMPILED_FOLDER).join(BREAKS_FOLDER);
+    if !numbered.is_empty() {
+        compile_breaks(configuration, &folder, broken)?;
+    }
+
+    Ok((folder, numbered))
+}
+
+/// `source` importing the engine's functions on the line of its namespace, so every line keeps its number.
+fn importing_internal(source: &[u8]) -> Vec<u8> {
+    let import = b" import Sharp.Internal;";
+    let namespace = source.windows(10).position(|window| window == b"namespace ");
+    let at = namespace
+        .and_then(|namespace| Some(namespace + source[namespace..].iter().position(|byte| *byte == b';')? + 1))
+        .unwrap_or(0);
+
+    [&source[..at], import, &source[at..]].concat()
+}
 
 /// Those of `breaks`, each a break of `file`, whose statement stands on one of the `changed` lines.
-#[cfg_attr(not(test), expect(dead_code, reason = "`--break` enters the parser with its laws"))]
 pub(crate) fn on_changed_lines(file: &File, changed: &[Range<u32>], breaks: Vec<Break>) -> Vec<Break> {
     breaks
         .into_iter()
@@ -30,7 +114,6 @@ pub(crate) fn on_changed_lines(file: &File, changed: &[Range<u32>], breaks: Vec<
 /// # Errors
 ///
 /// Returns the error of analyzing the project.
-#[cfg_attr(not(test), expect(dead_code, reason = "`--break` enters the parser with its laws"))]
 pub(crate) fn built(
     project: &mut Project,
     configuration: &Configuration,
@@ -53,12 +136,6 @@ pub(crate) fn built(
 
 #[cfg(test)]
 mod tests {
-    use clap::ColorChoice;
-    use mago_allocator::LocalArena;
-    use mago_analyzer::breaks::breaks;
-    use mago_database::DatabaseReader;
-    use mago_syntax::parser::parse_file;
-
     use super::*;
     use crate::config::CliOverrides;
 

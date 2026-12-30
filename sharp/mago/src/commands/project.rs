@@ -17,6 +17,7 @@ use clap::Subcommand;
 use mago_database::clock::SystemClock;
 
 use crate::commands::activity;
+use crate::commands::breaking;
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
@@ -384,6 +385,10 @@ pub struct TestCommand {
     #[arg(long, value_name = "NAME")]
     pub filter: Option<String>,
 
+    /// Break the changed lines, and name each break no test notices.
+    #[arg(long = "break", conflicts_with_all = ["no_run", "watch", "filter"])]
+    pub breaks: bool,
+
     /// Compile, but don't run tests.
     #[arg(long)]
     pub no_run: bool,
@@ -444,6 +449,7 @@ impl TestCommand {
         };
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
+        let breaking = self.breaks.then(|| configuration.clone());
         let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
         let (outcome, check) = activity::of(activity::CORES, || build.execute(configuration, color_choice));
         let outcome = outcome?;
@@ -481,6 +487,14 @@ impl TestCommand {
         say(&[step("check", check), step("tests", tested)]);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
+        }
+        if let Some(configuration) = breaking
+            && exit_code == ExitCode::SUCCESS
+        {
+            let (folder, breaks) = breaking::build(&configuration, &root, color_choice)?;
+            for (number, (file, broken)) in (1..).zip(&breaks) {
+                println!("{number} {file}: `{}` -> `{}` in {}", broken.from, broken.to, folder.display());
+            }
         }
 
         Ok(exit_code)

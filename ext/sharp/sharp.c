@@ -13063,6 +13063,15 @@ ZEND_FUNCTION(Sharp_Internal_serversUsed)
 	RETURN_NEW_STR(text);
 }
 
+/* The number of the break `sharp test --break` runs, which it names in SHARP_BREAK before each case. 0 makes none. */
+ZEND_FUNCTION(Sharp_Internal_breakNumber)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	const char *number = getenv("SHARP_BREAK");
+	RETURN_LONG(number ? ZEND_STRTOL(number, NULL, 10) : 0);
+}
+
 /* The nanoseconds this thread has stood in line for a processor, as `sharp test` counts a test's time without them:
  * Linux's run delay of the thread, and macOS's runnable time of the process less the time it ran, which the runnable
  * time counts too. The process's tests run on one thread. 0 where the system cannot say. */

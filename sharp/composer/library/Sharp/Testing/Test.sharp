@@ -2,6 +2,9 @@ namespace Sharp.Testing;
 
 import Attribute;
 import Sharp.DynamicallyAccessed;
+import Sharp.Internal;
+
+extern Internal.breakNumber uses none;
 
 [Attribute(Attribute.TARGET_METHOD)]
 [DynamicallyAccessed]

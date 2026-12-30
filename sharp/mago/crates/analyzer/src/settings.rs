@@ -391,6 +391,9 @@ pub struct Settings {
     /// the workspace: the files that may import `Sharp.Analysis`, which only a host loads.
     pub extension_host_files: Vec<String>,
 
+    /// The files `sharp test --break` wrote its breaks into, each of which asks `Sharp.Internal` which one to make.
+    pub breaking_files: Vec<String>,
+
     /// The folder of each package of the project that sits in the project's own folder, from the workspace and ending in
     /// `/`, whose classes a check may run.
     pub project_packages: Vec<String>,
@@ -437,6 +440,7 @@ impl Settings {
             library_package: false,
             plain_uses: false,
             extension_host_files: Vec::new(),
+            breaking_files: Vec::new(),
             project_packages: Vec::new(),
             trust_existence_checks: true,
             class_initializers: Vec::new(),

@@ -254,6 +254,11 @@ pub struct Configuration {
     #[schemars(skip)]
     pub host_files: Vec<String>,
 
+    /// The files `sharp test --break` writes its breaks into, by their names from the workspace.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub breaking_files: Vec<String>,
+
     /// The folders `composer.json`'s `autoload-dev` names, the project's tests, which only `sharp test` checks and
     /// compiles, as only `cargo test` builds a crate's tests.
     #[serde(skip)]
@@ -601,6 +606,7 @@ impl Configuration {
             extension_hosts: BTreeMap::new(),
             parser: ParserConfiguration::default(),
             host_files: Vec::new(),
+            breaking_files: Vec::new(),
             test_paths: Vec::new(),
             project: Value::Null,
             is_sharp_toml_project: false,

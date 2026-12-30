@@ -689,6 +689,70 @@ pub(crate) fn compile_for_hosts(
     Ok((hosts.extension_hosts, compiled))
 }
 
+/// Compiles the project of `configuration` into `folder`, each file `broken` names holding its source there, as
+/// `sharp test --break` builds every break at once. A test process reads the folder as an extension host's worker reads
+/// the hosts' folder. It checks no law and keeps no record, so no other command reads what it wrote.
+///
+/// # Errors
+///
+/// Returns the error of loading or analyzing the project, or of writing a compiled file.
+pub(crate) fn compile_breaks(
+    configuration: &Configuration,
+    folder: &Path,
+    broken: BTreeMap<String, Vec<u8>>,
+) -> Result<(), Error> {
+    let mut configuration = configuration.clone();
+    configuration.extension_hosts.clear();
+    configuration.breaking_files = broken.keys().cloned().collect();
+    let workspace = configuration.source.workspace.clone();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
+    std::fs::create_dir_all(folder).map_err(|error| DatabaseError::io(IOAction::CreateDirectory, folder, error))?;
+    loop {
+        let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false)?;
+        let listed = ListedFolders::default();
+        let listing = orchestrator.list_database(&configuration.source.workspace, &listed)?;
+        let sources = source_files(&root, &listing, orchestrator.autoloader().as_deref());
+        let stamps = stamps_of(&configuration, &root);
+        let (mut database, _) =
+            with_packages(orchestrator.load_listed(&configuration.source.workspace, &listing)?.into_static());
+        let library = standard_library(&root, &database).map_err(OrchestratorError::General)?;
+        let codex = library_codex(&root, &database).map_err(OrchestratorError::General)?;
+        stamps.load(database.files());
+        for (name, contents) in &broken {
+            let file = database.get_by_name(name.as_bytes())?;
+            database.update(file.id, Cow::Owned(contents.clone()));
+        }
+        let mut server = Server::new(database, decode_prelude, server_settings(&orchestrator))
+            .with_library(codex)
+            .keeping_lowering_inputs();
+        server.analyze_changed()?;
+        let reach = HostsReach {
+            root: root.clone(),
+            files: server.database().files().filter(|file| is_lowered(file)).map(|file| file.id).collect(),
+            folders: BTreeMap::new(),
+        };
+        let written = silenced(|| {
+            write_hosts_folder(
+                &configuration,
+                &root,
+                reach,
+                folder,
+                None,
+                None,
+                listing.folders(),
+                &sources,
+                &mut server,
+                &library,
+                orchestrator.autoloader().as_deref(),
+                &stamps,
+            )
+        })?;
+        if written.is_some() {
+            return Ok(());
+        }
+    }
+}
+
 /// The project's extension hosts, each enabled one given the folder [`compile_for_hosts`] compiles into, for a run whose
 /// own compile of that folder is current, as the compile of a `build` that reaches its lint is.
 ///
@@ -902,10 +966,12 @@ fn compile_into(
     end_hosts_step(step);
     stamps.load(server.database().files());
     let step = Phase::start("hosts write");
+    let reach = hosts_reach(configuration, root, hosts, server.database());
     let written = write_hosts_folder(
         configuration,
         root,
-        hosts,
+        reach,
+        &hosts.folder,
         last_record,
         restored.map(|(_, marker)| marker),
         listing.folders(),
@@ -1267,7 +1333,8 @@ fn required_packages(folder: &Path) -> Vec<String> {
 fn write_hosts_folder(
     configuration: &Configuration,
     root: &Path,
-    hosts: &HostsCompile,
+    reach: HostsReach,
+    folder: &Path,
     previous: Option<Record>,
     marker: Option<i64>,
     folders: &ListedFolders,
@@ -1277,8 +1344,6 @@ fn write_hosts_folder(
     autoloader: Option<&Autoloader>,
     stamps: &unit::Stamps,
 ) -> Result<Option<(HostsReach, bool, Option<[u8; 16]>)>, Error> {
-    let reach = hosts_reach(configuration, root, hosts, server.database());
-    let folder = &hosts.folder;
     let last = CompiledFiles::decode(
         held_compiled_files(folder).as_deref().unwrap_or_default(),
         BUILD_ID,
@@ -3212,10 +3277,12 @@ fn compiled_unless_overtaken(
     if let Some((hosts, previous)) = hosts {
         let phase = Phase::start("hosts");
         let written = silenced(|| {
+            let reach = hosts_reach(configuration, &root, hosts, server.database());
             write_hosts_folder(
                 configuration,
                 &root,
-                hosts,
+                reach,
+                &hosts.folder,
                 previous,
                 None,
                 listing.folders(),
