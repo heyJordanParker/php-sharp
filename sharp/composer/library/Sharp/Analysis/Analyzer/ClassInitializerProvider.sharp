@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface ClassInitializerProvider : TargetedProvider<ClassTarget>
-{
-    List<string> classInitializers(ClassInitializerProviderContext context);
-}
