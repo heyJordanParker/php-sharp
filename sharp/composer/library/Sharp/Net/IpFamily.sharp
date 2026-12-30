@@ -1,7 +1,0 @@
-namespace Sharp.Net;
-
-public enum IpFamily
-{
-    case V4;
-    case V6;
-}
