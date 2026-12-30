@@ -252,3 +252,76 @@ public class Spread
         return one;
     }
 }
+
+public class Tallied
+{
+    public int count { get; set; } = 0;
+}
+
+public struct Point
+{
+    public int x = 0;
+}
+
+public class Owned
+{
+    private Tallied kept;
+    private List<int> seen = [];
+
+    public Owned(Tallied first)
+    {
+        this.kept = first;
+    }
+
+    public List<int> run(List<Tallied> all, List<Point> points)
+    {
+        all.parallel().map(one => { // expect: parallel-shared-write
+            const b = one;
+            b.count = 1;
+            return 1;
+        });
+        all.parallel().map(one => { // expect: parallel-shared-write
+            let b = new Tallied();
+            b = one;
+            b.count = 1;
+            return 1;
+        });
+        all.parallel().map(one => {
+            const b = new Tallied();
+            const c = b;
+            c.count = 1;
+            let list = [1];
+            list.add(2);
+            return c.count;
+        });
+        all.parallel().map(one => { // expect: parallel-shared-write
+            const list = [one];
+            list[0].count = 1;
+            return 1;
+        });
+        points.parallel().map(one => {
+            let p = one;
+            p.x = 1;
+            return p.x;
+        });
+
+        return this.seen;
+    }
+
+    public static int made()
+    {
+        const b = new Tallied();
+        b.count = 1;
+        return b.count;
+    }
+
+    public static int touch(Tallied given)
+    {
+        const b = given;
+        b.count = 1;
+        return b.count;
+    }
+
+    law own() => Owned.made() == 1;
+    law outside(Tallied given) => Owned.touch(given) == 1; // expect: impure-law
+}
