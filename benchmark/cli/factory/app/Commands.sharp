@@ -1,0 +1,18 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const factory = new Factory([4, 9, 14, 20, 30].map((int speed) => new Machine(speed)));
+        factory.run(100000);
+        this.console.writeLine(factory.machines.map((Machine machine) => `${machine.done}`).join(" "));
+        this.console.writeLine(`${factory.longest} waited at most, over at ${factory.now}`);
+    }
+}
