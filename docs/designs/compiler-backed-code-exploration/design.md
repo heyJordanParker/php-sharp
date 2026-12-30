@@ -33,8 +33,8 @@ Turn count drives total input tokens. Standalone single-symbol lookups and fragm
 
 Add three parallel, multi-target commands under `sharp/compiler/explore/` backed by `.sharp/` tables:
 
-1. **`sharp graph <symbol...> [--depth N] [--no-entry] [--no-tests]`:** Prints a compact (~800-token) compiler-resolved map of incoming routes/callers, downstream imports/DI/calls (default depth 3), Event->Listener/Job edges, and related test files, followed by the complete entry file(s) inline by default.
-2. **`sharp read <target...>`:** Resolves N class names, FQNs, or file paths in parallel and prints complete, line-numbered, untruncated files (deduplicated, never sliced). Ambiguous short names list all matching FQNs.
+1. **`sharp graph <symbol...> [--depth N] [--no-entry] [--no-tests]`:** Prints a compact (~800-token) compiler-resolved map of incoming routes/callers, downstream imports/DI/calls with their file paths (`--depth` defaults to `1`), Event->Listener/Job edges, and related test files, followed by the complete entry file(s) inline by default.
+2. **`sharp read <target...> [--paths]`:** Resolves N class names, FQNs, or file paths in parallel and prints complete, line-numbered, untruncated files (deduplicated, never sliced). With `--paths`, prints only the deduplicated resolved relative file paths (one per line) so an agent whose editor requires a native `Read` before `Edit` can open all targets in one parallel `Read` turn without reading any file twice. Ambiguous short names list all matching FQNs.
 3. **`sharp search <pattern...> [--read] [--files-only] [--include-tests]`:** Runs N regex/literal patterns concurrently (respecting `.gitignore`, skipping `vendor/`). With `--read`, appends deduplicated complete enclosing `.sharp` files below the hit list.
 
 ## Ways
@@ -45,16 +45,17 @@ Add three parallel, multi-target commands under `sharp/compiler/explore/` backed
 
 ## User's perspective
 
-Agents run `sharp graph <Entry>` in Turn 1, `sharp read <targets...>` in Turn 2, and `sharp search <patterns...> --read` to verify all call sites and tests. Zero daemon.
+Agents run `sharp graph <Entry>` in Turn 1 (default `--depth 1`, printing exact relative paths for callers, downstream classes, listeners, and related tests). In Turn 2, agents open files they plan to edit in one parallel native `Read` turn using those paths (or `sharp read --paths <targets...>` when resolving extra class names), and use `sharp read <targets...>` for read-only inspection or `sharp search <patterns...> --read` to inspect all call sites. Each edited file is read once. Zero daemon.
 
 ## UX
 
 ```text
 $ sharp graph ConnectWebhookController
-# Graph: ConnectWebhookController (depth=3)
-Incoming: <- PlatformRoutes.sharp
-Downstream: ConnectWebhookController, StripeSignature, GatewayAccount, EventService, GatewayEventReceivedEvent, SettleGatewayEvent
-Related tests: * tests/Store/ConnectWebhookTest.sharp
+# Graph: ConnectWebhookController (depth=1)
+Incoming: <- app/Platform/Controllers/PlatformRoutes.sharp
+Downstream: StripeSignature (app/Shared/Services/StripeSignature.sharp), GatewayAccount (app/Shared/Integrations/GatewayAccount.sharp), EventService (app/Shared/Events/EventService.sharp), GatewayEventReceivedEvent (app/Shared/Events/GatewayEventReceivedEvent.sharp), SettleGatewayEvent (app/Tenant/Store/Events/Listeners/SettleGatewayEvent.sharp)
+Events: GatewayEventReceivedEvent -> SettleGatewayEvent.handle
+Related tests: tests/Store/ConnectWebhookTest.sharp
 === app/Platform/Controllers/ConnectWebhookController.sharp (66 lines) ===
 ...
 ```
@@ -225,3 +226,4 @@ Owned by `sharp/compiler/explore/` and wired into the CLI dispatcher.
 
 - 1: First revision.
 - 2: Drop the implicit `<= 10` auto-read threshold on `sharp search`; enclosing `.sharp` files are appended only when `--read` is passed.
+- 3: Default `sharp graph --depth` to `1`, print each downstream symbol's relative file path alongside its name, and add `sharp read --paths` so agents whose editor requires native `Read` before `Edit` resolve paths in Turn 1 and read each edited file exactly once.
