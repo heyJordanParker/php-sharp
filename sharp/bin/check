@@ -7,8 +7,12 @@ export GIT_OPTIONAL_LOCKS=0
 # runs every job, fastest first, and prints each gate's time. Every build and test runs the jobs sharp/bin/jobs prints.
 # A gate CI runs in the sharp/docker image runs there, and one CI runs on the runner itself runs on this machine, so
 # each check meets the platform it meets in CI. CI's jobs run the gates no other script holds through this script:
-# BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and MAGO_CHECKS and
+# BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and SHARP_CHECKS and
 # PLAIN_PHP theirs.
+#
+# With `advisories`, it scans the lockfiles of sharp/mago, ext/sharp and sapi/http against the RustSec database, as
+# `sharp/bin/check advisories` and `sharp/bin/check advisories --base <commit>` explain below: no gate, since no land
+# run reads the database unless it changes a lockfile.
 #
 # With --pre-land-steps, it prints the names of pre-land's steps, each of which sharp/bin/land wants a note for.
 #
@@ -18,7 +22,8 @@ export GIT_OPTIONAL_LOCKS=0
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | sharp-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
+  echo "       sharp/bin/check advisories [--base <commit>]" >&2
   echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --pre-land-steps" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
@@ -303,7 +308,102 @@ speed_baseline() {
     && git worktree add --quiet --detach "$1/tree" "$commit")
 }
 
+# No crate the Cargo.lock of sharp/mago, ext/sharp or sapi/http pins has a RustSec vulnerability, unsound or yanked
+# advisory: cargo deny checks each against the advisory database, by the deny.toml beside it, which allows no advisory by
+# its id. sharp's downloads and self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug
+# (#786). An unmaintained advisory names no defect and no fixed version, so it prints as a warning and passes. The
+# database is the live one, so what passes today fails when its maintainers publish an advisory: no land run reads it
+# for a commit that leaves every Cargo.toml, Cargo.lock and deny.toml alone, and a land that changes one fails only on an
+# advisory the commit it started from didn't have. advisories.yml scans master every day, and release.yml scans the
+# commit it releases. The database is fetched once, and the lockfile's crates come from cargo metadata, so the scan of
+# the commit and of the one it started from read the same database.
+# It exits 0 with nothing found, 1 with an advisory found, and 3 when it couldn't scan, so a daily run tells a missing
+# database or tool from a vulnerable crate. cargo-deny is found as typos is.
+advisory_locks=(sharp/mago ext/sharp sapi/http)
+advisory_deny=
+advisory_tool() {
+  advisory_deny="$(command -v cargo-deny || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-deny")"
+  if [[ ! -x $advisory_deny ]]; then
+    echo "sharp/bin/check advisories scans with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
+    return 3
+  fi
+  if ! "$advisory_deny" --log-level error fetch db >&2; then
+    echo "cargo-deny couldn't fetch the RustSec advisory database." >&2
+    return 3
+  fi
+}
+# One line for each finding in the workspace of folder $2 in tree $1, in the fields severity, code, advisory id, crate,
+# version and title, tab-separated. A tree with no such folder has none.
+advisory_findings() {
+  local metadata="$scratch/metadata.json" report="$scratch/deny.json"
+  if [[ ! -f $1/$2/Cargo.toml ]]; then
+    return 0
+  fi
+  if ! (cd "$1/$2" && rustup run "$rust" cargo metadata --locked --format-version 1 > "$metadata"); then
+    echo "cargo metadata of $2 in $1 failed, so its lockfile wasn't scanned." >&2
+    return 3
+  fi
+  "$advisory_deny" --offline --format json --log-level warn --metadata-path "$metadata" --config "$1/$2/deny.toml" \
+    check --warn unmaintained advisories 2> "$report" > /dev/null || true
+  if ! jq -e 'select(.type == "summary")' "$report" > /dev/null 2>&1; then
+    echo "cargo-deny didn't finish scanning $2 in $1, and printed:" >&2
+    head -c 2000 "$report" >&2
+    return 3
+  fi
+  jq -r 'select(.type == "diagnostic") | .fields | select(.severity == "error" or .severity == "warning")
+    | [.severity, .code, (.advisory.id // "-"), (.graphs[0].Krate.name // "-"), (.graphs[0].Krate.version // "-"),
+      (.advisory.title // .message)] | @tsv' "$report"
+}
+# The findings a line of advisory_findings holds, as the scan prints them.
+advisory_lines() {
+  awk -F '\t' -v lock="$1" '{ printf "%s %s %s %s %s: %s\n", $1, lock, ($3 == "-" ? $2 : $3), $4, $5, $6 }'
+}
+advisories_command() {
+  local base="" commit lock before after introduced found=0
+  case $# in
+    0) ;;
+    2) [[ $1 == --base ]] || usage; base=$2 ;;
+    *) usage ;;
+  esac
+  scratch="$(mktemp -d)"
+  trap 'git -C "$root" worktree remove --force "$scratch/base" 2> /dev/null || true; rm -rf "$scratch"' EXIT
+  advisory_tool || exit 3
+  if [[ -n $base ]]; then
+    commit="$(git -C "$root" rev-parse --verify --quiet "$base^{commit}" || true)"
+    if [[ -z $commit ]]; then
+      "$root/sharp/bin/network" git -C "$root" fetch --quiet --no-tags --depth=1 origin "$base" || exit 3
+      commit="$(git -C "$root" rev-parse --verify FETCH_HEAD)"
+    fi
+    git -C "$root" worktree add --quiet --detach "$scratch/base" "$commit" || exit 3
+  fi
+  for lock in "${advisory_locks[@]}"; do
+    after="$(advisory_findings "$root" "$lock")" || exit 3
+    if [[ -z $base ]]; then
+      advisory_lines "$lock" <<< "$after"
+      if grep -q '^error' <<< "$after"; then
+        found=1
+      fi
+      continue
+    fi
+    before="$(advisory_findings "$scratch/base" "$lock")" || exit 3
+    introduced="$(awk -F '\t' 'FNR == NR { if ($1 == "error") seen[$2 FS $3 FS $4] = 1; next }
+      $1 == "error" && !(($2 FS $3 FS $4) in seen)' <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
+    if [[ -n $introduced ]]; then
+      advisory_lines "$lock" <<< "$introduced"
+      found=1
+    fi
+  done
+  if [[ -n $base && $found == 1 ]]; then
+    echo "These advisories are in this tree's lockfiles and not in the ones of $commit, so the change adds them." >&2
+  fi
+  exit "$found"
+}
+
 case "${1:-}" in
+  advisories)
+    shift
+    advisories_command "$@"
+    ;;
   --release)
     if [[ $# -ne 1 ]]; then
       usage
@@ -320,7 +420,7 @@ case "${1:-}" in
     ;;
 esac
 
-all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard build-release sharp-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
   if [[ " ${all[*]} text-order pre-land " != *" $gate "* ]]; then
     usage
@@ -1087,7 +1187,7 @@ fixture_git() {
   git -C "$tree" -c user.name=check -c user.email=check@example.com "$@"
 }
 # build-mago publishes a package with gh release create through sharp/bin/network, so one HTTP 500 from GitHub, as run
-# 49641575027's BUILD_MAGO_ENGINE got, doesn't end the job (#2884). gh makes a draft first when the create names a file,
+# 49641575027's BUILD_ENGINE got, doesn't end the job (#2884). gh makes a draft first when the create names a file,
 # uploads the file and publishes the draft, so a create that fails leaves the draft beside the published release or alone:
 # draft 483857947 stood beside the published release of the same package at 20:43Z. publish_package makes no draft: it
 # creates the release with no file, which publishes it at once, then uploads the file with --clobber, so a retry after a
@@ -1203,7 +1303,7 @@ network_retries() {
     echo "sharp/bin/network exited $status after $(< "$tries") tries of a download a 503 failed 3 times, not 0 after 4." >&2
     return 1
   fi
-  # GitHub answers a request over its rate limit with 403 or 429, as PR 2148's BUILD_MAGO_ENGINE lookup of a prebuilt
+  # GitHub answers a request over its rate limit with 403 or 429, as PR 2148's BUILD_ENGINE lookup of a prebuilt
   # package got on run 48018503662.
   for error in 'curl: (22) The requested URL returned error: 403' 'curl: (22) The requested URL returned error: 429'; do
     echo 0 > "$tries"
@@ -2251,6 +2351,21 @@ gate_workflows() {
   step text_order_fails_on_a_symbol_the_binary_lacks
   step order_lists_name_no_numbered_symbol
   step bare_image_name
+  step advisories_fail_only_on_what_a_commit_adds
+  step pre_land_refuses_unformatted_rust
+  step land_refuses_a_commit_with_no_note
+  step land_refuses_an_unpublished_image
+  step land_refuses_what_spec_guard_refuses
+  step thread_merges_with_the_call_land_prints
+  step land_ended_at_a_push_lands_on_the_next_run
+  step land_names_a_failed_run_of_master
+  step speed_rises_annotate_the_run
+  step land_reads_its_own_threads_note
+  step land_starts_from_the_newest_passed_commit
+  step pre_land_notes_only_the_commit_it_checked
+  step pre_land_refuses_unformatted_sharp
+  step pre_land_formats_with_the_branch_formatter_once_it_differs
+  step pre_land_goes_on_after_a_stopped_run
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
@@ -2311,7 +2426,7 @@ gate_spec_guard() {
   fi
 }
 
-# MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
+# SHARP_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
 # runner, then the Linux or macOS sharp in the release profile, which plain-php runs.
 # The bridge's normal dependency tree is what php links, so a notify line in it means php would link a file watcher. A
 # notify a dev-dependency's build script reaches, as mago-prelude's, links into no php (#1555).
@@ -2369,27 +2484,11 @@ misspellings() {
   local typos
   typos="$(command -v typos || echo "${CARGO_HOME:-$HOME/.cargo}/bin/typos")"
   if [[ ! -x $typos ]]; then
-    echo "MAGO_CHECKS searches for misspellings with typos. Install it with: cargo install --locked typos-cli" >&2
+    echo "SHARP_CHECKS searches for misspellings with typos. Install it with: cargo install --locked typos-cli" >&2
     return 1
   fi
   "$typos"
   (cd "$root/sapi/http" && "$typos")
-}
-# No crate either Cargo.lock pins has a RustSec vulnerability, unsound or yanked advisory: cargo deny checks each against
-# the advisory database, by the deny.toml beside it, which allows no advisory by its id. sharp's downloads and
-# self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug (#786). An unmaintained
-# advisory names no defect and no fixed version, so it prints as a warning and passes. cargo deny finds the folder cargo
-# keeps installed tools in as typos does.
-advisories() {
-  local deny lock
-  deny="$(command -v cargo-deny || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-deny")"
-  if [[ ! -x $deny ]]; then
-    echo "MAGO_CHECKS checks the lockfiles for advisories with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
-    return 1
-  fi
-  for lock in sharp/mago ext/sharp sapi/http; do
-    "$deny" deny --manifest-path "$root/$lock/Cargo.toml" --log-level warn check --warn unmaintained advisories
-  done
 }
 # cargo-hakari's workspace-hack crate builds each shared crate with the features the whole workspace builds it with, so a
 # check, test or clippy of one package builds the copies the workspace's build holds, where -p mago-orchestrator
@@ -2400,7 +2499,7 @@ workspace_hack() {
   local hakari
   hakari="$(command -v cargo-hakari || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-hakari")"
   if [[ ! -x $hakari ]]; then
-    echo "MAGO_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
+    echo "SHARP_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
     return 1
   fi
   if ! rustup run "$rust" "$hakari" hakari generate --diff || ! rustup run "$rust" "$hakari" hakari manage-deps --dry-run; then
@@ -3027,12 +3126,70 @@ pre_land_formats_with_the_branch_formatter_once_it_differs() {
     return 1
   fi
 }
-gate_mago_checks() {
+# sharp/bin/check advisories prints the advisories of each lockfile's workspace and fails on one, and with --base <commit> it
+# fails only on an advisory the commit lacks, so an advisory published after a branch started fails no land that leaves
+# the lockfiles alone. It exits 3 when cargo-deny doesn't finish, which a daily run tells from a vulnerable crate. The
+# fixture's cargo-deny prints the findings file beside the deny.toml it is given, and its rustup an empty cargo metadata.
+advisories_fail_only_on_what_a_commit_adds() {
+  local folder="$TMPDIR/advisories" tree lock status printed
+  local flawed='{"type":"diagnostic","fields":{"severity":"error","code":"vulnerability","message":"flaw","advisory":{"id":"RUSTSEC-0000-0001","title":"A flaw"},"graphs":[{"Krate":{"name":"flawed","version":"1.0.0"}}]}}'
+  local added='{"type":"diagnostic","fields":{"severity":"error","code":"vulnerability","message":"flaw","advisory":{"id":"RUSTSEC-0000-0002","title":"Another flaw"},"graphs":[{"Krate":{"name":"added","version":"2.0.0"}}]}}'
+  local old='{"type":"diagnostic","fields":{"severity":"warning","code":"unmaintained","message":"old","advisory":{"id":"RUSTSEC-0000-0003","title":"Unmaintained"},"graphs":[{"Krate":{"name":"old","version":"3.0.0"}}]}}'
+  local summary='{"type":"summary","fields":{"advisories":{"errors":0,"warnings":0}}}'
+  tree="$folder/tree"
+  mkdir -p "$folder/bin" "$tree/sharp"
+  cp -R "$root/sharp/bin" "$tree/sharp/"
+  printf '#!/bin/sh\nfor arg; do [ "$arg" = fetch ] && exit 0; [ "$config" = next ] && config=$arg; [ "$arg" = --config ] && config=next; done\ncat "$(dirname "$config")/findings" >&2\n' > "$folder/bin/cargo-deny"
+  printf '#!/bin/sh\necho "{}"\n' > "$folder/bin/rustup"
+  chmod +x "$folder/bin/cargo-deny" "$folder/bin/rustup"
+  for lock in sharp/mago ext/sharp sapi/http; do
+    mkdir -p "$tree/$lock"
+    printf 'rust-version = "1.0"\n' > "$tree/$lock/Cargo.toml"
+    : > "$tree/$lock/deny.toml"
+    printf '%s\n%s\n' "$summary" "$summary" > "$tree/$lock/findings"
+  done
+  printf '%s\n%s\n%s\n' "$flawed" "$old" "$summary" > "$tree/sharp/mago/findings"
+  git -C "$tree" init -q
+  git -C "$tree" config user.name check
+  git -C "$tree" config user.email check@example.com
+  git -C "$tree" add -A
+  git -C "$tree" commit -q -m "chore: a lockfile with an advisory"
+  printf '%s\n%s\n' "$added" "$summary" > "$tree/ext/sharp/findings"
+  git -C "$tree" commit -q -am "chore: a lockfile that adds an advisory"
+  printf 'a note\n' > "$tree/note.txt"
+  git -C "$tree" add note.txt
+  git -C "$tree" commit -q -m "docs: a note"
+  advisories_run() {
+    status=0
+    printed="$(cd "$tree" && PATH="$folder/bin:$PATH" sharp/bin/check advisories "$@" 2>&1)" || status=$?
+  }
+  advisories_run
+  if [[ $status != 1 || $printed != *RUSTSEC-0000-0001* || $printed != *RUSTSEC-0000-0002* || $printed != *RUSTSEC-0000-0003* ]]; then
+    echo "sharp/bin/check advisories exited $status, and printed: $printed" >&2
+    return 1
+  fi
+  advisories_run --base HEAD~2
+  if [[ $status != 1 || $printed != *RUSTSEC-0000-0002* || $printed == *RUSTSEC-0000-0001* ]]; then
+    echo "sharp/bin/check advisories --base exited $status for a commit that adds one advisory, and printed: $printed" >&2
+    return 1
+  fi
+  advisories_run --base HEAD~1
+  if [[ $status != 0 ]]; then
+    echo "sharp/bin/check advisories --base exited $status for a commit that leaves the lockfiles alone, and printed: $printed" >&2
+    return 1
+  fi
+  printf 'not json\n' > "$tree/sapi/http/findings"
+  advisories_run
+  if [[ $status != 3 ]]; then
+    echo "sharp/bin/check advisories exited $status when cargo-deny didn't finish, and printed: $printed" >&2
+    return 1
+  fi
+}
+gate_sharp_checks() {
   local sharp="$target/release/sharp"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
   step misspellings
-  step advisories
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
@@ -3049,23 +3206,9 @@ gate_mago_checks() {
   step no_wall_time_in_tests
   step unchanged_by php scripts/regen-sdk-node-kinds.php
   step rustup run "$rust" cargo fmt --all -- --check
-  step pre_land_refuses_unformatted_rust
-  step land_refuses_a_commit_with_no_note
-  step land_refuses_an_unpublished_image
-  step land_refuses_what_spec_guard_refuses
-  step thread_merges_with_the_call_land_prints
-  step land_ended_at_a_push_lands_on_the_next_run
-  step land_names_a_failed_run_of_master
-  step speed_rises_annotate_the_run
-  step land_reads_its_own_threads_note
-  step land_starts_from_the_newest_passed_commit
-  step pre_land_notes_only_the_commit_it_checked
-  step pre_land_refuses_unformatted_sharp
-  step pre_land_formats_with_the_branch_formatter_once_it_differs
-  step pre_land_goes_on_after_a_stopped_run
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
+  # The release sharp sharp/bin/check build-release builds into the target folder, and CI's SHARP_CHECKS downloads the
   # one BUILD_RELEASE built.
   if [[ -f $sharp ]]; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, builds with no issue. sharp
@@ -3204,7 +3347,7 @@ fuzz_lock_versions() {
     END { exit differ }' sharp/mago/Cargo.lock sharp/mago/crates/syntax/fuzz/Cargo.lock
 }
 # cargo writes each Cargo.lock as it likes, and --locked only compares the resolve, so a lock whose text cargo would write
-# differently passes every --locked command and is rewritten by the first command that isn't, as MAGO_CHECKS's cargo deny
+# differently passes every --locked command and is rewritten by the first command that isn't, as SHARP_CHECKS's cargo deny
 # and cargo hakari do: the tree of staging run 48827770022 named the third-party crates' package by another hash than
 # its clean copy (#2392). An unlocked cargo metadata in each of the four workspaces writes each lock as cargo would, in
 # the sharp/docker image staging builds in, and unchanged_by names each lock it changed.
@@ -3238,16 +3381,16 @@ clean_commit() {
   [[ -n $(git -C "$root" status --porcelain) ]] || git -C "$root" rev-parse HEAD
 }
 
-# MAGO_CHECKS' format check fails a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
+# SHARP_CHECKS' format check fails a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
 rust_is_formatted() {
   cd "$root/sharp/mago"
   if ! cargo fmt --all -- --check --files-with-diff >&2; then
-    echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would fail the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
+    echo "sharp/mago's Rust isn't formatted, so SHARP_CHECKS would fail the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
     return 1
   fi
 }
 
-# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter CI's run will have, the
+# SHARP_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter CI's run will have, the
 # one this commit builds, runs on the .sharp files this branch changes. The latest published release stands for it while
 # the sources that decide a file's layout are the release's. Once they differ, the release would ask for the layout the
 # branch replaces, so sharp is built from the branch. The release is downloaded once per version into
@@ -3300,7 +3443,7 @@ sharp_files_are_formatted() {
     formatter="$root/sharp/build/$os-$(uname -m)/mago/debug/sharp"
   fi
   if ! "$formatter" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
-    echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
+    echo "These .sharp files aren't formatted, so SHARP_CHECKS' format check would fail the land run:" >&2
     printf '  %s\n' "${sharp_files[@]}" >&2
     echo "Run $formatter format ${sharp_files[*]}, commit, and run sharp/bin/check pre-land again." >&2
     return 1
@@ -3351,7 +3494,7 @@ gate_pre_land() {
   local name
   for name in "${pre_land_steps[@]}"; do
     cd "$root"
-    # The three of mago-checks that read sharp/mago.
+    # The three of sharp-checks that read sharp/mago.
     case $name in
       no_crate_version | no_build_id_below_root | workspace_hack) cd sharp/mago ;;
     esac
@@ -3359,7 +3502,7 @@ gate_pre_land() {
   done
 }
 
-# sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's MAGO jobs and BUILD_LINUX run them in three slices.
+# sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's SHARP_TESTS jobs and BUILD_LINUX run them in three slices.
 gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
@@ -3425,7 +3568,7 @@ gate_plain_php() {
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
 # benchmark/speed.php explains. It measures the release sharp that build-release builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
+# from SHARP_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
 # folder's sharp is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
