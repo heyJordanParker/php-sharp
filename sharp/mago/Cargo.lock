@@ -2820,6 +2820,7 @@ dependencies = [
 name = "mago-tables"
 version = "0.0.0"
 dependencies = [
+ "bincode",
  "mago-allocator",
  "mago-codex",
  "mago-database",
