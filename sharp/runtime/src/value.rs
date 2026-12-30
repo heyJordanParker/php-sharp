@@ -812,6 +812,10 @@ impl Chars for Text {
     #[inline]
     fn utf8(&self) -> Option<&str> {
         let Some(kept) = self.kept() else {
+            if self.is_ascii() {
+                // SAFETY: ASCII is UTF-8.
+                return Some(unsafe { std::str::from_utf8_unchecked(self) });
+            }
             return std::str::from_utf8(self).ok();
         };
         match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
@@ -885,6 +889,8 @@ pub const GROWN_STRING: Layout = Layout {
 };
 
 /// A text whose bytes follow it in its own memory, up to a whole word. Its hash follows them where it keeps one.
+/// Compiled code writes a literal of a few bytes as one.
+#[unsafe(export_name = "sharp_inline_text")]
 static INLINE: Table = text_table(free_inline);
 
 /// A text whose bytes are a `Vec`'s, with room for more. Compiled code adds a character to one where it lies.
@@ -1197,6 +1203,15 @@ impl Text {
         // The thread's table is found once for them all.
         BYTES.with(|made| {
             bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())).collect()
+        })
+    }
+
+    /// The text of each byte, one after another.
+    pub(crate) fn list_of_bytes(bytes: &[u8]) -> List<Self> {
+        BYTES.with(|made| {
+            let texts = bytes.iter().map(|&byte| made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone());
+
+            List::beside(bytes.len(), texts)
         })
     }
 
@@ -2731,8 +2746,8 @@ impl Drop for Listed {
 /// The place that ends a chain.
 const END: u32 = u32::MAX;
 
-/// The fewest entries a table that has one makes room for, as zend_hash.c's `HT_MIN_SIZE`.
-const LEAST: usize = 8;
+/// The fewest entries a table that has one makes room for. Programs hold many tables of one or two.
+const LEAST: usize = 2;
 
 /// A `Map` or a `Set`: PHP's ordered hash table, laid out as Zend/zend_hash.c lays its own. It keeps its entries in the
 /// order they were added, and leaves a gap where one was removed until it makes room again.

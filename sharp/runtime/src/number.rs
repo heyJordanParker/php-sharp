@@ -226,6 +226,9 @@ pub(crate) fn whole(text: &[u8], radix: u32) -> Option<i64> {
 /// The `float` a text of digits writes, with or without a point and an exponent, after a sign or none. None for any
 /// other text, and for a number past the ends of a `float`.
 pub(crate) fn decimal(text: &[u8]) -> Option<f64> {
+    if let Some(number) = short_decimal(text) {
+        return Some(number);
+    }
     let digits = |text: &[u8]| text.iter().take_while(|byte| byte.is_ascii_digit()).count();
     let unsigned = text.strip_prefix(b"-").or_else(|| text.strip_prefix(b"+")).unwrap_or(text);
     let whole = digits(unsigned);
@@ -252,6 +255,37 @@ pub(crate) fn decimal(text: &[u8]) -> Option<f64> {
     }
 
     std::str::from_utf8(text).ok()?.parse().ok().filter(|number: &f64| number.is_finite())
+}
+
+/// [`decimal`] of at most 15 digits with no exponent, as most texts are, and none for any other. The digits and the
+/// power of ten are each a `float` with nothing rounded, so the one division rounds as reading the whole text does.
+#[expect(clippy::float_arithmetic, reason = "a number is its digits over a power of ten")]
+fn short_decimal(text: &[u8]) -> Option<f64> {
+    const POWERS: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+
+    let (negative, digits) = match text {
+        [b'-', rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    if digits.len() > POWERS.len() {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut point = None;
+    for (at, &byte) in digits.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' => value = value * 10 + u64::from(byte - b'0'),
+            b'.' if point.is_none() => point = Some(at),
+            _ => return None,
+        }
+    }
+    let after = point.map_or(0, |at| digits.len() - at - 1);
+    if digits.is_empty() || (point.is_some() && after == 0) || value >= 1 << f64::MANTISSA_DIGITS {
+        return None;
+    }
+    let number = value as f64 / POWERS[after];
+
+    Some(if negative { -number } else { number })
 }
 
 /// PHP's `intval` of a string.
@@ -367,4 +401,37 @@ fn strtoll(text: &[u8], base: i64) -> i64 {
     }
 
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decimal;
+
+    #[test]
+    fn a_short_decimal_is_the_float_nearest_to_its_digits() {
+        let mut state = 7u64;
+        for _ in 0..200_000 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let digits = (state >> 8) % 10u64.pow((state >> 60) as u32 + 1);
+            let mut text = digits.to_string();
+            let point = (state >> 3) as usize % (text.len() + 1);
+            if point < text.len() {
+                text.insert(point, '.');
+            }
+            if state & 1 == 1 {
+                text.insert(0, '-');
+            }
+            assert_eq!(decimal(text.as_bytes()).map(f64::to_bits), text.parse().ok().map(f64::to_bits), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_number_is_none() {
+        for text in ["", "-", ".", "-.", "1.", "1..2", "1.2.3", "a", "1a", " 1", "1 ", "+", "--1", "1e", "٣"] {
+            assert_eq!(decimal(text.as_bytes()), None, "{text}");
+        }
+        for (text, number) in [("+1.5", 1.5f64), (".5", 0.5), ("-0", -0.0), ("1e3", 1000.0), ("007.250", 7.25)] {
+            assert_eq!(decimal(text.as_bytes()).map(f64::to_bits), Some(number.to_bits()), "{text}");
+        }
+    }
 }

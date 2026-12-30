@@ -20,6 +20,7 @@ use crate::process;
 use crate::string;
 use crate::url;
 use crate::value;
+use crate::value::Element;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -735,8 +736,11 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_split(text: Taken, length: i64, encoding: Taken) -> List<Text> {
-        if length == 1 && encoding.eq_ignore_ascii_case(b"UTF-8") && crate::value::Chars::utf8(&*text).is_some() {
-            return each_character(&text);
+        if length == 1
+            && encoding.eq_ignore_ascii_case(b"UTF-8")
+            && let Some(characters) = crate::value::Chars::utf8(&*text)
+        {
+            return each_character(&text, characters);
         }
         let parts = quietly(|warn| mbstring::mb_str_split(&text, length, Some(&encoding), warn));
         let parts = parts.ok().into_iter().flat_map(|parts| {
@@ -753,12 +757,9 @@ mod text {
     }
 
     /// The characters of a text that is UTF-8. Those of one byte are the one text each thread has for it.
-    fn each_character(text: &Text) -> List<Text> {
-        let Some(characters) = crate::value::Chars::utf8(text) else {
-            return List::new(Vec::new());
-        };
-        if characters.is_ascii() {
-            return List::new(Text::of_each_byte(text.iter().copied(), |character| character));
+    fn each_character(text: &Text, characters: &str) -> List<Text> {
+        if text.is_ascii() {
+            return Text::list_of_bytes(text);
         }
         let mut made = Vec::with_capacity(text.len());
         let mut ends = [0; 4];
@@ -842,19 +843,18 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_letter_append_times(text: &mut Text, character: i64, times: i64) {
         let (bytes, length) = letter(character);
-        let count = usize::try_from(times).unwrap_or(0) * length;
-        // The bytes of a whole count of characters stand in each word.
-        let whole = 8 - 8 % length.max(1);
-        let mut word = [0; 8];
-        for (at, byte) in word[..whole].iter_mut().enumerate() {
-            *byte = bytes[at % length.max(1)];
-        }
-        let mut left = count;
+        let one = value::word(bytes);
+        // As many whole characters as a word takes.
+        let (word, whole) = match length {
+            1 => (one * 0x0101_0101_0101_0101, 8),
+            2 => (one * 0x0001_0001_0001_0001, 8),
+            3 => (one | (one << 24), 6),
+            _ => (one | (one << 32), 8),
+        };
+        let mut left = usize::try_from(times).unwrap_or(0) * length;
         while left > 0 {
             let size = left.min(whole);
-            let mut part = [0; 8];
-            part[..size].copy_from_slice(&word[..size]);
-            text.push_word(value::word(part), size);
+            text.push_word(word & (u64::MAX >> (64 - 8 * size)), size);
             left -= size;
         }
     }
@@ -1613,7 +1613,7 @@ macro_rules! list_reversed {
     ($($symbol:ident $element:ty,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>) -> List<$element> {
-            List::new(values.iter().rev().cloned().collect())
+            List::beside(values.len(), values.iter().rev().cloned())
         }
     )* };
 }
@@ -1625,28 +1625,36 @@ list_reversed! {
 }
 
 /// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.
-fn sorted_by<T, K>(values: &[T], keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> Vec<T>
+fn sorted_by<T, K>(values: &[T], keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     let mut pairs: Vec<(&K, &T)> = keys.iter().zip(values).collect();
     pairs.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
 
-    pairs.into_iter().map(|(_, value)| value.clone()).collect()
+    List::beside(pairs.len(), pairs.into_iter().map(|(_, value)| value.clone()))
+}
+
+/// The value of each place, one after another.
+fn placed<T>(values: &[T], places: impl ExactSizeIterator<Item = usize>) -> List<T>
+where
+    T: Element + Clone,
+{
+    List::beside(places.len(), places.map(|place| values[place].clone()))
 }
 
 /// The values in the order of `int` keys, one key each. Values of equal keys keep their order.
-fn sorted_by_ints<T>(values: &[T], keys: &[i64], descending: bool) -> Vec<T>
+fn sorted_by_ints<T>(values: &[T], keys: &[i64], descending: bool) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     in_order(values, keys.len(), |place| keys[place], descending)
 }
 
 /// As [`sorted_by_ints`], for `float` keys.
-fn sorted_by_floats<T>(values: &[T], keys: &[f64], descending: bool) -> Vec<T>
+fn sorted_by_floats<T>(values: &[T], keys: &[f64], descending: bool) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     if keys.iter().any(|key| key.is_nan()) {
         return sorted_by(values, keys, descending, floats);
@@ -1663,9 +1671,9 @@ where
 }
 
 /// The first `count` values in the order of the key each place has.
-fn in_order<T>(values: &[T], count: usize, key: impl Fn(usize) -> i64, descending: bool) -> Vec<T>
+fn in_order<T>(values: &[T], count: usize, key: impl Fn(usize) -> i64, descending: bool) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     let ends = |(least, most): (i64, i64), key: i64| (least.min(key), most.max(key));
     let (least, most) = (0..count).map(&key).fold((i64::MAX, i64::MIN), ends);
@@ -1673,23 +1681,35 @@ where
     let above = |place: usize| if descending { most.abs_diff(key(place)) } else { key(place).abs_diff(least) };
     let digits = (u64::BITS - range.leading_zeros()).div_ceil(DIGIT) as usize;
     if count >= digits * 512 && u32::try_from(count).is_ok() {
-        return by_digits(count, digits, above).into_iter().map(|place| values[place as usize].clone()).collect();
+        return placed(values, by_digits(count, digits, above).into_iter().map(|place| place as usize));
     }
     let width = usize::BITS - count.leading_zeros();
-    let value = |place: u64| values[usize::try_from(place).unwrap_or(0)].clone();
     if range.leading_zeros() < width {
         let mut order: Vec<u128> = (0..count).map(|place| (u128::from(above(place)) << 64) | place as u128).collect();
         order.sort_unstable();
 
-        return order.into_iter().map(|held| value(held as u64)).collect();
+        return placed(values, order.into_iter().map(|held| held as u64 as usize));
     }
     // The key and the place are one number, so the numbers in order are the places in order, and equal keys keep theirs.
-    let mut order: Vec<u64> = (0..count).map(|place| (above(place) << width) | place as u64).collect();
-    order.sort_unstable();
+    let held = (0..count).map(|place| (above(place) << width) | place as u64);
     let below = (1u64 << width) - 1;
+    let mut few = [0; FEW];
+    if let Some(few) = few.get_mut(..count) {
+        for (one, held) in few.iter_mut().zip(held) {
+            *one = held;
+        }
+        few.sort_unstable();
 
-    order.into_iter().map(|held| value(held & below)).collect()
+        return placed(values, few.iter().map(|held| (held & below) as usize));
+    }
+    let mut order: Vec<u64> = held.collect();
+    order.sort_unstable();
+
+    placed(values, order.into_iter().map(|held| (held & below) as usize))
 }
+
+/// How many values are put in order with no memory of their own.
+const FEW: usize = 16;
 
 /// The bits of one digit of a key.
 const DIGIT: u32 = 11;
@@ -1729,38 +1749,45 @@ fn by_digits(count: usize, digits: usize, key: impl Fn(usize) -> u64) -> Vec<u32
 
 /// As [`sorted_by_ints`], for `string` keys, which compares the eight bytes after what all of them begin with before
 /// it reads any text.
-fn sorted_by_texts<T>(values: &[T], keys: &[Text], descending: bool) -> Vec<T>
+fn sorted_by_texts<T>(values: &[T], keys: &[Text], descending: bool) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     let Some(first) = keys.first() else {
-        return Vec::new();
+        return List::new(Vec::new());
     };
     let shared = keys.iter().fold(first.len(), |shared, key| {
         first[..shared].iter().zip(key.iter()).take_while(|(left, right)| left == right).count()
     });
-    let mut order: Vec<(u64, usize)> = keys
-        .iter()
-        .enumerate()
-        .map(|(place, key)| {
-            let rest = &key[shared..];
-            let mut start = [0; 8];
-            let length = rest.len().min(8);
-            start[..length].copy_from_slice(&rest[..length]);
+    let begun = keys.iter().enumerate().map(|(place, key)| {
+        let rest = &key[shared..];
+        let mut start = [0; 8];
+        let length = rest.len().min(8);
+        start[..length].copy_from_slice(&rest[..length]);
 
-            (value::word(start).swap_bytes(), place)
-        })
-        .collect();
+        (value::word(start).swap_bytes(), place)
+    });
     let compare = |left: &(u64, usize), right: &(u64, usize)| {
         left.0.cmp(&right.0).then_with(|| keys[left.1][shared..].cmp(&keys[right.1][shared..]))
     };
-    order.sort_unstable_by(|left, right| {
+    let compare = |left: &(u64, usize), right: &(u64, usize)| {
         let compared = if descending { compare(right, left) } else { compare(left, right) };
 
         compared.then_with(|| left.1.cmp(&right.1))
-    });
+    };
+    let mut few = [(0, 0); FEW];
+    if let Some(few) = few.get_mut(..keys.len()) {
+        for (held, begun) in few.iter_mut().zip(begun) {
+            *held = begun;
+        }
+        few.sort_unstable_by(compare);
 
-    order.into_iter().map(|(_, place)| values[place].clone()).collect()
+        return placed(values, few.iter().map(|&(_, place)| place));
+    }
+    let mut order: Vec<(u64, usize)> = begun.collect();
+    order.sort_unstable_by(compare);
+
+    placed(values, order.into_iter().map(|(_, place)| place))
 }
 
 /// The functions that give a `List`'s values in the order of the keys beside them.
@@ -1772,7 +1799,7 @@ macro_rules! list_sorted {
             keys: ManuallyDrop<List<$key>>,
             descending: bool,
         ) -> List<$element> {
-            List::new($sorted(&values, &keys, descending))
+            $sorted(&values, &keys, descending)
         }
     )* };
 }
@@ -1798,9 +1825,9 @@ fn nullable(left: &Held, right: &Held) -> Ordering {
     }
 }
 
-fn sorted_by_nullables<T>(values: &[T], keys: &[Held], descending: bool) -> Vec<T>
+fn sorted_by_nullables<T>(values: &[T], keys: &[Held], descending: bool) -> List<T>
 where
-    T: Clone,
+    T: Element + Clone,
 {
     sorted_by(values, keys, descending, nullable)
 }

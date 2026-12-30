@@ -1254,6 +1254,9 @@ fn literal_object<'context>(
     if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
         return global.as_pointer_value();
     }
+    if text.len() <= WHOLE_WORDS {
+        return short_literal(context, module, &name, text);
+    }
     let [bytes, length] = constant_text(context, module, text);
     let [count, held_table] = layouts::constant_start(context, layouts::LASTS, table);
     let parts: [BasicValueEnum<'context>; 5] = [
@@ -1269,6 +1272,46 @@ fn literal_object<'context>(
     let global = module.add_global(object.get_type(), None, &name);
     global.set_initializer(&object);
     global.set_linkage(Linkage::Private);
+    layouts::place_later(context, module, global, table);
+
+    global.as_pointer_value()
+}
+
+/// The longest `string` whose bytes the runtime reads as whole words.
+const WHOLE_WORDS: usize = 16;
+
+/// The object of a literal `string` of a few bytes, which follow it up to a whole word, as those of a short `string` a
+/// program makes do. The runtime then reads them with no look at how many they are.
+fn short_literal<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    name: &str,
+    text: &[u8],
+) -> PointerValue<'context> {
+    let (integer, half) = (context.i64_type(), context.i32_type());
+    let table = module.get_global("sharp_inline_text").unwrap_or_else(|| {
+        let table = module.add_global(layouts::table(context), None, "sharp_inline_text");
+        table.set_constant(true);
+
+        table
+    });
+    let table = table.as_pointer_value();
+    let mut whole = text.to_vec();
+    whole.resize(text.len().next_multiple_of(8), 0);
+    let bytes = context.const_string(&whole, false);
+    let pointer = context.ptr_type(AddressSpace::default());
+    let shape = context
+        .struct_type(&[half.into(), half.into(), pointer.into(), integer.into(), bytes.get_type().into()], false);
+    // Each holder writes the count, so the object is no constant.
+    let global = module.add_global(shape, None, name);
+    let [count, held_table] = layouts::constant_start(context, layouts::LASTS, table);
+    let at = [half.const_zero(), half.const_int(4, false)];
+    // SAFETY: the shape has a fifth part.
+    let start = unsafe { global.as_pointer_value().const_in_bounds_gep(shape, &at) };
+    let length = integer.const_int(text.len() as u64, false);
+    global.set_initializer(&shape.const_named_struct(&[count, held_table, start.into(), length.into(), bytes.into()]));
+    global.set_linkage(Linkage::Private);
+    global.set_alignment(8);
     layouts::place_later(context, module, global, table);
 
     global.as_pointer_value()
