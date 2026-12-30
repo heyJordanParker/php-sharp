@@ -33,7 +33,7 @@ impl Checker<'_> {
         }
         let parameter = self.types.make(Shape::Parameter, member << 8, &[]);
         let value = self.apply(parameter, given);
-        if value == crate::types::ANY || self.types.shape(value) == Shape::Parameter {
+        if self.types.is_any(value) || self.types.shape(value) == Shape::Parameter {
             return;
         }
         if cookie {

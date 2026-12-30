@@ -378,8 +378,13 @@ impl Checker<'_> {
 
                     self.classed(word("Sharp\\Class"), &[held])
                 }
+                TScalar::Generic | TScalar::Numeric => self.types.unwritable(),
                 _ => ANY,
             },
+            TAtomic::Resource(_) => self.types.unwritable(),
+            TAtomic::Object(TObject::WithProperties(_) | TObject::HasMethod(_) | TObject::HasProperty(_)) => {
+                self.types.unwritable()
+            }
             TAtomic::Object(TObject::Any) => OBJECT,
             TAtomic::Object(TObject::Named(named)) => {
                 if named.is_static || named.is_this {
@@ -447,7 +452,7 @@ impl Checker<'_> {
                 let key = self.union(&iterable.key_type, scope);
                 let both = [value, key];
 
-                self.types.make(Shape::Iterable, 0, &both[..if key == ANY { 1 } else { 2 }])
+                self.types.make(Shape::Iterable, 0, &both[..if self.types.is_any(key) { 1 } else { 2 }])
             }
             TAtomic::Callable(TCallable::Signature(signature)) => {
                 let mut all = vec![signature.get_return_type().map_or(ANY, |one| self.union(one, scope))];

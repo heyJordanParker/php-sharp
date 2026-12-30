@@ -128,6 +128,25 @@ impl Types {
         self.all[of as usize].arguments.get(at).copied().unwrap_or(ANY)
     }
 
+    /// Whether nothing types `of`. A plain type PHP# can't write, as `scalar`, is one, with its own number.
+    #[must_use]
+    pub fn is_any(&self, of: TypeId) -> bool {
+        self.shape(of) == Shape::Any
+    }
+
+    /// The type that stands for a plain one PHP# can't write.
+    pub fn unwritable(&mut self) -> TypeId {
+        self.make(Shape::Any, 1, &[])
+    }
+
+    /// Whether `of` is a type PHP# can't write, or holds one.
+    #[must_use]
+    pub fn holds_unwritable(&self, of: TypeId) -> bool {
+        let held = &self.all[of as usize];
+
+        held.shape == Shape::Any && held.key == 1 || held.arguments.iter().any(|&one| self.holds_unwritable(one))
+    }
+
     pub fn unite(&mut self, left: TypeId, right: TypeId) -> TypeId {
         if left == right || right == NEVER {
             return left;
@@ -145,11 +164,12 @@ impl Types {
         }
         members.sort_unstable();
         members.dedup();
-        if members.contains(&ANY) {
+        // A type PHP# can't write stays one in a union with a type nothing types.
+        if let Some(any) = members.iter().copied().filter(|&one| self.is_any(one)).max() {
             if !members.contains(&NULL) {
-                return ANY;
+                return any;
             }
-            members = vec![NULL, ANY];
+            members = vec![NULL, any];
         }
 
         match members.as_slice() {

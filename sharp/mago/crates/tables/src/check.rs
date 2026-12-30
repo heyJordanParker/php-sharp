@@ -672,7 +672,7 @@ impl Checker<'_> {
     /// Whether a value of `value` goes where `wanted` is taken.
     fn fits(&mut self, value: TypeId, wanted: TypeId) -> bool {
         let follows = |of: TypeId| matches!(self.types.shape(of), Shape::Conditional | Shape::Variable);
-        if value == wanted || value == NEVER || value == ANY || follows(value) || follows(wanted) {
+        if value == wanted || value == NEVER || self.types.is_any(value) || follows(value) || follows(wanted) {
             return true;
         }
         // A readonly value goes only where `readonly` is written, spec section 13. A union goes member by member.
@@ -681,7 +681,7 @@ impl Checker<'_> {
         if dropped && !split(value) && !split(wanted) {
             return false;
         }
-        if wanted == ANY && !dropped {
+        if self.types.is_any(wanted) && !dropped {
             return true;
         }
         if let Some(&answer) = self.fits.get(&(value, wanted)) {
@@ -788,9 +788,9 @@ impl Checker<'_> {
             return;
         }
         // A value nothing types fixes each type parameter it stands for, so nothing refuses it a second time.
-        if value == ANY {
+        if self.types.is_any(value) {
             for one in asked {
-                self.learn(one, ANY, given);
+                self.learn(one, value, given);
             }
 
             return;
@@ -1069,7 +1069,11 @@ impl Checker<'_> {
         {
             return true;
         }
-        if !is_static || count != 1 || self.text(name) != b"parse" || self.parameter_of(member, 0) != ANY {
+        let of_any = |checker: &mut Self| {
+            let taken = checker.parameter_of(member, 0);
+            checker.types.is_any(taken)
+        };
+        if !is_static || count != 1 || self.text(name) != b"parse" || !of_any(self) {
             return false;
         }
         let returned = self.value_of(member);
@@ -1355,7 +1359,7 @@ impl Checker<'_> {
                 Some(known) => known.holds == atom.holds,
                 None => {
                     let current = self.now.types[atom.local as usize];
-                    if !null || current == ANY || self.types.holds(current, NULL) {
+                    if !null || self.types.is_any(current) || self.types.holds(current, NULL) {
                         continue;
                     }
 
@@ -1925,7 +1929,7 @@ impl Checker<'_> {
                     b"-" | b"++" | b"--" => {
                         if value == TEXT {
                             self.found("possibly-invalid-operand", at);
-                        } else if !matches!(value, INT | FLOAT | ANY) {
+                        } else if !matches!(value, INT | FLOAT) && !self.types.is_any(value) {
                             self.found("invalid-operand", at);
                         }
 
@@ -1950,7 +1954,7 @@ impl Checker<'_> {
                         }
                     }
                 }
-                if !matches!(value, INT | FLOAT | ANY) {
+                if !matches!(value, INT | FLOAT) && !self.types.is_any(value) {
                     self.found("invalid-operand", at);
                 }
 
@@ -2168,7 +2172,7 @@ impl Checker<'_> {
                 let left = self.value(first, wanted);
                 self.quiet = None;
                 let left = self.types.without(left, NULL);
-                let right = self.value(second, if wanted == ANY { left } else { wanted });
+                let right = self.value(second, if self.types.is_any(wanted) { left } else { wanted });
                 self.one_of(at);
 
                 self.types.unite(left, right)
@@ -2203,7 +2207,7 @@ impl Checker<'_> {
                     (INT, INT) => INT,
                     (INT | FLOAT, INT | FLOAT) => FLOAT,
                     (TEXT, TEXT) if operator == b"+" => TEXT,
-                    (ANY, _) | (_, ANY) => ANY,
+                    (one, other) if self.types.is_any(one) || self.types.is_any(other) => ANY,
                     _ if self.types.shape(left) == Shape::Class => {
                         let called = self.tables.names.intern(&operator);
                         let Some((member, given)) = self.find(left, called) else {
@@ -2287,7 +2291,7 @@ impl Checker<'_> {
             }
         }
         // A literal of several types that nothing asks a type of is a tuple of them.
-        if !keyed && wanted == ANY && self.types.shape(values) == Shape::Union {
+        if !keyed && self.types.is_any(wanted) && self.types.shape(values) == Shape::Union {
             let all: Vec<TypeId> = elements;
 
             return self.types.make(Shape::Tuple, 0, &all);
@@ -2296,11 +2300,11 @@ impl Checker<'_> {
         let open = self.types.shape(asked_value) == Shape::Parameter && values != NEVER;
         // A function type keeps what its values run, which judges them where the literal goes.
         let function = self.types.shape(asked_value) == Shape::Function;
-        if asked_value != ANY && !open && !function && self.fits(values, asked_value) {
+        if !self.types.is_any(asked_value) && !open && !function && self.fits(values, asked_value) {
             values = asked_value;
         }
         if keyed || shape == Shape::Map {
-            if asked_key != ANY && self.fits(keys, asked_key) {
+            if !self.types.is_any(asked_key) && self.fits(keys, asked_key) {
                 keys = asked_key;
             }
 
@@ -2388,7 +2392,7 @@ impl Checker<'_> {
     fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
         // A readonly value has the same members, and refuses some of them.
         let of = self.thaw(of);
-        if of == ANY {
+        if self.types.is_any(of) {
             return None;
         }
         let candidates = self.declarations.extensions.get(&called)?.clone();
@@ -2798,7 +2802,7 @@ impl Checker<'_> {
             }
         }
         let returned = self.value_of(member);
-        if wanted != ANY && named {
+        if !self.types.is_any(wanted) && named {
             self.learn(returned, wanted, &mut given);
         }
         let receiver_kind = self.receiver_kind((!named).then_some(before));

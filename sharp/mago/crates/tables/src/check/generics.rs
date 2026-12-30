@@ -85,7 +85,7 @@ impl Checker<'_> {
         let mut fixed = given.clone();
         let wanted = self.types.without(wanted, NULL);
         if self.types.shape(made) == Shape::Parameter {
-            if wanted != ANY {
+            if !self.types.is_any(wanted) {
                 self.learn(made, wanted, &mut fixed);
             }
         } else if !self.types.all[wanted as usize].arguments.is_empty() {
@@ -95,13 +95,16 @@ impl Checker<'_> {
             self.learn(made, wanted, &mut fixed);
         }
 
+        // A plain value that fixes one as a type PHP# can't write leaves it unfixed.
         (0..count as u32).any(|number| {
             let key = owner | number;
 
             // A type parameter is one by its key, readonly or not.
-            !fixed.iter().any(|&(parameter, _)| {
+            let of_it = fixed.iter().find(|&&(parameter, _)| {
                 self.types.shape(parameter) == Shape::Parameter && self.types.all[parameter as usize].key == key
-            })
+            });
+
+            of_it.is_none_or(|&(_, to)| self.types.holds_unwritable(to))
         })
     }
 

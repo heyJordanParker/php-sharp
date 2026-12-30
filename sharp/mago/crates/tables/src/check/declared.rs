@@ -172,7 +172,7 @@ impl Checker<'_> {
         let named = std::mem::replace(&mut self.noted, noted).unwrap_or_default();
         (self.effects.pure, self.effects.building) = (pure, building);
         self.assume(condition, true);
-        if !matches!(got, BOOL | NEVER | ANY) {
+        if !matches!(got, BOOL | NEVER) && !self.types.is_any(got) {
             self.found("invalid-condition", condition);
         }
         // A caller reaches each member the condition names, or it could not show that it holds.

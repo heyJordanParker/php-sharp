@@ -1,5 +1,15 @@
 namespace App;
 
+import Vendor.Loose;
+
+extern Loose.scalar uses none;
+extern Loose.numeric uses none;
+extern Loose.resource uses none;
+extern Loose.listed uses none;
+extern Loose.shaped uses none;
+extern Loose.key uses none;
+extern Loose.unused uses none;
+
 public final class Crate<T>
 {
     public static int count { get; set; } = 0;
@@ -61,5 +71,33 @@ public class Packer
         const of = typeof(Crate);
         Crate local = new Crate<int>(); // expect: missing-template-parameter
         const same = choice is Choice.Failed;
+    }
+}
+
+public class Holder<T>
+{
+    public Holder(T value) {}
+}
+
+public class Loosely
+{
+    public static void keep<T>(T value) {}
+    public static void each<T>(List<T>? values) {}
+    public void call()
+    {
+        Loosely.keep(Loose.scalar()); // expect: missing-template-parameter
+        Loosely.keep(Loose.numeric()); // expect: missing-template-parameter
+        Loosely.keep(Loose.resource()); // expect: missing-template-parameter
+        Loosely.keep(Loose.shaped()); // expect: missing-template-parameter
+        Loosely.keep(Loose.key());
+        Loosely.keep<Any?>(Loose.scalar());
+        Loosely.each(Loose.listed()); // expect: missing-template-parameter
+        const local = Loose.scalar();
+        Loosely.keep(local); // expect: missing-template-parameter
+        const made = new Holder(Loose.scalar()); // expect: missing-template-parameter
+        const told = new Holder<Any?>(Loose.scalar());
+        const Holder<Any?> held = new Holder(Loose.scalar()); // expect: missing-template-parameter
+        const Any? passed = Loose.scalar();
+        Loose.unused();
     }
 }
