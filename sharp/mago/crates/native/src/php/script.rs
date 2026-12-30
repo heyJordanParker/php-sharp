@@ -1285,7 +1285,8 @@ impl<'program> Front<'program> {
         let (Expression::Identifier(class), Variable::Direct(variable)) = (access.class, &access.property) else {
             return None;
         };
-        if !self.script || self.class_at(class).is_some() || self.written_above(access.class).is_some() {
+        let stub = self.stubs && !self.script;
+        if !(self.script || stub) || self.class_at(class).is_some() || self.written_above(access.class).is_some() {
             return None;
         }
         let unit = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))?;
