@@ -115,7 +115,12 @@ impl Checker<'_> {
             read.class_likes.insert(name, class.clone());
         }
         read.symbols.extend_ref(&self.prelude.symbols);
-        populate_codebase(&mut read, &mut SymbolReferences::new(), WordSet::default(), HashSet::default());
+        mago_codex::populator::populate_codebase(
+            &mut read,
+            &mut SymbolReferences::new(),
+            WordSet::default(),
+            HashSet::default(),
+        );
         for name in held_classes {
             read.class_likes.remove(&name);
         }
