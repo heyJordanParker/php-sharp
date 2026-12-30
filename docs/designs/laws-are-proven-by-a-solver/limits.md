@@ -39,9 +39,18 @@ Dafny sets the same kind of limit per method, `{:resource_limit N}`, and `--reso
 
 I added one intermediate law to each of the first two. For `n-cubes`, "when `c` is not above both `a` and `b`, the cubes differ" is proven in 406,489 steps, and the original still has the case with `c` above both. For `s-filter-twice`, "the filtered list keeps only items above 0" left the original open at the same steps.
 
-## A step count does not bound the time, and a stop by time would
+## A step count does not bound the time, and where the work hides
 
-At 641,000 steps, the open cases of the false twins took, among others, 0.23, 0.31, 0.33, 0.44, 0.55, 1.26, 3.38, 4.05, 14.94 and 17.04 processor seconds of Z3's time, for nearly the same number of steps: the ones that multiply unknowns spend 50 times more time in a step than the others. At 1,466,000 steps one case of one law did not end in 270 seconds, and my script stopped it. So a count that holds the 830 true laws to 1.34 seconds does not hold a nonlinear law to 3. `n-triple` needs 1.59 seconds, under the bar, and a stop at 3 processor seconds of the law's time would end it with its values, and would end the 17-second cases at 3. The cost of that stop is that a law near it ends differently on a loaded machine. It is Jordan's bar in his own unit, and it is a ruling I did not make.
+The slowest open false twin ends at 641,982 steps after 11.08 processor seconds, 58,000 steps a second where the true laws run at 6 million. Z3's own statistics for that one case say where the time went: 12 conflicts and 1,001 decisions, so the search is small, but the array theory made 26,685 `array_ax2` axioms, 26,601 `array_sel_lambda` and 26,509 `array_sel_const` instances, 319,142 clauses and 26,635 `arith_eq_adapter` equalities. The case has 18 lambdas (the list operations written as lambdas) over arrays. Z3 counts a step for each unit of the search, and instantiating an array axiom for a lambda costs much more than a step, so the count stops the case long after the time it stands for.
+
+Settings tried on that case, each with the same 641,000 steps:
+
+- `smt.string_solver=seq`: 10.25 seconds, no change.
+- `smt.arith.solver=2`: 11.74 seconds, no change.
+- `smt.array.weak=true`: 9.85 seconds, no change.
+- `smt.array.extensional=false`: ends at 27,163 steps in 0.006 seconds, with `incomplete (theory_array)`, which is no verdict.
+
+The last one ends the case, and costs verdicts: with it the 830 true laws are still proven, but the false twins leave 14 laws open in place of 8 and 3 laws lose all their values, and the small project `s-filter-twice` ends open at 278,654 steps. So no setting I tried makes the array work count, and I do not propose one. Whether a part of Z3 reports a count of that work is not answered here, since it needs Z3's own source and a patch to it.
 
 ## What the laws cost, and what they do not
 
