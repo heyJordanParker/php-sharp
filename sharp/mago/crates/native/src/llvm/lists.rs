@@ -26,6 +26,8 @@ use crate::mir::Expression;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Type;
+use crate::walk::Node;
+use crate::walk::each;
 
 /// Where [`layouts::list`] holds each part of a list.
 const START: u32 = 2;
@@ -534,16 +536,28 @@ fn is_read_of(place: &Place, read: &Expression) -> bool {
     }
 }
 
-/// Whether the second expression gives what the first gave: the same number or local, or the local the first one set.
+/// Whether the second expression gives what the first gave, where nothing runs between them: the same number or local, the
+/// local the first one set, or what the same operator works out from such.
 fn is_same_again(first: &Expression, second: &Expression) -> bool {
     match (first, second) {
         (Expression::At(_, first), second) => is_same_again(first, second),
         (first, Expression::At(_, second)) => is_same_again(first, second),
         (Expression::Assign(set, _), Expression::Local(read)) => set == read,
+        (Expression::Assign(set, first), second) => !names(second, *set) && is_same_again(first, second),
         (Expression::Local(first), Expression::Local(second)) => first == second,
         (Expression::Int(first), Expression::Int(second)) => first == second,
+        (Expression::Binary(of, kind, left, right), Expression::Binary(other, same, first, second)) => {
+            (of, kind) == (other, same) && is_same_again(left, first) && is_same_again(right, second)
+        }
         _ => false,
     }
+}
+
+fn names(expression: &Expression, local: Local) -> bool {
+    let mut names = false;
+    each(expression, &mut |node| names |= matches!(node, Node::Expression(Expression::Local(read)) if *read == local));
+
+    names
 }
 
 /// How the runtime names the lists of an element, and whether each is its fields.
