@@ -271,6 +271,8 @@ struct Runtime<'context> {
     statics: FunctionValue<'context>,
     free: FunctionValue<'context>,
     join: FunctionValue<'context>,
+    /// What adds to the text in a slot.
+    append: FunctionValue<'context>,
     int_to_text: FunctionValue<'context>,
     text_equals: FunctionValue<'context>,
     text_compare: FunctionValue<'context>,
@@ -287,6 +289,16 @@ struct Runtime<'context> {
     record: FunctionValue<'context>,
     tables: Tables<'context>,
     arrays: Arrays<'context>,
+}
+
+/// Adds the parts to `flat`, with those of a `string` among them in its place.
+fn flatten<'body>(parts: &'body [Expression], flat: &mut Vec<&'body Expression>) {
+    for part in parts {
+        match borrow::without_site(part) {
+            Expression::Join(inner) => flatten(inner, flat),
+            _ => flat.push(part),
+        }
+    }
 }
 
 /// Declares the function that gives memory of a size, so LLVM knows that nothing else names the memory, and leaves an
@@ -433,7 +445,16 @@ fn emit<'context>(
         allocate_zeroed: allocator(context, module, zeroed, 1 | 16),
         statics: module.add_function("sharp_statics", pointer.fn_type(&[pointer.into(), integer.into()], false), None),
         free: deallocator(context, module, free),
-        join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
+        join: module.add_function(
+            "sharp_text_join",
+            pointer.fn_type(&[pointer.into(), integer.into(), integer.into()], false),
+            None,
+        ),
+        append: module.add_function(
+            "sharp_text_append",
+            nothing.fn_type(&[pointer.into(), pointer.into(), integer.into(), integer.into()], false),
+            None,
+        ),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
         exception_class_value: module.add_function(
@@ -1139,7 +1160,6 @@ fn literal_object<'context>(
     text: &[u8],
 ) -> PointerValue<'context> {
     let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
     // Equal literals are one object, as PHP's interned strings are, so a read knows a name by its pointer.
     let name = text.iter().fold(String::from("literal."), |name, byte| format!("{name}{byte:02x}"));
     if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
@@ -1151,7 +1171,6 @@ fn literal_object<'context>(
         table.into(),
         bytes.into_pointer_value().into(),
         length.into_int_value().into(),
-        pointer.const_null().into(),
         // The hash, which the runtime writes once a `Map` asks for it.
         integer.const_zero().into(),
     ]);
@@ -3397,26 +3416,73 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mut flat = Vec::new();
+        flatten(parts, &mut flat);
         let mark = self.kept.len();
-        let mut values = Vec::with_capacity(parts.len());
-        for (place, part) in parts.iter().enumerate() {
-            let after: Vec<&Expression> = parts[place + 1..].iter().collect();
-            let (value, lent) = self.lend_beside(part, &after, false)?;
-            if !lent {
-                self.keep(value);
-            }
-            values.push(value);
-        }
+        let [words, count, ints] = self.parts(&flat)?;
         let owned = self.kept.split_off(mark);
-        let array = self.array(pointer.into(), &values)?;
-        let count = self.context.i64_type().const_int(values.len() as u64, false);
-        let joined = self.called(self.runtime.join, &[array.into(), count.into()])?;
+        let joined = self.called(self.runtime.join, &[words.into(), count.into(), ints.into()])?;
         for value in owned {
             self.release(value)?;
         }
 
         Ok(joined)
+    }
+
+    /// Works the parts of a `string` out, and gives the words the runtime reads them from, their number, and which are
+    /// `int`s. The parts to release once they are read are kept.
+    fn parts(&mut self, parts: &[&'body Expression]) -> Result<[BasicValueEnum<'context>; 3], Failure> {
+        let integer = self.context.i64_type();
+        let mut words = Vec::with_capacity(parts.len());
+        let mut ints = 0u64;
+        for (place, part) in parts.iter().enumerate() {
+            if place < 64
+                && let Expression::IntToText(value) = borrow::without_site(part)
+            {
+                ints |= 1 << place;
+                words.push(self.value(value)?);
+                continue;
+            }
+            let (value, lent) = self.lend_beside(part, &parts[place + 1..], false)?;
+            if !lent {
+                self.keep(value);
+            }
+            let word = self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?;
+            words.push(word.into());
+        }
+        let count = integer.const_int(words.len() as u64, false);
+        let array = self.array(integer.into(), &words)?;
+
+        Ok([array.into(), count.into(), integer.const_int(ints, false).into()])
+    }
+
+    /// Adds to the text in the local what follows it in the `string` it is set to, and says whether the value is one.
+    fn append_text(&mut self, local: Local, value: &'body Expression) -> Result<bool, Failure> {
+        let (Expression::Join(parts), None) = (borrow::without_site(value), &self.coroutine) else {
+            return Ok(false);
+        };
+        let mut flat = Vec::new();
+        flatten(parts, &mut flat);
+        let Some((first, added)) = flat.split_first() else {
+            return Ok(false);
+        };
+        if *borrow::without_site(first) != Expression::Local(local) || added.iter().any(|part| borrow::writes(part, local))
+        {
+            return Ok(false);
+        }
+        let mark = self.kept.len();
+        let [words, count, ints] = self.parts(added)?;
+        let owned = self.kept.split_off(mark);
+        let slot = self.locals[local.0];
+        let moved = self.give_slot(slot)?;
+        let append = self.runtime.append;
+        self.builder.build_call(append, &[moved.into(), words.into(), count.into(), ints.into()], "")?;
+        self.take_slot(slot, moved)?;
+        for value in owned {
+            self.release(value)?;
+        }
+
+        Ok(true)
     }
 
     /// Whether two `string`s hold, or don't hold, the same bytes.
@@ -3594,6 +3660,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if self.lender.as_ref().is_some_and(|lender| lender.local(local)) {
             let (value, _) = self.lend(value)?;
             self.builder.build_store(self.locals[local.0], value)?;
+            return Ok(());
+        }
+        if self.append_text(local, value)? {
             return Ok(());
         }
         let value = self.value(value)?;

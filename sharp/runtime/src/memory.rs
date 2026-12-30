@@ -37,7 +37,9 @@ fn committed() -> (usize, usize) {
         );
     }
 
-    (held, most)
+    let (mapped, most_mapped) = crate::allocator::mapped();
+
+    (held + mapped, most + most_mapped)
 }
 
 /// PHP's `memory_get_usage`.

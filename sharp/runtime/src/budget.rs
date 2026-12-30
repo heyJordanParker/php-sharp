@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-use mimalloc::MiMalloc;
+use crate::allocator::Allocator;
 
 unsafe extern "C" {
     fn mi_malloc(size: usize) -> *mut c_void;
@@ -77,33 +77,33 @@ fn signed(size: usize) -> isize {
     isize::try_from(size).unwrap_or(isize::MAX)
 }
 
-/// mimalloc, counting what it holds.
+/// The allocator, counting what it holds.
 pub(crate) struct Counted;
 
-// SAFETY: each call is mimalloc's own, and counting touches no memory it gave.
+// SAFETY: each call is the allocator's own, and counting touches no memory it gave.
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc(layout) }
+        unsafe { Allocator.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc_zeroed(layout) }
+        unsafe { Allocator.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         count(-signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.dealloc(memory, layout) }
+        unsafe { Allocator.dealloc(memory, layout) }
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         count(signed(size) - signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.realloc(memory, layout, size) }
+        unsafe { Allocator.realloc(memory, layout, size) }
     }
 }
 

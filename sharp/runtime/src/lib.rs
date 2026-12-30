@@ -6,6 +6,7 @@
 
 use std::ffi::c_int;
 
+mod allocator;
 pub mod any;
 pub mod array;
 pub mod base64;
@@ -101,7 +102,7 @@ pub mod waits;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 #[cfg(feature = "budget")]
 #[global_allocator]

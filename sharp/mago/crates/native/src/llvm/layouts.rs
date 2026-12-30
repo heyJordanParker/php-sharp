@@ -95,7 +95,7 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[integer.into(), pointer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()],
+        &[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()],
         false,
     )
 }

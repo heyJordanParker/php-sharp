@@ -328,11 +328,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Binary::GreaterOrEqual => (true, true),
             _ => return None,
         };
-        let (Expression::Local(local), [Statement::Evaluate(step)]) = (borrow::without_site(local), turns.step) else {
+        let Expression::Local(local) = borrow::without_site(local) else {
             return None;
         };
-        let Expression::Assign(stepped, next) = borrow::without_site(step) else {
-            return None;
+        let (stepped, next) = match turns.step {
+            [Statement::Set(stepped, next)] => (stepped, next),
+            [Statement::Evaluate(step)] => match borrow::without_site(step) {
+                Expression::Assign(stepped, next) => (stepped, next.as_ref()),
+                _ => return None,
+            },
+            _ => return None,
         };
         let Expression::Binary(direction, Type::Int, from, by) = borrow::without_site(next) else {
             return None;

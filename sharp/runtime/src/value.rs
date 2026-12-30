@@ -632,19 +632,16 @@ impl Chars for Text {
 #[derive(Clone, Debug)]
 pub struct Text(Reference);
 
-/// What a `string` object holds. Compiled code writes a literal as one that no holder ever frees.
+/// What every `string` object holds first. Compiled code writes a literal as one that no holder ever frees.
+#[derive(Debug)]
 #[repr(C)]
 struct Bytes {
     start: NonNull<u8>,
     length: usize,
-    /// The text whose buffer this one views, and none for a text that owns its buffer.
-    of: Option<Text>,
     /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
     /// say whether the bytes are UTF-8, once that was asked.
     hash: AtomicU64,
 }
-
-impl Body for Bytes {}
 
 pub const STRING: Layout = Layout {
     name: "string",
@@ -653,29 +650,165 @@ pub const STRING: Layout = Layout {
         offset_of!(Object<Bytes>, header.table),
         offset_of!(Object<Bytes>, body.start),
         offset_of!(Object<Bytes>, body.length),
-        offset_of!(Object<Bytes>, body.of),
         offset_of!(Object<Bytes>, body.hash),
     ],
     size: Some(size_of::<Object<Bytes>>()),
 };
 
-impl Drop for Bytes {
-    fn drop(&mut self) {
-        if self.of.is_none() {
-            let buffer = NonNull::slice_from_raw_parts(self.start, self.length);
-            // SAFETY: `Text::new` leaked this box, and each view of it holds this object, so none is left.
-            drop(unsafe { Box::from_raw(buffer.as_ptr()) });
-        }
-    }
+/// A text whose bytes follow it in its own memory.
+static INLINE: Table = text_table(free_inline);
+
+/// A text whose bytes are a `Vec`'s, with room for more.
+static GROWN: Table = text_table(free_grown);
+
+/// A text whose bytes are part of another's.
+static VIEW: Table = text_table(free_view);
+
+const fn text_table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
+    Table { free, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: free }
 }
+
+#[repr(C)]
+struct Grown {
+    bytes: Bytes,
+    capacity: usize,
+}
+
+#[repr(C)]
+struct View {
+    bytes: Bytes,
+    /// The text whose bytes these are, which no change reaches while this one holds it.
+    of: Text,
+}
+
+unsafe extern "C" fn free_inline(object: NonNull<Header>) {
+    // SAFETY: only an inline text has this free in its table, and its last holder is gone.
+    let length = unsafe { object.cast::<Object<Bytes>>().as_ref() }.body.length;
+    // SAFETY: `Text::inline` took the memory with the layout of this length.
+    unsafe { std::alloc::dealloc(object.as_ptr().cast(), Text::inline_layout(length)) };
+}
+
+unsafe extern "C" fn free_grown(object: NonNull<Header>) {
+    // SAFETY: only a grown text has this free in its table, and its last holder is gone.
+    let object = unsafe { Box::from_raw(object.cast::<Object<Grown>>().as_ptr()) };
+    let Grown { bytes, capacity } = &object.body;
+    // SAFETY: the parts are a `Vec`'s.
+    drop(unsafe { Vec::from_raw_parts(bytes.start.as_ptr(), bytes.length, *capacity) });
+}
+
+unsafe extern "C" fn free_view(object: NonNull<Header>) {
+    // SAFETY: only a view has this free in its table, and its last holder is gone.
+    drop(unsafe { Box::from_raw(object.cast::<Object<View>>().as_ptr()) });
+}
+
+/// A text at most this long is copied where it could have kept the bytes it is made of.
+const COPIED: usize = 256;
+
+/// A view of at most this many bytes is a copy, which takes no more memory than a view does.
+const VIEWED: usize = 24;
 
 impl Text {
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
-        let buffer = Box::leak(bytes.into_boxed_slice());
-        let length = buffer.len();
+        if bytes.len() <= COPIED {
+            return Self::copied(&bytes);
+        }
+        let mut bytes = bytes;
+        bytes.shrink_to_fit();
 
-        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
+        Self::grown(bytes)
+    }
+
+    /// A text of its own copy of `bytes`.
+    #[must_use]
+    #[inline]
+    pub fn copied(bytes: &[u8]) -> Self {
+        // SAFETY: the copy writes each of the bytes.
+        unsafe {
+            Self::inline(bytes.len(), |room| room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()))
+        }
+    }
+
+    fn inline_layout(length: usize) -> std::alloc::Layout {
+        // SAFETY: the alignment is a power of two, and no text is as long as half the address space.
+        unsafe {
+            std::alloc::Layout::from_size_align_unchecked(size_of::<Object<Bytes>>() + length, align_of::<Header>())
+        }
+    }
+
+    /// A text of `length` bytes that `write` writes.
+    ///
+    /// # Safety
+    ///
+    /// `write` writes each of the bytes from the pointer it gets.
+    #[inline]
+    pub(crate) unsafe fn inline(length: usize, write: impl FnOnce(*mut u8)) -> Self {
+        let layout = Self::inline_layout(length);
+        // SAFETY: the layout holds the header at least.
+        let Some(object) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        // SAFETY: the memory goes on for `length` bytes from here.
+        let start = unsafe { object.add(size_of::<Object<Bytes>>()) };
+        write(start.as_ptr());
+        let header = Header { holders: Cell::new(1), table: Cell::new(&INLINE) };
+        let object = object.cast::<Object<Bytes>>();
+        // SAFETY: the memory is the object's, and nothing else names it.
+        unsafe { object.write(Object { header, body: Bytes { start, length, hash: AtomicU64::new(0) } }) };
+
+        Self(Reference(object.cast()))
+    }
+
+    /// A text of the bytes, which keeps the room they have.
+    fn grown(bytes: Vec<u8>) -> Self {
+        let mut bytes = ManuallyDrop::new(bytes);
+        let (length, capacity) = (bytes.len(), bytes.capacity());
+        // SAFETY: a `Vec`'s pointer is never null.
+        let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
+        let header = Header { holders: Cell::new(1), table: Cell::new(&GROWN) };
+        let body = Grown { bytes: Bytes { start, length, hash: AtomicU64::new(0) }, capacity };
+
+        Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
+    }
+
+    /// Adds the bytes `write` writes at the end, `more` in number. No other holder sees the change.
+    ///
+    /// # Safety
+    ///
+    /// `write` writes each of the bytes from the pointer it gets.
+    unsafe fn append(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
+        let length = self.len() + more;
+        let grows = std::ptr::eq(self.0.header().table.get(), &raw const GROWN) && self.holders() == 1;
+        if !grows {
+            if length <= VIEWED {
+                let held: &[u8] = self;
+                // SAFETY: the held bytes are written first, and `write` writes the rest.
+                let longer = unsafe {
+                    Self::inline(length, |room| {
+                        room.copy_from_nonoverlapping(held.as_ptr(), held.len());
+                        write(room.add(held.len()));
+                    })
+                };
+                *self = longer;
+                return;
+            }
+            let mut bytes = Vec::with_capacity(length.max(self.len() * 2));
+            bytes.extend_from_slice(self);
+            *self = Self::grown(bytes);
+        }
+        // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
+        let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
+        let start = grown.bytes.start.as_ptr();
+        // SAFETY: the parts are a `Vec`'s, which go back into the object below.
+        let mut bytes = ManuallyDrop::new(unsafe { Vec::from_raw_parts(start, grown.bytes.length, grown.capacity) });
+        bytes.reserve(more);
+        // SAFETY: the room for `more` bytes begins past the last one.
+        write(unsafe { bytes.as_mut_ptr().add(bytes.len()) });
+        // SAFETY: a `Vec`'s pointer is never null.
+        grown.bytes.start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
+        grown.bytes.length = length;
+        grown.bytes.hash = AtomicU64::new(0);
+        grown.capacity = bytes.capacity();
     }
 
     /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
@@ -687,7 +820,7 @@ impl Text {
 
         // The thread's table is found once for them all.
         MADE.with(|made| {
-            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
+            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())).collect()
         })
     }
 
@@ -699,11 +832,20 @@ impl Text {
     #[must_use]
     pub fn view(&self, range: Range<usize>) -> Self {
         let part = &self[range];
-        let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
+        if part.len() <= VIEWED {
+            return Self::copied(part);
+        }
+        let of = if std::ptr::eq(self.0.header().table.get(), &raw const VIEW) {
+            // SAFETY: a view's object holds a `View`.
+            unsafe { self.0.body::<View>() }.of.clone()
+        } else {
+            self.clone()
+        };
+        let header = Header { holders: Cell::new(1), table: Cell::new(&VIEW) };
+        let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len(), hash: AtomicU64::new(0) };
+        let object = Object { header, body: View { bytes, of } };
 
-        let start = NonNull::from(part).cast();
-
-        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
+        Self(Reference(NonNull::from(Box::leak(Box::new(object))).cast()))
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
@@ -727,7 +869,7 @@ impl Text {
     }
 
     fn bytes(&self) -> &Bytes {
-        // SAFETY: a `Text` refers to an object whose body is `Bytes`.
+        // SAFETY: a `Text` refers to an object whose body starts with `Bytes`.
         unsafe { self.0.body() }
     }
 }
@@ -742,27 +884,146 @@ impl Deref for Text {
     }
 }
 
-/// The `string` that holds each of `count` texts at `parts` one after another.
+/// The parts of a `string` that compiled code joins: texts and `int`s, each one word.
+struct Parts<'parts> {
+    words: &'parts [u64],
+    /// The bit of each part that is an `int`.
+    ints: u64,
+}
+
+impl Parts<'_> {
+    /// Calls `each` with every part, as a text or as an `int`.
+    #[inline]
+    fn each(&self, mut each: impl FnMut(Result<&Text, i64>)) {
+        for (place, word) in self.words.iter().enumerate() {
+            if place < 64 && self.ints >> place & 1 == 1 {
+                each(Err(word.cast_signed()));
+            } else {
+                // SAFETY: the word is a text's, which is one pointer that is never null.
+                each(Ok(unsafe { &*std::ptr::from_ref(word).cast::<Text>() }));
+            }
+        }
+    }
+
+    fn length(&self) -> usize {
+        let mut length = 0;
+        self.each(|part| length += part.map_or_else(decimal_length, |text| text.len()));
+
+        length
+    }
+
+    /// Writes them one after another.
+    ///
+    /// # Safety
+    ///
+    /// `room` takes `length` bytes.
+    unsafe fn write(&self, mut room: *mut u8) {
+        self.each(|part| match part {
+            Ok(text) => {
+                // SAFETY: the caller's contract above.
+                unsafe { room.copy_from_nonoverlapping(text.as_ptr(), text.len()) };
+                // SAFETY: as above.
+                room = unsafe { room.add(text.len()) };
+            }
+            Err(value) => {
+                let length = decimal_length(value);
+                // SAFETY: as above.
+                unsafe { write_decimal(value, room, length) };
+                // SAFETY: as above.
+                room = unsafe { room.add(length) };
+            }
+        });
+    }
+}
+
+/// How many bytes `value` takes in decimal.
+#[inline]
+fn decimal_length(value: i64) -> usize {
+    let digits = value.unsigned_abs().checked_ilog10().map_or(1, |power| power as usize + 1);
+
+    digits + usize::from(value < 0)
+}
+
+/// Writes `value` in decimal.
 ///
 /// # Safety
 ///
-/// `parts` points at `count` texts, which stay unchanged during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
-    // SAFETY: the caller's contract above.
-    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
-    for part in parts {
-        joined.extend_from_slice(part);
-    }
+/// `room` takes `length` bytes, which [`decimal_length`] gave.
+#[inline]
+unsafe fn write_decimal(value: i64, room: *mut u8, length: usize) {
+    const PAIRS: [[u8; 2]; 100] = {
+        let mut pairs = [[0; 2]; 100];
+        let mut number = 0u8;
+        while number < 100 {
+            pairs[number as usize] = [b'0' + number / 10, b'0' + number % 10];
+            number += 1;
+        }
 
-    Text::new(joined)
+        pairs
+    };
+
+    let mut left = value.unsigned_abs();
+    let mut end = length;
+    while left >= 100 {
+        let pair = PAIRS[usize::try_from(left % 100).unwrap_or(0)];
+        left /= 100;
+        end -= 2;
+        // SAFETY: the caller's contract above: the digits left take the bytes before `end`.
+        unsafe { room.add(end).cast::<[u8; 2]>().write(pair) };
+    }
+    let [ten, one] = PAIRS[usize::try_from(left).unwrap_or(0)];
+    // SAFETY: as above.
+    unsafe { room.add(end - 1).write(one) };
+    if left >= 10 {
+        // SAFETY: as above.
+        unsafe { room.add(end - 2).write(ten) };
+    }
+    if value < 0 {
+        // SAFETY: the sign is the first byte.
+        unsafe { room.write(b'-') };
+    }
+}
+
+/// The `string` that holds each of `count` parts one after another: texts, and an `int` for each bit set in `ints`.
+///
+/// # Safety
+///
+/// `parts` points at `count` words, and each text among them stays unchanged during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_join(parts: *const u64, count: usize, ints: u64) -> Text {
+    // SAFETY: the caller's contract above.
+    let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
+
+    // SAFETY: the parts write as many bytes as they are long.
+    unsafe { Text::inline(parts.length(), |room| parts.write(room)) }
+}
+
+/// Adds the parts at the end of the text in the slot, as [`sharp_text_join`] joins them. A text no one else holds grows
+/// where it is, so a loop that adds to one takes time for what it adds alone.
+///
+/// # Safety
+///
+/// As [`sharp_text_join`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, count: usize, ints: u64) {
+    // SAFETY: the caller's contract above.
+    let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
+    let mut itself = false;
+    parts.each(|part| itself |= part.is_ok_and(|part| part.0.same(&text.0)));
+    // A second holder has the text copied, so the part stays as it is.
+    let held = itself.then(|| text.clone());
+    // SAFETY: the parts write as many bytes as they are long.
+    unsafe { text.append(parts.length(), |room| parts.write(room)) };
+    drop(held);
 }
 
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::new(value.to_string().into_bytes())
+    let length = decimal_length(value);
+
+    // SAFETY: the number writes as many bytes as it is long.
+    unsafe { Text::inline(length, |room| write_decimal(value, room, length)) }
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.

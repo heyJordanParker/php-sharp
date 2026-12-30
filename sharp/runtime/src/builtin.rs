@@ -1266,16 +1266,94 @@ where
     pairs.into_iter().map(|(_, value)| value.clone()).collect()
 }
 
+/// The values in the order of `int` keys, one key each. Values of equal keys keep their order.
+fn sorted_by_ints<T>(values: &[T], keys: &[i64], descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    let (least, most) = keys.iter().fold((i64::MAX, i64::MIN), |(least, most), key| (least.min(*key), most.max(*key)));
+    let range = most.abs_diff(least);
+    let places = usize::BITS - keys.len().leading_zeros();
+    if keys.is_empty() || range.leading_zeros() < places {
+        return sorted_by(values, keys, descending, Ord::cmp);
+    }
+    // The key and the place are one number, so the numbers in order are the places in order, and equal keys keep theirs.
+    let mut order: Vec<u64> = keys
+        .iter()
+        .zip(0u64..)
+        .map(|(key, place)| (if descending { most.abs_diff(*key) } else { key.abs_diff(least) }) << places | place)
+        .collect();
+    order.sort_unstable();
+    let place = (1u64 << places) - 1;
+
+    order.into_iter().map(|held| values[usize::try_from(held & place).unwrap_or(0)].clone()).collect()
+}
+
+/// As [`sorted_by_ints`], for `float` keys.
+fn sorted_by_floats<T>(values: &[T], keys: &[f64], descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    if keys.iter().any(|key| key.is_nan()) {
+        return sorted_by(values, keys, descending, floats);
+    }
+    // The bits of a `float` are in its order once a negative one's are turned, and both zeros are one key.
+    let bits = |key: &f64| {
+        let bits = (key + 0.0).to_bits().cast_signed();
+
+        bits ^ ((bits >> 63).cast_unsigned() >> 1).cast_signed()
+    };
+    let ordered: Vec<i64> = keys.iter().map(bits).collect();
+
+    sorted_by_ints(values, &ordered, descending)
+}
+
+/// As [`sorted_by_ints`], for `string` keys, which compares the eight bytes after what all of them begin with before
+/// it reads any text.
+fn sorted_by_texts<T>(values: &[T], keys: &[Text], descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    let Some(first) = keys.first() else {
+        return Vec::new();
+    };
+    let shared = keys.iter().fold(first.len(), |shared, key| {
+        first[..shared].iter().zip(key.iter()).take_while(|(left, right)| left == right).count()
+    });
+    let mut order: Vec<(u64, usize)> = keys
+        .iter()
+        .enumerate()
+        .map(|(place, key)| {
+            let rest = &key[shared..];
+            let mut start = [0; 8];
+            let length = rest.len().min(8);
+            start[..length].copy_from_slice(&rest[..length]);
+
+            (u64::from_be_bytes(start), place)
+        })
+        .collect();
+    let compare = |left: &(u64, usize), right: &(u64, usize)| {
+        left.0.cmp(&right.0).then_with(|| keys[left.1][shared..].cmp(&keys[right.1][shared..]))
+    };
+    order.sort_unstable_by(|left, right| {
+        let compared = if descending { compare(right, left) } else { compare(left, right) };
+
+        compared.then_with(|| left.1.cmp(&right.1))
+    });
+
+    order.into_iter().map(|(_, place)| values[place].clone()).collect()
+}
+
 /// The functions that give a `List`'s values in the order of the keys beside them.
 macro_rules! list_sorted {
-    ($($symbol:ident $element:ty, $key:ty, $compare:expr;)*) => { $(
+    ($($symbol:ident $element:ty, $key:ty, $sorted:expr;)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(
             values: ManuallyDrop<List<$element>>,
             keys: ManuallyDrop<List<$key>>,
             descending: bool,
         ) -> List<$element> {
-            List::new(sorted_by(&values, &keys, descending, $compare))
+            List::new($sorted(&values, &keys, descending))
         }
     )* };
 }
@@ -1301,23 +1379,30 @@ fn nullable(left: &Held, right: &Held) -> Ordering {
     }
 }
 
+fn sorted_by_nullables<T>(values: &[T], keys: &[Held], descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    sorted_by(values, keys, descending, nullable)
+}
+
 list_sorted! {
-    sharp_list_sorted_words_by_nullables i64, Held, nullable;
-    sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
-    sharp_list_sorted_references_by_nullables Reference, Held, nullable;
-    sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
-    sharp_list_sorted_mixed_by_ints Held, i64, Ord::cmp;
-    sharp_list_sorted_mixed_by_floats Held, f64, floats;
-    sharp_list_sorted_mixed_by_texts Held, Text, texts;
-    sharp_list_sorted_words_by_ints i64, i64, Ord::cmp;
-    sharp_list_sorted_bytes_by_ints bool, i64, Ord::cmp;
-    sharp_list_sorted_references_by_ints Reference, i64, Ord::cmp;
-    sharp_list_sorted_words_by_floats i64, f64, floats;
-    sharp_list_sorted_bytes_by_floats bool, f64, floats;
-    sharp_list_sorted_references_by_floats Reference, f64, floats;
-    sharp_list_sorted_words_by_texts i64, Text, texts;
-    sharp_list_sorted_bytes_by_texts bool, Text, texts;
-    sharp_list_sorted_references_by_texts Reference, Text, texts;
+    sharp_list_sorted_words_by_nullables i64, Held, sorted_by_nullables;
+    sharp_list_sorted_bytes_by_nullables bool, Held, sorted_by_nullables;
+    sharp_list_sorted_references_by_nullables Reference, Held, sorted_by_nullables;
+    sharp_list_sorted_mixed_by_nullables Held, Held, sorted_by_nullables;
+    sharp_list_sorted_mixed_by_ints Held, i64, sorted_by_ints;
+    sharp_list_sorted_mixed_by_floats Held, f64, sorted_by_floats;
+    sharp_list_sorted_mixed_by_texts Held, Text, sorted_by_texts;
+    sharp_list_sorted_words_by_ints i64, i64, sorted_by_ints;
+    sharp_list_sorted_bytes_by_ints bool, i64, sorted_by_ints;
+    sharp_list_sorted_references_by_ints Reference, i64, sorted_by_ints;
+    sharp_list_sorted_words_by_floats i64, f64, sorted_by_floats;
+    sharp_list_sorted_bytes_by_floats bool, f64, sorted_by_floats;
+    sharp_list_sorted_references_by_floats Reference, f64, sorted_by_floats;
+    sharp_list_sorted_words_by_texts i64, Text, sorted_by_texts;
+    sharp_list_sorted_bytes_by_texts bool, Text, sorted_by_texts;
+    sharp_list_sorted_references_by_texts Reference, Text, sorted_by_texts;
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.

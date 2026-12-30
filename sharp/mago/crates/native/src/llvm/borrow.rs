@@ -245,7 +245,7 @@ pub(super) fn without_site(expression: &Expression) -> &Expression {
 }
 
 /// Whether working the expression out can write the local.
-fn writes(expression: &Expression, local: Local) -> bool {
+pub(super) fn writes(expression: &Expression, local: Local) -> bool {
     let mut found = false;
     each(expression, &mut |node| each_written(node, &mut |written| found |= written == local));
 
