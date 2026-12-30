@@ -29,6 +29,21 @@ fn main() -> std::io::Result<()> {
         arena.reset();
     }
 
+    if std::env::var_os("TABLES_DUMP").is_some() {
+        let mut texts = vec![String::new(); tables.names.len() + 1];
+        for (text, &name) in tables.names.iter() {
+            texts[name as usize] = String::from_utf8_lossy(text).into_owned();
+        }
+        for rows in &tables.files {
+            let mut ends: Vec<u32> = Vec::new();
+            for (number, row) in rows.iter().enumerate() {
+                ends.retain(|&end| end > number as u32);
+                println!("{}{:?} {}", " ".repeat(ends.len()), row.kind, texts[row.name as usize]);
+                ends.push(row.end);
+            }
+        }
+    }
+
     println!(
         "{} files, {lines} lines, {} rows, {} declarations, {} names",
         tables.files.len(),

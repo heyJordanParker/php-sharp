@@ -33,6 +33,11 @@ impl Names {
         name
     }
 
+    /// Each name with its number, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[u8], Name)> {
+        self.numbers.iter().map(|(text, &name)| (&**text, name))
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.numbers.len()
@@ -125,6 +130,12 @@ impl<'arena> Reader<'_, 'arena> {
             },
             Node::LocalIdentifier(identifier) => self.source(identifier),
             Node::DirectVariable(variable) => self.source(variable),
+            // What these say is in their text alone, since their keyword rows are left out.
+            Node::Modifier(modifier) => self.source(modifier),
+            Node::BinaryOperator(operator) => self.source(operator),
+            Node::UnaryPrefixOperator(operator) => self.source(operator),
+            Node::UnaryPostfixOperator(operator) => self.source(operator),
+            Node::AssignmentOperator(operator) => self.source(operator),
             _ => 0,
         };
 
