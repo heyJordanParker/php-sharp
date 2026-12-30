@@ -22,7 +22,7 @@ impl Checker<'_> {
     /// Refuses the first type argument of a call of `member`, once `given` says what it is.
     pub(super) fn data_call(&mut self, member: u32, given: &Given, at: At) {
         let owner = &self.declarations.members[member as usize];
-        let (name, class, attributes) = (owner.name, owner.class, owner.attributes.clone());
+        let (name, class, attributes) = (owner.name, owner.class, owner.attributes().to_vec());
         let entity = attributes.iter().any(|&one| self.is_data_attribute(one, b"EntityType"));
         let column = attributes.iter().any(|&one| self.is_data_attribute(one, b"ColumnType"));
         let filter = self.text(name) == b"hasQueryFilter"

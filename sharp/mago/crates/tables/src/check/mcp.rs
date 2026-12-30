@@ -17,7 +17,7 @@ impl Checker<'_> {
         if owner.sort != Sort::Method {
             return None;
         }
-        let (name, attributes) = (owner.name, owner.attributes.clone());
+        let (name, attributes) = (owner.name, owner.attributes().to_vec());
         let attribute = attributes.into_iter().find(|&at| self.is_data_attribute(at, b"McpTool"))?;
         let arguments = self.attribute_arguments(attribute);
         let named = arguments.iter().find(|(named, _)| named.is_some_and(|named| self.text(named) == b"name"));

@@ -474,7 +474,7 @@ impl Declarations {
                 NodeKind::Modifier => modifier(tables, one, &mut shared),
                 NodeKind::PlainProperty => shared.field = true,
                 NodeKind::Attribute => {
-                    shared.attributes.push(one);
+                    shared.rare_mut().attributes.push(one);
                     row = tables.files[one.file as usize][one.row as usize].end;
                 }
                 NodeKind::Hint => {
@@ -519,8 +519,8 @@ impl Declarations {
                 member.private = shared.private || unwritten;
                 member.internal = shared.internal;
                 member.set = shared.set;
-                if !shared.attributes.is_empty() {
-                    member.rare_mut().attributes.clone_from(&shared.attributes);
+                if !shared.attributes().is_empty() {
+                    member.rare_mut().attributes = shared.attributes().to_vec();
                 }
                 member.field = shared.field;
                 member.is_static = shared.is_static || sort != Sort::Property;
