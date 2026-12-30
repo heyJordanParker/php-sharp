@@ -4,7 +4,8 @@
 #
 #   benchmark/package-suites/run.sh <package folder> <work folder>   builds the project and the native program
 #
-# The package folder holds `src`, `tests` and the `vendor` composer installed. The work folder is a new one.
+# The package folder holds `composer.json`, `src`, `tests` and the `vendor` composer installed. The work folder is a new
+# one, and the program runs from its `suite` folder.
 set -euo pipefail
 scripts="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -c safe.directory='*' -C "$scripts" rev-parse --show-toplevel)"
@@ -26,17 +27,28 @@ if [[ ! -f $mocks ]]; then
   mocks="$scripts/mocks/none.php"
 fi
 cp "$mocks" app/Harness/Mocks.php
-cp -R "$package/src" "$package/tests" vendor/under/test/
-# What the package requires to run, and nothing its tests alone require.
-python3 -I - "$package/vendor" <<'PYTHON'
+# The folders the package and its tests load classes from, and what it requires to run, which leaves out what its tests
+# alone require.
+python3 -I - "$package" <<'PYTHON'
 import json, os, shutil, sys
 
-installed = sys.argv[1] + "/composer/installed.json"
+package = sys.argv[1]
+declared = json.load(open(package + "/composer.json"))
+folders = {"src", "tests"}
+for part in ("autoload", "autoload-dev"):
+    for named in declared.get(part, {}).get("psr-4", {}).values():
+        folders.update(folder.rstrip("/") for folder in ([named] if isinstance(named, str) else named))
+for folder in folders:
+    if os.path.isdir(os.path.join(package, folder)):
+        shutil.copytree(os.path.join(package, folder), "vendor/under/test/" + folder, dirs_exist_ok=True)
+
+installed = package + "/vendor/composer/installed.json"
 if os.path.exists(installed):
     held = json.load(open(installed))
-    for package in held["packages"]:
-        if package["name"] not in held.get("dev-package-names", []):
-            shutil.copytree(os.path.join(sys.argv[1], "composer", package["install-path"]), "vendor/" + package["name"])
+    for required in held["packages"]:
+        if required["name"] not in held.get("dev-package-names", []):
+            source = os.path.join(package, "vendor/composer", required["install-path"])
+            shutil.copytree(source, "vendor/" + required["name"])
 PYTHON
 python3 -I "$scripts/suite.py" vendor/under/test/tests app/Harness/Suite.php
 system="$(RUSTUP_HOME="$root/sharp/build/rustup" rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained"
