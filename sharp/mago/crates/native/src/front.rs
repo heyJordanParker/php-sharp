@@ -1017,15 +1017,16 @@ struct Statics {
     function: mir::FunctionId,
     /// The function of the static constructor.
     constructor: Option<mir::FunctionId>,
-    /// Each static's place, after [`STARTED`] and [`FAILURE`].
+    /// Each static's place, after the ready flag, [`STARTED`] and [`FAILURE`].
     fields: HashMap<Vec<u8>, (usize, Type)>,
 }
 
-/// The field of a class's statics that says their first use has begun.
-const STARTED: usize = 0;
+/// The field of a class's statics that says their first use has begun. The field before it says their first values
+/// have run, which sharp/runtime's `owners` reads and writes, as the object's first field.
+const STARTED: usize = 1;
 
 /// The field of a class's statics that holds why each later use throws, once its static constructor threw.
-const FAILURE: usize = 1;
+const FAILURE: usize = 2;
 
 /// An interface method: its place in a class's table, and what it takes and gives.
 #[derive(Debug, Clone)]
@@ -1842,6 +1843,7 @@ impl Tables {
                 cases,
                 exception: template.exception,
                 cyclic: false,
+                shared: false,
                 destructs: false,
                 numbered: false,
                 properties,
@@ -2009,7 +2011,8 @@ impl Tables {
                 layout.methods[slot.index] = Some(function);
             }
             if !shared.is_empty() {
-                let mut kinds = vec![Type::Bool, Type::Text];
+                // The ready flag, `STARTED` and `FAILURE`.
+                let mut kinds = vec![Type::Bool, Type::Bool, Type::Text];
                 let mut fields = HashMap::default();
                 for ((name, _), held) in template.statics.iter().zip(&shared) {
                     fields.insert(name.clone(), (kinds.len(), held.kind()));
@@ -2062,6 +2065,7 @@ impl Tables {
                     cases: vec![Vec::new()],
                     exception: None,
                     cyclic: false,
+                    shared: true,
                     destructs: false,
                     numbered: false,
                     properties: Vec::new(),
@@ -2275,6 +2279,7 @@ impl Tables {
                 cases: vec![Vec::new()],
                 exception: None,
                 cyclic: false,
+                shared: false,
                 destructs: false,
                 json: None,
                 writes: None,
@@ -2680,6 +2685,7 @@ impl Tables {
                 cases: Vec::new(),
                 exception: None,
                 cyclic,
+                shared: false,
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),
@@ -7318,8 +7324,24 @@ impl<'program, 'check> Front<'program, 'check> {
                 Box::new(read(FAILURE)),
             ))],
         };
-        let used = mir::Statement::If { condition: read(STARTED), then: vec![failed], otherwise: initial };
-        let mut body_statements = Vec::new();
+        // The first chain of calls that uses the statics runs their first values, while each other one waits.
+        let runtime = |name, kind| mir::Expression::Runtime(name, kind, vec![*object()]);
+        let state = body.temporary(Type::Int);
+        let is = |number| {
+            let held = Box::new(mir::Expression::Local(state));
+            let number = Box::new(mir::Expression::Int(number));
+
+            mir::Expression::Binary(mir::Binary::Equal, Type::Int, held, number)
+        };
+        let ready = mir::Statement::Evaluate(runtime("sharp_statics_ready", Type::Bool));
+        let run = vec![mir::Statement::Try { body: initial, catches: Vec::new(), finally: vec![ready] }];
+        let waits = mir::Expression::Text(b"Two classes set their statics up from each other at once.".to_vec());
+        let cycle =
+            mir::Statement::Throw(mir::Expression::Exception(mir::Exception::InvalidOperation, Box::new(waits)));
+        let waited = mir::Statement::If { condition: is(2), then: vec![cycle], otherwise: vec![failed] };
+        let entered = mir::Statement::Set(state, runtime("sharp_statics_enter", Type::Int));
+        let used = mir::Statement::If { condition: is(1), then: run, otherwise: vec![waited] };
+        let mut body_statements = vec![entered];
         // A use of a class's statics is a use of those of each class above it first.
         let above = inheritance::lineage(&tables.templates, &instance.class).into_iter().skip(1).find_map(|above| {
             let above = Instance { class: above.key.clone(), arguments: Vec::new() };
@@ -10341,17 +10363,32 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     return Ok(self.narrowed(body, expression, kind, held));
                 }
+                let mut first = None;
+                let locked = Self::statics_written(body, &target);
                 let value = match operator {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
                     Some(operator) => {
-                        let rhs = self.expression(body, assignment.rhs)?;
+                        let mut rhs = self.expression(body, assignment.rhs)?;
                         let sides = (self.type_of(body, assignment.lhs)?, self.type_of(body, assignment.rhs)?);
+                        // The right side runs before the statics lock, which is held over no code of the program.
+                        if locked.is_some() {
+                            let held = body.temporary(sides.1);
+                            first = Some(mir::Expression::Assign(held, Box::new(rhs)));
+                            rhs = mir::Expression::Local(held);
+                        }
                         let read = self.narrowed(body, assignment.lhs, kind, read);
                         let value = self.binary(expression, operator, sides, read, rhs)?;
                         if kind.is_maybe() { mir::Expression::Some(Box::new(value)) } else { value }
                     }
                 };
-                self.narrowed(body, expression, kind, write(target, value))
+                let mut written = write(target, value);
+                if let (Some((object, class)), Some(_)) = (locked, operator) {
+                    written = mir::Expression::Locked(Box::new(object), class, Box::new(written));
+                }
+                if let Some(first) = first {
+                    written = mir::Expression::Then(Box::new(first), Box::new(written));
+                }
+                self.narrowed(body, expression, kind, written)
             }
             Expression::Conditional(conditional) if self.never_holds(body, conditional.condition) => {
                 let kind = self.type_of(body, conditional.r#else)?;
@@ -11573,6 +11610,19 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// The object and the class of the statics a write of `target` changes, when it changes one.
+    fn statics_written(body: &Body<'_>, target: &Target) -> Option<(mir::Expression, mir::ClassId)> {
+        let (object, class) = match target {
+            Target::Field(object, class, _) | Target::Element(mir::Place::Field(object, class, _), _) => {
+                (object, *class)
+            }
+            _ => return None,
+        };
+        let statics = body.tables.classes.values().filter_map(|info| info.statics.as_ref());
+
+        statics.into_iter().any(|statics| statics.class == class).then(|| (object.clone(), class))
+    }
+
     /// Adds or takes one from `target`, and gives its new value.
     fn step(
         &self,
@@ -11599,7 +11649,11 @@ impl<'program, 'check> Front<'program, 'check> {
             value = mir::Expression::Some(Box::new(value));
         }
 
-        let written = write(written, value);
+        let locked = Self::statics_written(body, &written);
+        let mut written = write(written, value);
+        if let Some((object, class)) = locked {
+            written = mir::Expression::Locked(Box::new(object), class, Box::new(written));
+        }
         Ok(match old {
             Some(old) => (mir::Expression::Then(Box::new(written), Box::new(mir::Expression::Local(old))), stored),
             None => (written, stored),
