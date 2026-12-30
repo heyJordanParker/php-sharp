@@ -209,7 +209,7 @@ public class Counted2
     law prints(Printer printer) => printer.print("") == null; // expect: impure-law
 }
 
-public class Weighed // expect: impure-law, impure-law, impure-law
+public class Weighed // expect: impure-law, impure-law, impure-law, impure-law
 {
     public int seen = 0;
     public int grams = 0;
