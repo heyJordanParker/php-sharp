@@ -933,6 +933,12 @@ fn emit<'context>(
         declared::names(context, module, &builder, declare)?;
     }
     by_name::leave_out(context, module)?;
+    // A paused body holds its locals, which can lead back to it.
+    let pauses = program.functions.iter().any(|function| function.asynchronous || function.yields.is_some());
+    if program.acyclic && !pauses {
+        let nothing = context.void_type().fn_type(&[], false);
+        builder.build_call(module.add_function("sharp_cycles_none", nothing, None), &[], "")?;
+    }
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
         .try_as_basic_value()

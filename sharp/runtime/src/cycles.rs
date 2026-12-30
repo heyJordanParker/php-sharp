@@ -13,6 +13,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -148,6 +149,15 @@ thread_local! {
     .map(|name| Text::new(name.as_bytes().to_vec()));
 }
 
+/// Whether no object of the program can lead back to itself.
+static NONE: AtomicBool = AtomicBool::new(false);
+
+/// Says that no object of the program can lead back to itself, so none is kept to look at.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_cycles_none() {
+    NONE.store(true, Ordering::Relaxed);
+}
+
 /// Keeps `object`, which lost a holder and has others left, to look at later.
 ///
 /// # Safety
@@ -155,6 +165,9 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
+    if NONE.load(Ordering::Relaxed) {
+        return;
+    }
     // SAFETY: the caller's contract above.
     let header = unsafe { object.as_ref() };
     // Most objects that lose a holder lose another one before a collection runs.
