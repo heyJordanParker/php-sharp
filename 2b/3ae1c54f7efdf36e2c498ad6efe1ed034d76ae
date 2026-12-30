@@ -13,3 +13,5 @@ Verified+1: sharp/bin/check pre-land linux_arm64_link
 Verified+1: sharp/bin/check pre-land no_crate_version
 
 Verified+1: sharp/bin/check pre-land no_build_id_below_root
+
+Verified+1: sharp/bin/check pre-land workspace_hack
