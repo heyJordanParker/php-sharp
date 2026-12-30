@@ -195,6 +195,7 @@ impl Checker<'_> {
         let method = self.prelude.get_declaring_method(owner, written).cloned();
         let member = if let Some(method) = method {
             let number = self.outside_function(&method, class);
+            self.declarations.members[number as usize].name = called;
             // A line states the signature of the method the class that declares it has.
             if let Some(declaring) = self.prelude.get_declaring_method_class(owner, written) {
                 self.state(number, class, declaring.as_bytes(), &text);
