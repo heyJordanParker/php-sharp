@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core for C, Rust, and Go (Revision 13)
+# Foreign packages: one C ABI core for C, Rust, and Go (Revision 14)
 
 ## Request
 
@@ -15,7 +15,7 @@ PHP# apps have no native, low-overhead way to call established C, Rust, or Go li
 
 ## Why
 
-A single, rock-solid C ABI core gives PHP# ~1 ns direct native calls into C, Rust, Go, and C++ (`extern "C"`) libraries with minimal compiler complexity and zero meta-build-system bloat.
+A single, rock-solid C ABI core gives PHP# direct native calls into C, Rust, Go, and C++ (`extern "C"`) libraries with minimal compiler complexity and zero meta-build-system bloat, aligned with browser-only npm packages under one restore and one checker.
 
 ## Goal
 
@@ -37,7 +37,8 @@ That is why Zig (`@cImport`), Rust (`bindgen`), Go (`cgo`), and Bun (`bun:ffi`) 
 
 One mechanism for every native foreign language: **C ABI core (Zig `@cImport` precedent)**.
 
-1. **C header importer (`libclang`):** Read `.h` headers and emit PHP# `extern` declarations with raw, unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`). No runtime borrow-checker and no mutex wrapper.
+1. **C header importer + paired implementation (`libclang`):** Read `.h` headers using the exact target triple and flags of the build, emit PHP# `extern` declarations with raw unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`), and pair every declaration with its matching implementation (`sources`, system `library` via `pkg-config`, Rust `staticlib`, or Go `c-archive` build recipe). No runtime borrow-checker and no mutex wrapper.
+2. **Transitive target wall + mixed-server rule:** The analyzer traces calls transitively from every server entry point (routes, jobs, CLI) and browser entry point (`@rendermode InteractiveWebAssembly`), so shared helpers cannot hide an `npm` call on the server or a C call in browser WASM. Mixing a native C/Rust/Go package with an uncovered Composer PHP package on the temporary PHP-engine fallback is refused with a clear compile error naming both (keeping strict native mode strict and avoiding a throwaway PHP-extension bridge).
 2. **One ABI for all four languages, plus idiomatic PHP# wrapper packages:**
    - **C:** imported directly from `.h` headers (zero wrappers).
    - **C++:** imported via its `extern "C"` header (as SQLite, DuckDB, and LLVM C APIs expose).
@@ -62,7 +63,7 @@ One mechanism for every native foreign language: **C ABI core (Zig `@cImport` pr
 
 ```toml
 [dependencies]
-sqlite = { path = "packages/sqlite", headers = ["sqlite3.h"] }
+sqlite = { path = "packages/sqlite", headers = ["sqlite3.h"], sources = ["sqlite3.c"] }
 ```
 
 ```sharp
@@ -85,8 +86,11 @@ Rust (staticlib + .h) ──────────┤
 Go (-buildmode=c-archive .h+.a) ┘
 ```
 
-- New `importer` crate in `sharp/mago`: libclang C header reader and PHP# `extern` declaration generator.
-- `sharp/runtime`: `Sharp.Interop.Pointer<T>` raw unchecked pointer operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`).
+- `crates/packages`: unified `sharp.toml` and `sharp.lock` (PHP#, C/Rust/Go, npm via Bun lock, legacy PHP) plus `packages/npm/declare.ts` as the single `.d.ts` reader for npm.
+- New `importer` crate in `sharp/mago`: shared typed foreign declaration IR (identifying target and link/JS implementation) and `c_abi/` libclang header reader using the build's target triple.
+- `crates/analyzer`: transitive entry-point target checker (server vs browser wall, and mixed native + PHP-fallback refusal).
+- `crates/native`: consumes C ABI link inputs for the native server binary; browser build owns WASM, JS glue, runtime validation, and Vite bundling.
+- `Sharp/Interop/Pointer.sharp` + `sharp/runtime`: raw unchecked `Pointer<T>` operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`).
 - Build order: Slice 1 (C `.h` importer + `Pointer<T>` + static/system linking), Slice 2 (Go `-buildmode=c-archive` and Rust `staticlib` build integration into the same importer).
 
 ## sharp, `sharp/mago`
@@ -239,8 +243,8 @@ Go (-buildmode=c-archive .h+.a) ┘
 
 1. Import and call SQLite, zlib, and a local C library (`pricer.h` + `pricer.c`) directly from `.h` headers with zero hand-written wrappers.
 2. Link and call a Go module compiled with `-buildmode=c-archive` and a Rust `staticlib` exporting a C header through the same C ABI layer.
-3. Verify call overhead matches native C (~1 ns/call) and memory stays flat over 1,000,000 allocations/frees.
-4. Verify an unsupported C++ template header fails with a clear diagnostic naming the declaration.
+3. Verify native call overhead matches direct C calls and memory stays flat over 1,000,000 allocations/frees.
+4. Verify an unsupported C++ template header, a browser npm call reached via a shared helper from a server job, and a mixed server combining a C package with an uncovered Composer PHP package all fail cleanly at compile time.
 
 ## Done when
 
@@ -248,6 +252,7 @@ On CI's Mac and Linux runners, Slice 1 passes all C verification checks (SQLite,
 
 ## Revisions
 
+- 14: Folded in first-principles review: paired every C declaration with its link/build implementation using the same target triple, added transitive server/browser target checking and mixed-server compile refusal, aligned file tree with `packages/npm/declare.ts`, and dropped the unmeasured 1 ns claim.
 - 13: Documented the idiomatic thin PHP# wrapper package pattern for generic/trait-heavy Rust crates (matching `polars`/`pydantic-core`), built on the same single C ABI core.
 - 12: Tightened to one mechanism (C ABI core only, dropping deferred UniFFI Layer 2) and documented the ABI first principles for why Rust and C++ cross via C ABI.
 - 11: Reset to C ABI core + UniFFI; cut raw C++ ABI, `rustdoc` JSON scraping, `axum` auto-import, runtime borrow-checker, and `conda-forge`.
