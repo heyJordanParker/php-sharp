@@ -6,6 +6,7 @@
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_void;
+use std::sync::LazyLock;
 
 use argon2::Argon2;
 use argon2::Params;
@@ -178,6 +179,12 @@ impl Running {
     }
 }
 
+// SAFETY: a table of ext/hash is a constant, and what it points at is one too.
+unsafe impl Sync for Ops {}
+
+// SAFETY: as above.
+unsafe impl Send for Ops {}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Crate(fn(&[&[u8]]) -> Vec<u8>, fn() -> Box<dyn Parts>, usize),
@@ -218,7 +225,13 @@ macro_rules! algorithms {
 
         /// The names `hash_algos` answers, in its order.
         #[must_use]
-        pub fn algorithms() -> Vec<(&'static str, Algorithm)> {
+        pub fn algorithms() -> &'static [(&'static str, Algorithm)] {
+            static ALGORITHMS: LazyLock<Vec<(&'static str, Algorithm)>> = LazyLock::new(listed);
+
+            &ALGORITHMS
+        }
+
+        fn listed() -> Vec<(&'static str, Algorithm)> {
             let engine = |ops: &'static Ops| Algorithm(Kind::Engine(ops));
             let crated = |of: fn(&[&[u8]]) -> Vec<u8>, start: fn() -> Box<dyn Parts>, block| {
                 Algorithm(Kind::Crate(of, start, block))
@@ -310,7 +323,7 @@ impl Algorithm {
     /// The algorithm of a name, whatever its case.
     #[must_use]
     pub fn named(name: &[u8]) -> Option<Self> {
-        algorithms().into_iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes())).map(|(_, found)| found)
+        algorithms().iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes())).map(|&(_, found)| found)
     }
 
     /// Whether `hash_hmac` takes it.

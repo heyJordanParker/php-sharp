@@ -1654,6 +1654,19 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     if digits.is_empty() {
         return none;
     }
+    // Any so few digits in base ten fit.
+    if radix == 10 && digits.len() <= 18 {
+        let mut int = 0;
+        for &byte in digits {
+            let digit = byte.wrapping_sub(b'0');
+            if digit > 9 {
+                return none;
+            }
+            int = int * 10 + i64::from(digit);
+        }
+
+        return MaybeInt { int: if below { -int } else { int }, there: true };
+    }
     // It counts down, since the smallest `int` has no counterpart above zero.
     let mut int = 0i64;
     for &byte in digits {
@@ -1753,6 +1766,18 @@ pub extern "C" fn sharp_int_hex(value: i64) -> Text {
 /// `Date.padded`: the number with zeros before it, up to `width` digits.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
+    if let 2..=8 = width
+        && let Ok(mut left) = u32::try_from(value)
+        && left < 10u32.pow(width as u32)
+    {
+        let mut word = 0u64;
+        for _ in 0..width {
+            word = (word << 8) | u64::from(u32::from(b'0') + left % 10);
+            left /= 10;
+        }
+        // SAFETY: the word holds `width` digits, then zeros.
+        return unsafe { Text::of_word(word, width as usize) };
+    }
     let mut zeros = 0;
     while width - zeros > 1 && 10i64.checked_pow((width - zeros - 1) as u32).is_none_or(|least| value < least) {
         zeros += 1;
