@@ -612,18 +612,6 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     for (id, contents) in own {
         database.update(id, Cow::Borrowed(contents));
     }
-    let driver = database
-        .files()
-        .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/driverconnection.sharp"));
-    if let Some(driver) = driver {
-        let beside = &driver.name[..driver.name.len() - b"DriverConnection.sharp".len()];
-        let name = [beside, b"PerThread.sharp"].concat();
-        let path = driver.path.as_ref().map(|path| path.with_file_name("PerThread.sharp"));
-        let mut file = File::new(Cow::Owned(name), driver.file_type, path, Cow::Borrowed(front::PER_THREAD));
-        file.is_standard_library = true;
-        file.folder_namespace = driver.folder_namespace.clone();
-        database.add(file);
-    }
     if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made
         // without naming `Bytes`, and the response's cookies read a `Duration`.
