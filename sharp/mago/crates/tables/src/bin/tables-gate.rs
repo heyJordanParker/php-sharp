@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     if let Ok(part) = std::env::var("TABLES_PRELUDE") {
         let bytes = mago_prelude::ENCODED;
         let count = match part.as_str() {
-            "database" => mago_prelude::Prelude::decode_database(bytes).map(|database| database.len()).ok(),
+            "database" => mago_prelude::Prelude::decode_database(bytes).map(|_database| 0).ok(),
             "metadata" => bincode::serde::decode_from_slice::<(Database<'static>, CodebaseMetadata), _>(
                 bytes,
                 bincode::config::standard(),
