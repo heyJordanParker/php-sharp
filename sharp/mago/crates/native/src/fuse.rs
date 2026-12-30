@@ -127,8 +127,26 @@ impl Chains {
         }
     }
 
+    /// Calls what the called function only hands its parameters to, as `fold` does, where the arguments can change places.
+    fn direct(&self, expression: &mut Expression) {
+        while let Expression::Call(called, arguments) = expression
+            && let Function { parameters, asynchronous: false, yields: None, body, .. } = &self.functions[called.0]
+            && let [Statement::Return(Some(Expression::Call(to, handed)))] = body.as_slice()
+            && to != called
+            && arguments.len() == *parameters
+            && handed.len() == *parameters
+            && arguments.iter().skip(1).all(is_still)
+            && handed.first() == Some(&Expression::Local(LIST))
+            && let Some(places) = places(handed)
+        {
+            *called = *to;
+            *arguments = places.into_iter().map(|place| arguments[place].clone()).collect();
+        }
+    }
+
     /// Runs the call and the one that gives its list as one, where it is such a call.
     fn chain(&mut self, expression: &mut Expression) {
+        self.direct(expression);
         let list = match expression {
             Expression::Count(list) => list,
             Expression::Call(_, arguments) => match arguments.first_mut() {
@@ -384,6 +402,7 @@ impl Chains {
                     Statement::Line(_)
                     | Statement::Instance
                     | Statement::Shown(_)
+                    | Statement::Inline(_)
                     | Statement::Set(..)
                     | Statement::Evaluate(_)
                     | Statement::If { .. }
@@ -402,7 +421,6 @@ impl Chains {
                     | Expression::Bool(_)
                     | Expression::Text(_)
                     | Expression::Join(_)
-                    | Statement::Inline(_)
                     | Expression::IntToText(_)
                     | Expression::Local(_)
                     | Expression::Assign(..)
@@ -658,6 +676,19 @@ fn bare(mut expression: &mut Expression) -> &mut Expression {
     }
 
     expression
+}
+
+/// Which parameter each argument is, where each parameter is one of them.
+fn places(arguments: &[Expression]) -> Option<Vec<usize>> {
+    let places: Vec<usize> = arguments
+        .iter()
+        .map(|argument| match argument {
+            Expression::Local(local) => Some(local.0),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+
+    (0..places.len()).all(|place| places.contains(&place)).then_some(places)
 }
 
 /// Whether working the expression out changes nothing and reads nothing that a function of the chain could change.

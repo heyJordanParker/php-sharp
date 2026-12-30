@@ -3604,19 +3604,19 @@ impl Tables {
     /// The function that gives what `operation` makes of the value so far and each element in turn, from the first
     /// value. It takes the list, the function, then the first value.
     fn fold(&self, element: Type, kind: Type, result: Type) -> mir::FunctionId {
-        let [list, operation, held, count, index] = [0, 1, 2, 3, 4].map(mir::Local);
+        let [list, operation, held, index, value] = [0, 1, 2, 3, 4].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let each = mir::Expression::Index(read(list), read(index), element);
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
-        let made = mir::Expression::Invoke(0, Some(result), vec![*read(operation), *read(held), each]);
-        let locals = vec![Type::List(element.element()), kind, result, Type::Int, Type::Int];
+        let made = mir::Expression::Invoke(0, Some(result), vec![*read(operation), *read(held), *read(value)]);
+        let locals = vec![Type::List(element.element()), kind, result, Type::Int, element];
+        let count = Box::new(mir::Expression::Count(read(list)));
         let body = vec![
-            mir::Statement::Set(count, mir::Expression::Count(read(list))),
             mir::Statement::Set(index, *int(0)),
             mir::Statement::Loop {
-                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), read(count)),
-                body: vec![mir::Statement::Set(held, made)],
+                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                body: vec![mir::Statement::Set(value, each), mir::Statement::Set(held, made)],
                 step: vec![mir::Statement::Set(index, next)],
                 test_first: true,
             },
