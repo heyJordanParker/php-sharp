@@ -13094,9 +13094,15 @@ impl<'program, 'check> Front<'program, 'check> {
         // A method that calls on `Self` is itself only called on the class that declares it.
         let signature = if late && !calls_its_own && !on_self {
             // The method runs once for each class below its own, when it reads `Self` only to make an object.
-            let own = target.as_ref().map(|class| {
-                (Instance { class: class.clone(), arguments: Vec::new() }, name.value.to_vec(), Vec::new())
-            });
+            let called = match object {
+                Some(Expression::ConstantAccess(called))
+                    if matches!(self.checked.names().binding(&called.name), Some(Binding::Class)) =>
+                {
+                    Some(self.checked.names().get(&called.name).to_ascii_lowercase())
+                }
+                _ => None,
+            };
+            let own = called.map(|class| (Instance { class, arguments: Vec::new() }, name.value.to_vec(), Vec::new()));
             match own.and_then(|key| tables.signatures.get(&key)) {
                 Some(clone) if clone.id != signature.id => Arc::clone(clone),
                 _ => {
