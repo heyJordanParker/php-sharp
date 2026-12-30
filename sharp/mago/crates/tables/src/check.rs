@@ -1958,7 +1958,19 @@ impl Checker<'_> {
             if self.declarations.members[member as usize].parameters[slot].variadic && !spread {
                 parameter = self.types.argument(parameter, 0);
             }
-            let wanted = self.apply(parameter, given);
+            let mut wanted = self.apply(parameter, given);
+            // The database reads an `Expression<F>` argument, so it is the lambda itself, one expression.
+            let held = self.types.without(wanted, NULL);
+            if self.types.shape(held) == Shape::Class && self.expression(held) {
+                let blocked = self.parts(value).iter().any(|&part| self.kind(part) == NodeKind::Block);
+                if !matches!(self.kind(value), NodeKind::ArrowFunction | NodeKind::Closure) || blocked {
+                    self.found("invalid-argument", value);
+                    self.value(value, ANY);
+                    continue;
+                }
+                wanted = self.types.argument(held, 0);
+                parameter = wanted;
+            }
             let got = self.value(value, wanted);
             let written = match self.text(self.name(value)) {
                 b"true" if self.kind(value) == NodeKind::Literal => TRUE,
@@ -1980,6 +1992,13 @@ impl Checker<'_> {
             self.found("too-few-arguments", at);
         }
         self.defaults(member, &had, given);
+    }
+
+    /// Whether the class type `of` is the standard library's `Expression`.
+    fn expression(&self, of: TypeId) -> bool {
+        let class = self.types.all[of as usize].key;
+
+        self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Data\\Expression"
     }
 
     /// Types the arguments of a call whose parameters nothing names.
