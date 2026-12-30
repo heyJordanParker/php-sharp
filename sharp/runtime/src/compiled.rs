@@ -553,7 +553,7 @@ fn given_type(given: &Mixed) -> String {
     let Some(value) = object.class_value() else {
         return name;
     };
-    let arguments: Vec<String> = crate::class_value::arguments(value)
+    let arguments: Vec<String> = crate::class_value::arguments(&value)
         .iter()
         .map(|argument| String::from_utf8_lossy(argument).replace('.', "\\"))
         .collect();
