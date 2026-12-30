@@ -539,7 +539,7 @@ pub struct Array(Reference);
 #[derive(Clone)]
 #[repr(C, u8)]
 pub(crate) enum Store {
-    List(Elements<Mixed>),
+    List(Elements<Mixed, false>),
     Table(Keyed),
 }
 
