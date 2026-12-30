@@ -1,5 +1,6 @@
 use mago_allocator::LocalArena;
 use mago_analyzer::breaks::breaks;
+use mago_analyzer::breaks::together;
 use mago_database::file::File;
 use mago_span::Span;
 use mago_syntax::parser::parse_file;
@@ -135,4 +136,51 @@ fn a_break_that_moves_a_case_edits_both_arms() {
         .collect();
 
     assert_eq!(broken, [source.replace("1 or 2 => 10, 3 => 20", "2 => 10, 3 or 1 => 20")]);
+}
+
+#[test]
+fn an_expression_body_is_broken_as_a_statement() {
+    let method = "
+    public static int amount(int paid, int asked) => asked > paid ? paid : asked;
+    public void run() => this.go();
+    public void set(int n) => this.n = n;";
+
+    assert_eq!(
+        found(method, false),
+        [
+            ": asked -> : paid",
+            "? paid -> ? asked",
+            "asked > paid -> asked >= paid",
+            "this.go() -> ",
+            "this.n = n -> ",
+        ]
+    );
+}
+
+#[test]
+fn every_break_stands_in_one_source_and_a_number_picks_one() {
+    let source = "class Refund
+{
+    public static int twice(int a) { return a + a; }
+    public static int same(int a) => a + 0;
+    public void run() => this.go();
+}
+";
+    let file = File::ephemeral(b"app/Refund.sharp".into(), source.as_bytes().to_vec().into());
+    let arena = LocalArena::new();
+    let found = breaks(parse_file(&arena, &file), source.as_bytes(), &|_, _| false);
+    let numbered: Vec<_> = (1..).zip(&found).collect();
+
+    let built = String::from_utf8(together(source.as_bytes(), &numbered, "picked()")).unwrap();
+
+    assert_eq!(
+        built,
+        "class Refund
+{
+    public static int twice(int a) { if (picked() == 1) { return a; } else if (picked() == 2) { return a; } else { return a + a; } }
+    public static int same(int a) { if (picked() == 3) { return a; } else if (picked() == 4) { return 0; } else { return a + 0; } }
+    public void run() { if (picked() == 5) {} else { this.go(); } }
+}
+"
+    );
 }
