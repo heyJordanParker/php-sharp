@@ -214,7 +214,7 @@ pub unsafe extern "C" fn sharp_zone_offsets(
 ) -> Words {
     // SAFETY: the caller's contract above.
     let [object, date, local, raw, saving] =
-        [object, date, local, raw, saving].map(|words| Mixed::clone(&unsafe { (*words).lent() }));
+        [object, date, local, raw, saving].map(|words| (*unsafe { (*words).lent() }).clone());
     let result = |values: [Mixed; 3]| Words::new(Mixed::Array(crate::mixed::Array::list(values)));
     let Some(zone) = id_of(&object) else {
         let arguments: Vec<Words> =
