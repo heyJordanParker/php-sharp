@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs::File as Lock;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,21 +19,17 @@ use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_server::Server;
-use mago_sharp_bridge::unit;
 
-use crate::commands::compile::WRITE_LOCK;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::whole_workspace;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::write_by_rename;
 
-/// The project an edit reads, analyzed as its files stand, under the build's lock, so two edits, or an edit and a
-/// build, take turns.
+/// The project an edit reads, analyzed as its files stand.
 pub(crate) struct Project {
     pub(crate) server: Server,
     issues: IssueCollection,
-    _lock: Lock,
 }
 
 /// Each file an edit changes, with its new contents.
@@ -50,14 +45,12 @@ pub(crate) struct Change {
 impl Project {
     /// Loads the stored analysis and brings the files that changed up to date.
     pub(crate) fn load(configuration: &Configuration, color_choice: ColorChoice) -> Result<Self, Error> {
-        let folder = configuration.source.workspace.join(unit::COMPILED_FOLDER);
-        let lock = mago_database::lock::exclusive(&folder.join(WRITE_LOCK))?;
         let orchestrator = whole_workspace(configuration, color_choice, false)?;
         let (mut server, _) = restored_server(configuration, &orchestrator, None)?;
         server.keep_restored_analysis();
         let issues = server.analyze_changed()?.issues;
 
-        Ok(Self { server, issues, _lock: lock })
+        Ok(Self { server, issues })
     }
 
     /// Makes `change` in memory and analyzes it, and says why it can't be made, when it brings errors.
