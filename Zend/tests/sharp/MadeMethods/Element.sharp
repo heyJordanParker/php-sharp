@@ -1,8 +1,0 @@
-namespace MadeMethods;
-
-public abstract class Element
-{
-    public required Element(
-        public string key { get; },
-    ) {}
-}
