@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core for C, Rust, and Go (Revision 11)
+# Foreign packages: one C ABI core for C, Rust, and Go (Revision 12)
 
 ## Request
 
@@ -19,7 +19,7 @@ A single, rock-solid C ABI core gives PHP# ~1 ns direct native calls into C, Rus
 
 ## Goal
 
-Give PHP# developers direct, fast access to established native libraries across C, Rust, and Go through one clean, maintainable FFI architecture.
+Give PHP# developers direct, fast access to established native libraries across C, Rust, and Go through one clean, maintainable FFI boundary.
 
 ## Current state
 
@@ -27,31 +27,35 @@ No native foreign-package importer is built yet; PHP#'s only bridge is PHP's FFI
 
 ## Root cause
 
-Revision 10 tried to replicate Swift's multi-year C++ interop and invent a nonexistent zero-wrapper Rust trait/lifetime importer instead of following the proven industry boundary used by Zig, Rust, Go, and Bun: C ABI at the core, plus standard typed bindings (UniFFI) only where rich types are needed.
+Revision 10 tried to bypass fundamental ABI boundaries that no mainstream language bypasses:
+- **Rust has no stable ABI:** `repr(Rust)` struct layouts and calling conventions change across compiler versions, generics have no compiled symbol until monomorphized inside `rustc`, and traits/lifetimes do not exist outside `rustc`.
+- **C++ has no portable cross-compiler ABI for templates, exceptions, or STL:** instantiating templates requires compiling C++ source, STL layouts differ between libc++ and libstdc++, and Swift spent 5+ years with a dedicated Clang team on C++ interop while templates still fail.
+
+That is why Zig (`@cImport`), Rust (`bindgen`), Go (`cgo`), and Bun (`bun:ffi`) all converge on the exact same architecture: **C ABI (`.h`) is the single universal foreign-language boundary.**
 
 ## Solution
 
-A two-layer foreign-package architecture built on one C ABI core:
+One mechanism for every native foreign language: **C ABI core (Zig `@cImport` precedent)**.
 
-1. **Layer 1: C ABI core (Zig `@cImport` precedent):**
-   - Read C `.h` headers via libclang and emit PHP# `extern` declarations with raw, unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`).
-   - No runtime borrow-checker, no mutex wrapper, no raw C++ ABI (templates, STL containers, C++ exceptions).
-   - Links local C sources, system libraries (`pkg-config`), C++ libraries exposing `extern "C"`, Rust `staticlib`/`cdylib` (`cbindgen`), and Go archives (`go build -buildmode=c-archive`) through the exact same ABI layer.
-2. **Layer 2: Rich typed Rust interop (Mozilla UniFFI precedent, when needed):**
-   - For Rust crates exposing rich structs, enums, errors, or async interfaces beyond C ABI, consume standard UniFFI metadata rather than scraping unstable `rustdoc` JSON or monomorphizing generic/trait-heavy crates like `axum`.
-3. **Lean toolchains (no `conda-forge`):**
-   - Use system/vendored C libraries and system `cargo`/`go` when already on `PATH` (downloading only on demand when absent). No `conda-forge` package manager or glibc `lib/` sidecar directory.
+1. **C header importer (`libclang`):** Read `.h` headers and emit PHP# `extern` declarations with raw, unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`). No runtime borrow-checker and no mutex wrapper.
+2. **One ABI for all four languages:**
+   - **C:** imported directly from `.h` headers (zero wrappers).
+   - **C++:** imported via its `extern "C"` header (as SQLite, DuckDB, and LLVM C APIs expose).
+   - **Rust:** linked as a `staticlib`/`cdylib` exporting a C header (`cbindgen` / `extern "C"`).
+   - **Go:** linked via `go build -buildmode=c-archive`, which emits a standard `.h` + `.a`.
+3. **Lean toolchains (no `conda-forge`):** Use system or vendored C libraries (`pkg-config` / local C sources) and system `cargo`/`go` when already on `PATH` (downloading only on demand when absent). No `conda-forge` package manager or glibc `lib/` sidecar directory.
 
 ## Ways
 
 - **CURRENT (PHP FFI):** ~82 ns/call, requires PHP engine.
 - **Rev 10 (raw C++ + `rustdoc` scraping + runtime borrow-checker + `conda-forge`):** Multi-year compiler burden, unstable nightly `rustdoc` format, impossible generic-trait auto-import (`axum`), four bundled toolchains. Rejected.
-- **Rev 11 (picked, C ABI core + UniFFI + lean toolchains):** Proven Zig/Rust/Go/Bun industry boundary, ~1 ns native calls, zero runtime borrow-checker, zero `conda-forge`, covers C, C++ (`extern "C"`), Rust, and Go cleanly.
+- **Rev 11 (C ABI + deferred UniFFI Layer 2):** Left two ways for Rust. Tightened into rev 12.
+- **Rev 12 (picked, C ABI core only):** One universal ABI boundary matching Zig/Rust/Go/Bun, ~1 ns native calls, zero runtime borrow-checker, zero `conda-forge`, zero second mechanism.
 
 ## User's perspective
 
 - Developers import C libraries from their `.h` headers and call them directly at native speed (~1 ns) using raw `Pointer<T>` handles.
-- Rust (`cbindgen` / UniFFI) and Go (`-buildmode=c-archive`) libraries link statically into the same native binary through the same ABI layer.
+- C++ (`extern "C"`), Rust (`staticlib`), and Go (`-buildmode=c-archive`) libraries link statically into the same native binary through the exact same ABI layer.
 - `sharp restore` stays fast and lean without downloading Conda or redundant toolchains.
 
 ## UX
@@ -70,19 +74,20 @@ Sqlite.sqlite3_close(db[0]);
 db.free();
 ```
 
-No new PHP# language syntax is added. Unsupported C constructs (such as raw C++ templates) produce a clear compile error naming the unsupported declaration.
+No new PHP# language syntax is added. Unsupported constructs (such as raw C++ templates) produce a clear compile error naming the unsupported declaration.
 
 ## Architecture
 
 ```text
-C / extern "C" (.h) ──▶ libclang reader ──▶ PHP# extern decls + Pointer<T> ──▶ native linker
-Rust (staticlib/UniFFI) ───────────────────────────────────────────────────────┘
-Go (-buildmode=c-archive) ─────────────────────────────────────────────────────┘
+C (.h) ─────────────────────────┐
+C++ (extern "C" .h) ────────────┼─▶ libclang reader ─▶ PHP# extern decls + Pointer<T> ─▶ native linker
+Rust (staticlib + .h) ──────────┤
+Go (-buildmode=c-archive .h+.a) ┘
 ```
 
-- `sharp/mago/crates/importer/`: libclang C header reader, PHP# `extern` declaration generator, and optional UniFFI consumer.
+- New `importer` crate in `sharp/mago`: libclang C header reader and PHP# `extern` declaration generator.
 - `sharp/runtime`: `Sharp.Interop.Pointer<T>` raw unchecked pointer operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`).
-- Build order: Slice 1 (C `.h` importer + `Pointer<T>` + static/system linking), Slice 2 (Go `-buildmode=c-archive` + Rust `cbindgen` integration), Slice 3 (UniFFI typed Rust bindings when real consumers require them).
+- Build order: Slice 1 (C `.h` importer + `Pointer<T>` + static/system linking), Slice 2 (Go `-buildmode=c-archive` and Rust `staticlib` build integration into the same importer).
 
 ## sharp, `sharp/mago`
 
@@ -206,7 +211,7 @@ Go (-buildmode=c-archive) ──────────────────
 
 ```diff
 - - Packages in other languages: Swift's importer (Clang C++, rustdoc JSON, go/types, runtime borrow checker).
-+ - Packages in other languages: Zig `@cImport` (libclang C ABI core with raw unchecked pointers) + Mozilla UniFFI for typed Rust bindings.
++ - Packages in other languages: Zig `@cImport` (libclang C ABI core with raw unchecked pointers for C, C++ `extern "C"`, Rust `staticlib`, and Go `c-archive`).
 ```
 
 ### API
@@ -223,17 +228,17 @@ Go (-buildmode=c-archive) ──────────────────
 
 ## Related work
 
-- Replaces revision 10 of `packages-in-other-languages`.
+- Replaces revision 10 and revision 11 of `packages-in-other-languages`.
 - Legacy PHP packages stay isolated under `php-packages-keep-the-engine` so PHP quirks never enter the core IR.
 
 ## Overlaps
 
-- `crates/packages` owns `[dependencies]` and `sharp.lock`; `crates/importer` owns C header reading and binding generation.
+- `crates/packages` owns `[dependencies]` and `sharp.lock`; the new `importer` crate owns C header reading and binding generation.
 
 ## Verification
 
 1. Import and call SQLite, zlib, and a local C library (`pricer.h` + `pricer.c`) directly from `.h` headers with zero hand-written wrappers.
-2. Link and call a Go module compiled with `-buildmode=c-archive` and a Rust `staticlib` with `cbindgen` through the same C ABI layer.
+2. Link and call a Go module compiled with `-buildmode=c-archive` and a Rust `staticlib` exporting a C header through the same C ABI layer.
 3. Verify call overhead matches native C (~1 ns/call) and memory stays flat over 1,000,000 allocations/frees.
 4. Verify an unsupported C++ template header fails with a clear diagnostic naming the declaration.
 
@@ -243,5 +248,6 @@ On CI's Mac and Linux runners, Slice 1 passes all C verification checks (SQLite,
 
 ## Revisions
 
-- 11: Reset to first-principles C ABI core (Zig `@cImport` precedent) + UniFFI for typed Rust + lean toolchains; cut raw C++ ABI, `rustdoc` JSON scraping, `axum` auto-import, runtime borrow-checker, and `conda-forge`.
+- 12: Tightened to one mechanism (C ABI core only, dropping deferred UniFFI Layer 2) and documented the ABI first principles for why Rust and C++ cross via C ABI.
+- 11: Reset to C ABI core + UniFFI; cut raw C++ ABI, `rustdoc` JSON scraping, `axum` auto-import, runtime borrow-checker, and `conda-forge`.
 - 1 to 10: Swift C++ importer, `rustdoc` scraping, runtime borrow-checker, `conda-forge` (replaced).
