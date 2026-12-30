@@ -1,0 +1,1 @@
+- 12-30 the advisory check's red proof, not a speed experiment and never merged (th_ufau4a7jcncr): `time` 0.1.43, which RUSTSEC-2020-0071 names, added to benchmark/sharp-perf and its lockfile: no counts; dropped: the land run only shows SHARP_CHECKS refusing the lockfile, so the cost history must not read it as a merge
