@@ -2639,11 +2639,9 @@ fn json_decode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 3, "json_decode", JSON_OBJECT_AS_ARRAY)?;
     let depth = json_depth(arguments, 2, "json_decode")?;
     let text = bytes(at(arguments, 0));
-    let decoded = json::json_decode(&text, depth);
     let arrays = given(arguments, 1).map_or(flags & JSON_OBJECT_AS_ARRAY != 0, Mixed::to_bool);
-    if !arrays && decoded.is_ok() && opens_an_object(&text) {
-        return Err((b"Error", "json_decode() into objects is not answered yet".to_owned()));
-    }
+    let decode = if arrays { json::json_decode } else { json::json_decode_objects };
+    let decoded = decode(&text, depth);
 
     json_given(decoded, flags, Mixed::Null)
 }
@@ -2663,18 +2661,6 @@ fn json_validate(arguments: &[Mixed]) -> Given {
     let checked = json::checked(&bytes(at(arguments, 0)), depth);
 
     json_given(checked.map(|()| Mixed::Bool(true)), flags, Mixed::Bool(false))
-}
-
-/// Whether a valid JSON document holds an object.
-fn opens_an_object(text: &[u8]) -> bool {
-    let (mut quoted, mut escaped) = (false, false);
-    text.iter().any(|&byte| {
-        let opens = byte == b'{' && !quoted;
-        quoted ^= byte == b'"' && !escaped;
-        escaped = quoted && byte == b'\\' && !escaped;
-
-        opens
-    })
 }
 
 fn get_debug_type(arguments: &[Mixed]) -> Given {

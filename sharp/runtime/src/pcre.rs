@@ -970,11 +970,7 @@ impl Matcher {
     fn new() -> Self {
         // SAFETY: a null general context takes the default allocator.
         let context = unsafe { ffi::pcre2_match_context_create_8(null_mut()) };
-        // PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`.
-        // SAFETY: `context` is the one made above.
-        unsafe { ffi::pcre2_set_match_limit_8(context, 1_000_000) };
-        // SAFETY: as above.
-        unsafe { ffi::pcre2_set_depth_limit_8(context, 100_000) };
+        limit(context);
         // PHP's `PCRE_JIT_STACK_MIN_SIZE` and `PCRE_JIT_STACK_MAX_SIZE`.
         // SAFETY: a null general context takes the default allocator.
         let stack = unsafe { ffi::pcre2_jit_stack_create_8(32 * 1024, 192 * 1024, null_mut()) };
@@ -986,6 +982,23 @@ impl Matcher {
 
         Self { data, context, stack }
     }
+}
+
+/// Gives the context PHP's `pcre.backtrack_limit` and `pcre.recursion_limit` as they are set now.
+fn limit(context: *mut ffi::MatchContext) {
+    let set = |name: &[u8]| {
+        let value = crate::ini::ini_get(name).unwrap_or_default();
+        u32::try_from(crate::number::intval(&value, 10)).unwrap_or(u32::MAX)
+    };
+    // SAFETY: `context` is a live match context of this thread.
+    unsafe { ffi::pcre2_set_match_limit_8(context, set(b"pcre.backtrack_limit")) };
+    // SAFETY: as above.
+    unsafe { ffi::pcre2_set_depth_limit_8(context, set(b"pcre.recursion_limit")) };
+}
+
+/// Has this thread's matches keep the limits a setting just changed.
+pub(crate) fn set_limits() {
+    MATCHER.with(|matcher| limit(matcher.context));
 }
 
 impl Drop for Matcher {
