@@ -1568,7 +1568,7 @@ const WRITING: &str = "&";
 
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
-pub fn declare() {
+pub(crate) fn declare_all() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
         for row in ROWS.iter() {

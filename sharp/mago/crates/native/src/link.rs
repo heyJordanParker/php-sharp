@@ -107,17 +107,20 @@ pub fn link(
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr", "-o"]
-            .into_iter()
-            .map(str::to_owned)
-            .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
-            .chain([text(object)])
-            .chain(tables)
-            .chain([text(runtime), "--start-group".to_owned()])
-            .chain(called)
-            .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
-            .chain([text(&musl.join("crtn.o"))])
-            .collect(),
+        // What the libraries were built from says nothing of the program, so only the names of functions stay.
+        System::Musl { libraries: musl } => {
+            ["ld.lld", "-static", "--gc-sections", "--strip-debug", "--eh-frame-hdr", "-o"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
+                .chain([text(object)])
+                .chain(tables)
+                .chain([text(runtime), "--start-group".to_owned()])
+                .chain(called)
+                .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
+                .chain([text(&musl.join("crtn.o"))])
+                .collect()
+        }
     };
     let arguments = arguments
         .into_iter()

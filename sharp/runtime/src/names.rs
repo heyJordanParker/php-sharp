@@ -426,6 +426,40 @@ const BUILT_IN_INTERFACES: [(&str, &[&str]); 18] = [
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
+    if let Some(built_ins) = built_ins() {
+        (built_ins.classes)(&mut names);
+    }
+
+    RwLock::new(names)
+});
+
+/// PHP's own classes and functions, which a program links where it can ask for one by name.
+pub struct BuiltIns {
+    classes: fn(&mut Names),
+    functions: fn(),
+}
+
+/// What engine/built_ins.c gives.
+#[unsafe(export_name = "sharp_every_built_in")]
+static EVERY_BUILT_IN: BuiltIns = BuiltIns { classes: declare_built_ins, functions: crate::library::declare_all };
+
+unsafe extern "C" {
+    safe fn sharp_built_ins() -> *const c_void;
+}
+
+fn built_ins() -> Option<&'static BuiltIns> {
+    // SAFETY: it gives the static above, or none.
+    unsafe { sharp_built_ins().cast::<BuiltIns>().as_ref() }
+}
+
+/// Declares each of PHP's functions by its name, where the program links them.
+pub fn declare_library() {
+    if let Some(built_ins) = built_ins() {
+        (built_ins.functions)();
+    }
+}
+
+fn declare_built_ins(names: &mut Names) {
     for (name, extends) in BUILT_IN_INTERFACES {
         let above = names.listed(&extends.iter().map(|above| above.as_bytes().to_vec()).collect::<Vec<_>>());
         let held = names.classes.entry(folded(name.as_bytes())).or_default();
@@ -569,9 +603,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&weak_reference::CLASS);
 
     names.declare_built_in_constants();
-
-    RwLock::new(names)
-});
+}
 
 /// PHP finds a function, a class and a method without the case of ASCII letters.
 fn folded(name: &[u8]) -> Vec<u8> {
@@ -588,7 +620,7 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
 /// guard in the file of a polyfill would have it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_free_function(name: Text, call: Call, context: *const c_void) {
-    crate::library::declare();
+    declare_library();
     let name = std::mem::ManuallyDrop::new(name);
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.functions.entry(folded(&name)).or_insert(Callable { call, context });
@@ -3288,7 +3320,7 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
     let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
     let callee = given.next().unwrap_or(Mixed::Null);
     let passed: Vec<Mixed> = given.collect();
-    crate::library::declare();
+    declare_library();
 
     Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
@@ -3334,7 +3366,7 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
     let Mixed::Array(arguments) = (*arguments.lent()).clone() else {
         return Words::new(Mixed::Null);
     };
-    crate::library::declare();
+    declare_library();
 
     Words::new(call_with(&callee, &arguments, &from, &from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");

@@ -77,6 +77,7 @@ mod alone;
 mod any;
 mod bitcode;
 mod borrow;
+mod by_name;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -871,6 +872,7 @@ fn emit<'context>(
     if let Some(declare) = names_declared {
         builder.build_call(declare, &[], "")?;
     }
+    by_name::leave_out(context, module)?;
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
         .try_as_basic_value()

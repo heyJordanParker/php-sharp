@@ -139,6 +139,8 @@ fn curl() {
 /// The archive that takes its place is linked into a program that names one of them, and into the tests where the
 /// system has ICU, which `sharp_icu` says.
 fn icu() {
+    println!("cargo::rerun-if-changed=src/engine/built_ins.c");
+    cc::Build::new().file("src/engine/built_ins.c").compile("sharp_built_ins");
     println!("cargo::rerun-if-changed=intl/icu.c");
     println!("cargo::rustc-check-cfg=cfg(sharp_icu)");
     cc::Build::new().file("src/engine/icu_none.c").compile("sharp_icu_none");
