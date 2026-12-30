@@ -218,8 +218,8 @@ impl Checker<'_> {
         let changes = self.reaching(CHANGE);
         let mut first: HashMap<u32, (bool, At)> = HashMap::default();
         for (body, law, at, ran) in held {
-            let changed = |callee: u32| callee == CHANGE || changes.get(callee as usize) == Some(&true);
-            if ran.iter().any(|&callee| reaches(&has, callee) || (law && changed(callee))) {
+            let writes = |callee: u32| callee == CHANGE || changes.get(callee as usize) == Some(&true);
+            if ran.iter().any(|&callee| reaches(&has, callee) || (law && writes(callee))) {
                 let kept = first.entry(body).or_insert((law, at));
                 if at.row < kept.1.row {
                     kept.1 = at;

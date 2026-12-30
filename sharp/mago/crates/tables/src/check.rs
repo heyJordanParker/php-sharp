@@ -1777,8 +1777,9 @@ impl Checker<'_> {
             }
             NodeKind::UnaryPostfix => {
                 let value = parts.first().map_or(ANY, |&one| self.value(one, ANY));
-                if let Some(local) = parts.first().and_then(|&one| self.read(one)) {
-                    self.assigned(local);
+                match parts.first().and_then(|&one| self.read(one)) {
+                    Some(local) => self.assigned(local),
+                    None => self.change(at),
                 }
                 if !matches!(value, INT | FLOAT | ANY) {
                     self.found("invalid-operand", at);
