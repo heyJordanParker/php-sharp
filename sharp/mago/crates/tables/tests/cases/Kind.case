@@ -1,0 +1,7 @@
+namespace Sharp.Planted;
+
+public enum Kind
+{
+    case Apple;
+    case Pear;
+}

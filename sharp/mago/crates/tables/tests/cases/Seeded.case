@@ -1,0 +1,27 @@
+namespace Sharp.Planted;
+
+public class Seeded
+{
+    public int count(int size) => size;
+
+    public int? maybe() => null;
+
+    public int wrong(Seeded? other, string name, bool flag) // expect: missing-return-statement
+    {
+        this.count(name); // expect: invalid-argument
+        other.count(1); // expect: possible-method-access-on-null
+        this.count(this.maybe()); // expect: possibly-null-argument
+        this.count(); // expect: too-few-arguments
+        this.count(1, 2); // expect: too-many-arguments
+        this.missing(); // expect: non-existent-method
+        const total = missing; // expect: non-existent-constant
+        if (flag) {
+            if (!flag) { // expect: impossible-condition
+                return 1;
+            }
+        }
+        if (name) { // expect: invalid-operand
+            return name; // expect: invalid-return-statement
+        }
+    }
+}

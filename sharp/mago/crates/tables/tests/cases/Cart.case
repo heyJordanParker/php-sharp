@@ -1,0 +1,122 @@
+namespace Sharp.Planted;
+
+public class Cart
+{
+    public int count(int size) => size;
+
+    public int? maybe() => null;
+
+    public void names(int first, string second = "a") {}
+
+    public void conditions(Item item, int size, string name, bool flag, Item? other)
+    {
+        if (!size) {} // expect: invalid-operand
+        if (flag && name) {} // expect: invalid-operand
+        if (name || flag) {} // expect: invalid-operand
+        const picked = size ? 1 : 2; // expect: invalid-operand
+        while (size) { break; } // expect: invalid-operand
+        if (other) {} // expect: invalid-operand
+    }
+
+    public void members(Item item, Item? other)
+    {
+        const a = item.missing; // expect: non-existent-property
+        const b = item.secret; // expect: invalid-property-read
+        item.hidden(); // expect: invalid-method-access
+        const c = Item.ABSENT; // expect: non-existent-property
+        const d = other.price; // expect: possibly-null-property-access
+        const e = item.next.price; // expect: possibly-null-property-access
+        const f = other?.price + 1; // expect: possibly-null-operand
+        item.price = "cheap"; // expect: invalid-property-assignment-value
+        item.price += other?.price; // expect: possibly-null-operand
+        const g = Kind.Plum; // expect: non-existent-property
+        item.sizes.missing(); // expect: non-existent-method
+    }
+
+    public void calls(Item item, string name, List<int> sizes, Map<string, int> counts)
+    {
+        this.names(second: "b"); // expect: too-few-arguments
+        this.names(1, third: "c"); // expect: invalid-named-argument
+        this.names("a"); // expect: invalid-argument
+        this.names(1, 2); // expect: invalid-argument
+        this.count(sizes[0]);
+        this.count(counts["a"]); // expect: possibly-undefined-array-index
+        this.count(sizes["a"]); // expect: mismatched-array-index
+        item.twice(name); // expect: invalid-argument
+        const made = new Item(5); // expect: too-many-arguments
+        for (const size of 5) {} // expect: invalid-iterator
+        for (const size of sizes) { this.names(size, size); } // expect: invalid-argument
+    }
+
+    public int values(int size, string name, Item? other)
+    {
+        let total = 0;
+        total = name; // expect: invalid-local-assignment-value
+        const x = size + name; // expect: invalid-operand
+        const y = -name; // expect: possibly-invalid-operand
+        const z = size < other; // expect: invalid-operand
+        if (size > 0) {
+            return null; // expect: invalid-return-statement
+        }
+        if (size > 1) {
+            return this.maybe(); // expect: invalid-return-statement, nullable-return-statement
+        }
+        return "no"; // expect: invalid-return-statement
+    }
+
+    public void paradoxes(int size, bool flag, Item? other)
+    {
+        if (other == null) {
+            if (other != null) {} // expect: impossible-condition, redundant-comparison
+        }
+        if (other != null) {
+            if (other == null) {} // expect: impossible-condition, redundant-comparison
+        }
+        if (flag) {
+            if (flag) {} // expect: redundant-condition
+        }
+        if (other is Item) {
+            if (other is null) {} // expect: impossible-condition, impossible-type-comparison, redundant-comparison
+        }
+    }
+
+    public string narrowed(Item? other)
+    {
+        if (other == null) {
+            return "none";
+        }
+        return other.price; // expect: invalid-return-statement
+    }
+
+    public void unset(bool flag)
+    {
+        const a = later; // expect: non-existent-constant
+        const later = 1;
+        this.count(never); // expect: non-existent-constant
+    }
+
+    public int loops(int size) // expect: missing-return-statement
+    {
+        for (let i = 0; i < size; i++) {
+            return i;
+        }
+    }
+
+    public void nulls(Item? other, List<int>? sizes, Item item)
+    {
+        other.twice(1); // expect: possible-method-access-on-null
+        const a = other.next; // expect: possibly-null-property-access
+        const b = sizes[0]; // expect: possibly-null-array-access
+        for (const size of sizes) {} // expect: possibly-null-iterator
+        other.price = 2; // expect: possibly-null-property-access
+        const c = item.next.twice(2); // expect: possible-method-access-on-null
+        const d = item.counts["a"]; // expect: possibly-undefined-array-index
+        this.count(d);
+        const e = Item.HIDDEN;
+        item.sealed = 4; // expect: invalid-property-write
+        const f = item.sealed; // expect: invalid-property-read
+        item.secret = 1; // expect: invalid-property-write
+        const g = item.LIMIT; // expect: non-existent-property
+        const h = Kind.Apple.missing; // expect: non-existent-property
+    }
+}

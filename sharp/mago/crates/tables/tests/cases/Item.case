@@ -1,0 +1,17 @@
+namespace Sharp.Planted;
+
+public class Item
+{
+    public int price { get; set; } = 1;
+    private int secret = 2;
+    private int sealed { get; set; } = 3;
+    public const int LIMIT = 4;
+    private const int HIDDEN = 5;
+    public Item? next { get; set; } = null;
+    public List<int> sizes { get; set; } = [];
+    public Map<string, int> counts { get; set; } = [:];
+
+    public Item() {}
+    public int twice(int value) => value + value + this.secret + this.sealed + Item.HIDDEN;
+    private void hidden() {}
+}
