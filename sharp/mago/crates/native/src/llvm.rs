@@ -75,6 +75,7 @@ mod borrow;
 mod coroutine;
 mod cycles;
 mod declared;
+mod direct;
 mod facts;
 mod goto;
 mod keys;
@@ -400,9 +401,12 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
+    let direct = direct::Direct::of(program);
     let writer = |value| Writer {
         copies: &copies,
         shared: false,
+        direct: &direct,
+        id: usize::MAX,
         context,
         module,
         debug: traces.builder(),
@@ -437,7 +441,7 @@ fn emit<'context>(
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]));
-        let written = Writer { lender, ..writer(*value) };
+        let written = Writer { lender, id, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;
@@ -727,7 +731,7 @@ fn emit<'context>(
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
             let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
-            let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            let writer = Writer { shared: true, lender, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -1661,6 +1665,9 @@ struct Writer<'context, 'program, 'body> {
     copies: &'program Copies<'context, 'program>,
     /// Whether it writes a copy.
     shared: bool,
+    direct: &'program direct::Direct,
+    /// The number of the program's function being written, or of none.
+    id: usize,
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
     /// The locals that hold an object, with the type of each, which each return releases.
@@ -4626,6 +4633,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mark = self.kept.len();
         let values = self.passed(arguments)?;
+        if let Some(only) = self.direct.called(self.declared, self.id, slot, arguments.first()) {
+            let values: Vec<BasicMetadataValueEnum<'context>> = values.into_iter().map(Into::into).collect();
+            let call = self.builder.build_call(self.program_function(only.0), &values, "")?;
+            self.returned(mark)?;
+
+            return self.result(call.try_as_basic_value().basic());
+        }
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
