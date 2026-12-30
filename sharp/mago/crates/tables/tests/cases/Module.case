@@ -6,6 +6,7 @@ import Sharp.Data.Migration;
 module
 {
     singleton List<Migration> = this.migrations; // expect: project-shape
+    singleton Clocked(int size) = new Clocked(size.first()); // expect: non-existent-method, too-many-arguments
 }
 
 public class Clocked
@@ -15,4 +16,18 @@ public class Clocked
     public string run(DateTime at) => at.format("Y");
 
     public void entity(DbContext context) => context.set<DateTime>(); // expect: invalid-template-parameter, invalid-template-parameter
+}
+
+[Attribute]
+public class Named
+{
+    public Named(public int size { get; }) {}
+}
+
+[Named("two")] // expect: invalid-argument
+public class Titled
+{
+    public int same(int a) => a;
+
+    law sameIsSame(int a) => this.same("a") == a; // expect: invalid-argument
 }

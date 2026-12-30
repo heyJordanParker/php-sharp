@@ -3,6 +3,7 @@
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
 mod access;
+mod declared;
 mod entity;
 mod locals;
 mod mcp;
@@ -175,6 +176,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.family_keys();
+    checker.declared_values();
     checker.imports();
     checker.unused_members();
     checker.report.types = checker.types.all.len();
@@ -700,6 +702,7 @@ impl Checker<'_> {
                 NodeKind::Method | NodeKind::Operator => self.method(class, part),
                 NodeKind::Property | NodeKind::ClassLikeConstant => self.initial(class, part),
                 NodeKind::Indexer => self.indexer(class, part),
+                NodeKind::Law => self.law(class, part),
                 _ => {}
             }
         }
