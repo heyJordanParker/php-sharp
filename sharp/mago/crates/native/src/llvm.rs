@@ -73,6 +73,7 @@ use crate::mir::Unset;
 
 mod any;
 mod borrow;
+mod choose;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -593,6 +594,7 @@ fn emit<'context>(
         alone: Vec::new(),
         headers: Vec::new(),
         proven: loops::Proven::default(),
+        in_case: None,
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
         kept: Vec::new(),
@@ -1914,6 +1916,8 @@ struct Writer<'context, 'program, 'body> {
     headers: Vec<loops::Header<'context>>,
     /// The checks the code being written needs none of.
     proven: loops::Proven,
+    /// What must hold for a sum being written to throw, where it is worked out in either case.
+    in_case: Option<choose::Case<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     jumps: goto::Jumps<'context, 'body>,
@@ -2231,6 +2235,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Statement::If { condition, then, otherwise } => {
+                if self.chooses(condition, then, otherwise)? {
+                    return Ok(true);
+                }
                 let condition = self.condition(condition)?;
                 let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
                 self.builder.build_conditional_branch(condition, yes, no)?;
@@ -4477,6 +4484,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
+                if let Some(value) = self.linear(expression)? {
+                    return Ok(Some(value));
+                }
                 let (lhs, left_lent) = self.lend_beside(lhs, &[rhs], false)?;
                 let mark = self.kept.len();
                 if !left_lent {
@@ -4523,6 +4533,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::And(lhs, rhs) => self.either(lhs, rhs, true)?,
             Expression::Or(lhs, rhs) => self.either(lhs, rhs, false)?,
             Expression::Conditional(condition, then, otherwise) => {
+                if let Some(value) = self.chosen(condition, then, otherwise)? {
+                    return Ok(Some(value));
+                }
                 let condition = self.condition(condition)?;
                 let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
                 self.builder.build_conditional_branch(condition, yes, no)?;
@@ -6111,6 +6124,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         rhs: IntValue<'context>,
     ) -> Result<IntValue<'context>, Failure> {
         let (value, overflowed) = self.overflowing(intrinsic, lhs, rhs)?;
+        let overflowed = match self.in_case {
+            Some(case) => self.only_where(case.holds, overflowed)?,
+            None => overflowed,
+        };
         self.throw_if(overflowed, OVERFLOW)?;
 
         Ok(value)

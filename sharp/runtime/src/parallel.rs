@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -87,6 +88,28 @@ pub unsafe extern "C" fn sharp_parallel(
         .collect();
 
     (!throwing()).then(|| List::new(given))
+}
+
+/// The list that a run's threads write their answers into, each at the places of its own items.
+macro_rules! answers {
+    ($($room:ident $place:ident $element:ty,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $room(count: i64) -> List<$element> {
+            List::new(vec![<$element>::default(); usize::try_from(count).unwrap_or_default()])
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $place(answers: ManuallyDrop<List<$element>>, at: i64, part: ManuallyDrop<List<$element>>) -> i64 {
+            answers.place(usize::try_from(at).unwrap_or(usize::MAX), &part);
+
+            at
+        }
+    )* };
+}
+
+answers! {
+    sharp_parallel_room_words sharp_parallel_place_words i64,
+    sharp_parallel_room_bytes sharp_parallel_place_bytes bool,
 }
 
 /// Calls `run` with each index below `count`, on up to `threads` threads, once the caller alone ran for `alone`.

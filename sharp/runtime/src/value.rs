@@ -1600,6 +1600,18 @@ impl<T: Element> List<T> {
         Self(Reference(object.cast()), PhantomData)
     }
 
+    /// Writes the elements of `part` over this list's own from `at` on, which no other thread reads or writes now.
+    pub(crate) fn place(&self, at: usize, part: &[T])
+    where
+        T: Copy,
+    {
+        assert!(part.len() <= self.len().saturating_sub(at), "a part past the end of its list");
+        // SAFETY: the object holds `Elements<T>`, and no reference to its elements lives.
+        let start = unsafe { (*self.0.0.cast::<Object<Elements<T>>>().as_ptr()).body.start };
+        // SAFETY: the list has an element at each place, and the caller says that no other thread uses them.
+        unsafe { start.add(at).copy_from_nonoverlapping(NonNull::from(part).cast(), part.len()) };
+    }
+
     /// Has the collector look at the list from now on, as it holds what leads to others.
     #[cold]
     fn lead(&self) {

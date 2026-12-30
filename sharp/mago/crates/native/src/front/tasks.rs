@@ -16,6 +16,7 @@ use super::Unsupported;
 use super::function_of;
 use super::tuple_type;
 use crate::mir;
+use crate::mir::Element;
 use crate::mir::Type;
 
 fn read(local: usize) -> mir::Expression {
@@ -96,7 +97,8 @@ impl Front<'_, '_> {
     }
 
     /// `List.parallel().map(transform)`, or `filter` when `keeps`. The items are run in slices, at most 256 of them,
-    /// each on the core that takes it, and the slices' results are then joined in order.
+    /// each on the core that takes it. A slice writes numbers at their places in one list. Other results are joined in
+    /// order once every slice ran.
     fn on_every_core(
         &self,
         body: &mut Body<'_>,
@@ -120,8 +122,14 @@ impl Front<'_, '_> {
         let given = if keeps { Type::Bool } else { made_type };
         let parts = Type::List(result.element());
 
-        let (all, call, size, index) = (0, 1, 2, 3);
-        let (part, at, end, item) = (4, 5, 6, 7);
+        let places = match result {
+            Type::List(Element::Word) if !keeps => Some(("sharp_parallel_room_words", "sharp_parallel_place_words")),
+            Type::List(Element::Byte) if !keeps => Some(("sharp_parallel_room_bytes", "sharp_parallel_place_bytes")),
+            _ => None,
+        };
+
+        let (all, call, size, answers, index) = (0, 1, 2, 3, 4);
+        let (part, at, end, item, from) = (5, 6, 7, 8, 9);
         let int = mir::Expression::Int;
         let arithmetic = |operator, left, right| compare(operator, left, right);
         let applied = mir::Expression::Invoke(0, Some(given), vec![read(call), read(item)]);
@@ -129,9 +137,10 @@ impl Front<'_, '_> {
         let taken = if keeps { when(applied, vec![append(read(item))]) } else { append(applied) };
         let limit = arithmetic(mir::Binary::Add, read(at), read(size));
         let count = mir::Expression::Count(Box::new(read(all)));
-        let slice = vec![
+        let mut slice = vec![
             set(part, mir::Expression::List(made, Vec::new())),
-            set(at, arithmetic(mir::Binary::Multiply, read(index), read(size))),
+            set(from, arithmetic(mir::Binary::Multiply, read(index), read(size))),
+            set(at, read(from)),
             set(end, limit),
             when(compare(mir::Binary::Greater, read(end), count.clone()), vec![set(end, count)]),
             mir::Statement::Loop {
@@ -140,19 +149,32 @@ impl Front<'_, '_> {
                 step: vec![set(at, arithmetic(mir::Binary::Add, read(at), int(1)))],
                 test_first: true,
             },
-            mir::Statement::Return(Some(read(part))),
         ];
-        let locals = vec![list, kind, Type::Int, Type::Int, result, Type::Int, Type::Int, element];
-        let slice = body.tables.written("slice", 4, locals, result, slice);
+        if let Some((_, place)) = places {
+            let place = mir::Expression::Runtime(place, Type::Int, vec![read(answers), read(from), read(part)]);
+            slice.push(mir::Statement::Evaluate(place));
+            slice.push(set(part, mir::Expression::List(made, Vec::new())));
+        }
+        slice.push(mir::Statement::Return(Some(read(part))));
+        let locals = vec![list, kind, Type::Int, result, Type::Int, result, Type::Int, Type::Int, element, Type::Int];
+        let slice = body.tables.written("slice", 5, locals, result, slice);
 
         // At most 256 slices, so a list of few items has one for each.
         let (all, call, size, total, made_parts) = (0, 1, 2, 3, 4);
         let (from, at, one, joined) = (5, 6, 7, 8);
         let count = mir::Expression::Count(Box::new(read(all)));
+        let room = match places {
+            Some((room, _)) => mir::Expression::Runtime(room, result, vec![count.clone()]),
+            None => mir::Expression::List(made, Vec::new()),
+        };
         let size_of = arithmetic(mir::Binary::Divide, arithmetic(mir::Binary::Add, count.clone(), int(256)), int(256));
         let rounded = arithmetic(mir::Binary::Add, count, arithmetic(mir::Binary::Subtract, read(size), int(1)));
         let slices = arithmetic(mir::Binary::Divide, rounded, read(size));
-        let run = mir::Expression::Parallel(slice, vec![read(all), read(call), read(size)], Box::new(read(total)));
+        let run = mir::Expression::Parallel(
+            slice,
+            vec![read(all), read(call), read(size), read(joined)],
+            Box::new(read(total)),
+        );
         let held = mir::Expression::Count(Box::new(read(one)));
         let inner = mir::Expression::Index(Box::new(read(one)), Box::new(read(at)), made_type);
         let [start, turns] = each(at, held, vec![mir::Statement::Append(mir::Place::Local(mir::Local(joined)), inner)]);
@@ -165,15 +187,11 @@ impl Front<'_, '_> {
                 turns,
             ],
         );
-        let whole = vec![
-            set(size, size_of),
-            set(total, slices),
-            set(made_parts, run),
-            set(joined, mir::Expression::List(made, Vec::new())),
-            first,
-            outer,
-            mir::Statement::Return(Some(read(joined))),
-        ];
+        let mut whole = vec![set(size, size_of), set(total, slices), set(joined, room), set(made_parts, run)];
+        if places.is_none() {
+            whole.extend([first, outer]);
+        }
+        whole.push(mir::Statement::Return(Some(read(joined))));
         let locals = vec![list, kind, Type::Int, Type::Int, parts, Type::Int, Type::Int, result, result];
         let whole = body.tables.written("parallel", 2, locals, result, whole);
         let items = self.expression(body, items)?;
