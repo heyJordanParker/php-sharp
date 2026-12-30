@@ -37,7 +37,7 @@ public class NewTests
 
         Expect.that(created.exitCode == 0);
         Expect.that(result.exitCode == 0);
-        Expect.that(result.output.contains("Test run with 1 test passed"));
+        Expect.that(result.output.contains("1 test passed"));
         Expect.that(!await this.files.isDirectory(hello.path("vendor")));
         await folder.remove();
     }
@@ -83,7 +83,7 @@ public class CasesTests
         const result = await hello.sharp(["test"]);
 
         Expect.that(result.exitCode == 0);
-        Expect.that(result.output.contains("Test run with 6 tests passed"));
+        Expect.that(result.output.contains("6 tests passed"));
         await folder.remove();
     }
 
@@ -135,7 +135,7 @@ public class ExpectTests
         Expect.that(result.output.contains("failed ExpectTests.requireOfNullFails ("));
         Expect.that(result.output.contains("tests/ExpectTests.sharp:19: a value was required, and it is null"));
         Expect.that(result.output.contains("tests/ExpectTests.sharp:32: the body threw nothing"));
-        Expect.that(result.output.contains("Test run with 5 tests failed"));
+        Expect.that(result.output.contains("5 tests: "));
         Expect.that(result.output.contains(": 2 failed, 3 passed."));
         await folder.remove();
     }
@@ -211,7 +211,7 @@ public class OperandsTests
         ));
         Expect.that(result.output.contains("OperandsTests.sharp:19: (this.five() → 5) < (this.three() → 3)"));
         Expect.that(result.output.contains("OperandsTests.sharp:25: (this.five() → 5) == (this.five() → 6)"));
-        Expect.that(result.output.contains("Test run with 5 tests failed"));
+        Expect.that(result.output.contains("5 tests: "));
         Expect.that(result.output.contains(": 3 failed, 2 passed."));
         await folder.remove();
     }

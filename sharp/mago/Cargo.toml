@@ -171,7 +171,7 @@ deno_task_shell = "0.33.3"
 # its empty heap. v3.4.5 guards the read, so this can return to v3 once a libmimalloc-sys release builds it.
 mimalloc = { version = "0.1.47", features = ["v2"] }
 minijinja = "2"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
 mago-syntax-core = { path = "crates/syntax-core" }
 mago-syntax = { path = "crates/syntax" }
 mago-phpdoc-syntax = { path = "crates/phpdoc-syntax" }

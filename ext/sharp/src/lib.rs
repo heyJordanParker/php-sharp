@@ -9,6 +9,7 @@ mod native;
 mod postgres;
 mod process;
 mod redis;
+mod servers;
 mod sqlite;
 
 pub use driver::Clock;
