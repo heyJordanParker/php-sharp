@@ -255,7 +255,7 @@ public class Spread
     }
 }
 
-public class Tallied
+public class Clicked
 {
     public int count { get; set; } = 0;
 }
@@ -269,7 +269,7 @@ public class Owned
 {
     private List<int> seen = [];
 
-    public List<int> run(List<Tallied> all, List<Point> points)
+    public List<int> run(List<Clicked> all, List<Point> points)
     {
         all.parallel().map(one => { // expect: parallel-shared-write
             const b = one;
@@ -277,13 +277,13 @@ public class Owned
             return 1;
         });
         all.parallel().map(one => { // expect: parallel-shared-write
-            let b = new Tallied();
+            let b = new Clicked();
             b = one;
             b.count = 1;
             return b.count;
         });
         all.parallel().map(one => {
-            const b = new Tallied();
+            const b = new Clicked();
             const c = b;
             c.count = 1;
             let list = [1];
@@ -306,12 +306,12 @@ public class Owned
 
     public static int made()
     {
-        const b = new Tallied();
+        const b = new Clicked();
         b.count = 1;
         return b.count;
     }
 
-    public static int touch(Tallied given)
+    public static int touch(Clicked given)
     {
         const b = given;
         b.count = 1;
@@ -319,7 +319,7 @@ public class Owned
     }
 
     law own() => Owned.made() == 1;
-    law outside(Tallied given) => Owned.touch(given) == 1; // expect: impure-law
+    law outside(Clicked given) => Owned.touch(given) == 1; // expect: impure-law
 }
 
 public class Guarded
@@ -751,7 +751,7 @@ public class Tally
     ) {}
 }
 
-public class Tallied
+public class Clicked
 {
     public int hits { get; set; } = 0;
 
@@ -763,14 +763,14 @@ public class Tallied
 
 public class Cellar
 {
-    public Tallied find() => new Tallied();
+    public Clicked find() => new Clicked();
 }
 
 public synchronized class Cashier
 {
     private int sold = 0;
     private static int all = 0;
-    private Tallied page = new Tallied();
+    private Clicked page = new Clicked();
     private List<int> seen = [];
 
     public Cashier(private Database database, private Cellar shelf) {}
@@ -805,7 +805,7 @@ public synchronized class Cashier
             const row = this.shelf.find();
             row.hits += 1;
             row.visit();
-            const made = new Tallied();
+            const made = new Clicked();
             made.visit();
             let own = 0;
             own += 1;
@@ -821,7 +821,7 @@ public synchronized class Cashier
         return total;
     }
 
-    public int taken(Tallied page)
+    public int taken(Clicked page)
         => this.database.transaction(() => { page.hits += 1; return 1; }); // expect: async-shared-state
 
     public int passed() => this.database.transaction(() => { this.touch(this.page); return 1; });
@@ -835,7 +835,7 @@ public synchronized class Cashier
         this.sold += 1; // expect: async-shared-state
     }
 
-    private void touch(Tallied page)
+    private void touch(Clicked page)
     {
         page.hits += 1; // expect: async-shared-state
     }
