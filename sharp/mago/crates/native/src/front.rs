@@ -7006,6 +7006,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if let Concrete::Object(instance) = held
             && !body.tables.interfaces.contains_key(&instance.class)
             && !body.tables.templates.contains_key(&instance.class)
+            && !self.is_plain(body, &instance.class)
         {
             return self.refuse(hint, "A type that is no class of the program");
         }

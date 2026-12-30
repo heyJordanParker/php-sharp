@@ -31,7 +31,7 @@ use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
     /// Whether plain PHP of a package declares the class, which the checker reads from the package's source.
-    fn is_plain(&self, body: &Body<'_>, class: &[u8]) -> bool {
+    pub(super) fn is_plain(&self, body: &Body<'_>, class: &[u8]) -> bool {
         if body.tables.templates.contains_key(class) {
             return false;
         }
