@@ -888,10 +888,12 @@ fn save(project: &Project, server: &Server, number: usize) -> String {
         .expect("the file's time");
     project.write("app/Web.sharp", &answering_save(number));
     project.compile();
+    let began = Instant::now();
     let served = within_two_seconds(
         || server.get("/", &[]),
         |reply| reply.status != 200 || reply.body.starts_with(&format!("{number} ")),
     );
+    eprintln!("MEASURE save {number} served after {} ms: {}", began.elapsed().as_millis(), served.body);
     assert_eq!(served.status, 200, "save {number}: {}", server.stderr.lock().expect("the stderr buffer"));
     assert!(served.body.starts_with(&format!("{number} ")), "save {number}: {}", served.body);
     served.body
