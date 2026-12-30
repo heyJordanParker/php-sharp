@@ -1601,6 +1601,9 @@ function native_script(array $file): array
 {
     $statements = preg_replace('~^<\?php\s*~', '', $file['contents'], 1);
     $statements = preg_replace('~^namespace App;\s*~m', '', $statements, 1);
+    // A claim that throws records the message of what it threw, and one that runs through records nothing.
+    $statements = preg_replace('~\\\\App\\\\Outcome::threw\((\d+), \$e\)~', '\\\\App\\\\Outcome::value($1, $e->getMessage())', $statements);
+    $statements = preg_replace('~\\\\App\\\\Outcome::ran\(\d+\);~', '', $statements);
     // An import stands above the class, not inside its method.
     preg_match_all('~^use [^;]+;\s*$~m', $statements, $imports);
     $statements = preg_replace('~^use [^;]+;\s*$~m', '', $statements);
