@@ -16,6 +16,29 @@ pub(crate) enum Node<'body> {
     Left,
 }
 
+impl<'body> Node<'body> {
+    /// The place that the statement or the expression changes.
+    pub(crate) fn changes(self) -> Option<&'body Place> {
+        match self {
+            Node::Statement(
+                Statement::Clear(place, _)
+                | Statement::Append(place, _)
+                | Statement::ArraySet(place, ..)
+                | Statement::ArrayPush(place, _)
+                | Statement::ArrayIncrement(place, _),
+            ) => Some(place),
+            Node::Expression(
+                Expression::Mutate(_, place, ..)
+                | Expression::SetElement(place, ..)
+                | Expression::Put(place, ..)
+                | Expression::Remove(place, ..)
+                | Expression::Take(place, ..),
+            ) => Some(place),
+            _ => None,
+        }
+    }
+}
+
 /// Calls `found` on each statement and each expression of the statements, at any depth.
 pub(crate) fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
     for statement in statements {

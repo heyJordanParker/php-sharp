@@ -129,6 +129,9 @@ impl Found {
     fn function(&mut self, id: usize, function: &Function) {
         let mut written = Vec::new();
         each_in(&function.body, &mut |node| {
+            if let Some(place) = node.changes() {
+                self.changes(id, place);
+            }
             let mut read = |value: &Expression, by: isize| {
                 if let Some(slot) = Self::slot(id, value) {
                     *self.uses.entry(slot).or_default() += by;
@@ -159,11 +162,6 @@ impl Found {
                             *self.uses.entry(Slot::Local(id, local.0)).or_default() += 1;
                         }
                     }
-                    Expression::Mutate(_, place, ..)
-                    | Expression::Put(place, ..)
-                    | Expression::Remove(place, ..)
-                    | Expression::Take(place, ..)
-                    | Expression::SetElement(place, ..) => self.changes(id, place),
                     Expression::IsWritten(_, class, field) => {
                         *self.uses.entry(Slot::Field(class.0, *field)).or_default() += 1;
                     }
@@ -182,11 +180,6 @@ impl Found {
                         }
                         _ => {}
                     },
-                    Statement::Clear(place, _)
-                    | Statement::Append(place, _)
-                    | Statement::ArraySet(place, ..)
-                    | Statement::ArrayPush(place, _)
-                    | Statement::ArrayIncrement(place, _) => self.changes(id, place),
                     Statement::Start(local) | Statement::Resume(local) => {
                         *self.uses.entry(Slot::Local(id, local.0)).or_default() += 1;
                     }

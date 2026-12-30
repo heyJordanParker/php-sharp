@@ -83,6 +83,7 @@ use crate::mir::Unset;
 use crate::numbers;
 use crate::paused;
 use crate::settled;
+use crate::spent;
 use crate::take;
 use crate::walk::Node;
 use crate::walk::each_in;
@@ -281,6 +282,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     paused::unpause(&mut program);
     choices::branch(&mut program);
     extend::extend(&mut program);
+    spent::spend(&mut program);
     take::take(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;

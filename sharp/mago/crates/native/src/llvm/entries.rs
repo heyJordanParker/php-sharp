@@ -173,8 +173,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             self.within(index, length)?;
             self.kept.truncate(mark);
-            let nothing = value_type(self.context, of).const_zero();
-            let taken = self.take_out(place, held, index, nothing.get_type(), Some(nothing))?;
+            let taken = self.element_taken(list, index, value_type(self.context, of).const_zero())?;
             if let Some(object) = object {
                 self.release(object)?;
             }
@@ -210,6 +209,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(taken.as_basic_value())
+    }
+
+    /// The element at an index the list has. A list that nobody else holds keeps `nothing` in its place.
+    fn element_taken(
+        &mut self,
+        list: PointerValue<'context>,
+        index: IntValue<'context>,
+        nothing: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let kind = nothing.get_type();
+        let (start, _) = self.elements(list)?;
+        // SAFETY: the index is one the list has.
+        let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
+        let value = self.load_element(kind, element)?;
+        let holders = self.builder.build_load(self.context.i64_type(), list, "")?.into_int_value();
+        let (alone, counts, after) = (self.block("takes"), self.block("counts"), self.block("after"));
+        self.builder.build_conditional_branch(self.is_alone(holders)?, alone, counts)?;
+        self.builder.position_at_end(alone);
+        self.store_element(element, nothing)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(counts);
+        self.retain(value)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+
+        Ok(value)
     }
 
     /// The slot that the read of the key found it in, where the write around it looked for the same key.

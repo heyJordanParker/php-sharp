@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5010,6 +5010,127 @@ row 0,more,0,7,14 row 1,1,8,15 row 2,2,9,16 row 3,3,10,17 row 4,4,11,18 row 5,5,
 300006 100000 100000 20000
 OUTPUT
 echo "The native program's lists grew as expected."
+}
+
+spent_lists() {
+# Loops over a List that nothing else reads, which each element leaves on its turn, and over one that a field holds.
+cd "$project"
+"$sharp" new console spent-lists-app
+cd spent-lists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<string> held = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<string> made(int count)
+    {
+        List<string> made = [];
+        for (let index = 0; index < count; index++) {
+            made.add(`item ${index}`);
+        }
+
+        return made;
+    }
+
+    private List<string> kept() => this.held;
+
+    private List<List<string>> rows() => [this.made(2), this.made(0), this.made(3)];
+
+    private string firstLong(int length)
+    {
+        for (const item of this.made(12)) {
+            if (item.length() >= length) {
+                return item;
+            }
+        }
+
+        throw new ArgumentException(`None of ${length}`);
+    }
+
+    public void main()
+    {
+        this.held = this.made(5);
+        List<string> taken = [];
+        for (const item of this.made(4)) {
+            if (item.endsWith("1")) {
+                continue;
+            }
+            taken.add(item);
+        }
+        for (const item of this.kept()) {
+            taken.add(item);
+        }
+        this.console.writeLine(`${taken.join(",")} ${this.held.join(",")}`);
+        this.console.writeLine(this.firstLong(7));
+        try {
+            this.firstLong(9);
+        } catch (ArgumentException exception) {
+            this.console.writeLine(exception.getMessage());
+        }
+        let all = "";
+        for (const row of this.rows()) {
+            for (const item of row) {
+                all += `${item};`;
+            }
+            all += "|";
+        }
+        this.console.writeLine(all);
+        for (const [index, item] of this.made(3).entries()) {
+            if (index == 2) {
+                break;
+            }
+            this.console.write(`${index}=${item} `);
+        }
+        this.console.writeLine("");
+        for (const [index, item] of this.kept().entries()) {
+            this.console.write(`${index}=${item} `);
+        }
+        this.console.writeLine(this.held.join(" "));
+        const twice = this.made(4);
+        let at = 0;
+        let turns = 0;
+        while (at < twice.count()) {
+            const item = twice[at];
+            this.console.write(`${item} `);
+            turns++;
+            at = turns == 3 ? 0 : at + 1;
+        }
+        this.console.writeLine("");
+        for (let index = 0; index < 2; index++) {
+            const fresh = this.made(3);
+            for (let inner = 0; inner < fresh.count(); inner++) {
+                const item = fresh[inner];
+                if (item.endsWith("0") && inner == 0 && index == 1) {
+                    inner++;
+                }
+                this.console.write(`${item} `);
+            }
+        }
+        this.console.writeLine("");
+    }
+}
+SHARP
+"$sharp" debug native "$project/spent-lists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/spent-lists" > spent-lists.out
+diff - spent-lists.out <<'OUTPUT'
+item 0,item 2,item 3,item 0,item 1,item 2,item 3,item 4 item 0,item 1,item 2,item 3,item 4
+item 10
+None of 9
+item 0;item 1;||item 0;item 1;item 2;|
+0=item 0 1=item 1 
+0=item 0 1=item 1 2=item 2 3=item 3 4=item 4 item 0 item 1 item 2 item 3 item 4
+item 0 item 1 item 2 item 0 item 1 item 2 item 3 
+item 0 item 1 item 2 item 0 item 2 
+OUTPUT
+echo "The native program's loops read each element as expected."
 }
 
 text_parse() {

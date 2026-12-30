@@ -752,6 +752,13 @@ where
 
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
+        // A loop that takes each element out leaves null, which an `Option` of a reference is where it is none.
+        if needs_drop::<T>() && size_of::<Option<T>>() == size_of::<T>() {
+            // SAFETY: as below, and an element that takes no more room as an `Option` is one that holds something.
+            drop(unsafe { Vec::from_raw_parts(self.start.cast::<Option<T>>().as_ptr(), self.length, self.capacity) });
+
+            return;
+        }
         // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
         drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
     }
