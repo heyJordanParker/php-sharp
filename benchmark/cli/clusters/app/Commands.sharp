@@ -1,0 +1,69 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int nearest(List<Place> centres, Place place)
+    {
+        let near = 0;
+        let least = centres[0].far(place);
+        for (let i = 1; i < centres.count(); i++) {
+            const far = centres[i].far(place);
+            if (far < least) {
+                least = far;
+                near = i;
+            }
+        }
+
+        return near;
+    }
+
+    public ExitCode main()
+    {
+        List<Place> places = [];
+        let x = 23;
+        for (let i = 0; i < 5000; i++) {
+            x = x * 48271 % 2147483647;
+            const across = (x % 10000) / 10.0;
+            x = x * 48271 % 2147483647;
+            places.add(new Place { x: across, y: (x % 10000) / 10.0 });
+        }
+        let centres = places.slice(0, 12);
+        let last = 0;
+        for (let round = 0; round < 15; round++) {
+            List<float> sumsX = [];
+            List<float> sumsY = [];
+            List<int> counts = [];
+            for (let i = 0; i < centres.count(); i++) {
+                sumsX.add(0.0);
+                sumsY.add(0.0);
+                counts.add(0);
+            }
+            for (const place of places) {
+                const near = Commands.nearest(centres, place);
+                sumsX[near] += place.x;
+                sumsY[near] += place.y;
+                counts[near] += 1;
+                last = near;
+            }
+            for (let i = 0; i < centres.count(); i++) {
+                if (counts[i] > 0) {
+                    centres[i] = new Place { x: sumsX[i] / counts[i], y: sumsY[i] / counts[i] };
+                }
+            }
+        }
+        let sum = 0.0;
+        for (const centre of centres) {
+            sum += centre.x * 3.0 + centre.y;
+        }
+        this.console.writeLine(`${sum.round(4)} ${last}`);
+
+        return ExitCode.success;
+    }
+}

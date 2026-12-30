@@ -1,0 +1,56 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int reached(List<List<bool>> walls, int wide)
+    {
+        let seen = walls;
+        List<[int, int, int]> queue = [[0, 0, 0]];
+        const moves = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+        let sum = 0;
+        while (queue.isNotEmpty()) {
+            const [row, column, steps] = queue.removeFirst();
+            sum += steps;
+            for (const move of moves) {
+                const down = row + move[0];
+                const across = column + move[1];
+                if (down < 0 || across < 0 || down >= wide || across >= wide || seen[down][across]) {
+                    continue;
+                }
+                seen[down][across] = true;
+                queue.add([down, across, steps + 1]);
+            }
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        const wide = 151;
+        let sum = 0;
+        for (let round = 0; round < 6; round++) {
+            List<List<bool>> walls = [];
+            let x = 31 + round;
+            for (let row = 0; row < wide; row++) {
+                List<bool> line = [];
+                for (let column = 0; column < wide; column++) {
+                    x = x * 48271 % 2147483647;
+                    line.add(x % 10 < 3 && row + column > 2);
+                }
+                walls.add(line);
+            }
+            sum += Commands.reached(walls, wide);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

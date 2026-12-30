@@ -1,0 +1,30 @@
+namespace App;
+
+internal class Shelf
+{
+    private Map<int, int> values = [:];
+    private List<int> order = [];
+    internal int missed { get; private set; } = 0;
+
+    internal Shelf(
+        private int room,
+    ) {}
+
+    internal int read(int key)
+    {
+        if (this.values.has(key)) {
+            this.order.remove(key);
+            this.order.add(key);
+
+            return this.values[key] ?? 0;
+        }
+        this.missed++;
+        if (this.order.count() == this.room) {
+            this.values.remove(this.order.removeFirst());
+        }
+        this.values[key] = key * key % 1009;
+        this.order.add(key);
+
+        return this.values[key] ?? 0;
+    }
+}

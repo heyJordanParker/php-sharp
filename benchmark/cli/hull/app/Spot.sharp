@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Spot
+{
+    internal int x { get; init; }
+    internal int y { get; init; }
+
+    internal int turn(Spot one, Spot two) =>
+        (one.x - this.x) * (two.y - this.y) - (one.y - this.y) * (two.x - this.x);
+}

@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const shelf = new Shelf(50);
+        let sum = 0;
+        let x = 5;
+        for (let i = 0; i < 150000; i++) {
+            x = x * 48271 % 2147483647;
+            sum += shelf.read(x % 5 == 0 ? x % 1000 : x % 40);
+        }
+        this.console.writeLine(`${sum} ${shelf.missed}`);
+
+        return ExitCode.success;
+    }
+}

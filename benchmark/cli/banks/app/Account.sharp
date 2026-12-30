@@ -1,0 +1,26 @@
+namespace App;
+
+internal class Account
+{
+    internal string owner { get; }
+    internal int balance { get; private set; } = 0;
+    private List<int> history = [];
+
+    internal Account(string owner)
+    {
+        this.owner = owner;
+    }
+
+    internal bool move(int amount)
+    {
+        if (this.balance + amount < 0) {
+            return false;
+        }
+        this.balance += amount;
+        this.history.add(amount);
+
+        return true;
+    }
+
+    internal int moves() => this.history.count();
+}

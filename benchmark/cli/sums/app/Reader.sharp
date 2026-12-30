@@ -1,0 +1,54 @@
+namespace App;
+
+internal class Reader
+{
+    private List<int> text;
+    private int at = 0;
+
+    internal Reader(string text)
+    {
+        this.text = text.codePoints();
+    }
+
+    internal int sum()
+    {
+        let value = this.product();
+        while (this.at < this.text.count() && (this.text[this.at] == 43 || this.text[this.at] == 45)) {
+            const adds = this.text[this.at] == 43;
+            this.at++;
+            const next = this.product();
+            value = adds ? value + next : value - next;
+        }
+
+        return value % 1000003;
+    }
+
+    private int product()
+    {
+        let value = this.one();
+        while (this.at < this.text.count() && this.text[this.at] == 42) {
+            this.at++;
+            value = value * this.one() % 1000003;
+        }
+
+        return value;
+    }
+
+    private int one()
+    {
+        if (this.text[this.at] == 40) {
+            this.at++;
+            const value = this.sum();
+            this.at++;
+
+            return value;
+        }
+        let value = 0;
+        while (this.at < this.text.count() && this.text[this.at] >= 48 && this.text[this.at] <= 57) {
+            value = value * 10 + this.text[this.at] - 48;
+            this.at++;
+        }
+
+        return value;
+    }
+}

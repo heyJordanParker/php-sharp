@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Job
+{
+    internal Job(
+        internal string name { get; },
+        internal int cost { get; },
+        internal List<string> after { get; },
+    ) {}
+}

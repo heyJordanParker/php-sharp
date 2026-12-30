@@ -1,0 +1,15 @@
+namespace App;
+
+internal struct Place
+{
+    internal float x { get; init; }
+    internal float y { get; init; }
+
+    internal float far(Place other)
+    {
+        const across = this.x - other.x;
+        const down = this.y - other.y;
+
+        return across * across + down * down;
+    }
+}

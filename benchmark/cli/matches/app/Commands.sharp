@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> names = [];
+        let x = 21;
+        for (let i = 0; i < 400; i++) {
+            let name = "";
+            for (let k = 0; k < 4; k++) {
+                x = x * 48271 % 2147483647;
+                name += ["ka", "lo", "mi", "ren", "tu", "sa", "vo"][x % 7];
+            }
+            names.add(name);
+        }
+        let near = 0;
+        for (let i = 0; i < names.count(); i++) {
+            for (let j = i + 1; j < names.count(); j++) {
+                if (names[i].startsWith("ka") && names[j].endsWith("lo") || names[i] == names[j]) {
+                    near++;
+                }
+                if (names[i].contains(names[j].substring(0, 4))) {
+                    near += 2;
+                }
+            }
+        }
+        const groups = names.groupBy(name => name.substring(0, 2));
+        const shown = groups.keys().sortedBy(name => name).map(name => `${name}${(groups[name] ?? []).count()}`).join(",");
+        this.console.writeLine(`${near} ${shown}`);
+
+        return ExitCode.success;
+    }
+}
