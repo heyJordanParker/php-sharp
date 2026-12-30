@@ -23,6 +23,16 @@ public class Kept
 
     void plain() {}
 
+    public int thrown(int? size)
+    {
+        const held = size ?? throw new Exception("No size.");
+        const second = match (held) { 1 => 2, default => throw new Exception("Too big.") };
+        let lost = 0;
+        lost = second; // expect: write-only-local
+
+        return held;
+    }
+
     public void run(int size, List<int> given)
     {
         this.stored = 2;

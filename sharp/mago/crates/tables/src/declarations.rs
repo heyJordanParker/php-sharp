@@ -460,7 +460,10 @@ impl Declarations {
             .map(|called| {
                 let mut member = Self::blank(class, called, sort, at);
                 member.hint = shared.hint;
-                member.private = shared.private || (sort != Sort::Case && !shared.internal && !shared.open);
+                // An interface's members are public.
+                let interface = self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
+                let unwritten = !interface && sort != Sort::Case && !shared.internal && !shared.open;
+                member.private = shared.private || unwritten;
                 member.internal = shared.internal;
                 member.set = shared.set;
                 member.attributes.clone_from(&shared.attributes);
