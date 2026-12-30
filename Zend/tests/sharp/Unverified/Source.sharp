@@ -1,6 +1,0 @@
-namespace Crossed;
-
-internal interface Source
-{
-    Any read();
-}
