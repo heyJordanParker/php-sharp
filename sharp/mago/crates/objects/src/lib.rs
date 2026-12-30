@@ -611,6 +611,16 @@ impl Objects {
         Ok(Live { file, path })
     }
 
+    /// `before`, or the start of the oldest run that is [`Self::live`] when that is earlier, so what was written since
+    /// may be that run's. None while one of them has not named its base.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of listing or reading the runs' files.
+    pub fn spared_since(&self, before: SystemTime) -> io::Result<Option<SystemTime>> {
+        Ok(self.live_runs(before)?.map(|(_, before)| before))
+    }
+
     /// The base trees of the runs that hold their file now, and `before`, or the start of the oldest of those runs when
     /// that is earlier. None while one of them has not named its base. Deletes the file of each run that ended. It takes
     /// each lock with `try_lock`, so it never waits.

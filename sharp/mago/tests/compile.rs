@@ -4769,10 +4769,11 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
-            Path::new("sources/*/analysis"),
-            Path::new("sources/*/compiled.bin"),
-            Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
+            Path::new("runs/*/analysis"),
+            Path::new("runs/*/compiled.bin"),
+            Path::new("runs/*/generation"),
+            Path::new("runs/*/inputs.json"),
+            Path::new("sources/*/newest"),
             Path::new("write.lock")
         ]
     );
@@ -4829,21 +4830,23 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
-            Path::new("sources/*/analysis"),
-            Path::new("sources/*/compiled.bin"),
-            Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
+            Path::new("runs/*/analysis"),
+            Path::new("runs/*/compiled.bin"),
+            Path::new("runs/*/generation"),
+            Path::new("runs/*/inputs.json"),
+            Path::new("sources/*/newest"),
             Path::new("write.lock")
         ]
     );
 }
 
-/// The folder of `root`'s `.sharp` folder where its one list of sources keeps its record.
+/// The folder of the last run of `root`'s one list of sources, which holds its record.
 fn kept_folder(root: &Path) -> PathBuf {
     let mut folders = std::fs::read_dir(root.join(".sharp/sources")).unwrap().map(|entry| entry.unwrap().path());
     let folder = folders.next().unwrap();
     assert_eq!(folders.next(), None, "one command compiled one list of sources");
-    folder
+
+    root.join(".sharp/runs").join(std::fs::read_to_string(folder.join("newest")).unwrap())
 }
 
 /// The stamp the newest generation lists for each input the compiled file of `name` names.
@@ -5013,8 +5016,14 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let deleted: Vec<&PathBuf> = before.iter().filter(|file| !after.contains(file)).collect();
     let newest = newest_generation(root);
     let newest = newest.strip_prefix(root.join(".sharp")).unwrap();
-    assert_eq!(deleted, [Path::new("generations/1")], "the compile deletes the previous generation's ref alone");
-    assert_eq!(added.len(), 5, "the generation's pack and the analysis's, each with its index, and the ref: {added:?}");
+    let replaced: Vec<&&PathBuf> = deleted.iter().filter(|file| !file.starts_with("runs")).collect();
+    assert_eq!(replaced, [&Path::new("generations/1")], "the compile deletes the previous generation's ref and run");
+    let added_beside_the_run: Vec<&&PathBuf> = added.iter().filter(|file| !file.starts_with("runs")).collect();
+    assert_eq!(
+        added_beside_the_run.len(),
+        5,
+        "the generation's pack and the analysis's, each with its index, and the ref: {added:?}"
+    );
     assert!(added.iter().any(|file| file.as_path() == newest), "{added:?}");
     for extension in ["pack", "idx"] {
         assert!(
@@ -7774,7 +7783,7 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            let sources = root.join(".sharp/sources");
+            let sources = root.join(".sharp/runs");
             let analysis = files_under(&sources).into_iter().find(|file| file.ends_with("analysis")).unwrap();
             let tree = mago_objects::read_ref(&sources.join(analysis)).unwrap().to_string();
             let tree: Vec<u8> = (0..32).map(|at| u8::from_str_radix(&tree[at * 2..at * 2 + 2], 16).unwrap()).collect();
