@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4508,6 +4508,428 @@ Files.write: "/no/such/folder/a.txt" cannot be written
 OUTPUT
 )
 echo "The native program read back what it wrote to disk."
+}
+
+exchanges() {
+# Two elements of a List that change places, also where another List holds the same ones.
+cd "$project"
+"$sharp" new console exchanges-app
+cd exchanges-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<Node> nodes = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void show(List<string> list)
+    {
+        this.console.writeLine(list.join(" "));
+    }
+
+    private void turn(int at)
+    {
+        const next = this.nodes[at];
+        this.nodes[at] = this.nodes[at + 1];
+        this.nodes[at + 1] = next;
+    }
+
+    public void main()
+    {
+        List<string> list = [];
+        for (let index = 0; index < 8; index++) {
+            list.add(`item ${index * 7 % 8}`);
+        }
+        const before = list;
+        for (let i = 0; i < list.count(); i++) {
+            for (let j = i; j < list.count(); j++) {
+                if (list[j].endsWith(`${i}`)) {
+                    const one = list[i];
+                    list[i] = list[j];
+                    list[j] = one;
+                }
+            }
+        }
+        this.show(before);
+        this.show(list);
+        const same = list[3];
+        list[3] = list[3];
+        list[3] = same;
+        let held = `held ${list.count()}`;
+        for (let i = 0; i < list.count(); i++) {
+            const next = list[i];
+            list[i] = held;
+            held = next;
+        }
+        this.show(list);
+        this.console.writeLine(held);
+        List<[string name, int size]> pairs = [];
+        for (let index = 0; index < 6; index++) {
+            pairs.add([`pair ${index}`, index]);
+        }
+        const kept = pairs;
+        for (let index = 0; index < 5; index++) {
+            const pair = pairs[index];
+            pairs[index] = pairs[index + 1];
+            pairs[index + 1] = pair;
+        }
+        this.show(kept.map(([string name, int size] pair) => `${pair.name}=${pair.size}`));
+        this.show(pairs.map(([string name, int size] pair) => `${pair.name}=${pair.size}`));
+        for (let index = 0; index < 4; index++) {
+            this.nodes.add(new Node(`node ${index}`));
+        }
+        const first = this.nodes[0];
+        for (let index = 0; index < 3; index++) {
+            this.turn(index);
+        }
+        this.show(this.nodes.map((Node node) => node.name));
+        this.console.writeLine(first.name);
+        try {
+            this.turn(3);
+        } catch (Throwable exception) {
+            this.console.writeLine(exception.getMessage());
+        }
+        this.show(this.nodes.map((Node node) => node.name));
+        List<List<int>> rows = [[1, 2], [3, 4, 5], [6]];
+        const row = rows[0];
+        rows[0] = rows[2];
+        rows[2] = row;
+        rows[2].add(9);
+        for (const cells of rows) {
+            this.console.writeLine(`${cells.count()}`);
+        }
+        this.console.writeLine(`${row.count()}`);
+    }
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal class Node
+{
+    public Node(
+        internal string name { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/exchanges" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/exchanges" > exchanges.out
+diff - exchanges.out <<'OUTPUT'
+item 0 item 7 item 6 item 5 item 4 item 3 item 2 item 1
+item 0 item 1 item 2 item 3 item 4 item 5 item 6 item 7
+held 8 item 0 item 1 item 2 item 3 item 4 item 5 item 6
+item 7
+pair 0=0 pair 1=1 pair 2=2 pair 3=3 pair 4=4 pair 5=5
+pair 1=1 pair 2=2 pair 3=3 pair 4=4 pair 5=5 pair 0=0
+node 1 node 2 node 3 node 0
+node 0
+Undefined array key 4
+node 1 node 2 node 3 node 0
+1
+3
+3
+2
+OUTPUT
+echo "The native program's elements changed places as expected."
+}
+
+read_once() {
+# A List or an object that a call gives, which a member of it reads more than once.
+cd "$project"
+"$sharp" new console read-once-app
+cd read-once-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private int count = 0;
+
+    private List<int> held = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int next()
+    {
+        this.count++;
+
+        return this.count;
+    }
+
+    private Commands self()
+    {
+        this.count++;
+
+        return this;
+    }
+
+    private List<int> three() => [this.next(), this.next(), this.next()];
+
+    private Map<int, int> table() => [this.next(): 1, this.next(): 2, this.next(): 3];
+
+    private Set<string> names()
+    {
+        Set<string> names = [];
+        names.add(`${this.next()}`);
+        names.add("x");
+
+        return names;
+    }
+
+    public void main()
+    {
+        this.console.writeLine(`${this.three().max()} ${this.count}`);
+        this.console.writeLine(`${this.three().min()} ${this.count}`);
+        this.console.writeLine(`${this.three().last()} ${this.count}`);
+        const numbers = [4, 5];
+        this.console.writeLine(`${numbers.map((int number) => number + this.next()).max()} ${this.count}`);
+        this.console.writeLine(`${this.self().held.removeLast()} ${this.count}`);
+        this.console.writeLine(`${this.self().held.removeFirst()} ${this.count}`);
+        this.console.writeLine(`${this.self().held.removeAt(2)} ${this.count}`);
+        this.self().held.insert(1, 40);
+        this.console.writeLine(`${this.held.map((int one) => `${one}`).join(" ")} ${this.count}`);
+        this.self().held.set(1, 41);
+        this.console.writeLine(`${this.held.map((int one) => `${one}`).join(" ")} ${this.count}`);
+        this.self().held[this.next() % 3] = 42;
+        this.console.writeLine(`${this.held.map((int one) => `${one}`).join(" ")} ${this.count}`);
+        this.self().held.add(7);
+        this.console.writeLine(`${this.three().getOrNull(1) ?? 0} ${this.count}`);
+        const big = this.table().filter((int value) => value > 1);
+        this.console.writeLine(`${big.count()} ${this.count}`);
+        const twice = this.table().map((int value) => value * 2);
+        this.console.writeLine(`${twice.count()} ${this.count}`);
+        const united = this.names().union(this.names());
+        this.console.writeLine(`${united.count()} ${this.count}`);
+        const shared = this.names().intersect(this.names());
+        this.console.writeLine(`${shared.count()} ${this.count}`);
+        this.console.writeLine(`${this.three().slice(1, 2).count()} ${this.count}`);
+        this.console.writeLine(`${this.three().contains(2)} ${this.count}`);
+        this.console.writeLine(`${this.three().reversed().count()} ${this.count}`);
+        for (const [index, value] of this.three().entries()) {
+            this.console.writeLine(`${index} ${value} ${this.count}`);
+        }
+        this.self().count += 100;
+        this.console.writeLine(`${this.count}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/read-once" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/read-once" > read-once.out
+diff - read-once.out <<'OUTPUT'
+3 3
+4 6
+9 9
+16 11
+9 12
+1 13
+4 14
+2 40 3 5 6 7 8 15
+2 41 3 5 6 7 8 16
+42 41 3 5 6 7 8 18
+21 22
+2 25
+3 28
+3 30
+1 32
+1 35
+false 38
+3 41
+0 42 44
+1 43 44
+2 44 44
+145
+OUTPUT
+echo "The native program worked each value out once."
+}
+
+pieces() {
+# Chains over the lines, the characters and the parts of a text.
+cd "$project"
+"$sharp" new console pieces-app
+cd pieces-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        let text = "";
+        for (let index = 0; index < 400; index++) {
+            text += `${index * 31 % 97}, ä${index} ,\n`;
+        }
+        const longest = text.split("\n").map((string line) => line.trim().length()).max();
+        const total = text.split(",").filter((string part) => part.contains("ä")).count();
+        const letters = text.characters().map((string letter) => letter == text.substring(0, 1) ? 1 : 0).sumOf((int one) => one);
+        const joined = text.lines().map((string line) => line.trim()).filter((string line) => !line.isEmpty()).join("|");
+        const none = "".split(",").map((string part) => `[${part}]`).join("-");
+        const empty = "".characters().map((string part) => `[${part}]`).join("-");
+        const numbers = text.split(",").map((string part) => Int.parse(part.trim()).ok() ?? 0).sumOf((int value) => value);
+        this.console.writeLine(`${longest} ${total} ${letters} ${joined.length()} ${none} ${empty} ${numbers}`);
+        this.console.writeLine(joined.substring(0, 60));
+        const bytes = "a,b,,c".split("").map((string letter) => `<${letter}>`).join(" ");
+        this.console.writeLine(bytes);
+        for (const word of "one two  three".split(" ").map((string word) => word.uppercase())) {
+            this.console.writeLine(`(${word})`);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/pieces" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/pieces" > pieces.out
+diff - pieces.out <<'OUTPUT'
+10 400 112 4248 []  19215
+0, ä0 ,|31, ä1 ,|62, ä2 ,|93, ä3 ,|27, ä4 ,|58, ä5 ,|89, ä6 
+<> <a> <,> <b> <,> <,> <c> <>
+(ONE)
+(TWO)
+()
+(THREE)
+OUTPUT
+echo "The native program's pieces of a text gave the expected output."
+}
+
+letters() {
+# The characters of a text in a local and in a field, read by index, of one byte and of more.
+cd "$project"
+"$sharp" new console letters-app
+cd letters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string turned(string text)
+    {
+        const letters = text.characters();
+        let turned = "";
+        for (let at = letters.count() - 1; at >= 0; at--) {
+            turned += letters[at];
+        }
+        const held = letters;
+        const last = held.count() > 0 ? held[held.count() - 1] : "none";
+
+        return `${turned} ${letters.count()} ${last}`;
+    }
+
+    private int kept(string text)
+    {
+        const letters = text.characters();
+
+        return this.counted(letters) + letters.count();
+    }
+
+    private int counted(List<string> letters) => letters.count();
+
+    public void main()
+    {
+        for (const text of ["", "a", "plain text", "déjà vu ☕ 𝄞!", "日本"]) {
+            this.console.writeLine(this.turned(text));
+            const reader = new Reader(text);
+            let all = "";
+            while (!reader.isDone()) {
+                all += `[${reader.next()}]`;
+            }
+            this.console.writeLine(all);
+            reader.restart("zé");
+            this.console.writeLine(`${reader.next()}${reader.next()} ${this.kept(text)}`);
+            try {
+                reader.next();
+            } catch (Throwable thrown) {
+                this.console.writeLine(thrown.getMessage());
+            }
+        }
+        const letters = "abc".characters();
+        const pick = (int at) => letters[at];
+        this.console.writeLine(`${pick(2)}${pick(0)}`);
+        try {
+            pick(-1);
+        } catch (ArgumentOutOfRangeException thrown) {
+            this.console.writeLine(thrown.getMessage());
+        }
+    }
+}
+SHARP
+cat > app/Reader.sharp <<'SHARP'
+namespace App;
+
+internal class Reader
+{
+    private List<string> letters;
+
+    private int at = 0;
+
+    public Reader(string source)
+    {
+        this.letters = source.characters();
+    }
+
+    internal bool isDone() => this.at >= this.letters.count();
+
+    internal string next()
+    {
+        const letter = this.letters[this.at];
+        this.at++;
+
+        return letter;
+    }
+
+    internal void restart(string source)
+    {
+        this.letters = source.characters();
+        this.at = 0;
+    }
+}
+SHARP
+"$sharp" debug native "$project/letters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/letters" > letters.out
+diff - letters.out <<'OUTPUT'
+ 0 none
+
+zé 0
+Undefined array key 2
+a 1 a
+[a]
+zé 2
+Undefined array key 2
+txet nialp 10 t
+[p][l][a][i][n][ ][t][e][x][t]
+zé 20
+Undefined array key 2
+!𝄞 ☕ uv àjéd 12 !
+[d][é][j][à][ ][v][u][ ][☕][ ][𝄞][!]
+zé 24
+Undefined array key 2
+本日 2 本
+[日][本]
+zé 4
+Undefined array key 2
+ca
+Undefined array key -1
+OUTPUT
+echo "The native program's characters gave the expected output."
 }
 
 text_parse() {

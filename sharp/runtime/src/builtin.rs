@@ -800,12 +800,29 @@ mod text {
     /// Each character as a text of its own.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_characters(text: Taken) -> List<Text> {
-        if text.is_ascii() {
+        if text.has_one_byte_each() {
             return List::new(text.iter().map(|byte| Text::of_byte(*byte)).collect());
         }
         let signs = String::from_utf8_lossy(&text);
 
         List::new(signs.chars().map(|sign| Text::of(sign.encode_utf8(&mut [0; 4]).as_bytes())).collect())
+    }
+
+    /// The characters of the text, to be read by index with the two functions below.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_letters(text: Taken) -> Text {
+        text.letters()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_letters_count(letters: Taken) -> i64 {
+        letters.count_letters() as i64
+    }
+
+    /// The character at an index the letters have.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_letter(letters: Taken, index: i64) -> Text {
+        letters.letter(index as usize)
     }
 
     /// Where `needle` first stands in `text`, or -1 where PHP gives `false`.

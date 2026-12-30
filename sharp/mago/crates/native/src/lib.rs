@@ -22,6 +22,8 @@ mod given;
 mod greatest;
 #[cfg(feature = "interpret")]
 pub mod interpret;
+#[cfg(feature = "llvm")]
+mod letters;
 pub mod mir;
 #[cfg(feature = "llvm")]
 mod numbers;

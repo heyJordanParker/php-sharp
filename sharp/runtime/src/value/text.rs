@@ -131,6 +131,14 @@ struct Buffered {
     capacity: usize,
 }
 
+/// The characters of a text whose characters are not one byte each, to be read by index: four bytes for each, filled up
+/// with zeros. No other function than [`Text::letters`]' own reads one.
+#[repr(C)]
+struct Wide(Buffered);
+
+/// The bytes that hold a character of a [`Wide`] text.
+const WIDE_LETTER: usize = 4;
+
 /// A `string` whose bytes are a part of another's.
 #[repr(C)]
 struct View {
@@ -149,6 +157,7 @@ struct Numeric {
 }
 
 impl Body for Buffered {}
+impl Body for Wide {}
 impl Body for View {}
 impl Body for Numeric {}
 
@@ -157,6 +166,17 @@ impl Drop for Numeric {
         if let Some(digits) = NonNull::new(*self.digits.get_mut()) {
             drop(Text(Reference(digits)));
         }
+    }
+}
+
+impl Buffered {
+    fn holding(bytes: Vec<u8>) -> Self {
+        let mut bytes = ManuallyDrop::new(bytes);
+        // SAFETY: a `Vec`'s pointer is never null.
+        let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
+        let held = Bytes { start, length: bytes.len(), hash: AtomicU64::new(0) };
+
+        Self { bytes: held, capacity: bytes.capacity() }
     }
 }
 
@@ -171,6 +191,7 @@ impl Drop for Buffered {
 /// one place, so its address says what an object is.
 static WHOLE: Table = table(free_whole);
 static BUFFERED: Table = table(Object::<Buffered>::free);
+static WIDE: Table = table(Object::<Wide>::free);
 static VIEW: Table = table(Object::<View>::free);
 static NUMERIC: Table = table(Object::<Numeric>::free);
 
@@ -339,12 +360,49 @@ impl Text {
     }
 
     fn buffered(bytes: Vec<u8>) -> Self {
-        let mut bytes = ManuallyDrop::new(bytes);
-        // SAFETY: a `Vec`'s pointer is never null.
-        let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
-        let held = Bytes { start, length: bytes.len(), hash: AtomicU64::new(0) };
+        Self(Reference::tabled(&BUFFERED, Buffered::holding(bytes)))
+    }
 
-        Self(Reference::tabled(&BUFFERED, Buffered { bytes: held, capacity: bytes.capacity() }))
+    /// The characters of the text, to be read by index: the text itself where each is one byte.
+    pub(crate) fn letters(&self) -> Self {
+        if self.has_one_byte_each() {
+            return self.clone();
+        }
+        let signs = String::from_utf8_lossy(self);
+        let mut wide = Vec::with_capacity(signs.len() * WIDE_LETTER);
+        for sign in signs.chars() {
+            let mut held = [0; WIDE_LETTER];
+            sign.encode_utf8(&mut held);
+            wide.extend(held);
+        }
+
+        Self(Reference::tabled(&WIDE, Wide(Buffered::holding(wide))))
+    }
+
+    #[inline(always)]
+    fn is_wide(&self) -> bool {
+        std::ptr::eq(self.0.header().table.get(), &raw const WIDE)
+    }
+
+    /// How many characters [`Self::letters`] gave.
+    #[inline(always)]
+    pub(crate) fn count_letters(&self) -> usize {
+        if self.is_wide() { self.len() / WIDE_LETTER } else { self.len() }
+    }
+
+    /// The character at an index [`Self::letters`] gave.
+    #[inline(always)]
+    pub(crate) fn letter(&self, index: usize) -> Self {
+        if self.is_wide() { self.wide_letter(index) } else { Self::of_byte(self[index]) }
+    }
+
+    #[inline(never)]
+    fn wide_letter(&self, index: usize) -> Self {
+        let held = &self[index * WIDE_LETTER..][..WIDE_LETTER];
+        // Only the character of one zero byte starts with a zero.
+        let length = held.iter().rposition(|byte| *byte != 0).map_or(1, |last| last + 1);
+
+        Self::of(&held[..length])
     }
 
     /// A text with a copy of the bytes.

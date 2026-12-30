@@ -53,6 +53,7 @@ use crate::flat;
 use crate::fuse;
 use crate::given;
 use crate::greatest;
+use crate::letters;
 use crate::link::MACOS;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -82,6 +83,8 @@ use crate::numbers;
 use crate::paused;
 use crate::settled;
 use crate::take;
+use crate::walk::Node;
+use crate::walk::each_in;
 
 use memory::Memory;
 
@@ -183,6 +186,83 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
+/// The runtime's functions that find a class, a method or a field of the program by its name.
+const BY_NAME: [&str; 37] = [
+    "sharp_eval",
+    "sharp_include",
+    "sharp_require",
+    "sharp_call_method",
+    "sharp_call_static",
+    "sharp_new_built_in",
+    "sharp_offset_get",
+    "sharp_offset_isset",
+    "sharp_offset_set",
+    "sharp_object_offset_set",
+    "sharp_iterator",
+    "sharp_offset_push",
+    "sharp_offset_unset",
+    "sharp_offset_count",
+    "sharp_offset_count_mode",
+    "sharp_call_value",
+    "sharp_call_spread",
+    "sharp_spread",
+    "sharp_method_target",
+    "sharp_property",
+    "sharp_property_isset",
+    "sharp_new_of",
+    "sharp_load_class",
+    "sharp_clone_object",
+    "sharp_generator",
+    "sharp_suspend",
+    "sharp_suspend_pair",
+    "sharp_suspend_from",
+    "sharp_callable",
+    "sharp_callable_method",
+    "sharp_callable_value",
+    "sharp_property_set",
+    "sharp_property_write",
+    "sharp_unpack",
+    "sharp_library_row",
+    "sharp_variable",
+    "sharp_look_step",
+];
+
+/// Whether the program may show a field of an object to code that only knows its type, by its name or as JSON.
+fn shows_fields(program: &Program) -> bool {
+    let mut shows = false;
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| {
+            shows |= match node {
+                Node::Expression(Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..)) => {
+                    symbol.starts_with("sharp_json") || BY_NAME.iter().any(|name| name == symbol)
+                }
+                Node::Expression(
+                    Expression::Named(..)
+                    | Expression::Called(..)
+                    | Expression::Collected(..)
+                    | Expression::ArrayGet(..)
+                    | Expression::ArrayIsset(..)
+                    | Expression::ArrayCount(_)
+                    | Expression::Cast(..)
+                    | Expression::Checked(..)
+                    | Expression::Instance(..)
+                    | Expression::InstanceOf(..),
+                )
+                | Node::Statement(
+                    Statement::Respond(_)
+                    | Statement::ForEach { .. }
+                    | Statement::ArraySet(..)
+                    | Statement::ArrayPush(..),
+                ) => true,
+                Node::Expression(Expression::Boxed(kind, _)) => kind.may_hold_objects(),
+                _ => false,
+            };
+        });
+    }
+
+    shows
+}
+
 fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
@@ -192,6 +272,8 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     let mut program = program.clone();
     numbers::hold(&mut program);
     greatest::compare(&mut program);
+    let shows = shows_fields(&program);
+    letters::hold(&mut program, shows);
     settled::settle(&mut program);
     fuse::fuse(&mut program);
     given::give(&mut program);
@@ -567,50 +649,11 @@ fn emit<'context>(
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
     let mut names_declared = None;
-    let by_name = [
-        "sharp_eval",
-        "sharp_include",
-        "sharp_require",
-        "sharp_call_method",
-        "sharp_call_static",
-        "sharp_new_built_in",
-        "sharp_offset_get",
-        "sharp_offset_isset",
-        "sharp_offset_set",
-        "sharp_object_offset_set",
-        "sharp_iterator",
-        "sharp_offset_push",
-        "sharp_offset_unset",
-        "sharp_offset_count",
-        "sharp_offset_count_mode",
-        "sharp_call_value",
-        "sharp_call_spread",
-        "sharp_spread",
-        "sharp_method_target",
-        "sharp_property",
-        "sharp_property_isset",
-        "sharp_new_of",
-        "sharp_load_class",
-        "sharp_clone_object",
-        "sharp_generator",
-        "sharp_suspend",
-        "sharp_suspend_pair",
-        "sharp_suspend_from",
-        "sharp_callable",
-        "sharp_callable_method",
-        "sharp_callable_value",
-        "sharp_property_set",
-        "sharp_property_write",
-        "sharp_unpack",
-        "sharp_library_row",
-        "sharp_variable",
-        "sharp_look_step",
-    ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
     });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+    if checks_classes || BY_NAME.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
