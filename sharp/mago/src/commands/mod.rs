@@ -32,6 +32,8 @@ pub mod members;
 pub mod r#move;
 #[cfg(feature = "native")]
 pub mod native;
+#[cfg(feature = "native")]
+pub mod native_project;
 mod outcome;
 pub mod outline;
 pub mod packages;

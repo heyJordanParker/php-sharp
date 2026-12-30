@@ -161,6 +161,22 @@ if [[ $output != "Hello from cli." ]]; then
 fi
 echo "The native program printed: $output"
 
+# `sharp build` and `sharp run` of a project with no plain PHP compile and start its native program, from an install that
+# holds the native libraries and no engine.
+mkdir -p "$project/install/bin" "$project/install/libexec/sharp/native"
+cp "$sharp" "$project/install/bin/sharp"
+cp -R "$(dirname "$sharp")/library" "$project/install/bin/library"
+ln -s "$libraries"/* "$project/install/libexec/sharp/native/"
+[[ "$(uname -s)" == Darwin ]] || ln -s "$SHARP_SYSTEM_LIBRARIES"/* "$project/install/libexec/sharp/native/"
+"$project/install/bin/sharp" build
+executable="bin/$(uname -s | tr '[:upper:]' '[:lower:]' | sed s/darwin/macos/)-$(uname -m | sed s/arm64/aarch64/)/cli"
+output="$("$executable"; "$project/install/bin/sharp" run --no-build)"
+if [[ $output != $'Hello from cli.\nHello from cli.' ]]; then
+  echo "sharp build and sharp run of a native project printed: $output" >&2
+  exit 1
+fi
+echo "sharp build and sharp run of a native project ran as expected."
+
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
 namespace App;

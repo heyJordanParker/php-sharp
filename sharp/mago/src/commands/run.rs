@@ -16,6 +16,8 @@ use mago_database::process;
 use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
+#[cfg(feature = "native")]
+use crate::commands::native_project::NativeProject;
 use crate::commands::restore::Install;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
@@ -272,6 +274,13 @@ impl RunCommand {
             configuration = Configuration::load(overrides, configuration.environment.clone())?;
             root = project;
         }
+        #[cfg(feature = "native")]
+        if lone.is_none()
+            && self.arguments.is_empty()
+            && let Some(project) = NativeProject::of(&root)
+        {
+            return self.native(&project, &root, configuration, color_choice);
+        }
         let resolved = match (&lone, Install::find()) {
             (Some(file), Ok(install)) => {
                 let copy = root.join("app").join(file.file_name().unwrap_or_default());
@@ -301,6 +310,40 @@ impl RunCommand {
         eprintln!("error: sharp can't start the app: {error}.");
 
         Ok(ExitCode::FAILURE)
+    }
+}
+
+#[cfg(feature = "native")]
+impl RunCommand {
+    /// Builds the project's native program, unless `--no-build` asks for the last one, and starts it.
+    fn native(
+        self,
+        project: &NativeProject,
+        root: &Path,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<ExitCode, Error> {
+        let listen = self.urls.as_deref().map(listen_address).transpose();
+        let environment =
+            if self.no_build { Ok(Vec::new()) } else { read_environment_file(&root.join(".env")) };
+        let (listen, environment) = match (listen, environment) {
+            (Ok(listen), Ok(environment)) => (listen, environment),
+            (Err(message), _) | (_, Err(message)) => {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        if !self.no_build {
+            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            if outcome.exit_code != ExitCode::SUCCESS {
+                return Ok(outcome.exit_code);
+            }
+        }
+        let mut command = project.command(root, listen.as_deref());
+        command.envs(environment);
+
+        Ok(NativeProject::start(command))
     }
 }
 

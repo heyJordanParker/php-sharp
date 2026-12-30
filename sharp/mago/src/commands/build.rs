@@ -112,7 +112,17 @@ impl BuildCommand {
 
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
+        #[cfg(feature = "native")]
+        let native = crate::commands::native_project::NativeProject::of(&configuration.source.workspace)
+            .filter(|_| whole_project)
+            .map(|project| (project, configuration.clone()));
         let mut outcome = guard.execute(configuration, color_choice)?;
+        #[cfg(feature = "native")]
+        if outcome.exit_code == ExitCode::SUCCESS
+            && let Some((project, configuration)) = native
+        {
+            outcome.exit_code = project.build(configuration, color_choice)?;
+        }
         outcome.carries.tests = tests;
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
             tracing::info!("{summary}");
