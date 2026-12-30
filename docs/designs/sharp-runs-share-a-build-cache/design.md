@@ -283,6 +283,7 @@ none
 - The same save twice at once: the watch and `sharp test --no-run` start on one save. Both print the same errors, and the processor seconds of the pair are printed beside the 1.98 of the two in turn.
 - Collection under a writer: the test in how-runs-share.md, 12 rounds.
 - Three compiles of one tree at once, 12 rounds: none fails to read its generation, since each holds the lock of the ref it starts from, as a process reading it does.
+- A run with an extension host writes two packs, its generation's and its analysis's. It publishes the generation before the hosts analyze, so `sharp run` never waits on them.
 - A program keeps its generation: `sharp run` of a web page stays up while three builds of changed code publish and collect. It answers every request from the files it started with.
 
 ## Done when
