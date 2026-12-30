@@ -246,7 +246,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.extern_properties();
-    checker.public_fields();
     checker.written_type_arguments();
     checker.use_rules();
     checker.family_keys();

@@ -15,7 +15,7 @@ public class Counter // expect: too-wide-member
 
 public class Stocked // expect: too-wide-member, unused-class
 {
-    public int held = 0; // expect: semantics, too-wide-member
+    public int held = 0; // expect: too-wide-member
     protected int kept = 0;
 }
 

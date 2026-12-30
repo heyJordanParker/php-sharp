@@ -20,21 +20,6 @@ impl Checker<'_> {
         self.parts(at).into_iter().any(|one| self.kind(one) == NodeKind::Modifier && self.text(self.name(one)) == word)
     }
 
-    /// Refuses each field written `public`: a field is `private` or `protected`.
-    pub(super) fn public_fields(&mut self) {
-        for number in 1..self.declarations.members.len() {
-            let declared = &self.declarations.members[number];
-            let (at, field) = (declared.at, declared.field);
-            if !field || at.file as usize >= self.tables.files.len() || self.library(at.file) {
-                continue;
-            }
-            let written = self.member_rows(at, NodeKind::Modifier).find(|&one| self.text(self.name(one)) == b"public");
-            if let Some(written) = written {
-                self.found_once("semantics", written);
-            }
-        }
-    }
-
     /// The name `[Key("…")]` gives the class of a family, and the row that gives it.
     fn key_of(&mut self, class: u32) -> Option<(Vec<u8>, At)> {
         for at in self.declarations.classes[class as usize].attributes.clone() {

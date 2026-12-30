@@ -196,7 +196,7 @@ public class Reader
 
 public class Counted2
 {
-    public int total = 0; // expect: semantics
+    public int total = 0;
 
     public bool bump()
     {
@@ -213,8 +213,8 @@ public class Counted2
 
 public class Weighed // expect: impure-law, impure-law, impure-law, impure-law
 {
-    public int seen = 0; // expect: semantics
-    public int grams = 0; // expect: semantics
+    public int seen = 0;
+    public int grams = 0;
 
     public static bool operator ==(Weighed a, Weighed b)
     {
@@ -262,7 +262,7 @@ public class Tallied
 
 public struct Point
 {
-    public int x = 0; // expect: semantics
+    public int x = 0;
 }
 
 public class Owned
