@@ -277,6 +277,7 @@ impl App for Program {
         }
         sharp_runtime::handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
+        owners::end_chain();
         statics::forget();
         set_exiting(false);
         let head = request::take_head();

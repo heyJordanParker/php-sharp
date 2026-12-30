@@ -281,8 +281,14 @@ impl Front<'_, '_> {
         let until = mir::Expression::Runtime("sharp_wait_until", Type::Int, vec![read(1)]);
         let ended = |ended, value| self.tuple(body, &kinds, vec![mir::Expression::Bool(ended), value]);
         let over = mir::Expression::Runtime("sharp_wait_over", Type::Bool, vec![read(2)]);
+        let unwind = |stopped| {
+            let values = vec![read(4), mir::Expression::Bool(stopped)];
+
+            mir::Statement::Evaluate(mir::Expression::Runtime("sharp_chain_unwind", Type::Bool, values))
+        };
         let stops = vec![
             mir::Statement::Evaluate(mir::Expression::Cancel(Box::new(read(0)))),
+            unwind(true),
             mir::Statement::Return(Some(ended(false, read(3)))),
         ];
         let turn = mir::Statement::Loop {
@@ -296,13 +302,15 @@ impl Front<'_, '_> {
             test_first: true,
         };
         let statements = vec![
+            set(4, mir::Expression::Runtime("sharp_chain_mark", Type::Int, Vec::new())),
             mir::Statement::Evaluate(mir::Expression::Begin(Box::new(read(0)))),
             set(2, until),
             turn,
+            unwind(false),
             set(3, mir::Expression::Taken(Box::new(read(0)), Some(gives))),
             mir::Statement::Return(Some(ended(true, read(3)))),
         ];
-        let locals = vec![Type::Async, Type::Int, Type::Int, gives];
+        let locals = vec![Type::Async, Type::Int, Type::Int, gives, Type::Int];
         let run = self.task(body, "timeout", 2, locals, outcome, statements);
 
         Ok(mir::Expression::Await(Box::new(mir::Expression::Call(run, values)), Some(outcome)))
@@ -426,7 +434,17 @@ impl Front<'_, '_> {
     fn driven(&self, body: &Body<'_>) -> mir::FunctionId {
         // The locals: `atOnce`, the calls, their number, how many started, how many run, whether all are at their end,
         // one call's place, and another's.
-        let [at_once, list, count, started, running, ended, index, other] = [0, 1, 2, 3, 4, 5, 6, 7];
+        // Each call begins a chain of calls of its own: the first call's, the chain that runs this, and whether the call
+        // ended.
+        let [at_once, list, count, started, running, ended, index, other, first, before, done] =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let runtime = |native, kind, values| mir::Expression::Runtime(native, kind, values);
+        let in_chain = |step: mir::Statement| {
+            let branch = compare(mir::Binary::Add, read(first), read(index));
+            let back = runtime("sharp_chain_run", Type::Int, vec![read(before)]);
+
+            [set(before, runtime("sharp_chain_run", Type::Int, vec![branch])), step, mir::Statement::Evaluate(back)]
+        };
         let call = |place| Box::new(mir::Expression::Index(Box::new(read(list)), Box::new(read(place)), Type::Async));
         let stop = vec![mir::Statement::Evaluate(mir::Expression::Cancel(call(other)))];
         let mut failed = each(other, read(started), stop).to_vec();
@@ -435,22 +453,19 @@ impl Front<'_, '_> {
             Box::new(compare(mir::Binary::Greater, read(at_once), mir::Expression::Int(0))),
             Box::new(compare(mir::Binary::GreaterOrEqual, read(running), read(at_once))),
         );
-        let starts = vec![
-            when(full, vec![set(ended, mir::Expression::Bool(false)), mir::Statement::Break(0)]),
-            mir::Statement::Evaluate(mir::Expression::Begin(call(index))),
-            set(started, compare(mir::Binary::Add, read(started), mir::Expression::Int(1))),
-        ];
-        let turn = vec![
-            when(compare(mir::Binary::GreaterOrEqual, read(index), read(started)), starts),
-            mir::Statement::If {
-                condition: mir::Expression::Poll(call(index)),
-                then: vec![when(mir::Expression::Failed(call(index)), failed)],
-                otherwise: vec![
-                    set(running, compare(mir::Binary::Add, read(running), mir::Expression::Int(1))),
-                    set(ended, mir::Expression::Bool(false)),
-                ],
-            },
-        ];
+        let mut starts = vec![when(full, vec![set(ended, mir::Expression::Bool(false)), mir::Statement::Break(0)])];
+        starts.extend(in_chain(mir::Statement::Evaluate(mir::Expression::Begin(call(index)))));
+        starts.push(set(started, compare(mir::Binary::Add, read(started), mir::Expression::Int(1))));
+        let mut turn = vec![when(compare(mir::Binary::GreaterOrEqual, read(index), read(started)), starts)];
+        turn.extend(in_chain(set(done, mir::Expression::Poll(call(index)))));
+        turn.push(mir::Statement::If {
+            condition: read(done),
+            then: vec![when(mir::Expression::Failed(call(index)), failed)],
+            otherwise: vec![
+                set(running, compare(mir::Binary::Add, read(running), mir::Expression::Int(1))),
+                set(ended, mir::Expression::Bool(false)),
+            ],
+        });
         let mut round = vec![set(running, mir::Expression::Int(0)), set(ended, mir::Expression::Bool(true))];
         round.extend(each(index, read(count), turn));
         round.push(when(read(ended), vec![mir::Statement::Break(0)]));
@@ -461,15 +476,22 @@ impl Front<'_, '_> {
             step: Vec::new(),
             test_first: true,
         };
+        let join = runtime("sharp_chains_join", Type::Bool, vec![read(first), read(count)]);
         let statements = vec![
             set(count, mir::Expression::Count(Box::new(read(list)))),
             set(started, mir::Expression::Int(0)),
-            rounds,
+            set(first, runtime("sharp_chains_fork", Type::Int, vec![read(count)])),
+            mir::Statement::Try {
+                body: vec![rounds],
+                catches: Vec::new(),
+                finally: vec![mir::Statement::Evaluate(join)],
+            },
             mir::Statement::Return(Some(mir::Expression::Bool(true))),
         ];
-        let mut locals = vec![Type::Int; 8];
+        let mut locals = vec![Type::Int; 11];
         locals[list] = Type::List(Type::Async.element());
         locals[ended] = Type::Bool;
+        locals[done] = Type::Bool;
 
         self.task(body, "driven", 2, locals, Type::Bool, statements)
     }
