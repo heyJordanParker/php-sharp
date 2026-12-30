@@ -36,6 +36,7 @@ lines = [
     "{",
     "    private static int $passed = 0;",
     "    private static int $run = 0;",
+    "    private static int $skipped = 0;",
     "",
     "    public static function run(): void",
     "    {",
@@ -43,7 +44,7 @@ lines = [
 for number in range(len(calls)):
     lines.append("        self::test%d();" % number)
 lines += [
-    "        echo self::$passed, ' of ', self::$run, ' passed', \"\\n\";",
+    "        echo self::$passed, ' of ', self::$run, ' passed, ', self::$skipped, ' skipped', \"\\n\";",
     "    }",
 ]
 for number, (class_name, method, takes, provider) in enumerate(calls):
@@ -60,7 +61,8 @@ for number, (class_name, method, takes, provider) in enumerate(calls):
             "        }",
             "    }",
         ]
-        row = ", ".join("$row[%d]" % place for place in range(takes))
+        # A row may leave out what the method gives a default.
+        row = "...$row"
     lines += [
         "",
         "    private static function %s%d(%s): void" % ("case" if provider else "test", number, "array $row" if provider else ""),
@@ -71,6 +73,10 @@ for number, (class_name, method, takes, provider) in enumerate(calls):
         "            $test->before();",
         "            $test->%s(%s);" % (method, row),
         "            $test->returned();",
+        "        } catch (\\PHPUnit\\Framework\\SkippedTest $skipped) {",
+        "            self::$skipped++;",
+        "",
+        "            return;",
         "        } catch (\\Throwable $error) {",
         "            if (!$test->threw($error)) {",
         "    " + failed,
