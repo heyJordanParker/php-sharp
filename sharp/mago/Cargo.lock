@@ -2824,6 +2824,7 @@ dependencies = [
  "mago-allocator",
  "mago-codex",
  "mago-database",
+ "mago-hash",
  "mago-names",
  "mago-prelude",
  "mago-span",
