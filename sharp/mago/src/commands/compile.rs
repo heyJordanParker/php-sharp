@@ -706,7 +706,7 @@ pub(crate) fn compile_breaks(
     configuration.breaking_files = broken.keys().cloned().collect();
     let workspace = configuration.source.workspace.clone();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
-    std::fs::create_dir_all(folder).map_err(|error| DatabaseError::io(IOAction::CreateDirectory, folder, error))?;
+    std::fs::create_dir_all(folder).map_err(|error| DatabaseError::io(IOAction::CreateFolder, folder, error))?;
     loop {
         let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false)?;
         let listed = ListedFolders::default();

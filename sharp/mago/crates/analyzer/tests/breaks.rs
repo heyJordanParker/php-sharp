@@ -171,10 +171,10 @@ fn every_break_stands_in_one_source_and_a_number_picks_one() {
     let found = breaks(parse_file(&arena, &file), source.as_bytes(), &|_, _| false);
     let numbered: Vec<_> = (1..).zip(&found).collect();
 
-    let built = String::from_utf8(together(source.as_bytes(), &numbered, "picked()")).unwrap();
+    let built = together(source.as_bytes(), &numbered, "picked()");
 
     assert_eq!(
-        built,
+        String::from_utf8_lossy(&built),
         "class Refund
 {
     public static int twice(int a) { if (picked() == 1) { return a; } else if (picked() == 2) { return a; } else { return a + a; } }
