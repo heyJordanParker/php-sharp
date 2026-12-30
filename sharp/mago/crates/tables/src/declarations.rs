@@ -33,12 +33,15 @@ pub struct Class {
     pub members: HashMap<Name, u32>,
     /// What an extension's methods call the value they are called on.
     pub receiver: Name,
+    /// The class an extension is written in, and else the class itself.
+    pub outer: u32,
 }
 
 pub struct Parameter {
     pub name: Name,
     pub hint: Option<At>,
     pub default: bool,
+    pub variadic: bool,
 }
 
 pub struct Member {
@@ -48,6 +51,7 @@ pub struct Member {
     pub at: At,
     pub is_static: bool,
     pub private: bool,
+    pub is_async: bool,
     pub parameters: Vec<Parameter>,
     pub type_parameters: Vec<(Name, Option<At>)>,
     /// The hint of its value: what a method returns, or what a property, a constant or an extension's receiver is.
@@ -162,10 +166,16 @@ impl Declarations {
             above: Vec::new(),
             members: HashMap::new(),
             receiver: 0,
+            outer: number,
         });
         let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
-        let full = [tables.names.text(namespace), b"\\", tables.names.text(short)].concat();
-        let full = tables.names.intern(&full);
+        let full = match namespace {
+            0 => short,
+            _ => {
+                let full = [tables.names.text(namespace), b"\\", tables.names.text(short)].concat();
+                tables.names.intern(&full)
+            }
+        };
         let mut class = Class {
             name: full,
             at,
@@ -174,6 +184,7 @@ impl Declarations {
             above: Vec::new(),
             members: HashMap::new(),
             receiver: 0,
+            outer: number,
         };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
@@ -186,7 +197,11 @@ impl Declarations {
         for part in parts {
             match kind(tables, part) {
                 NodeKind::TypeParameterList => class.parameters = type_parameters(tables, part),
-                NodeKind::Extension => self.class(tables, part, namespace),
+                NodeKind::Extension => {
+                    let inner = self.classes.len();
+                    self.class(tables, part, namespace);
+                    self.classes[inner].outer = number;
+                }
                 NodeKind::Inheritance => class.above = children(tables, part).collect(),
                 NodeKind::Method | NodeKind::Operator => {
                     let member = self.method(tables, part, number);
@@ -229,7 +244,6 @@ impl Declarations {
             }
         }
         self.by_name.insert(full, number);
-        self.by_name.entry(short).or_insert(number);
         self.classes[number as usize] = class;
     }
 
@@ -249,6 +263,7 @@ impl Declarations {
             at,
             is_static: false,
             private: false,
+            is_async: false,
             parameters: Vec::new(),
             type_parameters: Vec::new(),
             hint: None,
@@ -370,6 +385,7 @@ fn parameters(tables: &Tables, list: At) -> Vec<Parameter> {
             name: child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v)),
             hint: child(tables, one, NodeKind::Hint),
             default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
+            variadic: name(tables, one) != 0,
         })
         .collect()
 }
@@ -378,6 +394,7 @@ fn modifier(tables: &Tables, at: At, member: &mut Member) {
     match tables.names.text(name(tables, at)) {
         b"static" => member.is_static = true,
         b"private" => member.private = true,
+        b"async" => member.is_async = true,
         _ => {}
     }
 }

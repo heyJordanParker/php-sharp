@@ -122,15 +122,16 @@ fn native(called: &[u8]) -> Option<(&'static [TypeId], TypeId)> {
     const TT: &[TypeId] = &[TEXT, TEXT];
 
     Some(match called {
-        b"abs" | b"acos" | b"asin" | b"atan" | b"ceil" | b"cos" | b"exp" | b"floor" | b"log" | b"log10" | b"sin"
-        | b"sqrt" | b"tan" => (F, FLOAT),
+        b"acos" | b"asin" | b"atan" | b"ceil" | b"cos" | b"exp" | b"floor" | b"log" | b"log10" | b"sin" | b"sqrt"
+        | b"tan" => (F, FLOAT),
         b"atan2" => (&[FLOAT, FLOAT], FLOAT),
         b"is_finite" | b"is_nan" => (F, BOOL),
         b"round" => (&[FLOAT, INT], FLOAT),
         b"spl_object_id" => (&[OBJECT], INT),
         b"base64_encode" | b"bin2hex" | b"rawurldecode" | b"rawurlencode" | b"strtolower" | b"strtoupper"
         | b"ucfirst" => (T, TEXT),
-        b"crc32" | b"intval" | b"ord" | b"strlen" => (T, INT),
+        b"crc32" | b"ord" | b"strlen" => (T, INT),
+        b"intval" => (&[ANY], INT),
         b"is_numeric" => (T, BOOL),
         b"str_contains" | b"str_ends_with" | b"str_starts_with" => (TT, BOOL),
         b"mb_strlen" => (TT, INT),
@@ -143,7 +144,7 @@ fn native(called: &[u8]) -> Option<(&'static [TypeId], TypeId)> {
         b"mb_ord" => (TT, INT),
         b"mb_chr" => (&[INT, TEXT], TEXT),
         b"str_repeat" => (&[TEXT, INT], TEXT),
-        b"str_replace" => (&[TEXT, TEXT, TEXT], TEXT),
+        b"str_replace" => (&[ANY, ANY, ANY], ANY),
         b"strpbrk" => (TT, TEXT),
         b"substr" => (&[TEXT, INT], TEXT),
         _ => return None,
@@ -214,8 +215,7 @@ impl Checker<'_> {
         if let Some(&class) = self.declarations.by_name.get(&prelude) {
             return Some(class);
         }
-        // Only a name the reader did not resolve is looked up by itself.
-        (short == called).then(|| self.declarations.by_name.get(&short).copied()).flatten()
+        self.declarations.by_name.get(&short).copied()
     }
 
     /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
@@ -307,6 +307,43 @@ impl Checker<'_> {
         }
     }
 
+    fn prelude(&mut self, full: &[u8]) -> Option<u32> {
+        let called = self.tables.names.intern(full);
+
+        self.declarations.by_name.get(&called).copied()
+    }
+
+    fn awaited(&mut self, of: TypeId, promise: u32) -> TypeId {
+        let made = &self.types.all[of as usize];
+        match made.shape {
+            Shape::Class if made.key == promise => self.types.argument(of, 0),
+            Shape::Union => {
+                let all = made.arguments.clone();
+
+                all.iter().fold(NEVER, |sum, &one| {
+                    let one = self.awaited(one, promise);
+                    self.types.unite(sum, one)
+                })
+            }
+            _ => of,
+        }
+    }
+
+    /// Whether a class has one above it that the sources do not declare, whose members nothing here names.
+    fn open(&mut self, class: u32) -> bool {
+        let above = self.declarations.classes[class as usize].above.clone();
+
+        above.into_iter().any(|hint| {
+            let above = self.hint(hint, class, u32::MAX);
+            let made = &self.types.all[above as usize];
+
+            made.shape != Shape::Class || {
+                let key = made.key;
+                self.open(key)
+            }
+        })
+    }
+
     /// `class` as its own members see it.
     fn instance(&mut self, class: u32) -> TypeId {
         let count = self.declarations.classes[class as usize].parameters.len() as u32;
@@ -338,7 +375,11 @@ impl Checker<'_> {
         }
         let owner = &self.declarations.members[member as usize];
         let (hint, class) = (owner.parameters[at].hint, owner.class);
-        let taken = hint.map_or(ANY, |hint| self.hint(hint, class, member));
+        let variadic = owner.parameters[at].variadic;
+        let mut taken = hint.map_or(ANY, |hint| self.hint(hint, class, member));
+        if variadic {
+            taken = self.types.make(Shape::List, 0, &[taken]);
+        }
         self.declarations.members[member as usize].taken[at] = Some(taken);
 
         taken
@@ -442,6 +483,11 @@ impl Checker<'_> {
                 self.fits(one, other)
             }
             (Shape::Map, Shape::Iterable) => true,
+            (Shape::Tuple, Shape::List | Shape::Iterable) => {
+                let one = self.types.argument(wanted, 0);
+
+                taken.iter().all(|&held| self.fits(held, one))
+            }
             (Shape::Function, Shape::Function) => taken.len() <= asked.len(),
             _ => {
                 from == to && taken.len() == asked.len() && {
@@ -543,6 +589,13 @@ impl Checker<'_> {
 
     /// A property's default and the bodies of its hooks.
     fn initial(&mut self, class: u32, at: At) {
+        let property = self.declarations.by_row.get(&(at.file, self.parts(at).first().map_or(0, |one| one.row)));
+        let hint = self.parts(at).first().and_then(|&inner| self.child(inner, NodeKind::Hint));
+        let held = match (hint, property) {
+            (Some(hint), _) => self.hint(hint, class, u32::MAX),
+            (None, Some(&member)) => self.value_of(member),
+            (None, None) => ANY,
+        };
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let mut row = at.row + 1;
         while row < end {
@@ -552,12 +605,13 @@ impl Checker<'_> {
                     self.start(class, u32::MAX);
                     self.report.bodies += 1;
                     for part in self.parts(one) {
-                        self.value(part, ANY);
+                        self.value(part, held);
                     }
                 }
                 NodeKind::Block => {
                     self.start(class, u32::MAX);
                     self.report.bodies += 1;
+                    self.returns = held;
                     self.statement(one);
                 }
                 _ => {
@@ -838,9 +892,13 @@ impl Checker<'_> {
             NodeKind::While | NodeKind::DoWhile | NodeKind::For | NodeKind::ForOf => self.repeat(at, &parts),
             NodeKind::Try => {
                 let before = self.now.clone();
+                let mut reached = false;
                 for &one in &parts {
                     match self.kind(one) {
-                        NodeKind::Block => self.statement(one),
+                        NodeKind::Block => {
+                            self.statement(one);
+                            reached = !self.now.dead;
+                        }
                         _ => {
                             let after = self.now.clone();
                             self.restore(&before);
@@ -857,10 +915,16 @@ impl Checker<'_> {
                                 self.statement(block);
                             }
                             self.leave(count);
+                            if self.kind(one) == NodeKind::TryFinallyClause {
+                                reached &= !self.now.dead;
+                            } else {
+                                reached |= !self.now.dead;
+                            }
                             self.merge(&after);
                         }
                     }
                 }
+                self.now.dead |= !reached;
             }
             NodeKind::Break => {
                 if let Some(taken) = self.breaks.last_mut() {
@@ -1022,8 +1086,12 @@ impl Checker<'_> {
         let broken = self.breaks.pop().flatten();
         self.restore(&before);
         self.known.truncate(known);
-        if let Some(broken) = broken {
-            self.merge(&broken);
+        let endless =
+            condition.is_some_and(|one| self.kind(one) == NodeKind::Literal && self.text(self.name(one)) == b"true");
+        match broken {
+            Some(broken) => self.merge(&broken),
+            None if endless => self.now.dead = true,
+            None => {}
         }
         self.leave(count);
     }
@@ -1035,6 +1103,11 @@ impl Checker<'_> {
                 let both = [self.types.argument(over, 0), self.types.argument(over, 1)];
 
                 self.types.make(Shape::Tuple, 0, &both)
+            }
+            Shape::Tuple => {
+                let all = self.types.all[over as usize].arguments.clone();
+
+                all.iter().fold(NEVER, |sum, &one| self.types.unite(sum, one))
             }
             Shape::Class => {
                 for above in self.above(over) {
@@ -1161,6 +1234,10 @@ impl Checker<'_> {
                 let operator = self.text(self.name(parts[0])).to_vec();
                 let value = self.value(parts[1], ANY);
                 match operator.as_slice() {
+                    b"await" => match self.prelude(b"Sharp\\Async") {
+                        Some(promise) => self.awaited(value, promise),
+                        None => value,
+                    },
                     b"!" => {
                         if value != BOOL && value != ANY {
                             self.found("condition-type", parts[1]);
@@ -1390,6 +1467,7 @@ impl Checker<'_> {
             _ => ANY,
         };
         let mut keyed = false;
+        let mut elements = Vec::new();
         for &one in parts {
             let Some(&element) = self.parts(one).first() else {
                 continue;
@@ -1417,10 +1495,17 @@ impl Checker<'_> {
                 }
                 (_, &[value]) => {
                     let value = self.value(value, asked_value);
+                    elements.push(value);
                     values = self.types.unite(values, value);
                 }
                 _ => {}
             }
+        }
+        // A literal of several types that nothing asks a type of is a tuple of them.
+        if !keyed && wanted == ANY && self.types.shape(values) == Shape::Union {
+            let all: Vec<TypeId> = elements;
+
+            return self.types.make(Shape::Tuple, 0, &all);
         }
         if asked_value != ANY && self.fits(values, asked_value) {
             values = asked_value;
@@ -1532,6 +1617,11 @@ impl Checker<'_> {
         (of, false, nullable && guarded)
     }
 
+    /// Whether the body being checked reads the private members of `class`.
+    fn shares(&self, class: u32) -> bool {
+        self.declarations.classes[class as usize].outer == self.declarations.classes[self.class as usize].outer
+    }
+
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
         if parts.len() != 2 {
             return ANY;
@@ -1543,7 +1633,7 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, parts[0], guarded);
         let called = self.name(parts[1]);
         let Some((member, given)) = self.find(of, called) else {
-            if self.types.shape(of) == Shape::Class {
+            if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
                 self.found(if named { "non-existent-constant" } else { "non-existent-property" }, at);
 
                 return ANY;
@@ -1551,9 +1641,8 @@ impl Checker<'_> {
 
             return self.unknown("a property of another type");
         };
-        if self.declarations.members[member as usize].private
-            && self.declarations.members[member as usize].class != self.class
-        {
+        let owner = self.declarations.members[member as usize].class;
+        if self.declarations.members[member as usize].private && !self.shares(owner) {
             self.found("private-member", at);
         }
         let value = self.value_of(member);
@@ -1581,8 +1670,10 @@ impl Checker<'_> {
                     (slot, value)
                 }
                 (_, &[value]) => {
-                    let slot = (position < count).then_some(position);
-                    if position == count {
+                    let parameters = &self.declarations.members[member as usize].parameters;
+                    let variadic = parameters.last().is_some_and(|one| one.variadic);
+                    let slot = if position < count { Some(position) } else { variadic.then(|| count - 1) };
+                    if position == count && !variadic {
                         self.found("too-many-arguments", at);
                     }
                     position += 1;
@@ -1595,7 +1686,12 @@ impl Checker<'_> {
                 continue;
             };
             had[slot] = true;
-            let parameter = self.parameter_of(member, slot);
+            let mut parameter = self.parameter_of(member, slot);
+            // A variadic parameter takes one element at a time, or a whole list that is spread.
+            let spread = self.name(argument) != 0 && self.kind(argument) == NodeKind::PositionalArgument;
+            if self.declarations.members[member as usize].parameters[slot].variadic && !spread {
+                parameter = self.types.argument(parameter, 0);
+            }
             let wanted = self.apply(parameter, given);
             let got = self.value(value, wanted);
             self.learn(parameter, got, given);
@@ -1606,7 +1702,7 @@ impl Checker<'_> {
             .parameters
             .iter()
             .zip(&had)
-            .any(|(parameter, &had)| !had && !parameter.default);
+            .any(|(parameter, &had)| !had && !parameter.default && !parameter.variadic);
         if missing {
             self.found("too-few-arguments", at);
         }
@@ -1635,6 +1731,18 @@ impl Checker<'_> {
         let Some((member, mut given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             self.loose(arguments);
             if self.types.shape(of) == Shape::Class {
+                let class = self.types.all[of as usize].key;
+                if self.declarations.classes[class as usize].kind == NodeKind::Enum {
+                    match self.text(called) {
+                        b"cases" => return self.types.make(Shape::List, 0, &[of]),
+                        b"from" => return of,
+                        b"tryFrom" => return self.types.unite(of, NULL),
+                        _ => {}
+                    }
+                }
+                if self.open(class) {
+                    return self.unknown("a member of a class above");
+                }
                 self.found("non-existent-method", at);
 
                 return ANY;
@@ -1644,7 +1752,7 @@ impl Checker<'_> {
         };
         let owner = &self.declarations.members[member as usize];
         let (private, class, sort) = (owner.private, owner.class, owner.sort);
-        if private && class != self.class {
+        if private && !self.shares(class) {
             self.found("private-member", at);
         }
         if sort != Sort::Method && sort != Sort::Case {
@@ -1666,9 +1774,14 @@ impl Checker<'_> {
             self.learn(returned, wanted, &mut given);
         }
         self.given(member, arguments, &mut given, at);
-        let value = self.apply(returned, &given);
+        let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
+        }
+        if self.declarations.members[member as usize].is_async {
+            if let Some(promise) = self.prelude(b"Sharp\\Async") {
+                value = self.types.make(Shape::Class, promise, &[value]);
+            }
         }
 
         if optional && value != VOID { self.types.unite(value, NULL) } else { value }

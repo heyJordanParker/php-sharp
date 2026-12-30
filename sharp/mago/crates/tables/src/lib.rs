@@ -149,6 +149,9 @@ impl<'arena> Reader<'_, 'arena> {
             Node::LocalIdentifier(identifier) => self.source(identifier),
             Node::DirectVariable(variable) => self.source(variable),
             // What these say is in their text alone, since their keyword rows are left out.
+            // Whether an argument or a parameter is spread.
+            Node::PositionalArgument(argument) if argument.ellipsis.is_some() => self.tables.names.intern(b"..."),
+            Node::FunctionLikeParameter(parameter) if parameter.ellipsis.is_some() => self.tables.names.intern(b"..."),
             Node::Modifier(modifier) => self.source(modifier),
             Node::Literal(literal) => self.source(literal),
             Node::BinaryOperator(operator) => self.source(operator),
