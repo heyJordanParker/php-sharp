@@ -64,7 +64,7 @@ The last one ends the case, and costs verdicts: with it the 830 true laws are st
 - **The 40 small projects** end as before, and two that the lambda run did not end in 60 seconds, `q-merge-false` and `s-filter-twice`, now end at the count, open. `n-triple` is not about lists and ends open as before.
 - **The 830 true laws** are all proven, 843,223 steps, a median of 1.492 processor seconds in five runs on one thread, 11 percent above the lambda encoding.
 
-The false-twin and small-project runs above used the earlier count, 1,466,000, and the verdicts at 1,282,000 are not measured. The count itself is worked out from the quantified encoding's rate of 565,200 steps a second.
+The false-twin and small-project runs above used the earlier count, 1,466,000. At the count of 1,282,000 the 830 false twins gave the same verdicts, 821 refused and the same 9 open, and the same 1,283 printed value lines, and the 40 small projects the same verdicts, four open: `n-cubes`, `n-triple`, `q-merge-false` and `s-filter-twice`. The count is worked out from the quantified encoding's rate of 565,200 steps a second.
 
 ## What the laws cost, and what they do not
 
