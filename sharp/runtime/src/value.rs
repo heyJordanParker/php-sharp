@@ -173,8 +173,8 @@ pub(crate) struct Table {
     pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
     /// None for an object that takes part in no cycle.
     pub(crate) visit: Option<Visit>,
-    /// [`NUMBERED`] where each object holds its `Number` after its header, and [`LEADS`] where one can lead to others
-    /// that lead back to it, now or once it holds more.
+    /// [`NUMBERED`] where each object holds its `Number` after its header, [`LEADS`] where one can lead to others that
+    /// lead back to it, now or once it holds more, and [`HOLDS`] for a list that was made with its elements.
     pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
@@ -190,6 +190,8 @@ pub(crate) struct Table {
 /// The bits of [`Table::numbered`].
 const NUMBERED: usize = 1;
 const LEADS: usize = 2;
+/// Set where the memory of a list's object goes on past its body, with a place for elements.
+const HOLDS: usize = 4;
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
@@ -352,8 +354,10 @@ impl<T: Body> Object<T> {
     };
 
     /// The tables of an object that holds more in its own memory after its body.
-    const BESIDE: &'static Table = &Table { free: Self::free_beside, shared: Self::free_beside, ..*Self::TABLE };
-    const BESIDE_GREEN: &'static Table = &Table { free: Self::drop_beside, shared: Self::drop_beside, ..*Self::GREEN };
+    const BESIDE: &'static Table =
+        &Table { free: Self::free_beside, shared: Self::free_beside, numbered: HOLDS, ..*Self::TABLE };
+    const BESIDE_GREEN: &'static Table =
+        &Table { free: Self::drop_beside, shared: Self::drop_beside, numbered: LEADS | HOLDS, ..*Self::GREEN };
 
     unsafe extern "C" fn free_beside(object: NonNull<Header>) {
         if T::VISIT.is_some() {
@@ -1765,7 +1769,8 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
-    /// The elements there is room for from the start on, and 0 where they lie in the memory of the list's own object.
+    /// The elements there is room for from the start on, and 0 where they lie in the memory of the list's own object,
+    /// which has no more room. Where that has some, they start [`WITHIN`] the object: see [`Elements::are_within`].
     /// Where elements went from the front, it is negative, and holds how many went beside the room: see [`Elements::room`].
     capacity: isize,
 }
@@ -1774,6 +1779,13 @@ pub(crate) struct Elements<T> {
 /// code reads and writes it as well.
 const BEFORE: u32 = 40;
 const MOST_BEFORE: usize = (1 << (isize::BITS - 1 - BEFORE)) - 1;
+
+/// Where the elements start from their list's body on, in an object made with room for some.
+const WITHIN: usize = 32;
+
+/// The least bytes of elements that a list's own object has a place for. It then goes on past [`WITHIN`], so no other
+/// memory starts there once its elements moved out.
+const LEAST_BESIDE: usize = 16;
 
 /// The memory of a list's object, and where the elements after its body start.
 type Room<T> = (NonNull<Object<Elements<T>>>, NonNull<T>);
@@ -1900,7 +1912,23 @@ impl<T> Elements<T> {
 
     /// Whether the elements lie in the memory of the list's own object.
     fn are_beside(&self) -> bool {
-        self.are_beside_with(self.length)
+        self.are_beside_with(self.length) || self.are_within()
+    }
+
+    /// Whether the elements lie in the list's own object, which was made with room for more of them. Other memory may
+    /// start where they would lie past an object that ends before, so its table says whether it goes on so far.
+    fn are_within(&self) -> bool {
+        let (gone, room) = self.room();
+        let first = self.start.addr().get().wrapping_sub(gone * size_of::<T>());
+        let body = std::ptr::from_ref(self);
+        if room + gone == 0 || first != body.addr() + WITHIN {
+            return false;
+        }
+        // SAFETY: elements are the body of an object, whose header comes right before it. Those that are not lie in a
+        // longer one or on the stack, where nothing starts at that place.
+        let header = unsafe { &*body.byte_sub(offset_of!(Object<Self>, body)).cast::<Header>() };
+
+        header.table.get().numbered & HOLDS != 0
     }
 
     fn are_beside_with(&self, length: usize) -> bool {
@@ -2119,7 +2147,9 @@ impl<T: Element> List<T> {
         let own = size_of::<Object<Elements<T>>>();
         // SAFETY: the alignment is a power of two, and the size is small.
         let layout = unsafe {
-            std::alloc::Layout::from_size_align_unchecked(crate::allocator::whole(own + size), align_of::<Header>())
+            let whole = crate::allocator::whole(own + size.max(LEAST_BESIDE));
+
+            std::alloc::Layout::from_size_align_unchecked(whole, align_of::<Header>())
         };
         // SAFETY: the layout holds the object at least.
         let Some(object) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
@@ -2129,6 +2159,32 @@ impl<T: Element> List<T> {
         let start = unsafe { object.add(own) }.cast::<T>();
 
         Some((object.cast(), start))
+    }
+
+    /// A list of no element, in whose object there is room for `count` of them where they take at most `most` bytes.
+    fn with_room(count: usize, most: usize) -> Option<Self> {
+        let size = count.checked_mul(size_of::<T>()).filter(|&size| size > 0 && size <= most)?;
+        if align_of::<T>() > align_of::<Header>() {
+            return None;
+        }
+        let own = offset_of!(Object<Elements<T>>, body) + WITHIN;
+        // SAFETY: the alignment is a power of two, and the size is small.
+        let layout = unsafe {
+            std::alloc::Layout::from_size_align_unchecked(crate::allocator::whole(own + size), align_of::<Header>())
+        };
+        // SAFETY: the layout holds the object at least.
+        let Some(object) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        // SAFETY: the memory goes on for the elements from here.
+        let start = unsafe { object.add(own) }.cast::<T>();
+        let table = if T::COUNTS { Object::<Elements<T>>::BESIDE_GREEN } else { Object::<Elements<T>>::BESIDE };
+        let header = Header { holders: Cell::new(1), table: TableCell::new(table) };
+        let object = object.cast::<Object<Elements<T>>>();
+        // SAFETY: the memory is the object's, and nothing else names it.
+        unsafe { object.write(Object { header, body: Elements { start, length: 0, capacity: count.cast_signed() } }) };
+
+        Some(Self(Reference(object.cast()), PhantomData))
     }
 
     /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
@@ -2425,13 +2481,16 @@ macro_rules! rooms {
         /// A `List` of no element with room for `count` of them.
         #[unsafe(no_mangle)]
         pub extern "C" fn $room(count: usize) -> List<$element> {
-            List::new(Vec::with_capacity(count))
+            List::with_room(count, BESIDE).unwrap_or_else(|| List::new(Vec::with_capacity(count)))
         }
 
         /// A `List` of no element that takes at most `count` of them, with room for all where they are many.
         #[unsafe(no_mangle)]
         pub extern "C" fn $most(count: usize) -> List<$element> {
-            List::new(if count >= MANY { Vec::with_capacity(count) } else { Vec::new() })
+            let few = || List::with_room(count, SPARED);
+            let many = || List::new(if count >= MANY { Vec::with_capacity(count) } else { Vec::new() });
+
+            few().unwrap_or_else(many)
         }
 
         /// A `List` of no element, before a loop that counts `from` up to `to` and adds `times` elements in each turn,
@@ -2440,7 +2499,9 @@ macro_rules! rooms {
         pub extern "C" fn $counted(to: i64, from: i64, times: i64, more: i64) -> List<$element> {
             let count = to.saturating_sub(from).clamp(0, MOST_COUNTED).saturating_mul(times).saturating_add(more);
 
-            List::new(Vec::with_capacity(usize::try_from(count).unwrap_or(0)))
+            let count = usize::try_from(count).unwrap_or(0);
+
+            List::with_room(count, BESIDE).unwrap_or_else(|| List::new(Vec::with_capacity(count)))
         }
 
         #[unsafe(no_mangle)]
@@ -2452,6 +2513,9 @@ macro_rules! rooms {
         }
     )* };
 }
+
+/// The most bytes a list has room for that may take none of them.
+const SPARED: usize = 128;
 
 /// How many elements a `List` has room for ahead of knowing how many it takes.
 const MANY: usize = 1024;
