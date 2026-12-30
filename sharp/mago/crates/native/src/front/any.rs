@@ -27,6 +27,7 @@ use super::stored;
 use super::tuple_type;
 use super::type_of::type_text;
 use crate::mir;
+use crate::mir::Element;
 use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
@@ -236,7 +237,7 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
 
-                Ok(mir::Expression::Collected(shape, Box::new(written)))
+                Ok(mir::Expression::Collected(shape_of_held(shape, kind), Box::new(written)))
             }
             _ => self.refuse(expression, "A value of this type as an `Any`"),
         }
@@ -261,18 +262,19 @@ impl<'program> Front<'program, '_> {
         let shape = self
             .concrete(self.checked.types().expression_type(expression), body.arguments)
             .and_then(|found| any_shape(&found));
-        let collected =
-            |written: mir::Expression| shape.map(|shape| mir::Expression::Collected(shape, Box::new(written)));
+        let collected = |written: mir::Expression, kind| {
+            shape.map(|shape| mir::Expression::Collected(shape_of_held(shape, kind), Box::new(written)))
+        };
         if let Some((read, kind)) = named {
             return Ok(match kind {
                 Type::Mixed => Some(read),
-                Type::List(_) | Type::Table { .. } => collected(read),
+                Type::List(_) | Type::Table { .. } => collected(read, kind),
                 _ => None,
             });
         }
         match self.type_of(body, expression) {
             Ok(Type::Mixed) => Ok(Some(self.expression(body, expression)?)),
-            Ok(Type::List(_) | Type::Table { .. }) => Ok(collected(self.expression(body, expression)?)),
+            Ok(kind @ (Type::List(_) | Type::Table { .. })) => Ok(collected(self.expression(body, expression)?, kind)),
             _ => Ok(None),
         }
     }
@@ -679,6 +681,15 @@ fn within(held: &Concrete, wanted: &Concrete) -> bool {
         }
         (held, Concrete::Nullable(taken)) => within(held, taken),
         _ => false,
+    }
+}
+
+/// The shape of a collection held as `kind`. A native such as `preg_split` gives a `List` of `string`s or `false`, which
+/// the checker types as any value.
+fn shape_of_held(shape: Vec<u8>, kind: Type) -> Vec<u8> {
+    match kind {
+        Type::List(Element::Counted) if shape == b"a" => b"Ls".to_vec(),
+        _ => shape,
     }
 }
 

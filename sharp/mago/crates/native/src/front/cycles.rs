@@ -35,7 +35,12 @@ pub(super) fn reach(field: &Concrete, made: impl Fn(&Instance) -> Vec<usize>) ->
     let mut pending = vec![field];
     while let Some(kind) = pending.pop() {
         match kind {
-            Concrete::Object(instance) => reach.classes.extend(made(instance)),
+            Concrete::Object(instance) => {
+                let classes = made(instance);
+                // The library's own classes and interfaces, as `Throwable`, have objects that no class of the program made.
+                reach.program |= classes.is_empty();
+                reach.classes.extend(classes);
+            }
             Concrete::Tuple(elements) => pending.extend(elements),
             Concrete::List(inner) | Concrete::Nullable(inner) | Concrete::Set(inner) => pending.push(inner),
             Concrete::Map(key, value) => pending.extend([key.as_ref(), value.as_ref()]),
@@ -77,6 +82,12 @@ pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: 
                 edges.extend(reach.classes.iter().map(|&to| (to, changes)));
                 edges.extend(reach.program.then_some((program, changes)));
                 edges.extend(reach.any.then_some((any, changes)));
+            }
+            // The exception it was caused by, which it is given as it is made, is of any class, one of the library's too,
+            // which holds one in turn.
+            if layout.exception.is_some() {
+                let thrown = classes.iter().enumerate().filter(|(_, class)| class.exception.is_some());
+                edges.extend(thrown.map(|(to, _)| (to, false)));
             }
 
             edges

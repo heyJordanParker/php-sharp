@@ -1908,7 +1908,8 @@ impl Tables {
                             equality_functions.push((function, written));
                         }
                     }
-                    if template.file == entry.as_bytes()
+                    if !tests
+                        && template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && (taken.parameters.is_empty() || entry == web::ENTRY)
                         && (matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
