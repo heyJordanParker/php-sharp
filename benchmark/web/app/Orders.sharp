@@ -1,0 +1,33 @@
+namespace App;
+
+import Sharp.Net.HttpResponse;
+
+public class Orders
+{
+    private List<Order> orders(int count)
+    {
+        List<Order> orders = [];
+        for (let id = 1; id <= count; id++) {
+            orders.add(this.order(id));
+        }
+
+        return orders;
+    }
+
+    private Order order(int id) =>
+        new Order(id, `Customer ${id}`, (float) id * 1.25, id % 2 == 0, ["lamp", `chair ${id}`]);
+
+    internal HttpResponse all() => HttpResponse.json(this.orders(100));
+
+    internal HttpResponse show(int id) => HttpResponse.json(this.order(id));
+
+    internal HttpResponse page()
+    {
+        let rows = "";
+        for (const order of this.orders(100)) {
+            rows += `<tr><td>${order.id}</td><td>${order.customer}</td><td>${order.total}</td></tr>\n`;
+        }
+
+        return HttpResponse.text(`<table>\n${rows}</table>\n`);
+    }
+}

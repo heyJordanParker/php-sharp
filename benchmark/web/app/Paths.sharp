@@ -1,0 +1,14 @@
+namespace App;
+
+import Sharp.Net.RoutePath;
+
+internal static class Paths
+{
+    internal static RoutePath<HomeRoute> home { get; } = new RoutePath<HomeRoute>("/");
+
+    internal static RoutePath<HomeRoute> orders { get; } = new RoutePath<HomeRoute>("/orders");
+
+    internal static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
+
+    internal static RoutePath<HomeRoute> page { get; } = new RoutePath<HomeRoute>("/page");
+}

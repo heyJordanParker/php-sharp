@@ -1,0 +1,21 @@
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(
+        private Orders orders,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(Paths.home, (HttpContext c, HomeRoute route) => HttpResponse.text("Hello from the shop."))
+            .get(Paths.orders, (HttpContext c, HomeRoute route) => this.orders.all())
+            .get(Paths.order, (HttpContext c, OrderRoute route) => this.orders.show(route.id))
+            .get(Paths.page, (HttpContext c, HomeRoute route) => this.orders.page());
+    }
+}
