@@ -1,5 +1,7 @@
 namespace Sharp.Time;
 
+import Sharp.Internal.Digits;
+
 public struct Date : string
 {
     public string value => this.toString();
@@ -89,12 +91,20 @@ public struct Date : string
 
     private static Date? read(string text)
     {
-        if (global.preg_match("/\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z/", text) != 1) {
+        return global.strlen(text) == 10 ? Date.start(text) : null;
+    }
+
+    internal static Date? start(string text)
+    {
+        if (
+            Digits.at(text, 0, 4) is not int year
+            || !Digits.isMarked(text, 4, "-")
+            || Digits.at(text, 5, 2) is not int month
+            || !Digits.isMarked(text, 7, "-")
+            || Digits.at(text, 8, 2) is not int day
+        ) {
             return null;
         }
-        const year = Int.parse(global.substr(text, 0, 4)).unwrap();
-        const month = Int.parse(global.substr(text, 5, 2)).unwrap();
-        const day = Int.parse(global.substr(text, 8, 2)).unwrap();
 
         return month >= 1 && month <= 12 && day >= 1 && day <= Date.daysInMonth(year, month)
             ? new Date(year, month, day)

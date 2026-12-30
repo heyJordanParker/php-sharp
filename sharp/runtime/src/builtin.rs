@@ -27,6 +27,7 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::push_int;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -1024,6 +1025,29 @@ mod text {
         found.map_or(-1, i64::from)
     }
 
+    /// Whether the text is characters of the class alone, `StringMembers.matched`, or null where it is not UTF-8. Each
+    /// character of most texts is one byte, whose class is known without a pattern.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_matched(text: Taken, class: Taken) -> super::MaybeInt {
+        let is_one: Option<fn(&u8) -> bool> = match &**class {
+            b"\\p{L}" => Some(u8::is_ascii_alphabetic),
+            b"\\p{Nd}" => Some(u8::is_ascii_digit),
+            b"\\p{L}\\p{Nd}" => Some(u8::is_ascii_alphanumeric),
+            b"\\p{Lu}" => Some(u8::is_ascii_uppercase),
+            b"\\p{Ll}" => Some(u8::is_ascii_lowercase),
+            _ => None,
+        };
+        if let Some(is_one) = is_one
+            && text.is_ascii()
+        {
+            return super::MaybeInt { int: i64::from(!text.is_empty() && text.iter().all(is_one)), there: true };
+        }
+        let pattern = [b"/\\A[", &**class, b"]+\\z/u"].concat();
+        let found = quietly(|warn| pcre::preg_match(&pattern, &text, warn).map(|found| found.is_some()));
+
+        super::MaybeInt { int: i64::from(matches!(found, Ok(true))), there: found.is_ok() }
+    }
+
     thread_local! {
         /// What the thread's last `sharp_preg_match_groups` or `sharp_preg_match_sets` matched, until it is taken.
         static GROUPS: Cell<Option<Keyed>> = const { Cell::new(None) };
@@ -1580,4 +1604,84 @@ pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
         .and_then(|text| text.parse::<f64>().ok())
         .filter(|float| float.is_finite())
         .unwrap_or(f64::NAN)
+}
+
+/// `Int.format`: the `int` with `separator` between each three digits.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_format(value: i64, separator: ManuallyDrop<Text>) -> Text {
+    let mut digits = Vec::with_capacity(20);
+    push_int(&mut digits, value);
+    let sign = usize::from(value < 0);
+    let first = (digits.len() - sign - 1) % 3 + 1 + sign;
+    let mut written = Vec::with_capacity(digits.len() + separator.len() * 6);
+    written.extend_from_slice(&digits[..first]);
+    for group in digits[first..].chunks_exact(3) {
+        written.extend_from_slice(&separator);
+        written.extend_from_slice(group);
+    }
+
+    Text::new(written)
+}
+
+/// `Int.toHex`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_hex(value: i64) -> Text {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut written = [0; 17];
+    let mut start = written.len();
+    let mut left = value.unsigned_abs();
+    loop {
+        start -= 1;
+        written[start] = DIGITS[(left & 15) as usize];
+        left >>= 4;
+        if left == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        start -= 1;
+        written[start] = b'-';
+    }
+
+    Text::of(&written[start..])
+}
+
+/// `Date.padded`: the number with zeros before it, up to `width` digits.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
+    let mut zeros = 0;
+    while width - zeros > 1 && 10i64.checked_pow((width - zeros - 1) as u32).is_none_or(|least| value < least) {
+        zeros += 1;
+    }
+    let mut written = Vec::with_capacity(24);
+    written.resize(zeros as usize, b'0');
+    push_int(&mut written, value);
+
+    Text::of(&written)
+}
+
+/// `Digits.at`: the number that `count` digits from `start` write, or null where there are not as many.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_digits_at(text: ManuallyDrop<Text>, start: i64, count: i64) -> MaybeInt {
+    let digits = text.get(start as usize..(start + count) as usize);
+    let Some(digits) = digits.filter(|digits| digits.iter().all(u8::is_ascii_digit)) else {
+        return MaybeInt { int: 0, there: false };
+    };
+    let int = digits.iter().fold(0i64, |int, digit| int.wrapping_mul(10).wrapping_add(i64::from(digit - b'0')));
+
+    MaybeInt { int, there: true }
+}
+
+/// `Digits.from`: how many digits stand from `start` on.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_digits_from(text: ManuallyDrop<Text>, start: i64) -> i64 {
+    let rest = text.get(start as usize..).unwrap_or_default();
+
+    rest.iter().take_while(|byte| byte.is_ascii_digit()).count() as i64
+}
+
+/// `Digits.isMarked`: whether the byte at the place is the one of `mark`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_is_marked(text: ManuallyDrop<Text>, at: i64, mark: ManuallyDrop<Text>) -> bool {
+    text.get(at as usize).is_some_and(|byte| mark.first() == Some(byte))
 }

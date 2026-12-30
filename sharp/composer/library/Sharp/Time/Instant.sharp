@@ -1,5 +1,7 @@
 namespace Sharp.Time;
 
+import Sharp.Internal.Digits;
+
 public struct Instant : string
 {
     public string value => this.toString();
@@ -84,21 +86,45 @@ public struct Instant : string
 
     private static Instant? read(string text)
     {
-        Map<int|string, string> found = [:];
-        const pattern =
-            "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,9}))?(?:Z|[+-](?:0[0-9]|1[0-8]):[0-5][0-9])\\z/";
-        if (global.preg_match(pattern, text, found) != 1 || Date.parse(found[1] ?? "").ok() is not Date date) {
+        if (
+            Date.start(text) is not Date date
+            || !Digits.isMarked(text, 10, "T")
+            || Digits.at(text, 11, 2) is not int hour
+            || !Digits.isMarked(text, 13, ":")
+            || Digits.at(text, 14, 2) is not int minute
+            || !Digits.isMarked(text, 16, ":")
+            || Digits.at(text, 17, 2) is not int second
+            || hour > 23
+            || minute > 59
+            || second > 59
+        ) {
             return null;
         }
-        const seconds =
-            Int.parse(found[2] ?? "").unwrap() * 3600
-                + Int.parse(found[3] ?? "").unwrap() * 60
-                + Int.parse(found[4] ?? "").unwrap();
+        const fraction = Digits.isMarked(text, 19, ".") ? Digits.from(text, 20) : 0;
+        const end = Digits.isMarked(text, 19, ".") ? 20 + fraction : 19;
+        if (end == 20 || fraction > 9 || !Instant.isOffset(text, end)) {
+            return null;
+        }
 
         return new Instant(
-            date.epochDay * 86400 + seconds - Instant.offsetSeconds(text),
-            Duration.fractionNanoseconds(found[5] ?? ""),
+            date.epochDay * 86400 + hour * 3600 + minute * 60 + second - Instant.offsetSeconds(text),
+            fraction == 0 ? 0 : Duration.fractionNanoseconds(global.substr(text, 20, fraction)),
         );
+    }
+
+    private static bool isOffset(string text, int start)
+    {
+        if (Digits.isMarked(text, start, "Z")) {
+            return global.strlen(text) == start + 1;
+        }
+
+        return (Digits.isMarked(text, start, "+") || Digits.isMarked(text, start, "-"))
+            && global.strlen(text) == start + 6
+            && Digits.isMarked(text, start + 3, ":")
+            && Digits.at(text, start + 1, 2) is int hours
+            && Digits.at(text, start + 4, 2) is int minutes
+            && hours <= 18
+            && minutes <= 59;
     }
 
     internal static int offsetSeconds(string text)
