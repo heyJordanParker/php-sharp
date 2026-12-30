@@ -9248,6 +9248,34 @@ impl<'program, 'check> Front<'program, 'check> {
         ))
     }
 
+    /// Whether the expression runs none of the program's code and changes nothing, so it gives the same once more.
+    fn gives_the_same(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        match expression.unparenthesized() {
+            Expression::Literal(_) | Expression::ConstantAccess(_) => true,
+            Expression::Binary(binary) => {
+                (binary.operator.is_arithmetic() || binary.operator.is_bitwise())
+                    && self.gives_the_same(body, binary.lhs)
+                    && self.gives_the_same(body, binary.rhs)
+            }
+            Expression::Access(Access::Property(access)) => {
+                let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+                    return false;
+                };
+                let is_field = self
+                    .class_of(body, access.object)
+                    .is_some_and(|instance| self.accessor(body.tables, &instance, name.value).is_none());
+
+                is_field && self.gives_the_same(body, access.object)
+            }
+            Expression::Call(Call::Method(call)) => {
+                matches!(&call.method, ClassLikeMemberSelector::Identifier(name) if name.value == b"count")
+                    && self.is_list(body, call.object)
+                    && self.gives_the_same(body, call.object)
+            }
+            _ => false,
+        }
+    }
+
     /// Where the `List` that `expression` reads is held.
     fn place(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         Ok(match expression.unparenthesized() {
@@ -9273,7 +9301,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 // Its index is read once more by a write that reads the value first, so it runs nothing.
                 if self.is_list(body, access.array)
                     && self.holds_lists_of_values(body, access.array)
-                    && matches!(access.index.unparenthesized(), Expression::Literal(_) | Expression::ConstantAccess(_)) =>
+                    && self.gives_the_same(body, access.index) =>
             {
                 let outer = self.place(body, access.array)?;
                 let list = self.expression(body, access.array)?;
