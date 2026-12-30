@@ -2328,7 +2328,6 @@ impl Tables {
                 name: b"singletons".to_vec(),
                 fields: kept.fields,
                 late: Vec::new(),
-                late_clones: Vec::new(),
                 methods: vec![None; slots.len()],
                 cases: vec![Vec::new()],
                 exception: None,
@@ -2732,7 +2731,6 @@ impl Tables {
             let cyclic = cycles::holds_objects(&fields);
             let class = mir::Class {
                 late: Vec::new(),
-                late_clones: Vec::new(),
                 name: name.to_vec(),
                 fields,
                 methods,
