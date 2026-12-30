@@ -1513,7 +1513,10 @@ fn numbers<'context>(
         let taken = taken.ok_or(Failure::new("a number is missing"))?;
         builder.build_return(Some(&taken))?;
     } else {
-        take_own(context, &builder, take, layout, list)?;
+        let highest = module
+            .get_global("sharp_handles_last")
+            .unwrap_or_else(|| module.add_global(number, None, "sharp_handles_last"));
+        take_own(context, &builder, take, layout, list, highest.as_pointer_value())?;
     }
 
     let word = context.i64_type();
@@ -1571,8 +1574,8 @@ fn give_own<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let number = context.i32_type();
     let one = number.const_int(1, false);
-    let count = builder.build_struct_gep(layout, list, 1, "")?;
-    let room = builder.build_struct_gep(layout, list, 2, "")?;
+    let count = builder.build_struct_gep(layout, list, 0, "")?;
+    let room = builder.build_struct_gep(layout, list, 1, "")?;
     let given = builder.build_load(number, count, "")?.into_int_value();
     let has = builder.build_load(number, room, "")?.into_int_value();
     let full = builder.build_int_compare(IntPredicate::EQ, given, has, "")?;
@@ -1581,7 +1584,7 @@ fn give_own<'context>(
     builder.build_call(grow, &[], "")?;
     builder.build_unconditional_branch(room_for)?;
     builder.position_at_end(room_for);
-    let numbers = builder.build_struct_gep(layout, list, 3, "")?;
+    let numbers = builder.build_struct_gep(layout, list, 2, "")?;
     let numbers = builder.build_load(pointer, numbers, "")?.into_pointer_value();
     // SAFETY: the list has room for one more than it holds.
     let slot = unsafe { builder.build_gep(number, numbers, &[given], "")? };
@@ -1599,25 +1602,26 @@ fn take_own<'context>(
     take: FunctionValue<'context>,
     layout: StructType<'context>,
     list: PointerValue<'context>,
+    highest: PointerValue<'context>,
 ) -> Result<(), Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let number = context.i32_type();
     let one = number.const_int(1, false);
     let new = context.append_basic_block(take, "new");
     let back = context.append_basic_block(take, "back");
-    let highest = builder.build_struct_gep(layout, list, 0, "")?;
-    let count = builder.build_struct_gep(layout, list, 1, "")?;
+    let count = builder.build_struct_gep(layout, list, 0, "")?;
     let given = builder.build_load(number, count, "")?.into_int_value();
     let none = builder.build_int_compare(IntPredicate::EQ, given, number.const_zero(), "")?;
     builder.build_conditional_branch(none, new, back)?;
     builder.position_at_end(new);
-    let next = builder.build_int_add(builder.build_load(number, highest, "")?.into_int_value(), one, "")?;
-    builder.build_store(highest, next)?;
+    // One counter for the process, so two threads never give their objects the same number.
+    let before = builder.build_atomicrmw(AtomicRMWBinOp::Add, highest, one, AtomicOrdering::Monotonic)?;
+    let next = builder.build_int_add(before, one, "")?;
     builder.build_return(Some(&next))?;
     builder.position_at_end(back);
     let given = builder.build_int_sub(given, one, "")?;
     builder.build_store(count, given)?;
-    let numbers = builder.build_struct_gep(layout, list, 3, "")?;
+    let numbers = builder.build_struct_gep(layout, list, 2, "")?;
     let numbers = builder.build_load(pointer, numbers, "")?.into_pointer_value();
     // SAFETY: the list holds `count` numbers that were given.
     let slot = unsafe { builder.build_gep(number, numbers, &[given], "")? };

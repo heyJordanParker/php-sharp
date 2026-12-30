@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::fence;
@@ -1659,10 +1660,13 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The highest number any object of the process has taken, so no two objects that live at once share one.
+#[unsafe(export_name = "sharp_handles_last")]
+static LAST_HANDLE: AtomicU32 = AtomicU32::new(0);
+
 /// This thread's numbers of its objects, as `handles.c` lays them out and compiled code reads them.
 #[repr(C)]
 struct Handles {
-    last: u32,
     count: u32,
     room: u32,
     back: *mut u32,
@@ -1670,12 +1674,7 @@ struct Handles {
 
 pub const HANDLES: Layout = Layout {
     name: "handles",
-    offsets: &[
-        offset_of!(Handles, last),
-        offset_of!(Handles, count),
-        offset_of!(Handles, room),
-        offset_of!(Handles, back),
-    ],
+    offsets: &[offset_of!(Handles, count), offset_of!(Handles, room), offset_of!(Handles, back)],
     size: Some(size_of::<Handles>()),
 };
 
@@ -1710,9 +1709,7 @@ pub extern "C" fn take_handle() -> u32 {
         // SAFETY: no other reference to the list lives.
         let handles = unsafe { &mut *list };
         if handles.count == 0 {
-            handles.last += 1;
-
-            handles.last
+            LAST_HANDLE.fetch_add(1, Ordering::Relaxed) + 1
         } else {
             handles.count -= 1;
             // SAFETY: `back` holds `count` numbers that were given.
