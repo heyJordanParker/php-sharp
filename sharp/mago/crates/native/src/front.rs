@@ -7583,8 +7583,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
                 MethodBody::Expression(arrow) if returns.is_some() => {
                     self.any_items.set(body.any_items);
-                    let value = self.expression_as(&mut body, arrow.expression, returns)?;
-                    vec![mir::Statement::Return(Some(value))]
+                    vec![self.returned(&mut body, arrow.expression, returns)?]
                 }
                 MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
                 // The one native body of the standard library that compiles.
@@ -7608,7 +7607,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             Code::Value(value) => {
                 self.any_items.set(body.any_items);
-                vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))]
+                vec![self.returned(&mut body, value, returns)?]
             }
             Code::Effect(value) => vec![self.effect(&mut body, value)?],
             Code::Lazy(value) => {
@@ -9419,6 +9418,20 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// What a `throw` throws.
+    /// Gives the value after `=>`, or throws where it is a `throw`.
+    fn returned(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'_>,
+        returns: Option<Type>,
+    ) -> Result<mir::Statement, Unsupported> {
+        if matches!(value.unparenthesized(), Expression::Throw(_)) {
+            return self.effect(body, value);
+        }
+
+        Ok(mir::Statement::Return(Some(self.expression_as(body, value, returns)?)))
+    }
+
     /// One side of a ternary of the type, which may throw in place of a value.
     fn branch(&self, body: &mut Body<'_>, side: &Expression<'_>, kind: Type) -> Result<mir::Expression, Unsupported> {
         if let Expression::Throw(throw) = side.unparenthesized() {
@@ -13918,8 +13931,7 @@ impl<'program, 'check> Front<'program, 'check> {
         statements.append(&mut self.shared_parameters(&mut inner, &declared));
         match code {
             Lambda::Value(value) if returns.is_some() => {
-                let value = self.expression_as(&mut inner, value, returns)?;
-                statements.push(mir::Statement::Return(Some(value)));
+                statements.push(self.returned(&mut inner, value, returns)?);
             }
             Lambda::Value(value) => statements.push(self.effect(&mut inner, value)?),
             Lambda::Block(block) => {
