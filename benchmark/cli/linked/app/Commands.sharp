@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const numbers = new Chain<int>();
+        let seed = 23;
+        for (let index = 0; index < 200000; index++) {
+            seed = seed * 16807 % 2147483647;
+            numbers.push(seed % 1000);
+        }
+        numbers.reverse();
+        const removed = numbers.removeWhere((int number) => number % 3 == 0);
+        const list = numbers.toList();
+        this.console.writeLine(`${removed} gone, ${numbers.count} left, ${list[0]} to ${list[numbers.count - 1]}`);
+        const names = new Chain<string>();
+        for (let index = 0; index < 50000; index++) {
+            names.push(`name ${index * 7 % 50000}`);
+        }
+        names.reverse();
+        this.console.writeLine(`${names.removeWhere((string name) => name.endsWith("5"))} gone, ${names.toList()[1]}`);
+    }
+}

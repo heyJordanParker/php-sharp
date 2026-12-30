@@ -1,0 +1,31 @@
+namespace App;
+
+internal class Knapsack
+{
+    private Map<State, int> known = [:];
+
+    internal Knapsack(
+        private List<int> weights,
+        private List<int> values,
+    ) {}
+
+    internal int states => this.known.count();
+
+    internal int best(int item, int room)
+    {
+        if (item == this.weights.count()) {
+            return 0;
+        }
+        if (this.known.get(new State(item, room)) is int found) {
+            return found;
+        }
+        let best = this.best(item + 1, room);
+        const weight = this.weights[item];
+        if (weight <= room) {
+            best = Math.max(best, this.values[item] + this.best(item + 1, room - weight));
+        }
+        this.known[new State(item, room)] = best;
+
+        return best;
+    }
+}

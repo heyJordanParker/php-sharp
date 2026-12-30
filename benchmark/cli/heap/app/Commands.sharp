@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const jobs = new Heap<Job>(
+            (Job one, Job other) => one.priority > other.priority || one.priority == other.priority && one.due < other.due,
+        );
+        let seed = 91;
+        let late = 0;
+        let last = "";
+        for (let time = 0; time < 60000; time++) {
+            seed = seed * 16807 % 2147483647;
+            jobs.push(new Job(`job ${time}`, seed % 10, time + seed / 128 % 500));
+            if (time % 3 == 2) {
+                const job = jobs.pop();
+                last = job.name;
+                if (job.due < time) {
+                    late++;
+                }
+            }
+        }
+        this.console.writeLine(`${jobs.count} left, ${late} late, ${last}`);
+        const numbers = new Heap<int>((int one, int other) => one < other);
+        for (let index = 0; index < 100000; index++) {
+            seed = seed * 16807 % 2147483647;
+            numbers.push(seed);
+        }
+        let sum = 0;
+        for (let index = 0; index < 50000; index++) {
+            sum = (sum * 31 + numbers.pop()) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${numbers.pop()}`);
+    }
+}
