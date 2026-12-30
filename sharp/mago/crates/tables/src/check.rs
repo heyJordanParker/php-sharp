@@ -1617,9 +1617,12 @@ impl Checker<'_> {
         (of, false, nullable && guarded)
     }
 
-    /// Whether the body being checked reads the private members of `class`.
+    /// Whether the body being checked reads the private members of `class`. The measured project holds several copies
+    /// of one library, so a class is known by its name.
     fn shares(&self, class: u32) -> bool {
-        self.declarations.classes[class as usize].outer == self.declarations.classes[self.class as usize].outer
+        let outer = |one: u32| &self.declarations.classes[self.declarations.classes[one as usize].outer as usize];
+
+        outer(class).name == outer(self.class).name
     }
 
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
