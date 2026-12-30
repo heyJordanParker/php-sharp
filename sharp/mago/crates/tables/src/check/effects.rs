@@ -300,15 +300,13 @@ impl Checker<'_> {
     /// its namespaces holds it, spec section 29.
     pub(super) fn standard_effect(&mut self, called: Name) -> Option<u32> {
         let short = self.text(called).to_vec();
-        let found = (1..self.declarations.classes.len() as u32).find(|&class| {
+        (1..self.declarations.classes.len() as u32).find(|&class| {
             let full = self.text(self.declarations.classes[class as usize].name);
 
             full.starts_with(b"Sharp\\")
                 && full.rsplit(|&byte| byte == b'\\').next() == Some(short.as_slice())
                 && self.declares_effect(class)
-        });
-
-        found
+        })
     }
 
     /// The effects the `uses` of `member` lists.
