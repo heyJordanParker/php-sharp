@@ -390,6 +390,16 @@ pub struct PlainChild {
     pub properties: Vec<(usize, mir::FunctionId, mir::FunctionId)>,
 }
 
+/// A PHP# interface a class of plain PHP may implement, with the place of each of its methods in a class's table.
+#[derive(Debug)]
+pub struct PlainInterface {
+    /// The name the PHP compiler knows the interface by, as [`stub_name`] writes it.
+    pub name: Vec<u8>,
+    /// Each method by its lowercase name, with its column in a class's table, what it takes after its object and what it
+    /// gives.
+    pub methods: Vec<(Vec<u8>, usize, Vec<Type>, Option<Type>)>,
+}
+
 /// The class of plain PHP that the class `key` extends, through the classes of the program above it.
 fn plain_root<'declared>(declared: &'declared [Declared], key: &[u8]) -> Option<&'declared [u8]> {
     let mut key = key;
@@ -454,6 +464,29 @@ impl Tables {
         }
 
         Some((signature.id, taken))
+    }
+
+    /// Each interface of the program with a method a call goes through, with the columns of its methods.
+    #[must_use]
+    pub fn plain_interfaces(&self) -> Vec<PlainInterface> {
+        let mut found: Vec<PlainInterface> = Vec::new();
+        for ((instance, method), slot) in &self.slots {
+            if !instance.arguments.is_empty() {
+                continue;
+            }
+            let name = stub_name(&instance.class);
+            let held = (method.to_ascii_lowercase(), slot.index, slot.parameters.clone(), slot.returns);
+            match found.iter_mut().find(|interface| interface.name == name) {
+                Some(interface) => interface.methods.push(held),
+                None => found.push(PlainInterface { name, methods: vec![held] }),
+            }
+        }
+        for interface in &mut found {
+            interface.methods.sort();
+        }
+        found.sort_by(|left, right| left.name.cmp(&right.name));
+
+        found
     }
 
     /// Each class of the program that extends a class of plain PHP, with the functions the plain PHP's code runs for

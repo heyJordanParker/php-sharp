@@ -4,7 +4,7 @@
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
-use crate::front::PlainChild;
+use crate::front::{PlainChild, PlainInterface};
 use crate::mir::Catch;
 use crate::mir::Class;
 use crate::mir::ClassCheck;
@@ -540,6 +540,7 @@ pub fn join(
     mut functions: Vec<Function>,
     slots: &[(Vec<u8>, Vec<u8>, usize)],
     children: &[PlainChild],
+    interfaces: &[PlainInterface],
 ) -> Program {
     let base = Offsets {
         classes: program.classes.len(),
@@ -581,12 +582,87 @@ pub fn join(
     for child in children {
         extend(&mut program, base, slots, child);
     }
+    implement(&mut program, base, interfaces);
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or(0);
     for class in &mut program.classes {
         class.methods.resize(width, None);
     }
 
     program
+}
+
+/// Each class of the packages that implements an interface of the program runs the method of the same name for the
+/// interface's slot of it, as the program's own classes do.
+fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterface]) {
+    let package = base.classes..program.classes.len();
+    let functions: HashMap<Vec<u8>, FunctionId> = program.functions[base.functions..]
+        .iter()
+        .enumerate()
+        .map(|(at, function)| (function.name.to_ascii_lowercase(), FunctionId(base.functions + at)))
+        .collect();
+    let mut added = Vec::new();
+    for at in package {
+        let class = &program.classes[at];
+        if class.interface || class.name.ends_with(b"::") {
+            continue;
+        }
+        let own = [class.name.to_ascii_lowercase(), b"::".to_vec()].concat();
+        let mut filled = Vec::new();
+        for interface in interfaces {
+            if !class.above.iter().any(|held| held.eq_ignore_ascii_case(&interface.name)) {
+                continue;
+            }
+            for (name, column, parameters, returns) in &interface.methods {
+                let found = functions.get(&[own.clone(), name.clone()].concat()).copied().or_else(|| {
+                    class.inherited.iter().find(|(held, _)| held.eq_ignore_ascii_case(name)).map(|(_, id)| *id)
+                });
+                let Some(target) =
+                    found.filter(|target| program.functions[target.0].parameters == parameters.len() + 1)
+                else {
+                    continue;
+                };
+                let number = program.functions.len() + added.len();
+                added.push(slotted(target, parameters, *returns));
+                filled.push((*column, FunctionId(number)));
+            }
+        }
+        let class = &mut program.classes[at];
+        for (column, function) in filled {
+            if class.methods.len() <= column {
+                class.methods.resize(column + 1, None);
+            }
+            class.methods[column] = Some(function);
+        }
+    }
+    program.functions.extend(added);
+}
+
+/// The function that takes what the interface's slot takes and runs the method, which takes and gives a value of any
+/// type for each.
+fn slotted(target: FunctionId, parameters: &[Type], returns: Option<Type>) -> Function {
+    let mut locals = vec![Type::Object];
+    locals.extend(parameters);
+    let arguments = locals.iter().enumerate().map(|(at, kind)| {
+        let held = Expression::Local(Local(at));
+        if at == 0 || *kind == Type::Mixed { held } else { Expression::Boxed(*kind, Box::new(held)) }
+    });
+    let call = Expression::Call(target, arguments.collect());
+    let body = match returns {
+        None => vec![Statement::Evaluate(call)],
+        Some(Type::Mixed) => vec![Statement::Return(Some(call))],
+        Some(Type::Object) => vec![Statement::Return(Some(Expression::Unboxed(Type::Object, Box::new(call))))],
+        Some(kind) => vec![Statement::Return(Some(Expression::Cast(kind, Box::new(call))))],
+    };
+
+    Function {
+        name: b"bridge".to_vec(),
+        parameters: locals.len(),
+        locals,
+        returns,
+        asynchronous: false,
+        yields: None,
+        body,
+    }
 }
 
 /// The class and the method of a function name `class::method`.
