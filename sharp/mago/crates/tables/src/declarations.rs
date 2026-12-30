@@ -35,6 +35,8 @@ pub struct Class {
     pub receiver: Name,
     /// The class an extension is written in, and else the class itself.
     pub outer: u32,
+    /// The row of each attribute written on it.
+    pub attributes: Vec<At>,
 }
 
 pub struct Parameter {
@@ -60,6 +62,10 @@ pub struct Member {
     pub extends: Option<At>,
     pub value: Option<TypeId>,
     pub taken: Vec<Option<TypeId>>,
+    /// The row of each attribute written on it.
+    pub attributes: Vec<At>,
+    /// Whether it stores a value with no accessor, which makes it a field and no property.
+    pub field: bool,
 }
 
 #[derive(Default)]
@@ -123,6 +129,7 @@ impl Declarations {
             members: HashMap::default(),
             receiver: 0,
             outer: 0,
+            attributes: Vec::new(),
         });
         for file in 0..tables.files.len() as u32 {
             declarations.walk(tables, At { file, row: 0 }, 0);
@@ -192,6 +199,7 @@ impl Declarations {
             members: HashMap::default(),
             receiver: 0,
             outer: number,
+            attributes: Vec::new(),
         });
         let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
         let full = match namespace {
@@ -210,6 +218,7 @@ impl Declarations {
             members: HashMap::default(),
             receiver: 0,
             outer: number,
+            attributes: Vec::new(),
         };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
@@ -222,6 +231,7 @@ impl Declarations {
         for part in parts {
             match kind(tables, part) {
                 NodeKind::TypeParameterList => class.parameters = type_parameters(tables, part),
+                NodeKind::AttributeList => class.attributes.extend(children(tables, part)),
                 NodeKind::Extension => {
                     let inner = self.classes.len();
                     self.class(tables, part, namespace);
@@ -299,6 +309,8 @@ impl Declarations {
             extends: None,
             value: None,
             taken: Vec::new(),
+            attributes: Vec::new(),
+            field: false,
         }
     }
 
@@ -370,6 +382,11 @@ impl Declarations {
             row += 1;
             match kind(tables, one) {
                 NodeKind::Modifier => modifier(tables, one, &mut shared),
+                NodeKind::PlainProperty => shared.field = true,
+                NodeKind::Attribute => {
+                    shared.attributes.push(one);
+                    row = tables.files[one.file as usize][one.row as usize].end;
+                }
                 NodeKind::Hint => {
                     shared.hint = shared.hint.or(Some(one));
                     row = tables.files[one.file as usize][one.row as usize].end;
@@ -405,6 +422,8 @@ impl Declarations {
                 let mut member = Self::blank(class, called, sort, at);
                 member.hint = shared.hint;
                 member.private = shared.private;
+                member.attributes = shared.attributes.clone();
+                member.field = shared.field;
                 member.is_static = shared.is_static || sort != Sort::Property;
                 if let Some(list) = data {
                     member.parameters = parameters(tables, list);

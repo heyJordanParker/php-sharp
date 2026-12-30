@@ -3,6 +3,7 @@
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
 mod php;
+mod query;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -135,6 +136,7 @@ pub fn check(tables: &mut Tables) -> Report {
         quiet: None,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
+    checker.field_attributes();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }
@@ -1976,6 +1978,7 @@ impl Checker<'_> {
                 }
                 wanted = self.types.argument(held, 0);
                 parameter = wanted;
+                self.query_lambda(member, value, wanted);
             }
             let got = self.value(value, wanted);
             let written = match self.text(self.name(value)) {
@@ -2055,6 +2058,7 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
+        self.query_call(of, before, called, arguments);
         let owner = &self.declarations.members[member as usize];
         let (private, class, sort) = (owner.private, owner.class, owner.sort);
         if private && !self.shares(class) {
