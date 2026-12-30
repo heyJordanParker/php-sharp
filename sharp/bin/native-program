@@ -3975,6 +3975,14 @@ public class Commands
         this.console.writeLine(`${back.title == moment.title} ${back.born} ${back.note == null}`);
         this.console.writeLine(Yaml.encode(written));
         this.console.writeLine(Toml.encode(written));
+        const card = new Card("4242");
+        this.paid(Yaml.parse<Payment>(Yaml.encode(card)).unwrap());
+        this.paid(Toml.parse<Payment>(Toml.encode(card)).unwrap());
+    }
+
+    private void paid(Payment payment)
+    {
+        this.console.writeLine(payment is Card card ? `card ${card.last}` : "none");
     }
 
     private void yaml(string text)
@@ -4038,6 +4046,25 @@ internal class Project
     ) {}
 }
 SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("type")]
+internal abstract class Payment {}
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("card")]
+internal class Card : Payment
+{
+    public Card(internal string last { get; }) {}
+}
+SHARP
 "$sharp" --colors never debug native documents --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 ./documents > documents.out
 diff - documents.out <<'OUTPUT'
@@ -4070,6 +4097,8 @@ severity = "warning"
 [ports]
 8080 = "null"
 
+card 4242
+card 4242
 OUTPUT
 echo "The native program's YAML and TOML ran as expected."
 }
