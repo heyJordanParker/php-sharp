@@ -4,7 +4,7 @@
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
-use crate::front::{PlainChild, PlainInterface};
+use crate::front::{PlainChild, PlainInterface, PlainMember};
 use crate::mir::Catch;
 use crate::mir::Class;
 use crate::mir::ClassCheck;
@@ -612,7 +612,8 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
             if !class.above.iter().any(|held| held.eq_ignore_ascii_case(&interface.name)) {
                 continue;
             }
-            for (name, column, parameters, returns) in &interface.methods {
+            for member in &interface.methods {
+                let name = &member.name;
                 let named =
                     |class: &[u8]| functions.get(&[class.to_ascii_lowercase(), b"::".to_vec(), name.clone()].concat());
                 let found = functions
@@ -620,13 +621,13 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
                     .or_else(|| class.above.iter().find_map(|above| named(above)))
                     .copied();
                 let Some(target) =
-                    found.filter(|target| program.functions[target.0].parameters == parameters.len() + 1)
+                    found.filter(|target| program.functions[target.0].parameters == member.parameters.len() + 1)
                 else {
                     continue;
                 };
                 let number = program.functions.len() + added.len();
-                added.push(slotted(target, parameters, *returns));
-                filled.push((*column, FunctionId(number)));
+                added.push(slotted(target, member));
+                filled.push((member.column, FunctionId(number)));
             }
         }
         let class = &mut program.classes[at];
@@ -640,11 +641,29 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
     program.functions.extend(added);
 }
 
+const BOOL: u64 = 2;
+const INT: u64 = 4;
+const FLOAT: u64 = 8;
+const STRING: u64 = 16;
+const STRICT: u64 = 128;
+
+/// The mask of the declared type that `sharp_mixed_check` reads for a scalar type.
+fn member_mask(kind: Type) -> Option<u64> {
+    match kind {
+        Type::Bool => Some(BOOL),
+        Type::Int => Some(INT),
+        Type::Float => Some(FLOAT),
+        Type::Text => Some(STRING),
+        _ => None,
+    }
+}
+
 /// The function that takes what the interface's slot takes and runs the method, which takes and gives a value of any
 /// type for each.
-fn slotted(target: FunctionId, parameters: &[Type], returns: Option<Type>) -> Function {
+fn slotted(target: FunctionId, member: &PlainMember) -> Function {
+    let returns = member.returns;
     let mut locals = vec![Type::Object];
-    locals.extend(parameters);
+    locals.extend(&member.parameters);
     let arguments = locals.iter().enumerate().map(|(at, kind)| {
         let held = Expression::Local(Local(at));
         if at == 0 || *kind == Type::Mixed { held } else { Expression::Boxed(*kind, Box::new(held)) }
@@ -654,7 +673,16 @@ fn slotted(target: FunctionId, parameters: &[Type], returns: Option<Type>) -> Fu
         None => vec![Statement::Evaluate(call)],
         Some(Type::Mixed) => vec![Statement::Return(Some(call))],
         Some(Type::Object) => vec![Statement::Return(Some(Expression::Unboxed(Type::Object, Box::new(call))))],
-        Some(kind) => vec![Statement::Return(Some(Expression::Cast(kind, Box::new(call))))],
+        Some(kind) => {
+            let checked = match (&member.told, member_mask(kind)) {
+                (Some(told), Some(mask)) => {
+                    Expression::Checked(mask | STRICT, Box::new(call), told.clone(), Vec::new())
+                }
+                _ => call,
+            };
+
+            vec![Statement::Return(Some(Expression::Cast(kind, Box::new(checked))))]
+        }
     };
 
     Function {

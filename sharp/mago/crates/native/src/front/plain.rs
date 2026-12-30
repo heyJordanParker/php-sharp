@@ -395,9 +395,23 @@ pub struct PlainChild {
 pub struct PlainInterface {
     /// The name the PHP compiler knows the interface by, as [`stub_name`] writes it.
     pub name: Vec<u8>,
-    /// Each method by its lowercase name, with its column in a class's table, what it takes after its object and what it
-    /// gives.
-    pub methods: Vec<(Vec<u8>, usize, Vec<Type>, Option<Type>)>,
+    /// Each method, by its lowercase name.
+    pub methods: Vec<PlainMember>,
+}
+
+/// A method of a PHP# interface, which a plain class runs where a program calls it through the interface.
+#[derive(Debug)]
+pub struct PlainMember {
+    /// The lowercase name.
+    pub name: Vec<u8>,
+    /// The method's column in a class's table.
+    pub column: usize,
+    /// What it takes after its object.
+    pub parameters: Vec<Type>,
+    pub returns: Option<Type>,
+    /// What the `TypeError` says of a result that is not of the type the member states, with a zero byte where the type
+    /// given goes. None where the result is not checked.
+    pub told: Option<Vec<u8>>,
 }
 
 /// The class of plain PHP that the class `key` extends, through the classes of the program above it.
@@ -475,14 +489,31 @@ impl Tables {
                 continue;
             }
             let name = stub_name(&instance.class);
-            let held = (method.to_ascii_lowercase(), slot.index, slot.parameters.clone(), slot.returns);
+            let stated: Option<&[u8]> = match slot.returns {
+                Some(Type::Int) => Some(b"int"),
+                Some(Type::Float) => Some(b"float"),
+                Some(Type::Bool) => Some(b"bool"),
+                Some(Type::Text) => Some(b"string"),
+                _ => None,
+            };
+            let told = stated.map(|stated| {
+                [&*instance.class, b".", method, b"(): Return value must be of type ", stated, b", \0 returned"]
+                    .concat()
+            });
+            let held = PlainMember {
+                name: method.to_ascii_lowercase(),
+                column: slot.index,
+                parameters: slot.parameters.clone(),
+                returns: slot.returns,
+                told,
+            };
             match found.iter_mut().find(|interface| interface.name == name) {
                 Some(interface) => interface.methods.push(held),
                 None => found.push(PlainInterface { name, methods: vec![held] }),
             }
         }
         for interface in &mut found {
-            interface.methods.sort();
+            interface.methods.sort_by(|left, right| left.name.cmp(&right.name));
         }
         found.sort_by(|left, right| left.name.cmp(&right.name));
 

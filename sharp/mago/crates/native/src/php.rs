@@ -393,6 +393,7 @@ fn lower_reached(
                     if !above.iter().any(|name| name.eq_ignore_ascii_case(interface)) {
                         continue;
                     }
+                    front.raises = true;
                     for name in methods {
                         if let Some((held, _)) = front.method_of(class, name) {
                             front.function_bound(held, name, class);

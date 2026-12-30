@@ -197,7 +197,7 @@ impl NativeCommand {
             outside.interfaces = interfaces
                 .iter()
                 .map(|interface| {
-                    (interface.name.clone(), interface.methods.iter().map(|held| held.0.clone()).collect())
+                    (interface.name.clone(), interface.methods.iter().map(|held| held.name.clone()).collect())
                 })
                 .collect();
             match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
