@@ -336,6 +336,7 @@ fn lower_reached(
         static_starts: Vec::new(),
         static_locals: HashMap::default(),
         scoped: false,
+        weighed: HashSet::default(),
         functions: Vec::new(),
         namespaces: Vec::new(),
         first,
@@ -760,6 +761,9 @@ struct Front<'program> {
     /// The field of a class's statics that keeps each `static` variable, by the class, the file it is written in and
     /// where the variable stands.
     static_locals: HashMap<(usize, usize, u32), (mir::ClassId, usize)>,
+    /// The variables the method being written asks `is_int` or `is_float` of, whose sum, difference or product may be
+    /// the `float` PHP makes of an `int` past its range.
+    weighed: HashSet<Vec<u8>>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -1272,6 +1276,30 @@ fn settle(body: &mut Body, written: &[mir::Statement]) {
         {
             body.unset.remove(index);
         }
+    }
+}
+
+/// The variables the node asks `is_int` or `is_float` of.
+fn weighed_variables(node: Node<'_, '_>, weighed: &mut HashSet<Vec<u8>>) {
+    if let Node::FunctionCall(call) = node
+        && let Expression::Identifier(name) = call.function
+        && let name = name.value().strip_prefix(b"\\").unwrap_or(name.value())
+        && (name.eq_ignore_ascii_case(b"is_int") || name.eq_ignore_ascii_case(b"is_float"))
+        && let Some(Argument::Positional(one)) = call.argument_list.arguments.first()
+        && let Expression::Variable(Variable::Direct(variable)) = one.value
+    {
+        weighed.insert(variable.name.to_vec());
+    }
+    visit_code(node, &mut |child| weighed_variables(child, weighed));
+}
+
+/// The runtime's `+`, `-` or `*`, each of which may pass the range of an `int`.
+fn past_range(operator: &BinaryOperator<'_>) -> Option<MixedOperator> {
+    match operator {
+        BinaryOperator::Addition(_) => Some(MixedOperator::Add),
+        BinaryOperator::Subtraction(_) => Some(MixedOperator::Subtract),
+        BinaryOperator::Multiplication(_) => Some(MixedOperator::Multiply),
+        _ => None,
     }
 }
 
@@ -3202,6 +3230,8 @@ impl<'program> Front<'program> {
             body.named = method.name.value.to_vec();
         }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
+        self.weighed.clear();
+        weighed_variables(Node::Method(method), &mut self.weighed);
         self.unsettle_listed(Node::Method(method))?;
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
@@ -4741,6 +4771,27 @@ impl<'program> Front<'program> {
             {
                 return self.referenced_entry(body, expression, assignment.lhs, prefix.operand);
             }
+            // The runtime's operator makes the `float` that the method asks for.
+            Expression::Assignment(assignment)
+                if !self.script
+                    && assignment.operator.is_assign()
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && self.weighed.contains(one.name)
+                    && let Expression::Binary(binary) = assignment.rhs
+                    && let Some(operator) = past_range(&binary.operator) =>
+            {
+                let lhs = self.value(body, binary.lhs)?;
+                let rhs = self.value(body, binary.rhs)?;
+                let (value, _) = self.mixed(binary, operator, lhs, rhs)?;
+                let mut ran = Vec::new();
+                self.written_to(body, assignment.lhs, value, &mut ran)?;
+
+                return Ok(mir::Statement::If {
+                    condition: mir::Expression::Bool(true),
+                    then: ran,
+                    otherwise: Vec::new(),
+                });
+            }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
@@ -5013,7 +5064,7 @@ impl<'program> Front<'program> {
     }
 
     /// `+`, `-`, `*` and `%`. An `int` result past its range throws here, where PHP makes a `float`, unless either side
-    /// is a value of any type.
+    /// is a value of any type, or the method asks the result's type.
     fn arithmetic(
         &self,
         node: &impl HasSpan,
