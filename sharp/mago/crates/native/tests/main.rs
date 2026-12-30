@@ -5923,9 +5923,28 @@ class Posting
         }
     }
 
+    private static function whole(int $one, int $two): string
+    {
+        $told = [];
+        try {
+            $told[] = $one % $two;
+        } catch (\\DivisionByZeroError $error) {
+            $told[] = get_class($error);
+        }
+        try {
+            $told[] = intdiv($one, $two);
+        } catch (\\DivisionByZeroError $error) {
+            $told[] = $error->getMessage();
+        }
+
+        return implode(', ', $told);
+    }
+
     public static function run(int $turns): string
     {
-        return self::left(7, 0) . ', ' . self::over(7, 0) . ', ' . self::left(7, 2);
+        $mixed = self::left(7, 0) . ', ' . self::over(7, 0) . ', ' . self::left(7, 2);
+
+        return $mixed . ', ' . self::whole(7, 0) . ', ' . self::whole(7, 2);
     }
 }
 ";
@@ -5937,7 +5956,7 @@ class Posting
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
-        (Some(0), "Modulo by zero, Division by zero, 1\n")
+        (Some(0), "Modulo by zero, Division by zero, 1, DivisionByZeroError, Division by zero, 1, 3\n")
     );
 
     Ok(())

@@ -1275,6 +1275,11 @@ fn settle(body: &mut Body, written: &[mir::Statement]) {
     }
 }
 
+/// Whether the value is a literal `int` other than 0.
+fn never_zero(value: &mir::Expression) -> bool {
+    matches!(value, mir::Expression::Int(held) if *held != 0)
+}
+
 fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
 }
@@ -5030,7 +5035,10 @@ impl<'program> Front<'program> {
         }
         let number = |kind| matches!(kind, Type::Int | Type::Float);
         let both = number(lhs.1) && number(rhs.1);
-        if both && !(operator == mir::Binary::Remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
+        // The runtime throws the `DivisionByZeroError` a package catches, so a `%` that may divide by zero is its.
+        let remainder = operator == mir::Binary::Remainder;
+        let checked = remainder && !self.script && !never_zero(&rhs.0);
+        if both && !checked && !(remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
             let (lhs, rhs, kind) = self.alike(node, lhs, rhs)?;
 
             return Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), kind));
@@ -5043,7 +5051,13 @@ impl<'program> Front<'program> {
             _ => return self.refuse(node, "This operator"),
         };
 
-        self.mixed(node, mixed, lhs, rhs)
+        let ints = checked && lhs.1 == Type::Int && rhs.1 == Type::Int;
+        let (result, kind) = self.mixed(node, mixed, lhs, rhs)?;
+        if ints {
+            return Ok((mir::Expression::Cast(Type::Int, Box::new(result)), Type::Int));
+        }
+
+        Ok((result, kind))
     }
 
     /// An operator on two values of any type.
@@ -6013,7 +6027,11 @@ impl<'program> Front<'program> {
                 let value = self.value_of(body, argument, Type::Float)?;
                 return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));
             }
-            (b"intdiv", [lhs, rhs]) => {
+            // A divisor that may be zero goes to the runtime's, which throws what a package catches.
+            (b"intdiv", [lhs, rhs])
+                if self.script
+                    || matches!(rhs, Expression::Literal(Literal::Integer(divisor)) if divisor.value != Some(0)) =>
+            {
                 let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
                 let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
                 return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
