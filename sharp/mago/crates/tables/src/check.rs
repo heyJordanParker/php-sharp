@@ -935,6 +935,10 @@ impl Checker<'_> {
         if abstracted {
             return;
         }
+        let called = self.declarations.members[member as usize].name;
+        if !self.declarations.members[member as usize].is_static {
+            self.hold_to_declarations(class, called);
+        }
         if let Some(initializer) = self.child(at, NodeKind::ConstructorInitializer) {
             self.constructor_call(initializer);
         }
@@ -1313,7 +1317,9 @@ impl Checker<'_> {
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
-            self.ran(at, false, effects::EFFECT, self.effects.made.len());
+            let events = self.tables.names.intern(b"Sharp\\Events");
+            let emitted = self.effect_entry(vec![events]);
+            self.ran(at, false, emitted, self.effects.made.len());
         }
         match self.kind(at) {
             NodeKind::Block => {
@@ -2616,14 +2622,16 @@ impl Checker<'_> {
         }
         self.data_call(member, &given, at);
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
-        let reached = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
+        let method = self.text(called).to_vec();
+        let externed = self.externed(owner, &method);
+        let reached = externed.unwrap_or(member);
         let returned = self.apply(returned, &given);
         let maps = self.is_routes(of) || self.is_routes(returned) || self.takes_routes(arguments);
         if self.reads_attributes(member, &given) {
             self.effects.made.truncate(start);
         } else {
             let takes = self.takes(arguments);
-            let entry = if reached == effects::EFFECT { reached } else { reached | receiver_kind | takes };
+            let entry = externed.unwrap_or(reached | receiver_kind | takes);
             self.ran(at, maps, entry, start);
         }
         let mut value = self.apply(returned, &given);
@@ -2696,7 +2704,8 @@ impl Checker<'_> {
         let short = self.short_name(called);
         let (class, method) =
             if namespace.is_empty() { (short, 0) } else { (self.tables.names.intern(namespace), short) };
-        let reached = if self.externed(self.text(class), self.text(method)) { effects::EFFECT } else { member };
+        let method = self.text(method).to_vec();
+        let reached = self.externed(class, &method).unwrap_or(member);
         self.ran(at, false, reached, start);
         let value = self.value_of(member);
         if value == NEVER {
@@ -2816,18 +2825,18 @@ impl Checker<'_> {
             .and_then(|one| self.child(one, NodeKind::LocalIdentifier))
             .map_or(short, |one| self.name(one));
         let start = self.effects.made.len();
-        let externed = self.externed(self.text(called), b"__construct");
+        let externed = self.externed(called, b"__construct");
         match self.find(instance, named) {
             Some((constructor, _)) => {
                 self.given(constructor, arguments, &mut given, at);
                 let takes = self.takes(arguments);
-                let entry = if externed { effects::EFFECT } else { constructor | effects::OWN | takes };
+                let entry = externed.unwrap_or(constructor | effects::OWN | takes);
                 self.ran(at, false, entry, start);
             }
             None => {
                 self.loose(arguments);
-                if externed {
-                    self.ran(at, false, effects::EFFECT, start);
+                if let Some(externed) = externed {
+                    self.ran(at, false, externed, start);
                 }
             }
         }

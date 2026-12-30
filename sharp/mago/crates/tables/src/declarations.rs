@@ -85,6 +85,8 @@ pub struct Member {
     pub field: bool,
     /// Whether it is declared with an effect.
     pub effect: bool,
+    /// The effects it is declared with: the classes its `uses` lists, and its own class when that is an effect.
+    pub uses: Vec<Name>,
 }
 
 #[derive(Default)]
@@ -337,6 +339,7 @@ impl Declarations {
             mutates: false,
             open: false,
             effect: false,
+            uses: Vec::new(),
             is_async: false,
             parameters: Vec::new(),
             type_parameters: Vec::new(),
@@ -371,9 +374,18 @@ impl Declarations {
         // Each method of an effect's object is that effect, and a method without a body has the ones its `uses` lists.
         let of_effect = !member.is_static
             && self.classes.get(class as usize).is_some_and(|one| class != 0 && modified(tables, one.at, b"effect"));
-        let uses = child(tables, at, NodeKind::Uses)
-            .is_some_and(|uses| children(tables, uses).any(|one| tables.names.text(name(tables, one)) != b"none"));
-        member.effect = of_effect || uses;
+        if let Some(written) = child(tables, at, NodeKind::Uses) {
+            for one in children(tables, written) {
+                let effect = name(tables, one);
+                if tables.names.text(effect) != b"none" {
+                    member.uses.push(effect);
+                }
+            }
+        }
+        if of_effect {
+            member.uses.push(self.classes[class as usize].name);
+        }
+        member.effect = !member.uses.is_empty();
         let interface = tables.files[at.file as usize].len() > at.row as usize
             && self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
         if class != 0 && !interface {

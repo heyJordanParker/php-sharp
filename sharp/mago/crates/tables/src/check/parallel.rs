@@ -6,10 +6,10 @@ use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
-use super::effects::EFFECT;
 use super::effects::OWN;
 use super::effects::Writes;
 use super::effects::called;
+use super::effects::is_effect;
 use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::Shape;
@@ -229,7 +229,7 @@ impl Checker<'_> {
             // A write the function makes itself is in `writes` of the site, and here is what it calls.
             let changes = site.ran.iter().any(|&entry| writes.changes(entry | OWN))
                 || site.shared.iter().any(|&member| writes.on_shared(member));
-            let code = if site.has_effect || site.ran.iter().any(|&entry| entry == EFFECT || reaches(has, entry)) {
+            let code = if site.has_effect || site.ran.iter().any(|&entry| is_effect(entry) || reaches(has, entry)) {
                 "parallel-effect"
             } else if site.writes || changes {
                 "parallel-shared-write"
