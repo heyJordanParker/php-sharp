@@ -1219,7 +1219,7 @@ impl<'program> Front<'program> {
     }
 
     /// Whether the name is of a class of the program, which no file declares.
-    fn names_program_class(&self, class: &Identifier<'_>) -> bool {
+    fn names_program_class(&self, class: &mago_syntax::cst::Identifier<'_>) -> bool {
         let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
             return false;
         };
