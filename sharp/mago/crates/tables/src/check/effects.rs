@@ -88,6 +88,13 @@ impl Writes {
     }
 }
 
+/// What each member calls, and each count it makes with what holds it.
+#[derive(Default)]
+pub(super) struct Walks {
+    calls: HashMap<u32, Vec<u32>>,
+    counts: HashMap<u32, Vec<(At, Origin)>>,
+}
+
 /// What holds a body to having no effect.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Held {
@@ -588,13 +595,22 @@ impl Checker<'_> {
         }
     }
 
+    /// What each member calls and counts, which each transaction's body is walked through.
+    pub(super) fn walks(&self) -> Walks {
+        let mut walks = Walks::default();
+        for &(caller, entry) in &self.effects.calls {
+            walks.calls.entry(caller).or_default().push(entry);
+        }
+        for &(member, at, holds) in &self.effects.counts {
+            walks.counts.entry(member).or_default().push((at, holds));
+        }
+
+        walks
+    }
+
     /// Refuses each count the body of a transaction reaches through what it calls: `ran` is every call it makes, and
     /// `shared` those on what existed before it.
-    pub(super) fn refuse_counts(&mut self, ran: &[u32], shared: &[u32]) {
-        let mut calls: HashMap<u32, Vec<u32>> = HashMap::default();
-        for &(caller, entry) in &self.effects.calls {
-            calls.entry(caller).or_default().push(entry);
-        }
+    pub(super) fn refuse_counts(&mut self, walks: &Walks, ran: &[u32], shared: &[u32]) {
         let mut next: Vec<(u32, bool, bool)> = ran
             .iter()
             .map(|&entry| {
@@ -610,21 +626,13 @@ impl Checker<'_> {
             if !walked.insert(one) {
                 continue;
             }
-            found.extend(
-                self.effects
-                    .counts
-                    .iter()
-                    .filter(|&&(by, _, holds)| {
-                        by == member
-                            && match holds {
-                                Origin::This => this,
-                                Origin::Given => given,
-                                Origin::Made | Origin::Got | Origin::Other => true,
-                            }
-                    })
-                    .map(|&(_, at, _)| at),
-            );
-            for &entry in calls.get(&member).into_iter().flatten() {
+            let reached = walks.counts.get(&member).into_iter().flatten().filter(|&&(_, holds)| match holds {
+                Origin::This => this,
+                Origin::Given => given,
+                Origin::Made | Origin::Got | Origin::Other => true,
+            });
+            found.extend(reached.map(|&(at, _)| at));
+            for &entry in walks.calls.get(&member).into_iter().flatten() {
                 let (callee, flags) = called(entry);
                 let this = if flags & OWN != 0 {
                     false
