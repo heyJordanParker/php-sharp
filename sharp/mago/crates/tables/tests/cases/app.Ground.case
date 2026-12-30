@@ -1,0 +1,12 @@
+namespace App;
+
+public abstract class Ground // expect: too-wide-member
+{
+    public final const int SEALED = 1; // expect: too-wide-member
+    public const int BROAD = 2; // expect: too-wide-member
+    public virtual int wide { get => 1; set {} } // expect: too-wide-member
+    public virtual int hidden { get => 1; } // expect: too-wide-member
+    public virtual void take(int one, int two) {} // expect: too-wide-member
+    public virtual void maybe(int one = 1) {} // expect: too-wide-member
+    public abstract int due { get; } // expect: too-wide-member
+}

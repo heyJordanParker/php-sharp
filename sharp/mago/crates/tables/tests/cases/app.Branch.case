@@ -1,0 +1,10 @@
+namespace App;
+
+import Vendor.Root;
+import Vendor.Shape;
+
+public class Branch : Root, Shape // expect: too-wide-member, unimplemented-abstract-method, unimplemented-abstract-method, unused-class
+{
+    public void run(string times) {} // expect: incompatible-parameter-type, missing-override-attribute
+    public override void stop() {} // expect: override-final-method
+}

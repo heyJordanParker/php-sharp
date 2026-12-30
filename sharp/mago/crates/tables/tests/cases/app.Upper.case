@@ -1,0 +1,11 @@
+namespace App;
+
+public class Upper : Ground // expect: too-wide-member, unimplemented-abstract-property-hook, unused-class
+{
+    public const int SEALED = 3; // expect: override-final-constant, too-wide-member
+    private const int BROAD = 4; // expect: incompatible-constant-access
+    public override int wide { get => 2; }
+    private override int hidden { get => 2; } // expect: incompatible-property-access
+    public override void take(int one) {} // expect: incompatible-parameter-count
+    public override void maybe(int one) {} // expect: incompatible-parameter-count
+}
