@@ -46,7 +46,9 @@ static inline void mi_free_block_local(mi_page_t* page, mi_block_t* block, bool 
   mi_block_set_next(page, block, page->local_free);
   page->local_free = block;
   if mi_unlikely(--page->used == 0) {
-    _mi_page_retire(page);
+    // PHP#: a program that holds one block of a size at a time empties its page again and again. The only page of its
+    // size that waits to be freed goes on waiting.
+    if (page->retire_expire == 0 || page->next != NULL || page->prev != NULL) { _mi_page_retire(page); }
   }
   else if mi_unlikely(check_full && mi_page_is_in_full(page)) {
     _mi_page_unfull(page);
