@@ -1659,6 +1659,8 @@ public class Saving
 }
 ```
 
+### Code stands once
+
 **Code stands once in a project.** A rule that stands once is changed once, so the build refuses a copy and names the other place.
 
 - **A method with another method's code is a compile error:** "`ModelSchema.columnName` has the same code as `DbContext.columnOf`." Two methods are the same when their parameter types, return type, `async` and effects are equal, and so is their code once formatting, comments and the names of parameters and locals are set aside. Code written two ways is one code: a body of one `return` or one expression is the expression body of it, `b == a` is `a == b`, as for `!=`, `&&` and `||`, `b > a` is `a < b`, and the sides of a `+` or a `*` of a number swap freely. Two sides keep their order when one of them calls, creates, assigns, throws or awaits, and those of a `+` or a `*` when neither shows it is a number by what it writes, since `+` also joins strings. Every other name is the declaration it resolves to, so the same text over two imports is not the same, two classes that each read their own members are not, and two classes' constructors are not.
