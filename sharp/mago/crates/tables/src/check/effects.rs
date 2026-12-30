@@ -372,9 +372,10 @@ impl Checker<'_> {
         let allowed = std::mem::take(&mut self.effects.allowed);
         let mut first: HashMap<u32, At> = HashMap::default();
         let mut start = 0;
-        for &HeldCall { ref body, at, end, .. } in held {
-            let ran = &pool[start..end as usize];
-            start = end as usize;
+        for one in held {
+            let (body, at) = (&one.body, one.at);
+            let ran = &pool[start..one.end as usize];
+            start = one.end as usize;
             let Some(lists) = allowed.get(body) else {
                 continue;
             };
