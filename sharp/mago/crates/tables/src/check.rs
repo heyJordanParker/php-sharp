@@ -1628,8 +1628,9 @@ impl Checker<'_> {
                 let left = self.value(parts[0], ANY);
                 let right = self.value(parts[2], ANY);
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
-                let class = |of: TypeId| self.types.shape(of) == Shape::Class;
-                if compares && (class(left) != class(right)) {
+                let held = [left, right].map(|of| self.types.without(of, NULL));
+                let [first, second] = held.map(|of| self.types.shape(of) == Shape::Class);
+                if compares && first != second {
                     self.found("invalid-operand", at);
 
                     return ANY;
