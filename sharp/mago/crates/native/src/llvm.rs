@@ -79,6 +79,7 @@ mod facts;
 mod goto;
 mod keys;
 mod layouts;
+mod memory;
 mod parse;
 mod trace;
 mod units;
@@ -237,7 +238,6 @@ struct Runtime<'context> {
     pending_throw: FunctionValue<'context>,
     pending_take: FunctionValue<'context>,
     paused_end: FunctionValue<'context>,
-    out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
     join: FunctionValue<'context>,
@@ -355,9 +355,6 @@ fn emit<'context>(
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
-    // A web program counts what it holds against its heap-hard-limit.
-    let (calloc, free) =
-        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
     let slots = |name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None);
     let runtime = Runtime {
         statics_read: slots("sharp_statics_read"),
@@ -394,9 +391,8 @@ fn emit<'context>(
         pending_throw: module.add_function("sharp_pending_throw", nothing.fn_type(&[pointer.into()], false), None),
         pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
         paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
-        out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
-        allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
-        free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
+        allocate: module.add_function("sharp_allocate", pointer.fn_type(&[integer.into()], false), None),
+        free: module.add_function("sharp_free", nothing.fn_type(&[pointer.into(), integer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
@@ -418,9 +414,11 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
-    let counting = Counting::new(context, module, &runtime, false)?;
+    memory::describe(context, runtime.allocate, runtime.free);
+    let destructs = program.classes.iter().any(|class| class.destructs);
+    let counting = Counting::new(context, module, &runtime, destructs, false)?;
     // The counts of the copy that `parallel()` runs.
-    let atomic = Counting::new(context, module, &runtime, true)?;
+    let atomic = Counting::new(context, module, &runtime, destructs, true)?;
     let mut classes = program
         .classes
         .iter()
@@ -1097,7 +1095,7 @@ impl<'context> ExceptionLayout<'context> {
         builder.build_call(counting.release, &[previous.into()], "")?;
         builder.build_call(counting.forget, &[held.into()], "")?;
         counting.give_number(&builder, object, held)?;
-        builder.build_call(counting.free, &[held.into()], "")?;
+        counting.free(&builder, object, held)?;
         builder.build_return(None)?;
 
         Ok(drop)
@@ -1478,6 +1476,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         context: &'context Context,
         module: &'module Module<'context>,
         runtime: &Runtime<'context>,
+        destructs: bool,
         shared: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
@@ -1530,7 +1529,13 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let own = if shared { layouts::SHARED_DROP } else { 0 };
                 let drop = builder.build_struct_gep(entries, table, own, "")?;
                 let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
-                builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                let frees = builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                // What frees an object keeps no address of it, but a `__destruct` may. LLVM knows then what stands in a new
+                // object that nothing else holds, whatever the code calls.
+                if !destructs {
+                    let captures = Attribute::get_named_enum_kind_id("captures");
+                    frees.add_attribute(AttributeLoc::Param(0), context.create_enum_attribute(captures, 0));
+                }
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
@@ -1550,6 +1555,19 @@ impl<'context, 'module> Counting<'context, 'module> {
         let (take, give) = numbers(context, module, shared)?;
 
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
+    }
+
+    /// Writes what gives the memory of the object at `held` back.
+    fn free(
+        &self,
+        builder: &Builder<'context>,
+        object: StructType<'context>,
+        held: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let size = object.size_of().ok_or(Failure::new("an object has no size"))?;
+        builder.build_call(self.free, &[held.into(), size.into()], "")?;
+
+        Ok(())
     }
 
     /// Writes what gives the number of the object at `held` back, once what it held is released.
@@ -1650,7 +1668,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         if before > HEADER {
             self.give_number(&builder, object, held)?;
         }
-        builder.build_call(self.free, &[held.into()], "")?;
+        self.free(&builder, object, held)?;
         builder.build_return(None)?;
 
         Ok(Layout {
@@ -3461,8 +3479,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         message: PointerValue<'context>,
     ) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
-        let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
-        let object = self.memory(size)?;
+        let object = self.memory(layout.object)?;
         self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
         self.builder.build_store(table, layout.table)?;
@@ -3515,24 +3532,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// `size` bytes of zeroed memory.
-    fn memory(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
-        let one = self.context.i64_type().const_int(1, false);
-        let memory = self
-            .builder
-            .build_call(self.runtime.allocate, &[one.into(), size.into()], "")?
-            .try_as_basic_value()
-            .unwrap_basic()
-            .into_pointer_value();
-        let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
-        let missing = self.builder.build_is_null(memory, "")?;
-        self.builder.build_conditional_branch(missing, fails, goes_on)?;
-        self.builder.position_at_end(fails);
-        self.builder.build_call(self.runtime.out_of_memory, &[], "")?;
-        self.builder.build_unreachable()?;
-        self.builder.position_at_end(goes_on);
+    /// Memory for an object of the layout, every byte of it zero.
+    fn memory(&self, object: StructType<'context>) -> Result<PointerValue<'context>, Failure> {
+        let size = object.size_of().ok_or(Failure::new("an object has no size"))?;
+        let memory = self.room_for(size)?;
+        self.builder.build_store(memory, object.const_zero())?;
 
         Ok(memory)
+    }
+
+    /// `size` bytes, which hold anything.
+    fn room_for(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let call = self.builder.build_call(self.runtime.allocate, &[size.into()], "")?;
+
+        Ok(call.try_as_basic_value().unwrap_basic().into_pointer_value())
     }
 
     /// The pointer and length of `text`, as a constant of the object.
@@ -4966,9 +4979,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn allocate(&self, class: ClassId) -> Result<PointerValue<'context>, Failure> {
         let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
-        let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let (table, header) = (layout.table, layout.object);
-        let object = self.memory(size)?;
+        let object = self.memory(header)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
