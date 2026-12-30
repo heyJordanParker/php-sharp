@@ -764,7 +764,7 @@ pub(super) fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnM
     found(Node::End);
 }
 
-fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node<'body>)) {
+pub(super) fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node<'body>)) {
     found(Node::Statement(statement));
     match statement {
         Statement::Yield(value) | Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Throw(value) => {
