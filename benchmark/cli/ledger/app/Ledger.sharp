@@ -1,0 +1,55 @@
+namespace App;
+
+internal class Ledger
+{
+    private Map<string, Account> accounts = [:];
+
+    internal int refused { get; private set; } = 0;
+
+    internal void apply(Event change)
+    {
+        match (change) {
+            Event.Opened(string account, int limit) => this.open(account, limit),
+            Event.Paid(string from, string to, int amount) => this.pay(from, to, amount),
+            Event.Raised(string account, int limit) => this.raise(account, limit),
+            Event.Closed(string account) => this.close(account),
+        }
+    }
+
+    private void open(string name, int limit)
+    {
+        this.accounts[name] = new Account(name, limit);
+    }
+
+    private void pay(string from, string to, int amount)
+    {
+        const payer = this.accounts.get(from);
+        const paid = this.accounts.get(to);
+        if (payer == null || paid == null || !payer.pays(amount) || !paid.isOpen) {
+            this.refused++;
+
+            return;
+        }
+        this.accounts[from] = payer.changed(-amount);
+        this.accounts[to] = paid.changed(amount);
+    }
+
+    private void raise(string name, int limit)
+    {
+        if (this.accounts[name] is Account account) {
+            this.accounts[name] = account with { limit: limit };
+        }
+    }
+
+    private void close(string name)
+    {
+        if (this.accounts[name] is Account account) {
+            this.accounts[name] = account with { isOpen: false };
+        }
+    }
+
+    internal List<Account> richest(int count) =>
+        this.accounts.sortedBy((Account account) => account.balance).reversed().slice(0, count);
+
+    internal int openCount => this.accounts.values().filter((Account account) => account.isOpen).count();
+}
