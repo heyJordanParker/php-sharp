@@ -146,8 +146,13 @@ impl Checker<'_> {
         let own = self.short_name(self.declarations.classes[class as usize].name);
         let mut members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
         members.sort_unstable();
+        let class_at = self.declarations.classes[class as usize].at;
         for member in members {
             let declared = &self.declarations.members[member as usize];
+            // A member the compiler gives stands at its class, and nobody can narrow it.
+            if declared.at == class_at {
+                continue;
+            }
             let (at, name, sort) = (declared.at, declared.name, declared.sort);
             let attributes = declared.attributes().to_vec();
             if declared.private
