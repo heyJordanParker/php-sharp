@@ -562,6 +562,8 @@ enum Written {
     Async(Option<Box<Written>>),
     /// An `Iterable` of the type.
     Iterable(Box<Written>),
+    /// An intersection: the classes and interfaces an object is each of.
+    Both(Vec<Written>),
 }
 
 impl Written {
@@ -597,6 +599,18 @@ impl Written {
             Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
             Written::Async(None) => Some(Concrete::Async(None)),
             Written::Iterable(element) => Some(Concrete::Iterable(Box::new(element.with(arguments)?))),
+            Written::Both(parts) => {
+                let parts = parts.iter().map(|part| part.with(arguments)).collect::<Option<Vec<_>>>()?;
+
+                parts
+                    .into_iter()
+                    .map(|part| match part {
+                        Concrete::Object(instance) => Some(instance),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()
+                    .map(Concrete::Both)
+            }
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
             }
@@ -619,6 +633,8 @@ enum Concrete {
     Async(Option<Box<Concrete>>),
     /// An `Iterable`, which is held as the paused body that gives its elements.
     Iterable(Box<Concrete>),
+    /// An object of each of the classes and interfaces.
+    Both(Vec<Instance>),
 }
 
 impl Concrete {
@@ -634,7 +650,7 @@ impl Concrete {
     fn kind(&self) -> Type {
         match self {
             Concrete::Value(kind) => *kind,
-            Concrete::Object(_) => Type::Object,
+            Concrete::Object(_) | Concrete::Both(_) => Type::Object,
             Concrete::List(element) => Type::List(element.slot().element()),
             Concrete::Map(key, value) => {
                 let text = key.kind() == Type::Text || keys::written(key);
@@ -7162,7 +7178,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 Written::Value(Type::Object)
             }
             // An intersection of classes is the one object that is each of them.
-            Hint::Intersection(_) if self.writes_classes(hint, scope) => Written::Value(Type::Object),
+            Hint::Intersection(_) if self.writes_classes(hint, scope) => {
+                let mut parts = Vec::new();
+                self.joined(hint, scope, &mut parts)?;
+
+                Written::Both(parts)
+            }
             // A union with a built-in type holds a value of any type, which its tests tell apart.
             Hint::Union(union) if self.writes_any(union.left, scope) && self.writes_any(union.right, scope) => {
                 Written::Value(Type::Mixed)
@@ -7270,6 +7291,21 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Object(_) => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
         })
+    }
+
+    /// The type each class or interface of the intersection `hint` writes.
+    fn joined(&self, hint: &Hint<'_>, scope: &[Vec<u8>], parts: &mut Vec<Written>) -> Result<(), Unsupported> {
+        match hint {
+            Hint::Intersection(both) => {
+                self.joined(both.left, scope, parts)?;
+                self.joined(both.right, scope, parts)
+            }
+            Hint::Parenthesized(inner) => self.joined(inner.hint, scope, parts),
+            part => {
+                parts.push(self.written(part, scope)?);
+                Ok(())
+            }
+        }
     }
 
     /// The `T` that the two sides of a union write, one as itself and the other as `Async<T>`.
@@ -14824,6 +14860,7 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         | Concrete::Function(..)
         | Concrete::Tuple(_)
         | Concrete::Async(_)
+        | Concrete::Both(_)
         | Concrete::Iterable(_) => return None,
         // A list of a `T?` holds each element as a value of any type.
         Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),

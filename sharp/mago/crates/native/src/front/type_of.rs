@@ -191,6 +191,11 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
 
             wrapped(&name, &instance.arguments.iter().collect::<Vec<_>>())
         }
+        Concrete::Both(parts) => {
+            let parts = parts.iter().map(|part| text(&Concrete::Object(part.clone()))).collect::<Option<Vec<_>>>()?;
+
+            Some(parts.join(&b" & "[..]))
+        }
         Concrete::List(element) => wrapped(b"List", &[element]),
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),

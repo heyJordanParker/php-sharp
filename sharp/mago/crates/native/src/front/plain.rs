@@ -674,6 +674,14 @@ impl Tables {
             let convert = self.collection_taken(&written, &told);
             let object = match &written {
                 Concrete::Object(wanted) => Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told }),
+                // The classes that are each of the types, which is every one the first accepts and the others do.
+                Concrete::Both(wanted) => {
+                    let mut classes = wanted.iter().map(|each| self.accepted(each));
+                    let first = classes.next().unwrap_or_default();
+                    let classes = first.into_iter().filter(|id| classes.clone().all(|other| other.contains(id)));
+
+                    Some(mir::ClassCheck { classes: classes.collect(), name: shown, told })
+                }
                 _ => None,
             };
             let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
