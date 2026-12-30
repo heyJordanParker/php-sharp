@@ -139,6 +139,10 @@ use crate::service::telemetry::SlowestFiles;
 pub mod codex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compile;
+mod repeated;
+
+use repeated::RepeatedIndex;
+use repeated::StoredIndex;
 
 /// A file's scan in a recheck, with the names it would resolve to a class of its namespace, and the class-likes it
 /// reached.
@@ -475,6 +479,11 @@ const REACH: &[u8] = b"reach";
 /// over the analysis named by the state's `use_findings`.
 const USE_FINDINGS: &[u8] = b"use-findings";
 
+/// The names of the blobs and the tree of an analysis's tree that hold the [`RepeatedIndex`].
+const REPEATED: &[u8] = b"repeated";
+const REPEATED_PLACES: &[u8] = b"repeated-places";
+const REPEATED_CODES: &[u8] = b"repeated-codes";
+
 /// The name of the tree of an analysis's tree that holds the files the cascade walk reaches from each file, over the
 /// analysis named by the state's `reached_files`.
 const REACHED_FILES: &[u8] = b"reached-files";
@@ -714,6 +723,8 @@ struct StoredQueries {
     reached_files: Option<(ObjectId, ObjectId)>,
     /// The [`EFFECT_SUMMARIES`] tree, and the blob of each file's effect summaries it names.
     summaries: (ObjectId, HashSet<ObjectId>),
+    /// The objects of the [`RepeatedIndex`].
+    repeated: StoredIndex,
 }
 
 /// The answer of a project-wide query as a store keeps it: one object of an analysis's tree.
@@ -1329,6 +1340,8 @@ pub struct IncrementalAnalysisService {
     /// The findings of the too-wide members and of the unused classes the last project-wide pass made or read, which
     /// [`Self::persist`] stores.
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
+    /// The index of the repeated-code check, as the analysis without the extension hosts last updated it.
+    repeated: RepeatedIndex,
     /// The ID of the blob of the standard library's effect summaries, which [`Self::effects_name`] names.
     library_summaries: OnceLock<ObjectId>,
     /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
@@ -1411,6 +1424,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("checked_laws", &self.checked_laws.len());
         debug.field("use_findings", &self.use_findings.as_ref().map(|held| held.declarations));
+        debug.field("repeated", &self.repeated);
 
         debug.finish()
     }
@@ -1550,6 +1564,7 @@ impl IncrementalAnalysisService {
             #[cfg(not(target_arch = "wasm32"))]
             checked_laws: compile::LawChecks::default(),
             use_findings: None,
+            repeated: RepeatedIndex::default(),
             library_summaries: OnceLock::new(),
             work: None,
         }
@@ -1671,6 +1686,7 @@ impl IncrementalAnalysisService {
             self.checked_laws.clear();
         }
         self.use_findings = None;
+        self.repeated = RepeatedIndex::default();
     }
 
     /// The record of `files`, which the autoloader served an analysis, for a store under `marker`, or `None` when a file
@@ -1868,6 +1884,11 @@ impl IncrementalAnalysisService {
             same_store.map(|store| &store.summaries),
             queries.as_ref().map(|store| &store.objects),
         )?;
+        let repeated = self.repeated.store(
+            batch,
+            same_store.map(|store| &store.repeated),
+            queries.as_ref().map(|store| &store.objects),
+        )?;
         let declarations = self.declarations_name();
         let effects = match self.effects.get() {
             Some((name, effects)) => Some((
@@ -2022,6 +2043,9 @@ impl IncrementalAnalysisService {
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
         tree.insert(REFERENCES, Kind::Blob, references_id);
         tree.insert(EFFECT_SUMMARIES, Kind::Tree, summaries_tree);
+        tree.insert(REPEATED, Kind::Blob, repeated.header);
+        tree.insert(REPEATED_PLACES, Kind::Blob, repeated.places);
+        tree.insert(REPEATED_CODES, Kind::Tree, repeated.codes.0);
         if let Some((_, blob)) = effects {
             tree.insert(EFFECTS, Kind::Blob, blob);
         }
@@ -2068,6 +2092,7 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries: (summaries_tree, summaries_held),
+            repeated,
         });
 
         Ok(root)
@@ -2168,6 +2193,20 @@ impl IncrementalAnalysisService {
         }) else {
             return Ok(false);
         };
+        let Some((header, places, codes)) = tree
+            .get(REPEATED)
+            .zip(tree.get(REPEATED_PLACES))
+            .zip(tree.get(REPEATED_CODES))
+            .map(|(((_, header), (_, places)), (_, codes))| (header, places, codes))
+        else {
+            return Ok(false);
+        };
+        let Some((repeated_index, codes)) = RepeatedIndex::restore(objects, header, places).zip(
+            objects.read_tree(codes).ok().map(|named| (codes, named.iter().map(|(_, _, blob)| blob).collect())),
+        ) else {
+            return Ok(false);
+        };
+        let repeated = StoredIndex { header, places, codes };
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let effect_groups = tree.get(EFFECT_GROUPS).map(|(_, blob)| blob);
         let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
@@ -2190,6 +2229,9 @@ impl IncrementalAnalysisService {
                     EFFECT_GROUPS,
                     REACH,
                     USE_FINDINGS,
+                    REPEATED,
+                    REPEATED_PLACES,
+                    REPEATED_CODES,
                     REACHED_FILES,
                     CHECKED_LAWS,
                 ]
@@ -2295,7 +2337,9 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries,
+            repeated,
         });
+        self.repeated = repeated_index;
         self.use_findings = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2942,18 +2986,15 @@ impl IncrementalAnalysisService {
         test_files
     }
 
-    /// The files built from source outside test folders, in the order of their names, which [`repeated_code`] reads. An
+    /// The files built from source outside test folders, which [`repeated_code`] reads. An
     /// installed package's files are vendored, so they are not among them, and the standard library's are when it is
     /// the package being built.
     fn source_files(&self) -> Vec<FileId> {
-        let mut files: Vec<_> = self
-            .database
+        self.database
             .files()
             .filter(|file| file.file_type == FileType::Host && file.folder_namespace != Some(FolderNamespace::Test))
-            .collect();
-        files.sort_unstable_by(|one, other| one.name.cmp(&other.name));
-
-        files.iter().map(|file| file.id).collect()
+            .map(|file| file.id)
+            .collect()
     }
 
     /// The answer of a project-wide query over the analysis the service holds, whose declarations are named
@@ -3054,8 +3095,8 @@ impl IncrementalAnalysisService {
         let (too_wide, unused) = &*held.answer;
         let mut too_wide = too_wide.issues(&self.codebase);
         too_wide.extend(unused.issues(&self.codebase));
-        too_wide.extend(repeated_code(&self.codebase, &self.source_files()));
         self.use_findings = Some(held);
+        too_wide.extend(self.repeated_issues());
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut in_no_file = IssueCollection::default();
         for issue in solved.into_iter().chain(too_wide) {
@@ -3071,6 +3112,25 @@ impl IncrementalAnalysisService {
                 state.project_issues = file_issues;
             }
         }
+    }
+
+    /// The errors of code that stands twice in the project's source files, after the index took each changed file.
+    fn repeated_issues(&mut self) -> IssueCollection {
+        let files = self.source_files();
+        let queries = self.queries.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let store = queries.as_ref().map(|store| &store.objects);
+        let (file_states, codebase) = (&self.file_states, &self.codebase);
+        self.repeated.update(
+            files.iter().filter_map(|file| {
+                Some((*file, file_states.get(file)?.content_hash, codebase.get_file_signature(file)?))
+            }),
+            store,
+        );
+        let database = &self.database;
+        let methods = self.repeated.repeated(store, |file| database.get_ref(&file).ok().map(|file| file.name.clone()));
+        let methods = methods.iter().map(|(file, entries, index)| (*file, &entries[*index as usize]));
+
+        repeated_code(&self.codebase, methods)
     }
 
     /// Gives each file of the analysis with the extension hosts the project-wide passes' issues `plain`, the analysis

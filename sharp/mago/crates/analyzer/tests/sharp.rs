@@ -30292,7 +30292,15 @@ fn repeated(files: &[(&'static str, &'static str)]) -> Vec<String> {
 
     project_errors(
         files,
-        |codebase, _| mago_analyzer::repeated_code(codebase, &read),
+        |codebase, _| {
+            let methods: Vec<_> = read
+                .iter()
+                .filter_map(|file| Some((*file, codebase.get_file_signature(file)?.method_codes())))
+                .collect();
+            let methods = methods.iter().flat_map(|(file, entries)| entries.iter().map(move |entry| (*file, entry)));
+
+            mago_analyzer::repeated_code(codebase, methods)
+        },
         |issue| format!("{} | {}", issue.message, issue.help.as_deref().unwrap_or_default()),
     )
 }

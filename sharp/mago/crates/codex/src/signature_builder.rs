@@ -56,7 +56,7 @@ pub fn build_file_signature<'arena>(
 
     let hash = program.fingerprint(resolved_names, &builder.fingerprint_options);
 
-    FileSignature { hash, ast_nodes: builder.ast_nodes }
+    FileSignature { hash, ast_nodes: builder.ast_nodes, coded: builder.tokens.is_some() }
 }
 
 /// Context for building file signatures while walking the CST.

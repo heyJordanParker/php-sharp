@@ -1,7 +1,7 @@
 //! Refuses code that already stands in another method: a whole method, or a block of [`BLOCK`] tokens. Spec section 5.
 //!
-//! [`repeated_code`] runs once the whole project is analyzed, beside the too-wide members, over the code each file's
-//! declarations hold, so a save computes it only for the file it changed.
+//! [`repeated_code`] runs once the whole project is analyzed, beside the too-wide members, over the methods whose code
+//! or block another method holds, which the caller's index finds.
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -9,6 +9,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::method_code::BLOCK;
 use mago_codex::method_code::CodeToken;
 use mago_codex::method_code::MethodCode;
+use mago_codex::method_code::MethodEntry;
 use mago_codex::method_code::SHORTEST_METHOD;
 use mago_codex::visibility::Visibility;
 use mago_database::file::FileId;
@@ -35,41 +36,27 @@ struct Written<'codebase> {
     code: &'codebase MethodCode,
 }
 
-/// The errors of the methods of `files` that hold code an earlier one holds.
+/// The errors of the `methods` that hold code an earlier one holds.
 ///
-/// The caller gives the project's own files in the order of their names, so the later of two places is the one refused.
-/// A test file is not among them, since a test states its case whole, nor is one of an installed package, which nobody
-/// edits. A migration is left out too, since one that ran on a database is never edited.
+/// The caller gives methods of the project's own files, in the order of the files' names and then as each file writes
+/// them, so the later of two places is the one refused. It leaves out a method whose code and blocks no other holds.
+/// A test file's methods are not among them, since a test states its case whole, nor are those of an installed package,
+/// which nobody edits. A migration's are left out here, since one that ran on a database is never edited.
 #[must_use]
-pub fn repeated_code(codebase: &CodebaseMetadata, files: &[FileId]) -> IssueCollection {
-    let methods = written(codebase, files);
+pub fn repeated_code<'codes>(
+    codebase: &CodebaseMetadata,
+    methods: impl IntoIterator<Item = (FileId, &'codes MethodEntry)>,
+) -> IssueCollection {
+    let methods: Vec<Written<'_>> = methods
+        .into_iter()
+        .filter(|(_, entry)| !codebase.is_instance_of(entry.class, word(MIGRATION)))
+        .map(|(file, entry)| Written { file, class: entry.class, method: entry.method, code: &entry.code })
+        .collect();
     let mut issues = IssueCollection::default();
     let same = same_methods(codebase, &methods, &mut issues);
     same_blocks(codebase, &methods, &same, &mut issues);
 
     issues
-}
-
-/// The methods of `files` that have a body and stand in no migration, in that order and then as each file writes them.
-fn written<'codebase>(codebase: &'codebase CodebaseMetadata, files: &[FileId]) -> Vec<Written<'codebase>> {
-    let mut methods = Vec::new();
-    for &file in files {
-        let Some(signature) = codebase.get_file_signature(&file) else {
-            continue;
-        };
-        for class in &signature.ast_nodes {
-            if codebase.is_instance_of(class.name, word(MIGRATION)) {
-                continue;
-            }
-            for member in &class.children {
-                if let Some(code) = &member.code {
-                    methods.push(Written { file, class: class.name, method: member.name, code });
-                }
-            }
-        }
-    }
-
-    methods
 }
 
 /// Refuses each method whose whole code an earlier one has, and gives the pairs it refused. An override, a method that
@@ -86,7 +73,7 @@ fn same_methods(
         }
     }
 
-    // A save reads the metadata of no method whose code stands once.
+    // Only a method whose code stands twice has its metadata read.
     let mut repeated: Vec<Vec<usize>> = places.into_values().filter(|places| places.len() > 1).collect();
     repeated.sort_unstable();
 
