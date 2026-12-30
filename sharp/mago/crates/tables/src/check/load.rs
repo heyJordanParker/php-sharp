@@ -29,6 +29,9 @@ pub trait Plain {
 
     /// The folders that hold classes of the namespace `namespace`.
     fn holders(&self, namespace: &[u8]) -> Vec<Vec<u8>>;
+
+    /// Each name the project's own plain PHP writes, in lowercase.
+    fn project_words(&self) -> mago_hash::HashSet<Vec<u8>>;
 }
 
 fn scan(file: &File) -> CodebaseMetadata {

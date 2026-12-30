@@ -91,7 +91,9 @@ pub enum Place {
     WebEntry,
     /// A file of `app/Migrations/`.
     Migrations,
-    /// Any other file of `app/` or `tests/`.
+    /// A file of `tests/`.
+    Tests,
+    /// Any other file of `app/`.
     Project,
     /// A file of a package, or one the compile refuses before it checks any.
     Outside,
@@ -103,7 +105,9 @@ impl Place {
             Self::WebEntry
         } else if path.starts_with(b"app/Migrations/") {
             Self::Migrations
-        } else if path.starts_with(b"app/") || path.starts_with(b"tests/") {
+        } else if path.starts_with(b"tests/") {
+            Self::Tests
+        } else if path.starts_with(b"app/") {
             Self::Project
         } else {
             Self::Outside
@@ -119,6 +123,8 @@ pub struct Tables {
     pub files: Vec<Box<[Row]>>,
     /// Where each file is in its project.
     pub places: Vec<Place>,
+    /// Whether the project is a library, whose uses are in the projects that install it.
+    pub library: bool,
     pub declarations: Vec<Declaration>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,

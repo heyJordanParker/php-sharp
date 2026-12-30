@@ -1,0 +1,36 @@
+namespace App;
+
+public class Idle // expect: unused-class
+{
+}
+
+public class Selfish // expect: unused-class
+{
+    public Selfish? again() => new Selfish();
+}
+
+public class Held
+{
+}
+
+public class Holder // expect: unused-class
+{
+    public void keep(Held one) {}
+}
+
+public class Parent
+{
+}
+
+public class Heiress : Parent // expect: unused-class
+{
+}
+
+public class Entry
+{
+    public void main() {}
+}
+
+public class Routed
+{
+}

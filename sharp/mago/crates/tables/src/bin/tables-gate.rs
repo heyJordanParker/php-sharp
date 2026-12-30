@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     let mut names = mago_hash::HashMap::default();
     for folder in std::env::args_os().skip(1) {
         let found = paths.len();
-        find(Path::new(&folder), &mut paths)?;
+        find(Path::new(&folder), "sharp", &mut paths)?;
         for path in &paths[found..] {
             let name = path.strip_prefix(&folder).unwrap_or(path);
             names.insert(path.clone(), name.as_os_str().as_encoded_bytes().to_vec());
@@ -56,7 +56,9 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
+    let manifest = std::fs::read_to_string(project.join("composer.json")).unwrap_or_default();
     let mut tables = Tables::default();
+    tables.library = manifest.replace(' ', "").contains(r#""type":"library""#);
     let mut arena = LocalArena::new();
     let mut lines = 0;
     for path in &paths {
@@ -91,7 +93,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables, &Packages(autoload));
+    let report = mago_tables::check::check(&mut tables, &Packages(autoload, project.clone()));
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
         report.bodies,
@@ -143,7 +145,7 @@ fn main() -> std::io::Result<()> {
 }
 
 /// The plain PHP Composer's autoload maps lead to.
-struct Packages(Option<Autoload>);
+struct Packages(Option<Autoload>, PathBuf);
 
 impl Plain for Packages {
     fn class(&self, full: &[u8]) -> Option<File> {
@@ -157,6 +159,20 @@ impl Plain for Packages {
     fn holders(&self, namespace: &[u8]) -> Vec<Vec<u8>> {
         self.0.iter().flat_map(|autoload| autoload.folders_of(namespace)).collect()
     }
+
+    fn project_words(&self) -> mago_hash::HashSet<Vec<u8>> {
+        let mut found = Vec::new();
+        // An unreadable folder writes no name.
+        let _ = find(&self.1, "php", &mut found);
+        let mut words = mago_hash::HashSet::default();
+        for path in found.iter().filter(|path| !path.components().any(|part| part.as_os_str() == "vendor")) {
+            let contents = std::fs::read(path).unwrap_or_default();
+            let written = contents.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
+            words.extend(written.map(<[u8]>::to_ascii_lowercase));
+        }
+
+        words
+    }
 }
 
 fn read(path: &Path) -> Option<File> {
@@ -166,12 +182,12 @@ fn read(path: &Path) -> Option<File> {
     Some(File::new(name.into(), FileType::Vendored, Some(path.to_path_buf()), contents.into()))
 }
 
-fn find(folder: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn find(folder: &Path, kind: &str, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
         if path.is_dir() {
-            find(&path, paths)?;
-        } else if path.extension().is_some_and(|extension| extension == "sharp") {
+            find(&path, kind, paths)?;
+        } else if path.extension().is_some_and(|extension| extension == kind) {
             paths.push(path);
         }
     }

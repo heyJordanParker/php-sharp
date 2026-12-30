@@ -22,6 +22,7 @@ mod shape;
 mod stored;
 mod uses;
 mod values;
+mod wide;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -155,6 +156,8 @@ struct Checker<'tables> {
     this: TypeId,
     returns: TypeId,
     lambda: Option<TypeId>,
+    /// Who uses each class and member.
+    reached: wide::Reached,
     /// Whether the value being typed is one a pattern tests another against.
     testing: bool,
     /// The target an assignment writes, and the read `??` guards.
@@ -223,6 +226,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         noted: None,
         wrote_static: false,
         testing: false,
+        reached: wide::Reached::default(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
@@ -236,6 +240,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.written_type_arguments();
+    checker.unused_classes();
     checker.family_keys();
     checker.declared_values();
     checker.imports();
