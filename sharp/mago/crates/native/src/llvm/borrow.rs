@@ -16,6 +16,9 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use mago_hash::HashSet;
+
+use super::stacked::stacked;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -40,6 +43,8 @@ pub(super) struct Lender<'program> {
     /// Whether what is read from a lent value is lent.
     reads: bool,
     constructs: bool,
+    /// Each list literal that stands on the function's stack, which nothing has to let go of.
+    stacked: HashSet<*const Expression>,
 }
 
 /// The loops a place in a function is in, the outermost first.
@@ -72,7 +77,8 @@ impl<'program> Lender<'program> {
         let lent = |local: usize| if local < function.parameters { !taken[local] } else { reads };
         let locals = (0..function.locals.len()).map(|local| lends && lent(local)).collect();
         let uses = if lends && reads { uses(function) } else { vec![Use::default(); function.locals.len()] };
-        let mut lender = Self { locals, uses, written, reads: lends && reads, constructs };
+        let stacked = if lends && reads { stacked(function) } else { HashSet::default() };
+        let mut lender = Self { locals, uses, written, reads: lends && reads, constructs, stacked };
         if !lends {
             return lender;
         }
@@ -88,6 +94,11 @@ impl<'program> Lender<'program> {
 
     pub(super) fn local(&self, local: Local) -> bool {
         self.locals[local.0]
+    }
+
+    /// Whether the expression is a list literal that stands on the function's stack.
+    pub(super) fn stacks(&self, expression: &Expression) -> bool {
+        self.stacked.contains(&std::ptr::from_ref(expression))
     }
 
     /// Whether the value of the expression is one that another holder keeps until its statement is done.
@@ -120,6 +131,7 @@ impl<'program> Lender<'program> {
             // The local reads what it is given from its holder.
             Expression::Assign(written, _) => self.local(*written),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
+            Expression::List(..) => self.stacks(expression),
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
                 self.reads

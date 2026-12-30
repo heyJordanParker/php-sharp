@@ -23,13 +23,13 @@ use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::JsonRead;
 use crate::mir::Local;
-use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::walk::Child;
 use crate::walk::children;
+use crate::walk::parts;
 
 /// The most words a class's fields take. A larger one costs more to copy than to share.
 const WORDS: usize = 8;
@@ -48,15 +48,13 @@ const LISTS: [(&str, &str); 12] = [
     ("sharp_list_sorted_references_by_nullables", "sharp_list_sorted_fields_by_nullables"),
     ("sharp_list_extend_references", "sharp_list_extend_fields"),
     ("sharp_list_clear_references", "sharp_list_clear_fields"),
-    ("sharp_list_remove_at_references", REMOVE),
+    ("sharp_list_remove_at_references", "sharp_list_remove_at_fields"),
     ("sharp_list_insert_references", INSERT),
-    ("sharp_list_set_references", REPLACE),
+    ("sharp_list_set_references", "sharp_list_set_fields"),
 ];
 
-/// The changes of one element, which compiled code reads and writes itself.
-pub(crate) const REMOVE: &str = "sharp_list_remove_at_fields";
+/// The insertion of an element that is its fields, which the runtime takes the place of.
 pub(crate) const INSERT: &str = "sharp_list_insert_fields";
-pub(crate) const REPLACE: &str = "sharp_list_set_fields";
 
 /// How large a function is copied for a call of it, in expressions, how deep copies call copies, and how many there are.
 const COPIED: usize = 160;
@@ -264,7 +262,7 @@ fn is_copied(function: &Function) -> bool {
 
 fn each_call(statements: &mut [Statement], found: &mut dyn FnMut(&mut FunctionId)) {
     for statement in statements {
-        each_child(statement, &mut |child| call_in(child, found));
+        parts(statement, &mut |child| call_in(child, found));
     }
 }
 
@@ -284,74 +282,6 @@ fn call_in(child: Child<'_>, found: &mut dyn FnMut(&mut FunctionId)) {
         Child::Place(Place::Local(_)) => {}
         Child::Statement(statement) => each_call(std::slice::from_mut(statement), found),
         Child::Statements(statements) => each_call(statements, found),
-    }
-}
-
-/// Calls `found` on what stands directly inside the statement.
-fn each_child(statement: &mut Statement, found: &mut dyn FnMut(Child<'_>)) {
-    match statement {
-        Statement::Yield(value)
-        | Statement::Set(_, value)
-        | Statement::Evaluate(value)
-        | Statement::Throw(value)
-        | Statement::Reframe(value)
-        | Statement::Return(Some(value)) => found(Child::Expression(value)),
-        Statement::Frame(one, two) | Statement::Message(one, two) => {
-            found(Child::Expression(one));
-            found(Child::Expression(two));
-        }
-        Statement::Record { line, value, .. } => {
-            found(Child::Expression(line));
-            found(Child::Expression(value));
-        }
-        Statement::WriteLine(parts) | Statement::Respond(parts) => {
-            for part in parts {
-                if let Part::Int(value) | Part::Value(value) = part {
-                    found(Child::Expression(value));
-                }
-            }
-        }
-        Statement::If { condition, then, otherwise } => {
-            found(Child::Expression(condition));
-            found(Child::Statements(then));
-            found(Child::Statements(otherwise));
-        }
-        Statement::Loop { condition, body, step, .. } => {
-            found(Child::Expression(condition));
-            found(Child::Statements(body));
-            found(Child::Statements(step));
-        }
-        Statement::Clear(place) => found(Child::Place(place)),
-        Statement::Append(place, value)
-        | Statement::ArrayPush(place, value)
-        | Statement::ArrayIncrement(place, value) => {
-            found(Child::Place(place));
-            found(Child::Expression(value));
-        }
-        Statement::ArraySet(place, key, value) => {
-            found(Child::Place(place));
-            found(Child::Expression(key));
-            found(Child::Expression(value));
-        }
-        Statement::ForEach { body, .. } => found(Child::Statements(body)),
-        Statement::Try { body, catches, finally } => {
-            found(Child::Statements(body));
-            for catch in catches {
-                found(Child::Statements(&mut catch.body));
-            }
-            found(Child::Statements(finally));
-        }
-        Statement::Start(_)
-        | Statement::Resume(_)
-        | Statement::Label(_)
-        | Statement::Goto(_)
-        | Statement::Line(_)
-        | Statement::Instance
-        | Statement::Shown(_)
-        | Statement::Global(_)
-        | Statement::Break(_)
-        | Statement::Continue(_)
-        | Statement::Return(None) => {}
     }
 }
 
@@ -623,7 +553,7 @@ impl Flattens {
                 self.moves(value, element);
             }
             Statement::If { .. } | Statement::Loop { .. } | Statement::WriteLine(_) | Statement::Respond(_) => {
-                each_child(statement, &mut |child| self.child(child));
+                parts(statement, &mut |child| self.child(child));
             }
             Statement::Try { body, catches, finally } => {
                 self.statements(body);
@@ -646,7 +576,7 @@ impl Flattens {
                     self.foreign(*local);
                 }
             }
-            _ => each_child(statement, &mut |child| self.given_up(child)),
+            _ => parts(statement, &mut |child| self.given_up(child)),
         }
     }
 
@@ -1128,6 +1058,12 @@ impl Flattens {
                 }
                 // The code knows the object as a class that its own one extends, whose fields come first in it.
                 for class in self.known[object].classes.clone() {
+                    let above = &program.classes[access.class].name;
+                    if class != access.class && !program.classes[class].above.contains(above) {
+                        // The code asked for the object's class first, so this read never runs on this object.
+                        changed |= !std::mem::replace(&mut self.know(object).pinned, true);
+                        continue;
+                    }
                     let own = self.fields[class].get(access.field).copied().flatten();
                     if let (Some(field), Some(own)) = (field, own)
                         && self.root(field) != self.root(own)

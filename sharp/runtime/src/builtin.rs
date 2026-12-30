@@ -271,6 +271,7 @@ mod text {
     use crate::library;
     use crate::mbstring;
     use crate::mixed::Mixed;
+    use crate::mixed::numeric_order;
     use crate::names::Words;
     use crate::network;
     use crate::normalizer;
@@ -293,8 +294,6 @@ mod text {
         static JSON_FAILURE: Cell<Option<JsonError>> = const { Cell::new(None) };
     }
 
-    /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
-    ///
     /// PHP's `<=>` of two values: -1, 0 or 1.
     ///
     /// # Safety
@@ -308,6 +307,12 @@ mod text {
         let second = Mixed::of_slot(unsafe { &*second });
 
         first.compare(&second) as i64
+    }
+
+    /// The same of two `string`s, of which two that are numbers compare as those.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_order(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+        numeric_order(&first, &second).unwrap_or_else(|| (**first).cmp(&**second)) as i64
     }
 
     /// # Safety
@@ -1375,15 +1380,17 @@ pub extern "C" fn sharp_list_sorted_words_by_ints(values: List<i64>, keys: List<
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.
 macro_rules! list_changes {
-    ($($element:ty: $clear:ident $remove_at:ident $insert:ident $extend:ident,)*) => { $(
+    ($($element:ty: $clear:ident $take_out:ident $insert:ident $extend:ident,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $clear(list: &mut List<$element>) {
             list.change(Vec::clear);
         }
 
+        /// Has the values after the one at the index move to its place. The compiled code read it before, and holds it.
         #[unsafe(no_mangle)]
-        pub extern "C" fn $remove_at(list: &mut List<$element>, index: usize) -> $element {
-            list.change(|values| values.remove(index))
+        pub extern "C" fn $take_out(list: ManuallyDrop<List<$element>>, index: usize) {
+            let mut list = list;
+            let _held = ManuallyDrop::new(list.change(|values| values.remove(index)));
         }
 
         #[unsafe(no_mangle)]
@@ -1402,22 +1409,16 @@ macro_rules! list_changes {
 }
 
 list_changes! {
-    i64: sharp_list_clear_words sharp_list_remove_at_words sharp_list_insert_words sharp_list_extend_words,
-    bool: sharp_list_clear_bytes sharp_list_remove_at_bytes sharp_list_insert_bytes sharp_list_extend_bytes,
-    Reference: sharp_list_clear_references sharp_list_remove_at_references sharp_list_insert_references
+    i64: sharp_list_clear_words sharp_list_take_out_words sharp_list_insert_words sharp_list_extend_words,
+    bool: sharp_list_clear_bytes sharp_list_take_out_bytes sharp_list_insert_bytes sharp_list_extend_bytes,
+    Reference: sharp_list_clear_references sharp_list_take_out_references sharp_list_insert_references
         sharp_list_extend_references,
 }
 
-/// The functions that write one value of a `List` and give the one it held, take a run of a `List`'s values, and cut
-/// it into runs, each in a new `List`. The compiled code checks the index, the range and the size.
+/// The functions that take a run of a `List`'s values, and cut it into runs, each in a new `List`. The compiled code
+/// checks the range and the size.
 macro_rules! list_runs {
-    ($($element:ty: $set:ident $slice:ident $chunk:ident,)*) => { $(
-        #[unsafe(no_mangle)]
-        pub extern "C" fn $set(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> $element {
-            let value = <$element>::clone(&value);
-            list.change(|values| std::mem::replace(&mut values[index], value))
-        }
-
+    ($($element:ty: $slice:ident $chunk:ident,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
             List::new(values[start..start + length].to_vec())
@@ -1431,9 +1432,9 @@ macro_rules! list_runs {
 }
 
 list_runs! {
-    i64: sharp_list_set_words sharp_list_slice_words sharp_list_chunk_words,
-    bool: sharp_list_set_bytes sharp_list_slice_bytes sharp_list_chunk_bytes,
-    Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
+    i64: sharp_list_slice_words sharp_list_chunk_words,
+    bool: sharp_list_slice_bytes sharp_list_chunk_bytes,
+    Reference: sharp_list_slice_references sharp_list_chunk_references,
 }
 
 /// The functions that remove the first value of a `List` that equals one, and say whether it held one.

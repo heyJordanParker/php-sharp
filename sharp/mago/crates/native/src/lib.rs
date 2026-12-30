@@ -12,6 +12,8 @@ pub mod eval;
 #[cfg(feature = "llvm")]
 mod flat;
 pub mod front;
+#[cfg(feature = "llvm")]
+mod fuse;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod mir;

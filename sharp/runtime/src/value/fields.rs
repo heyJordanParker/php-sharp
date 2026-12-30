@@ -326,7 +326,8 @@ pub extern "C" fn sharp_list_extend_fields(list: &mut FieldList, more: ManuallyD
 
 /// Takes the element at an index the list has out of it. The compiled code read it before, and becomes its holder.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_take_out_fields(list: &mut FieldList, index: usize) {
+pub extern "C" fn sharp_list_take_out_fields(list: ManuallyDrop<FieldList>, index: usize) {
+    let mut list = list;
     let fields = list.own();
     let size = fields.shape.size();
     fields.change(|words| drop(words.drain(index * size..(index + 1) * size)));

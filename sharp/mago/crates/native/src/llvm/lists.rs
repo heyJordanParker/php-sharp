@@ -21,8 +21,6 @@ use super::borrow;
 use super::is_mixed;
 use super::layouts;
 use super::value_type;
-use crate::flat::INSERT;
-use crate::flat::REPLACE;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Local;
@@ -82,7 +80,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (list, lent) = self.lend(list)?;
+        let (list, lent) = if self.is_quiet(index) { self.glance(list)? } else { self.lend(list)? };
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
         self.let_go(list, lent)?;
@@ -164,48 +162,85 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// Removes, inserts or replaces an element of a list of the fields of objects, at an index the list has, as the
-    /// runtime does for one of references. Gives what the runtime's function gives.
-    pub(super) fn change_fields(
-        &mut self,
-        symbol: &str,
+    /// A list on the stack, of the `count` elements at `array`, which nothing lets go of.
+    pub(super) fn stacked_list(
+        &self,
+        array: PointerValue<'context>,
+        count: IntValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let layout = layouts::list(self.context);
+        let list = self.room(layout.into())?;
+        let holders = self.context.i64_type().const_int(LASTING + HOLDER, false);
+        Memory::Holders.tag(self.context, self.builder.build_store(list, holders)?)?;
+        for (part, value, memory) in [
+            (START, BasicValueEnum::from(array), Memory::Start),
+            (LENGTH, count.into(), Memory::Length),
+            (CAPACITY, count.into(), Memory::Capacity),
+        ] {
+            let slot = self.builder.build_struct_gep(layout, list, part, "")?;
+            memory.tag(self.context, self.builder.build_store(slot, value)?)?;
+        }
+
+        Ok(list)
+    }
+
+    /// Inserts the element into a list of the fields of objects, as the runtime does for one of references.
+    pub(super) fn insert_fields(
+        &self,
         slot: PointerValue<'context>,
-        arguments: &[BasicValueEnum<'context>],
-        gives: Option<Type>,
+        index: IntValue<'context>,
+        value: BasicValueEnum<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let integer = self.context.i64_type();
-        let nothing = self.context.void_type();
-        let missing = || Failure::new("a change of a list takes too little");
-        let index = arguments.first().ok_or_else(missing)?.into_int_value();
-        if symbol == INSERT {
-            let value = *arguments.get(1).ok_or_else(missing)?;
-            let place = self.array(value.get_type(), &[value])?;
-            let name = "sharp_list_put_in_fields";
-            let signature = nothing.fn_type(&[pointer.into(), integer.into(), pointer.into()], false);
-            let function =
-                self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
-            self.builder.build_call(function, &[slot.into(), index.into(), place.into()], "")?;
+        let place = self.array(value.get_type(), &[value])?;
+        let taken = [pointer.into(), index.get_type().into(), pointer.into()];
+        let name = "sharp_list_put_in_fields";
+        let signature = self.context.void_type().fn_type(&taken, false);
+        let function =
+            self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
+        self.builder.build_call(function, &[slot.into(), index.into(), place.into()], "")?;
 
-            return Ok(self.context.bool_type().const_int(1, false).into());
-        }
-        let held = value_type(self.context, gives.ok_or_else(missing)?);
-        let list = self.changing(slot, Held { name: "fields", is_flat: true }, false, false)?;
-        let (start, _) = self.elements(list)?;
+        Ok(self.context.bool_type().const_int(1, false).into())
+    }
+
+    /// Takes the element at an index the list has out of it, or puts `other` in its place, and gives the element. What
+    /// reads that becomes its holder, and the list the holder of `other`.
+    pub(super) fn take_out(
+        &mut self,
+        slot: PointerValue<'context>,
+        index: IntValue<'context>,
+        kind: BasicTypeEnum<'context>,
+        other: Option<BasicValueEnum<'context>>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let held = held_as(kind.const_zero());
+        let list = self.changing(slot, held, false, false)?;
+        let (start, length) = self.elements(list)?;
         // SAFETY: the index is one the list has.
-        let element = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
-        // What reads the change becomes the holder of the element that was there.
-        let value = self.load_element(held, element)?;
-        if symbol == REPLACE {
-            self.store_element(element, *arguments.get(1).ok_or_else(missing)?)?;
+        let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
+        let value = self.load_element(kind, element)?;
+        if let Some(other) = other {
+            self.store_element(element, other)?;
 
             return Ok(value);
         }
-        let name = "sharp_list_take_out_fields";
-        let signature = nothing.fn_type(&[pointer.into(), integer.into()], false);
+        // The last one leaves with no call, and any other has the ones after it move.
+        let shorter = self.builder.build_int_nuw_sub(length, length.get_type().const_int(1, false), "")?;
+        let is_end = self.builder.build_int_compare(IntPredicate::EQ, index, shorter, "")?;
+        let (shrinks, moves, after) = (self.block("shrinks"), self.block("moves"), self.block("after"));
+        self.builder.build_conditional_branch(is_end, shrinks, moves)?;
+        self.builder.position_at_end(shrinks);
+        let slot = self.builder.build_struct_gep(layouts::list(self.context), list, LENGTH, "")?;
+        Memory::Length.tag(self.context, self.builder.build_store(slot, shorter)?)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(moves);
+        let name = format!("sharp_list_take_out_{}", held.name);
+        let signature = self.context.void_type().fn_type(&[pointer.into(), index.get_type().into()], false);
         let function =
-            self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
-        self.builder.build_call(function, &[slot.into(), index.into()], "")?;
+            self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None));
+        self.builder.build_call(function, &[list.into(), index.into()], "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
 
         Ok(value)
     }

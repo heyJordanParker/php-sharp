@@ -163,3 +163,30 @@ fn read_value(expression: &mut mir::Expression) {
         _ => {}
     }
 }
+
+/// `Internal.compare` of two values, each of any type. Two of one type the code names are compared as they are.
+pub(super) fn compared(values: Vec<mir::Expression>) -> mir::Expression {
+    let kind = |value: &mir::Expression| match value {
+        mir::Expression::Boxed(kind, _) => Some(*kind),
+        _ => None,
+    };
+    let kinds: Vec<Option<Type>> = values.iter().map(kind).collect();
+    let [Some(one), Some(other)] = kinds[..] else {
+        return mir::Expression::Runtime("sharp_compare", Type::Int, values);
+    };
+    if one != other || !matches!(one, Type::Int | Type::Float | Type::Text) {
+        return mir::Expression::Runtime("sharp_compare", Type::Int, values);
+    }
+    let bare = |value| if let mir::Expression::Boxed(_, value) = value { value } else { Box::new(value) };
+    let mut sides = values.into_iter().map(bare);
+    match (sides.next(), sides.next()) {
+        (Some(left), Some(right)) if one != Type::Text => {
+            mir::Expression::Binary(mir::Binary::Compare, one, left, right)
+        }
+        (left, right) => {
+            let texts = left.into_iter().chain(right).map(|side| *side).collect();
+
+            mir::Expression::Runtime("sharp_text_order", Type::Int, texts)
+        }
+    }
+}

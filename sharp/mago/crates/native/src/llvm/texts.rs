@@ -63,12 +63,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let mark = self.kept.len();
         let mut values = Vec::with_capacity(leaves.len());
+        let glances = leaves.iter().all(|leaf| match leaf {
+            Expression::IntToText(number) => self.is_quiet(number),
+            leaf => self.is_quiet(leaf),
+        });
         for leaf in leaves {
             if let Expression::IntToText(number) = leaf {
                 values.push(self.value(number)?);
                 continue;
             }
-            let (value, lent) = self.lend(leaf)?;
+            let (value, lent) = if glances { self.glance(leaf)? } else { self.lend(leaf)? };
             if !lent {
                 self.keep(value);
             }

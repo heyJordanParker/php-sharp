@@ -19,12 +19,19 @@ public class PriorityQueue<TElement, TPriority>
 
     public void enqueue(TElement element, TPriority priority)
     {
+        const end = this.heap.count();
         this.heap.add([element, priority]);
-        let child = this.heap.count() - 1;
-        while (child > 0 && this.goesBefore(child, (child - 1) / 2)) {
-            this.swap(child, (child - 1) / 2);
-            child = (child - 1) / 2;
+        // The comparison can throw, so the place is found before anything moves.
+        let place = end;
+        while (place > 0 && this.order(priority, this.heap[(place - 1) / 2].priority) < 0) {
+            place = (place - 1) / 2;
         }
+        let at = end;
+        while (at != place) {
+            this.heap[at] = this.heap[(at - 1) / 2];
+            at = (at - 1) / 2;
+        }
+        this.heap[place] = [element, priority];
     }
 
     public TElement peek() =>
@@ -38,34 +45,31 @@ public class PriorityQueue<TElement, TPriority>
             throw new InvalidOperationException("PriorityQueue.dequeue: the queue is empty");
         }
         const lowest = this.heap[0].element;
-        const last = this.heap.removeLast();
-        if (this.heap.isNotEmpty()) {
-            this.heap[0] = last;
-            let parent = 0;
-            while (true) {
-                let smallest = parent;
-                for (const child of [2 * parent + 1, 2 * parent + 2]) {
-                    if (child < this.heap.count() && this.goesBefore(child, smallest)) {
-                        smallest = child;
-                    }
-                }
-                if (smallest == parent) {
-                    break;
-                }
-                this.swap(parent, smallest);
-                parent = smallest;
-            }
+        const end = this.heap.count() - 1;
+        let held = this.heap[end];
+        // The way down follows the child that goes first, to the bottom. The last element belongs near there, so its
+        // place is looked for from the bottom up.
+        let at = 0;
+        while (2 * at + 2 < end) {
+            const right = 2 * at + 2;
+            at = this.order(this.heap[right].priority, this.heap[right - 1].priority) < 0 ? right : right - 1;
         }
+        if (2 * at + 1 < end) {
+            at = 2 * at + 1;
+        }
+        while (at > 0 && this.order(held.priority, this.heap[at].priority) < 0) {
+            at = (at - 1) / 2;
+        }
+        // What was on the way there moves up by one.
+        while (at > 0) {
+            const next = this.heap[at];
+            this.heap[at] = held;
+            held = next;
+            at = (at - 1) / 2;
+        }
+        this.heap[0] = held;
+        this.heap.removeLast();
 
         return lowest;
-    }
-
-    private bool goesBefore(int at, int other) => this.order(this.heap[at].priority, this.heap[other].priority) < 0;
-
-    private void swap(int at, int other)
-    {
-        const held = this.heap[at];
-        this.heap[at] = this.heap[other];
-        this.heap[other] = held;
     }
 }

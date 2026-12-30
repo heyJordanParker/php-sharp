@@ -1,0 +1,595 @@
+//! Runs a chain of calls such as `orders.filter(…).map(…).sumOf(…)` as one loop, with no `List` in between.
+//!
+//! Each call of the chain is a loop that reads a `List` from its first element to its last, and all but the last add to
+//! a `List` that only the next one reads. So the next one's turn can stand where the element is added, as
+//! deforestation does in Haskell (Wadler 1990). Nobody can tell where no function of the chain writes or shows
+//! anything, which is what [`Effect`] finds out.
+//!
+//! A function of the chain can throw. Then the chain is run again as it is written, so the throw is the one that comes
+//! first there.
+
+use mago_hash::HashMap;
+
+use crate::mir::Binary;
+use crate::mir::Catch;
+use crate::mir::Class;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::FunctionId;
+use crate::mir::Local;
+use crate::mir::Place;
+use crate::mir::Program;
+use crate::mir::Statement;
+use crate::mir::Type;
+use crate::mir::Unary;
+use crate::walk::Child;
+use crate::walk::Node;
+use crate::walk::children;
+use crate::walk::each_in;
+use crate::walk::parts;
+
+/// The list a walk reads.
+const LIST: Local = Local(0);
+
+/// What a function does besides giving its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Effect {
+    None,
+    Throws,
+    /// It may write or show something, or not end.
+    Other,
+}
+
+/// Fuses the chains in every function of the program.
+pub(crate) fn fuse(program: &mut Program) {
+    // The number of an object says how many were made before it.
+    if program.classes.iter().any(|class| class.numbered || class.destructs) {
+        return;
+    }
+    let mut chains = Chains {
+        effects: HashMap::default(),
+        classes: std::mem::take(&mut program.classes),
+        functions: std::mem::take(&mut program.functions),
+        loops: HashMap::default(),
+    };
+    for index in 0..chains.functions.len() {
+        let mut body = std::mem::take(&mut chains.functions[index].body);
+        chains.statements(&mut body);
+        chains.functions[index].body = body;
+    }
+    program.classes = chains.classes;
+    program.functions = chains.functions;
+}
+
+struct Chains {
+    classes: Vec<Class>,
+    functions: Vec<Function>,
+    effects: HashMap<usize, Effect>,
+    /// The one loop of each function that runs it, and the chain as it is written where that throws.
+    loops: HashMap<usize, usize>,
+}
+
+impl Chains {
+    fn statements(&mut self, statements: &mut [Statement]) {
+        for statement in statements {
+            parts(statement, &mut |child| self.child(child));
+        }
+    }
+
+    fn child(&mut self, child: Child<'_>) {
+        match child {
+            Child::Expression(expression) => {
+                children(expression, &mut |child| self.child(child));
+                self.chain(expression);
+            }
+            Child::Place(Place::Field(object, ..)) => self.child(Child::Expression(object)),
+            Child::Place(Place::Element(outer, index)) => {
+                self.child(Child::Place(outer));
+                self.child(Child::Expression(index));
+            }
+            Child::Place(Place::Local(_)) => {}
+            Child::Statement(statement) => self.statements(std::slice::from_mut(statement)),
+            Child::Statements(statements) => self.statements(statements),
+        }
+    }
+
+    /// Runs the call and the one that gives its list as one, where it is such a call.
+    fn chain(&mut self, expression: &mut Expression) {
+        let list = match expression {
+            Expression::Count(list) => list,
+            Expression::Call(_, arguments) => match arguments.first_mut() {
+                Some(first) => first,
+                None => return,
+            },
+            _ => return,
+        };
+        let Expression::Call(gives, taken) = bare(list) else {
+            return;
+        };
+        let (gives, taken) = (*gives, taken.clone());
+        let from = self.loops.get(&gives.0).copied().unwrap_or(gives.0);
+        if taken.is_empty() || !taken[1..].iter().all(is_still) {
+            return;
+        }
+        let one = self.effect_with(from, &taken);
+        let Expression::Call(reads, arguments) = expression else {
+            if one < Effect::Other
+                && let Some(counts) = counts(&self.functions[from])
+            {
+                *expression = Expression::Call(self.add(counts), taken);
+            }
+            return;
+        };
+        let (reads, others) = (*reads, arguments[1..].to_vec());
+        let Some(fused) = joined(&self.functions[from], &self.functions[reads.0]) else {
+            return;
+        };
+        let other = self.effect_with(reads.0, arguments);
+        let leaves = leaves_early(&self.functions[reads.0].body);
+        if !others.iter().all(is_still) || one.max(other) == Effect::Other || one == Effect::Throws && leaves {
+            return;
+        }
+        let fused = self.add(fused);
+        let called = if one == Effect::Throws && other == Effect::Throws {
+            let again = self.again(fused, gives, reads, taken.len());
+            self.loops.insert(again.0, fused.0);
+
+            again
+        } else {
+            fused
+        };
+        *expression = Expression::Call(called, taken.into_iter().chain(others).collect());
+    }
+
+    fn add(&mut self, function: Function) -> FunctionId {
+        self.functions.push(function);
+
+        FunctionId(self.functions.len() - 1)
+    }
+
+    /// The function that runs the chain as one loop, and as it is written where that throws. The function that gives
+    /// the list takes the `first` of its parameters.
+    fn again(&mut self, fused: FunctionId, gives: FunctionId, reads: FunctionId, first: usize) -> FunctionId {
+        let Function { name, parameters, locals, returns, .. } = &self.functions[fused.0];
+        let read = |locals: std::ops::Range<usize>| locals.map(|local| Expression::Local(Local(local))).collect();
+        let all: Vec<Expression> = read(0..*parameters);
+        let mut second = vec![Expression::Call(gives, read(0..first))];
+        second.extend(all[first..].iter().cloned());
+        let once = Statement::Try {
+            body: vec![Statement::Return(Some(Expression::Call(fused, all)))],
+            catches: vec![Catch { types: Vec::new(), local: None, body: Vec::new() }],
+            finally: Vec::new(),
+        };
+        let function = Function {
+            name: [name.as_slice(), b"$again"].concat(),
+            parameters: *parameters,
+            locals: locals[..*parameters].to_vec(),
+            returns: *returns,
+            asynchronous: false,
+            yields: None,
+            body: vec![once, Statement::Return(Some(Expression::Call(reads, second)))],
+        };
+
+        self.add(function)
+    }
+
+    /// What the function does where it is called with the arguments, whose function values it calls.
+    fn effect_with(&mut self, function: usize, arguments: &[Expression]) -> Effect {
+        let lambdas: Vec<Option<FunctionId>> = arguments.iter().map(|argument| self.lambda(argument)).collect();
+        let body = self.functions[function].body.clone();
+
+        self.effect_of(&body, &lambdas, true)
+    }
+
+    /// The function a value that is made here runs, where it is a function value.
+    fn lambda(&self, value: &Expression) -> Option<FunctionId> {
+        let class = match value {
+            Expression::At(_, value) | Expression::Initialize(value, ..) => return self.lambda(value),
+            Expression::Allocate(class) => class,
+            _ => return None,
+        };
+
+        self.classes[class.0].methods.first().copied().flatten()
+    }
+
+    fn effect(&mut self, function: FunctionId, constructs: bool) -> Effect {
+        if let Some(found) = self.effects.get(&function.0) {
+            return *found;
+        }
+        // One that calls itself may never end.
+        self.effects.insert(function.0, Effect::Other);
+        let Function { asynchronous, yields, body, .. } = &self.functions[function.0];
+        if *asynchronous || yields.is_some() || body.is_empty() {
+            return Effect::Other;
+        }
+        let body = body.clone();
+        let effect = self.effect_of(&body, &[], constructs);
+        self.effects.insert(function.0, effect);
+
+        effect
+    }
+
+    /// `reads` says that the first local is the list of a walk, whose loop stays inside it, or the object a constructor
+    /// writes.
+    fn effect_of(&mut self, body: &[Statement], lambdas: &[Option<FunctionId>], own: bool) -> Effect {
+        let mut found = Effect::None;
+        let mut called: Vec<(FunctionId, bool)> = Vec::new();
+        each_in(body, &mut |node| {
+            let effect = match node {
+                Node::Entered | Node::Left => Effect::None,
+                Node::Statement(statement) => match statement {
+                    Statement::Line(_)
+                    | Statement::Instance
+                    | Statement::Shown(_)
+                    | Statement::Set(..)
+                    | Statement::Evaluate(_)
+                    | Statement::If { .. }
+                    | Statement::Return(_)
+                    | Statement::Append(Place::Local(_), _)
+                    | Statement::Break(_)
+                    | Statement::Continue(_) => Effect::None,
+                    Statement::Throw(_) => Effect::Throws,
+                    // Any other loop may never end, or runs long before the chain is run again.
+                    Statement::Loop { .. } if !lambdas.is_empty() => Effect::None,
+                    _ => Effect::Other,
+                },
+                Node::Expression(expression) => match expression {
+                    Expression::Int(_)
+                    | Expression::Float(_)
+                    | Expression::Bool(_)
+                    | Expression::Text(_)
+                    | Expression::Join(_)
+                    | Expression::IntToText(_)
+                    | Expression::Local(_)
+                    | Expression::Assign(..)
+                    | Expression::Then(..)
+                    | Expression::Allocate(_)
+                    | Expression::Initialize(..)
+                    | Expression::And(..)
+                    | Expression::Or(..)
+                    | Expression::Conditional(..)
+                    | Expression::List(..)
+                    | Expression::ListJoin(..)
+                    | Expression::Find(..)
+                    | Expression::Null(_)
+                    | Expression::Some(_)
+                    | Expression::IsNull(_)
+                    | Expression::Unwrap(_)
+                    | Expression::Count(_)
+                    | Expression::TextLength(_)
+                    | Expression::Size(_)
+                    | Expression::Lookup(_, _, Type::Int | Type::Text, _)
+                    | Expression::Has(_, _, Type::Int | Type::Text)
+                    | Expression::Table { key: Type::Int | Type::Text, .. }
+                    | Expression::At(..)
+                    | Expression::IntToFloat(_)
+                    | Expression::Exception(..) => Effect::None,
+                    Expression::Put(place, _, _, Type::Int | Type::Text) if matches!(**place, Place::Local(_)) => {
+                        Effect::None
+                    }
+                    Expression::Field(_, class, _) if self.classes[class.0].late.is_empty() => Effect::None,
+                    Expression::Runtime(symbol, ..) if symbol.starts_with("sharp_text_") => Effect::None,
+                    Expression::Index(list, ..) if own && **list == Expression::Local(LIST) => Effect::None,
+                    Expression::SetField(object, ..) if own && **object == Expression::Local(LIST) => Effect::None,
+                    Expression::Unary(Unary::Not | Unary::BitwiseNot | Unary::NegateFloat, _) => Effect::None,
+                    Expression::Binary(operator, kind, ..) => match operator {
+                        Binary::Equal
+                        | Binary::NotEqual
+                        | Binary::Less
+                        | Binary::LessOrEqual
+                        | Binary::Greater
+                        | Binary::GreaterOrEqual
+                        | Binary::Compare
+                        | Binary::BitwiseAnd
+                        | Binary::BitwiseOr
+                        | Binary::BitwiseXor => Effect::None,
+                        Binary::Add | Binary::Subtract | Binary::Multiply if *kind == Type::Float => Effect::None,
+                        _ => Effect::Throws,
+                    },
+                    Expression::Index(..)
+                    | Expression::Throw(..)
+                    | Expression::Unary(..)
+                    | Expression::FloatToInt(_) => Effect::Throws,
+                    Expression::Call(function, _) => {
+                        called.push((*function, false));
+                        Effect::None
+                    }
+                    Expression::New(_, constructor, _) => {
+                        called.push((*constructor, true));
+                        Effect::None
+                    }
+                    Expression::Invoke(0, _, values) => match values.first() {
+                        Some(Expression::Local(Local(taken))) if let Some(Some(function)) = lambdas.get(*taken) => {
+                            called.push((*function, false));
+                            Effect::None
+                        }
+                        _ => Effect::Other,
+                    },
+                    _ => Effect::Other,
+                },
+            };
+            found = found.max(effect);
+        });
+        for (function, constructs) in called {
+            if found < Effect::Other {
+                found = found.max(self.effect(function, constructs));
+            }
+        }
+
+        found
+    }
+}
+
+/// The call or the list below what only says where it is written.
+fn bare(mut expression: &mut Expression) -> &mut Expression {
+    while let Expression::At(_, inner) = expression {
+        expression = inner;
+    }
+
+    expression
+}
+
+/// Whether working the expression out changes nothing and reads nothing that a function of the chain could change.
+fn is_still(expression: &Expression) -> bool {
+    match expression {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Null(_)
+        | Expression::Allocate(_)
+        | Expression::Local(_) => true,
+        Expression::At(_, value) | Expression::Field(value, ..) => is_still(value),
+        Expression::Initialize(object, _, values) => {
+            is_still(object) && values.iter().all(|(_, value)| is_still(value))
+        }
+        _ => false,
+    }
+}
+
+fn next(index: Local) -> Expression {
+    Expression::Binary(Binary::Add, Type::Int, Box::new(Expression::Local(index)), Box::new(Expression::Int(1)))
+}
+
+/// Where the loop of a function that goes over its first parameter once stands in it, with the local that counts the
+/// turns and the one that holds the element.
+fn walks(function: &Function) -> Option<(usize, Local, Local)> {
+    if function.asynchronous || function.yields.is_some() || !matches!(function.locals.first(), Some(Type::List(_))) {
+        return None;
+    }
+    let mut loops = function.body.iter().enumerate().filter(|(_, held)| matches!(held, Statement::Loop { .. }));
+    let (at, Statement::Loop { condition, body, step, test_first: true }) = loops.next()? else {
+        return None;
+    };
+    let Expression::Binary(Binary::Less, Type::Int, index, count) = condition else {
+        return None;
+    };
+    let &Expression::Local(index) = &**index else {
+        return None;
+    };
+    let Some(Statement::Set(held, Expression::Index(list, place, _))) = body.first() else {
+        return None;
+    };
+    let whole = **count == Expression::Count(Box::new(Expression::Local(LIST)))
+        && **list == Expression::Local(LIST)
+        && **place == Expression::Local(index)
+        && *step == [Statement::Set(index, next(index))]
+        && function.body[..at].contains(&Statement::Set(index, Expression::Int(0)));
+
+    (whole && loops.next().is_none() && function.body.iter().all(is_plain)).then_some((at, index, *held))
+}
+
+/// Whether the statement can stand in another function, inside or outside its loop.
+fn is_plain(statement: &Statement) -> bool {
+    match statement {
+        Statement::Set(..)
+        | Statement::Evaluate(_)
+        | Statement::Return(Some(_))
+        | Statement::Throw(_)
+        | Statement::Append(Place::Local(_), _) => true,
+        Statement::If { then, otherwise, .. } => then.iter().chain(otherwise).all(is_plain),
+        Statement::Loop { body, .. } => body.iter().all(is_plain),
+        _ => false,
+    }
+}
+
+/// Whether the loop of a walk can end before the last element.
+fn leaves_early(body: &[Statement]) -> bool {
+    body.iter().any(|statement| match statement {
+        Statement::Loop { body, .. } => {
+            let mut leaves = false;
+            each_in(body, &mut |node| leaves |= matches!(node, Node::Statement(Statement::Return(_))));
+
+            leaves
+        }
+        _ => false,
+    })
+}
+
+/// The local that holds the list a walk makes, which it only adds to, in one place, and then gives.
+fn made(function: &Function, at: usize) -> Option<Local> {
+    let [Statement::Return(Some(Expression::Local(made)))] = &function.body[at + 1..] else {
+        return None;
+    };
+    let made = *made;
+    let (mut starts, mut adds, mut others) = (0, 0, 0);
+    each_in(&function.body, &mut |node| match node {
+        Node::Expression(Expression::Local(local)) => others += usize::from(*local == made),
+        Node::Statement(Statement::Append(Place::Local(local), _)) => adds += usize::from(*local == made),
+        Node::Statement(Statement::Set(local, value)) if *local == made => match value {
+            Expression::List(_, values) if values.is_empty() => starts += 1,
+            _ => others += 1,
+        },
+        _ => {}
+    });
+    let starts_first = function.body[..at].iter().any(|statement| sets(statement, made));
+
+    ((starts, adds, others) == (1, 1, 1) && starts_first && !leaves_early(&function.body)).then_some(made)
+}
+
+fn sets(statement: &Statement, local: Local) -> bool {
+    matches!(statement, Statement::Set(set, _) if *set == local)
+}
+
+/// The function that counts what the one that makes a list adds to it.
+fn counts(gives: &Function) -> Option<Function> {
+    let (at, ..) = walks(gives)?;
+    let made = made(gives, at)?;
+    let mut counts = gives.clone();
+    counts.name.extend(b".count");
+    counts.returns = Some(Type::Int);
+    counts.locals[made.0] = Type::Int;
+    for statement in &mut counts.body {
+        if sets(statement, made) {
+            *statement = Statement::Set(made, Expression::Int(0));
+        }
+    }
+    let Statement::Loop { body, .. } = &mut counts.body[at] else {
+        return None;
+    };
+    instead_of_adding(body, made, &mut |value| vec![Statement::Evaluate(value), Statement::Set(made, next(made))]);
+
+    Some(counts)
+}
+
+/// Puts what `turn` makes of the value in the place of the statement that adds it to the list.
+fn instead_of_adding(body: &mut Vec<Statement>, made: Local, turn: &mut dyn FnMut(Expression) -> Vec<Statement>) {
+    let mut written = Vec::with_capacity(body.len());
+    for mut statement in std::mem::take(body) {
+        match statement {
+            Statement::Append(Place::Local(local), value) if local == made => {
+                written.extend(turn(value));
+                continue;
+            }
+            Statement::If { ref mut then, ref mut otherwise, .. } => {
+                instead_of_adding(then, made, turn);
+                instead_of_adding(otherwise, made, turn);
+            }
+            Statement::Loop { ref mut body, .. } => instead_of_adding(body, made, turn),
+            _ => {}
+        }
+        written.push(statement);
+    }
+    *body = written;
+}
+
+/// The function that runs both in one loop, or none where the first does not make a list the second goes over. It takes
+/// what the first does, then what the second takes after its list.
+fn joined(gives: &Function, reads: &Function) -> Option<Function> {
+    let (at, ..) = walks(gives)?;
+    let made = made(gives, at)?;
+    let (turns, index, held) = walks(reads)?;
+    let others = reads.parameters - 1;
+    let first = |local: Local| if local.0 < gives.parameters { local } else { Local(local.0 + others) };
+    let second = |local: Local| match local.0.checked_sub(reads.parameters) {
+        Some(own) => Local(gives.locals.len() + others + own),
+        None => Local(gives.parameters + local.0 - 1),
+    };
+    let (mut one, mut other) = (gives.body.clone(), reads.body.clone());
+    let after = other.split_off(turns + 1);
+    let Some(Statement::Loop { body: mut turn, .. }) = other.pop() else {
+        return None;
+    };
+    turn.remove(0);
+    // What comes after the loop knows how many elements there were by its turns.
+    let mut after = after;
+    let count = Expression::Count(Box::new(Expression::Local(LIST)));
+    for statement in &mut after {
+        parts(statement, &mut |child| put_for(child, &count, &Expression::Local(index)));
+    }
+    let mut names_list = false;
+    for statements in [&other, &turn, &after] {
+        each_in(statements, &mut |node| {
+            names_list |= matches!(node, Node::Expression(Expression::Local(LIST)));
+        });
+    }
+    if names_list {
+        return None;
+    }
+    one.truncate(at + 1);
+    let Some(Statement::Loop { body: mut each, condition, step, test_first }) = one.pop() else {
+        return None;
+    };
+    one.retain(|statement| !sets(statement, made));
+    rename(&mut one, &first);
+    let mut around = [Statement::Loop { condition, body: Vec::new(), step, test_first }];
+    rename(&mut around, &first);
+    rename(&mut each, &first);
+    for statements in [&mut other, &mut turn, &mut after] {
+        rename(statements, &second);
+    }
+    let (index, held) = (second(index), second(held));
+    instead_of_adding(&mut each, first(made), &mut |value| {
+        let mut written = vec![Statement::Set(held, value)];
+        written.extend(turn.iter().cloned());
+        written.push(Statement::Set(index, next(index)));
+
+        written
+    });
+    let [mut around] = around;
+    if let Statement::Loop { body, .. } = &mut around {
+        *body = each;
+    }
+    let (own, inner) = gives.locals.split_at(gives.parameters);
+    let (taken, rest) = reads.locals.split_at(reads.parameters);
+
+    Some(Function {
+        name: [gives.name.as_slice(), b".", &reads.name].concat(),
+        parameters: gives.parameters + others,
+        locals: [own, &taken[1..], inner, rest].concat(),
+        returns: reads.returns,
+        asynchronous: false,
+        yields: None,
+        body: one.into_iter().chain(other).chain([around]).chain(after).collect(),
+    })
+}
+
+/// Puts the one expression in the place of the other, wherever it stands.
+fn put_for(child: Child<'_>, of: &Expression, by: &Expression) {
+    match child {
+        Child::Expression(expression) if expression == of => *expression = by.clone(),
+        Child::Expression(expression) => children(expression, &mut |child| put_for(child, of, by)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                parts(statement, &mut |child| put_for(child, of, by));
+            }
+        }
+        Child::Statement(statement) => parts(statement, &mut |child| put_for(child, of, by)),
+        Child::Place(_) => {}
+    }
+}
+
+/// Gives each local its new name. The statements are those of [`is_plain`].
+fn rename(statements: &mut [Statement], name: &dyn Fn(Local) -> Local) {
+    for statement in statements {
+        if let Statement::Set(local, _) | Statement::Append(Place::Local(local), _) = statement {
+            *local = name(*local);
+        }
+        parts(statement, &mut |child| match child {
+            Child::Statements(statements) => rename(statements, name),
+            // The place of an `Append` is named above.
+            Child::Place(_) => {}
+            child => rename_in(child, name),
+        });
+    }
+}
+
+fn rename_in(child: Child<'_>, name: &dyn Fn(Local) -> Local) {
+    match child {
+        Child::Expression(expression) => {
+            if let Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) = expression
+            {
+                *local = name(*local);
+            }
+            children(expression, &mut |child| rename_in(child, name));
+        }
+        Child::Place(Place::Local(local)) => *local = name(*local),
+        Child::Place(Place::Field(object, ..)) => rename_in(Child::Expression(object), name),
+        Child::Place(Place::Element(outer, index)) => {
+            rename_in(Child::Place(outer), name);
+            rename_in(Child::Expression(index), name);
+        }
+        Child::Statement(statement) => rename(std::slice::from_mut(statement), name),
+        Child::Statements(statements) => rename(statements, name),
+    }
+}

@@ -46,6 +46,7 @@ use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use crate::flat;
+use crate::fuse;
 use crate::link::MACOS;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -82,6 +83,7 @@ mod direct;
 mod ends;
 mod entries;
 mod facts;
+mod glance;
 mod goto;
 mod keys;
 mod layouts;
@@ -89,6 +91,7 @@ mod lists;
 mod memory;
 mod parse;
 mod sorted;
+mod stacked;
 mod texts;
 mod trace;
 mod web;
@@ -165,6 +168,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
+    fuse::fuse(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
 
@@ -2560,7 +2564,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// A new list of the values, which the runtime copies from an array.
-    fn list(&mut self, element: Element, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    fn list(
+        &mut self,
+        element: Element,
+        values: &'body [Expression],
+        stacks: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let mark = self.kept.len();
         let values = self.values(values)?;
         self.kept.truncate(mark);
@@ -2573,6 +2582,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
+        if stacks {
+            return Ok(self.stacked_list(array, count)?.into());
+        }
         // The list becomes the holder of each value.
         if let Element::Flat(flat) = element {
             let (pointer, small, bool) =
@@ -2753,11 +2765,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let list = self.value(list)?;
-        let mark = self.kept.len();
-        self.keep(list);
-        let index = self.value(index)?.into_int_value();
-        self.kept.truncate(mark);
+        let [(list, lent), (index, _)] = self.glance_at_both(list, index)?;
+        let index = index.into_int_value();
         let (start, length) = self.elements(list.into_pointer_value())?;
         let held = value_type(self.context, kind);
         let has = self.builder.build_int_compare(IntPredicate::ULT, index, length, "")?;
@@ -2779,7 +2788,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let phi = self.builder.build_phi(value.get_type(), "")?;
         let nothing = value.get_type().const_zero();
         phi.add_incoming(&[(&value, found_end), (&nothing, before)]);
-        self.release(list)?;
+        self.let_go(list, lent)?;
 
         Ok(phi.as_basic_value())
     }
@@ -2815,11 +2824,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let unset = self.flag_is_clear(object, *class, *flag)?;
                     self.throw_unset(unset, object, lent, *exception, message)?;
                 }
-                // What changes the place releases the object, so it holds a lent one itself.
-                if lent {
-                    self.retain(object)?;
-                }
-                (Some(object), slot)
+                // What changes the place lets the object go, but for one that is lent.
+                ((!lent).then_some(object), slot)
             }
             Place::Element(outer, index) => {
                 let index = self.value(index)?.into_int_value();
@@ -2934,23 +2940,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// The `Map` or `Set`, the key's word and the key, which is kept while the key is worked out.
-    fn keyed(
-        &mut self,
-        table: &'body Expression,
-        key: &'body Expression,
-        kind: Type,
-    ) -> Result<(BasicValueEnum<'context>, (IntValue<'context>, IntValue<'context>), BasicValueEnum<'context>), Failure>
-    {
-        let table = self.value(table)?;
-        let mark = self.kept.len();
-        self.keep(table);
-        let key = self.value(key)?;
-        self.kept.truncate(mark);
-
-        Ok((table, self.word(key, kind)?, key))
-    }
-
     fn lookup(
         &mut self,
         table: &'body Expression,
@@ -2958,14 +2947,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         value: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word, kind)?;
+        let [(table, first), (key, second)] = self.glance_at_key(table, key, kind)?;
+        let slot = self.found(table, self.word(key, kind)?, kind)?;
         self.key_threw(kind, &[table, key])?;
-        self.release(key)?;
+        self.let_go(key, second)?;
         let read = self.read_slot(slot, value)?;
-        self.release(table)?;
+        self.let_go(table, first)?;
 
         Ok(read)
+    }
+
+    /// The `Map` or `Set` and the key that is looked for in it. The `==` of an object runs the program's code, so the
+    /// two are held while an object is looked for.
+    fn glance_at_key(
+        &mut self,
+        table: &'body Expression,
+        key: &'body Expression,
+        kind: Type,
+    ) -> Result<[(BasicValueEnum<'context>, bool); 2], Failure> {
+        if !matches!(kind, Type::Object | Type::Mixed) {
+            return self.glance_at_both(table, key);
+        }
+        let table = self.value(table)?;
+        let mark = self.kept.len();
+        self.keep(table);
+        let key = self.value(key)?;
+        self.kept.truncate(mark);
+
+        Ok([(table, false), (key, false)])
     }
 
     /// The value of the type in a table's slot as a `T?`, which is null where there is no slot.
@@ -2997,11 +3006,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word, kind)?;
+        let [(table, first), (key, second)] = self.glance_at_key(table, key, kind)?;
+        let slot = self.found(table, self.word(key, kind)?, kind)?;
         self.key_threw(kind, &[table, key])?;
-        self.release(key)?;
-        self.release(table)?;
+        self.let_go(key, second)?;
+        self.let_go(table, first)?;
 
         Ok(self.builder.build_is_not_null(slot, "")?.into())
     }
@@ -3086,14 +3095,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         if !matches!(operator, Binary::Equal | Binary::NotEqual) {
             let order = self.called(self.runtime.text_compare, &[lhs.into(), rhs.into()])?.into_int_value();
-            self.release(lhs)?;
-            self.release(rhs)?;
 
             return self.integer(operator, order, self.context.i64_type().const_zero());
         }
         let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
-        self.release(lhs)?;
-        self.release(rhs)?;
 
         Ok(match operator {
             Binary::NotEqual => self.builder.build_not(equal, "")?.into(),
@@ -3293,7 +3298,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 length
             }
             Expression::TextLength(text) => {
-                let (text, lent) = self.lend(text)?;
+                let (text, lent) = self.glance(text)?;
                 let [_, length] = self.held_text(text.into_pointer_value())?;
                 self.let_go(text, lent)?;
                 length.into_int_value().into()
@@ -3306,7 +3311,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
-            Expression::List(element, values) => self.list(*element, values)?,
+            Expression::List(element, values) => {
+                let stacks = self.lender.as_ref().is_some_and(|lender| lender.stacks(expression));
+                self.list(*element, values, stacks)?
+            }
             Expression::Sorted(order, element, list, by) => self.sorted(*order, *element, list, by)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
@@ -3368,7 +3376,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.missing(value)?.into()
             }
             Expression::Count(list) => {
-                let (list, lent) = self.lend(list)?;
+                let (list, lent) = self.glance(list)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
                 self.let_go(list, lent)?;
                 length.into()
@@ -3489,7 +3497,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Value(flat, constructor, arguments) => self.fields_of_new(*flat, constructor.0, arguments)?,
             Expression::Fields(flat, from, values) => self.fields(*flat, from.as_deref(), values)?,
             Expression::Part(value, index) => {
-                let (value, lent) = self.lend(value)?;
+                let (value, lent) = self.glance(value)?;
                 let field = self.field_of(value, *index)?;
                 self.retain(field)?;
                 self.let_go(value, lent)?;
@@ -3517,7 +3525,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 object
             }
             Expression::Field(object, class, index) => {
-                let (object, lent, slot, kind) = self.field(object, *class, *index)?;
+                let (object, lent) = self.glance(object)?;
+                let slot = self.slot(object.into_pointer_value(), *class, *index)?;
+                let kind = value_type(self.context, self.classes[class.0].fields[*index]);
                 let value = self.builder.build_load(kind, slot, "")?;
                 let value = Memory::Field(*index, kind).read(self.context, value)?;
                 self.written(object, lent, value, *class, *index)?;
@@ -3594,6 +3604,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Unary::SquareRoot => self.square_root(operand.into_float_value())?.into(),
                 }
             }
+            Expression::Binary(operator, kind @ (Type::Object | Type::Text), lhs, rhs) => {
+                let [(lhs, first), (rhs, second)] = self.glance_at_both(lhs, rhs)?;
+                let value = match kind {
+                    Type::Text => self.equals(*operator, lhs, rhs)?,
+                    _ => self.same(*operator, lhs, rhs)?,
+                };
+                self.let_go(lhs, first)?;
+                self.let_go(rhs, second)?;
+                value
+            }
             Expression::Binary(operator, kind, lhs, rhs) => {
                 let lhs = self.value(lhs)?;
                 let mark = self.kept.len();
@@ -3602,9 +3622,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 match kind {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
-                    Type::Object => self.same(*operator, lhs, rhs)?,
-                    Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_)
+                    Type::Object
+                    | Type::Text
+                    | Type::List(_)
                     | Type::Table { .. }
                     | Type::Function(_)
                     | Type::Tuple(_)
@@ -3712,6 +3732,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
                 let lent = matches!(*symbol, "sharp_property" | "sharp_property_isset") && arguments.iter().all(steady);
+                // The functions on texts and lists run no code of the program, and let nothing go.
+                let glances = ["sharp_text_", "sharp_list_"].iter().any(|start| symbol.starts_with(start))
+                    && arguments.iter().all(|argument| self.is_quiet(argument));
                 let mark = self.kept.len();
                 let mut read = Vec::with_capacity(arguments.len());
                 let mut held = Vec::with_capacity(arguments.len());
@@ -3719,7 +3742,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let value = match argument {
                         Expression::Local(local) if lent => self.load(local.0)?,
                         argument => {
-                            let (value, lent) = self.lend(argument)?;
+                            let (value, lent) = if glances { self.glance(argument)? } else { self.lend(argument)? };
                             if !lent {
                                 self.keep(value);
                                 held.push(value);
@@ -3819,8 +3842,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         (object, slot, arguments)
                     }
                 };
-                if matches!(*symbol, flat::REMOVE | flat::INSERT | flat::REPLACE) {
-                    let value = self.change_fields(symbol, slot, &arguments, *returns)?;
+                let removes = symbol.starts_with("sharp_list_remove_at_") && *symbol != "sharp_list_remove_at_mixed";
+                let replaces = symbol.starts_with("sharp_list_set_") && *symbol != "sharp_list_set_mixed";
+                if removes || replaces || *symbol == flat::INSERT {
+                    let missing = Failure::new("a change of a list takes too little");
+                    let (Some(index), Some(kind)) = (arguments.first(), returns) else {
+                        return Err(missing);
+                    };
+                    let (index, other) = (index.into_int_value(), arguments.get(1).copied());
+                    let value = match other {
+                        Some(other) if *symbol == flat::INSERT => self.insert_fields(slot, index, other)?,
+                        _ => self.take_out(slot, index, value_type(self.context, *kind), other)?,
+                    };
                     if let Some(object) = object {
                         self.release(object)?;
                     }
@@ -4708,8 +4741,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             _ => return Err(Failure::new("an operator on two objects")),
         };
         let same = self.builder.build_int_compare(predicate, lhs.into_pointer_value(), rhs.into_pointer_value(), "")?;
-        self.release(lhs)?;
-        self.release(rhs)?;
 
         Ok(same.into())
     }
@@ -5363,6 +5394,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Binary::LessOrEqual => compare(self, FloatPredicate::OLE)?.into(),
             Binary::Greater => compare(self, FloatPredicate::OGT)?.into(),
             Binary::GreaterOrEqual => compare(self, FloatPredicate::OGE)?.into(),
+            Binary::Compare => {
+                let side =
+                    |predicate| self.builder.build_int_z_extend(compare(self, predicate)?, self.context.i64_type(), "");
+                // A `NAN` is greater than what it meets.
+                let (greater, less) = (side(FloatPredicate::UGT)?, side(FloatPredicate::OLT)?);
+                self.builder.build_int_sub(greater, less, "")?.into()
+            }
             // The front end writes no other operator on two floats.
             _ => return Err(Failure::new("an operator that takes two `int`s")),
         })

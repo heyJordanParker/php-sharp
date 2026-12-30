@@ -12133,6 +12133,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(found))), Box::new(kept))
                 }
+                None if builtin.symbol == "sharp_compare" => ordering::compared(values),
                 None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
             };
 

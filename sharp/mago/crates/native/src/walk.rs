@@ -482,3 +482,71 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         }
     }
 }
+
+/// Calls `found` on what stands directly inside the statement, to change it.
+pub(crate) fn parts(statement: &mut Statement, found: &mut dyn FnMut(Child<'_>)) {
+    match statement {
+        Statement::Yield(value)
+        | Statement::Set(_, value)
+        | Statement::Evaluate(value)
+        | Statement::Throw(value)
+        | Statement::Reframe(value)
+        | Statement::Return(Some(value)) => found(Child::Expression(value)),
+        Statement::Frame(one, two) | Statement::Message(one, two) => {
+            found(Child::Expression(one));
+            found(Child::Expression(two));
+        }
+        Statement::Record { line, value, .. } => {
+            found(Child::Expression(line));
+            found(Child::Expression(value));
+        }
+        Statement::WriteLine(parts) | Statement::Respond(parts) => {
+            for part in parts {
+                if let Part::Int(value) | Part::Value(value) = part {
+                    found(Child::Expression(value));
+                }
+            }
+        }
+        Statement::If { condition, then, otherwise } => {
+            found(Child::Expression(condition));
+            found(Child::Statements(then));
+            found(Child::Statements(otherwise));
+        }
+        Statement::Loop { condition, body, step, .. } => {
+            found(Child::Expression(condition));
+            found(Child::Statements(body));
+            found(Child::Statements(step));
+        }
+        Statement::Clear(place) => found(Child::Place(place)),
+        Statement::Append(place, value)
+        | Statement::ArrayPush(place, value)
+        | Statement::ArrayIncrement(place, value) => {
+            found(Child::Place(place));
+            found(Child::Expression(value));
+        }
+        Statement::ArraySet(place, key, value) => {
+            found(Child::Place(place));
+            found(Child::Expression(key));
+            found(Child::Expression(value));
+        }
+        Statement::ForEach { body, .. } => found(Child::Statements(body)),
+        Statement::Try { body, catches, finally } => {
+            found(Child::Statements(body));
+            for catch in catches {
+                found(Child::Statements(&mut catch.body));
+            }
+            found(Child::Statements(finally));
+        }
+        Statement::Start(_)
+        | Statement::Resume(_)
+        | Statement::Label(_)
+        | Statement::Goto(_)
+        | Statement::Line(_)
+        | Statement::Instance
+        | Statement::Shown(_)
+        | Statement::Global(_)
+        | Statement::Break(_)
+        | Statement::Continue(_)
+        | Statement::Return(None) => {}
+    }
+}

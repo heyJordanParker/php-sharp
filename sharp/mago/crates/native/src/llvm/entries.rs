@@ -40,7 +40,7 @@ pub(super) struct Found<'context, 'body> {
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// How many places for entries the table has filled.
     pub(super) fn places(&mut self, table: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, lent) = self.lend(table)?;
+        let (table, lent) = self.glance(table)?;
         let layout = layouts::keyed(self.context);
         let slot = self.builder.build_struct_gep(layout, table.into_pointer_value(), PLACES, "")?;
         let places = self.builder.build_load(self.context.i64_type(), slot, "")?;
@@ -55,7 +55,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         table: &'body Expression,
         place: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, lent) = self.lend(table)?;
+        let (table, lent) = self.glance(table)?;
         let next = self.entry_part(table, place, NEXT)?;
         let next = self.builder.build_load(self.context.i32_type(), next, "")?.into_int_value();
         let gone = self.context.i32_type().const_int(GONE, false);
@@ -73,7 +73,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         key: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, lent) = self.lend(table)?;
+        let (table, lent) = self.glance(table)?;
         let slot = self.entry_part(table, place, if key { WORD } else { VALUE })?;
         let value = self.builder.build_load(value_type(self.context, kind), slot, "")?;
         self.retain(value)?;
