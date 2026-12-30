@@ -30,6 +30,7 @@ use super::Object;
 use super::Reference;
 use super::Table;
 use crate::decimal::Number;
+use crate::heap::Passing;
 use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
@@ -1183,12 +1184,30 @@ pub extern "C" fn sharp_text_line_after(text: ManuallyDrop<Text>, end: i64) -> i
 /// The lines of the text, each without what ends it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_lines(text: ManuallyDrop<Text>) -> List<Text> {
-    let mut lines = Vec::with_capacity(memchr::memchr_iter(b'\n', &text).count() + 1);
+    lines_of(&text, |_| ())
+}
+
+/// [`sharp_text_lines`] of a text that its caller lets go of right after the call.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_lines_last(text: ManuallyDrop<Text>) -> List<Text> {
+    if text.holders() > 1 || text.owner().holders() > 1 || text.owner().is_whole() {
+        return sharp_text_lines(text);
+    }
+    // SAFETY: only the caller holds the text, and it reads none of it after the call. A buffer is memory of its own.
+    let mut passing = unsafe { Passing::new(&text) };
+
+    lines_of(&text, |next| passing.pass(next))
+}
+
+/// The lines, where `passed` hears from where on the text is still read.
+fn lines_of(text: &Text, mut passed: impl FnMut(*const u8)) -> List<Text> {
+    let mut lines = Vec::with_capacity(memchr::memchr_iter(b'\n', text).count() + 1);
     let mut next = Some(0);
     while let Some(start) = next {
-        let end = line_end(&text, start);
+        let end = line_end(text, start);
         lines.push(Text::new_of(&text[start..end]));
-        next = line_after(&text, end);
+        passed(text[end..].as_ptr());
+        next = line_after(text, end);
     }
 
     List::new(lines)

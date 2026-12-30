@@ -369,6 +369,57 @@ fn give_spares() {
     unmap_each(gone);
 }
 
+/// Large memory whose bytes its last reader goes through once. The kernel has back what is read of it, where the program
+/// would hold more than it ever did, so what is made from the bytes takes their place.
+pub(crate) struct Passing {
+    start: usize,
+    end: usize,
+    gone: usize,
+}
+
+impl Passing {
+    /// How many bytes are read before the kernel gets them.
+    const STEP: usize = 256 * 1024;
+
+    /// # Safety
+    ///
+    /// Nothing reads the bytes after this one has passed them, and they are in memory of their own where there are as
+    /// many as [`MAPPED`].
+    pub(crate) unsafe fn new(bytes: &[u8]) -> Self {
+        let start = bytes.as_ptr().addr().next_multiple_of(pages::PAGE);
+        let end = if bytes.len() < MAPPED { start } else { bytes.as_ptr_range().end.addr() };
+
+        Self { start, end, gone: 0 }
+    }
+
+    /// Says that the bytes before `next` are read.
+    #[inline]
+    pub(crate) fn pass(&mut self, next: *const u8) {
+        if next.addr().min(self.end) >= self.start + Self::STEP {
+            self.give(next.addr());
+        }
+    }
+
+    #[cold]
+    fn give(&mut self, next: usize) {
+        let size = (next.min(self.end) - self.start) / pages::PAGE * pages::PAGE;
+        if HELD.load(Ordering::Relaxed) + signed(size) > MOST.load(Ordering::Relaxed) {
+            // SAFETY: nothing reads the bytes any more, as whoever made this says.
+            unsafe { pages::give_to_kernel(self.start, size) };
+            HELD.fetch_sub(signed(size), Ordering::Relaxed);
+            self.gone += size;
+        }
+        self.start += size;
+    }
+}
+
+impl Drop for Passing {
+    /// The memory counts as held until it is given back as a whole.
+    fn drop(&mut self) {
+        HELD.fetch_add(signed(self.gone), Ordering::Relaxed);
+    }
+}
+
 fn unmap(start: usize, size: usize) {
     if size > 0 {
         // SAFETY: the caller gives up a mapping of its own, or a part of one.

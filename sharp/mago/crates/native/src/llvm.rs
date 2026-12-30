@@ -51,6 +51,7 @@ use self::entries::Key;
 use crate::flat;
 use crate::fuse;
 use crate::given;
+use crate::greatest;
 use crate::link::MACOS;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -188,6 +189,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
     numbers::hold(&mut program);
+    greatest::compare(&mut program);
     settled::settle(&mut program);
     fuse::fuse(&mut program);
     given::give(&mut program);
@@ -4119,6 +4121,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     read.push(value);
                 }
                 self.kept.truncate(mark);
+                // The one holder is let go of right after the call, which can then take the text's memory as it reads.
+                let symbol =
+                    if *symbol == "sharp_text_lines" && !held.is_empty() { "sharp_text_lines_last" } else { *symbol };
                 let arguments = read;
                 // An `Any` is two words, which the runtime reads where they are.
                 let mut given = Vec::with_capacity(arguments.len());
@@ -4130,7 +4135,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     });
                 }
                 // Each place in the code that reads a property keeps where it last found it.
-                if matches!(*symbol, "sharp_property" | "sharp_property_isset") {
+                if matches!(symbol, "sharp_property" | "sharp_property_isset") {
                     let integer = self.context.i64_type();
                     let kept = self.module.add_global(integer, None, "kept");
                     kept.set_initializer(&integer.const_zero());
@@ -4150,7 +4155,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 // These throw, and their result has no place for what they threw: `exit` throws a request's end.
                 if matches!(
-                    *symbol,
+                    symbol,
                     "sharp_property_set"
                         | "sharp_property_write"
                         | "sharp_property_remove"
@@ -4180,7 +4185,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 let result = call.try_as_basic_value().basic();
                 // A read by name throws for a property nothing wrote, and gives null then: only a null is asked about.
-                if *symbol == "sharp_property"
+                if symbol == "sharp_property"
                     && let Some(read) = result
                 {
                     let [_, tag] = self.words(read)?;
