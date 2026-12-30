@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -1356,6 +1356,116 @@ quick cleans up
 quick
 OUTPUT
 echo "The native program's requests ran at once as expected."
+}
+
+shared() {
+# Spec section 34: every thread of an app reads a static, a singleton and a static's behavior, so none may be an object
+# a call could change.
+cd "$project"
+"$sharp" new console shared-app
+cd shared-app
+cat > app/RuleSet.sharp <<'SHARP'
+namespace App;
+
+internal class RuleSet
+{
+    private List<string> names = [];
+
+    internal void add(string name)
+    {
+        this.names.add(name);
+    }
+
+    internal int count => this.names.count();
+}
+SHARP
+cat > app/Counted.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Behavior;
+
+internal class Counted : Behavior<string>
+{
+    private int writes = 0;
+
+    public string get(string value) => value;
+
+    public string set(string value)
+    {
+        this.writes += 1;
+
+        return value;
+    }
+}
+SHARP
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+internal synchronized class Desk
+{
+    private int seen = 0;
+
+    internal void see()
+    {
+        this.seen += 1;
+    }
+}
+SHARP
+cat > app/Prices.sharp <<'SHARP'
+namespace App;
+
+internal class Prices
+{
+    internal static RuleSet rules { get; } = new RuleSet();
+
+    internal static string name { get; set; } via Counted = "";
+
+    internal static Map<string, readonly RuleSet> read { get; } = [:];
+
+    internal static Desk desk { get; } = new Desk();
+
+    internal static Map<string, int> totals { get; set; } = [:];
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    singleton RuleSet = RuleSet;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Prices.desk.see();
+        this.console.writeLine(`${Prices.rules.count} ${Prices.name} ${Prices.read.count()} ${Prices.totals.count()}`);
+    }
+}
+SHARP
+local output
+if output="$("$sharp" build 2>&1)"; then
+  echo "sharp build took shared state a thread can change: $output" >&2
+  exit 1
+fi
+for expected in '`Prices.rules` holds a `RuleSet`, which every thread of the app shares, and a `RuleSet` can be changed.' \
+  '`Prices.name` runs through a `Counted`, which every thread of the app shares, and a `Counted` can be changed.' \
+  '`RuleSet` is a singleton, which every thread of the app shares, and a `RuleSet` can be changed.' \
+  'found 3 issues'; do
+  if [[ $output != *"$expected"* ]]; then
+    echo "sharp build's errors for shared state miss '$expected': $output" >&2
+    exit 1
+  fi
+done
+echo "sharp build refused the shared state a thread could change."
 }
 
 waits() {
@@ -6628,7 +6738,7 @@ namespace App;
 
 import Sharp.IO.Console;
 
-internal class Journal : Disposable
+internal synchronized class Journal : Disposable
 {
     private int entries = 0;
 
@@ -6763,7 +6873,7 @@ echo "The native web program kept each singleton by its app, and each scoped ser
 cat > app/Journal.sharp <<'SHARP'
 namespace App;
 
-internal class Journal
+internal synchronized class Journal
 {
     private int entries = 0;
 
@@ -9593,7 +9703,7 @@ SHARP
 cat > app/Tally.sharp <<'SHARP'
 namespace App;
 
-internal class Tally
+internal synchronized class Tally
 {
     internal int count { get; set; } = 0;
 }
@@ -9617,7 +9727,7 @@ SHARP
 cat > app/Ticket.sharp <<'SHARP'
 namespace App;
 
-internal class Ticket
+internal synchronized class Ticket
 {
     internal int stamps { get; set; } = 0;
 }
@@ -11018,7 +11128,7 @@ SHARP
 cat > app/Shelf/Lamp.sharp <<'SHARP'
 namespace App.Shelf;
 
-internal class Lamp
+internal synchronized class Lamp
 {
     internal static Lamp made { get; set; } = Lamp.zero();
     internal static Lamp? spare { get; set; } = null;

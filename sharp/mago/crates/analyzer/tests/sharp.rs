@@ -12108,7 +12108,12 @@ fn a_static_field_a_constant_and_a_computed_property_of_type_any_never_hold_null
 
     assert_eq!(
         issues(("src/Demo/Inbox.sharp", sharp), &[]),
-        ["5:29 invalid-constant-value", "9:26 mixed-return-statement", "13:9 invalid-property-assignment-value"]
+        [
+            "5:29 invalid-constant-value",
+            "7:24 async-shared-state",
+            "9:26 mixed-return-statement",
+            "13:9 invalid-property-assignment-value",
+        ]
     );
 }
 
@@ -25459,7 +25464,7 @@ fn an_effect_object_written_into_a_static_is_refused() {
         );
 
         assert_eq!(
-            worded(("app/Cache/Cache.sharp", cache), &[store, redis]),
+            without_shared_state(worded(("app/Cache/Cache.sharp", cache), &[store, redis])),
             [format!("9:{column} {message}")],
             "{write}"
         );
@@ -25492,7 +25497,36 @@ fn an_effect_object_behind_a_type_parameter_or_a_type_argument_is_refused_in_a_s
                 .into_boxed_str(),
         );
 
-        assert_eq!(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf]), expected, "{member}");
+        let found = without_shared_state(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf]));
+        assert_eq!(found, expected, "{member}");
+    }
+}
+
+/// `issues` without what a static holds that every thread of the app shares, for a test of another rule of statics.
+fn without_shared_state(issues: Vec<String>) -> Vec<String> {
+    issues.into_iter().filter(|issue| !issue.contains("async-shared-state")).collect()
+}
+
+/// Every thread of an app reads a static and runs its behaviors, so neither is an object a call could change.
+#[test]
+fn a_static_holds_nothing_a_call_could_change() {
+    let held = (
+        "app/Shop/Held.sharp",
+        "namespace App.Shop;\n\npublic class RuleSet\n{\n    private List<string> names = [];\n\n    public void add(string name) { this.names.add(name); }\n}\n\npublic class Fixed\n{\n    public int rate { get; } = 3;\n}\n\npublic synchronized class Desk\n{\n    private int seen = 0;\n\n    public void see() { this.seen += 1; }\n}\n",
+    );
+    for (member, refused) in [
+        ("public static RuleSet rules { get; } = new RuleSet();", true),
+        ("public static List<RuleSet> rules { get; } = [];", true),
+        ("public static List<readonly RuleSet> rules { get; } = [];", false),
+        ("public static Fixed fixed { get; } = new Fixed();", false),
+        ("public static Desk desk { get; } = new Desk();", false),
+        ("public static Map<string, int> totals { get; set; } = [:];", false),
+    ] {
+        let prices =
+            Box::leak(format!("namespace App.Shop;\n\npublic class Prices\n{{\n    {member}\n}}\n").into_boxed_str());
+
+        let found = worded(("app/Shop/Prices.sharp", prices), &[held]);
+        assert_eq!(found.iter().any(|issue| issue.contains("async-shared-state")), refused, "{member}: {found:?}");
     }
 }
 
