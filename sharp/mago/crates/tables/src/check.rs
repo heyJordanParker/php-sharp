@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use mago_codex::metadata::CodebaseMetadata;
-use mago_prelude::Prelude;
 use mago_syntax::cst::NodeKind;
 use mago_word::Word;
 
@@ -102,9 +101,11 @@ struct Checker<'tables> {
 /// Checks every body of the program.
 pub fn check(tables: &mut Tables) -> Report {
     let declarations = Declarations::collect(tables);
-    let prelude = Prelude::decode(mago_prelude::ENCODED).expect("the embedded prelude decodes");
+    // The class-likes and the functions alone: nothing here reads the rest of the prelude.
+    let prelude: CodebaseMetadata =
+        mago_codex::metadata::decode_part(mago_prelude::ENCODED_ENTRIES).expect("the embedded entries decode");
     let mut checker = Checker {
-        prelude: &prelude.metadata,
+        prelude: &prelude,
         outside: HashMap::new(),
         defaults: HashMap::new(),
         tables,

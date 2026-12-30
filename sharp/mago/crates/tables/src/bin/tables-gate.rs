@@ -31,6 +31,9 @@ fn main() -> std::io::Result<()> {
             )
             .ok()
             .map(|((_, metadata), _)| metadata.function_likes.len()),
+            "entries" => mago_codex::metadata::decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES)
+                .ok()
+                .map(|metadata| metadata.function_likes.len()),
             "all" => mago_prelude::Prelude::decode(bytes).ok().map(|prelude| prelude.metadata.function_likes.len()),
             _ => None,
         };
