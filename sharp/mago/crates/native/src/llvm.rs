@@ -84,6 +84,7 @@ mod known;
 mod layouts;
 mod loops;
 mod parse;
+mod ready;
 mod trace;
 mod web;
 
@@ -387,7 +388,7 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
-    let program = &known::with_copies(program);
+    let program = &known::with_copies(&ready::with_ready(program));
     let runs = known::run_by_slot(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
