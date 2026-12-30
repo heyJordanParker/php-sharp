@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const cache = new Cache(1000);
+        let x = 1;
+        let hits = 0;
+        let length = 0;
+        for (let i = 0; i < 500000; i++) {
+            x = x * 48271 % 2147483647;
+            const key = x % 1500;
+            if (cache.get(key) is string found) {
+                hits++;
+                length += found.length();
+            } else {
+                cache.set(key, `value ${key}`);
+            }
+        }
+        this.console.writeLine(`${hits} ${length}`);
+
+        return ExitCode.success;
+    }
+}

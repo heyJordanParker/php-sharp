@@ -1,0 +1,58 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int distance(string one, string two)
+    {
+        const letters = two.codePoints();
+        List<int> row = [];
+        for (let i = 0; i <= letters.count(); i++) {
+            row.add(i);
+        }
+        let line = 0;
+        for (const letter of one.codePoints()) {
+            line++;
+            let diagonal = row[0];
+            row[0] = line;
+            for (let i = 0; i < letters.count(); i++) {
+                const above = row[i + 1];
+                const replaced = diagonal + (letters[i] == letter ? 0 : 1);
+                const added = (above < row[i] ? above : row[i]) + 1;
+                row[i + 1] = replaced < added ? replaced : added;
+                diagonal = above;
+            }
+        }
+
+        return row[letters.count()];
+    }
+
+    public ExitCode main()
+    {
+        List<string> words = [];
+        let x = 42;
+        for (let i = 0; i < 300; i++) {
+            let word = "";
+            for (let j = 0; j < 8 + i % 9; j++) {
+                x = x * 48271 % 2147483647;
+                word += `${x % 10}`;
+            }
+            words.add(word);
+        }
+        let total = 0;
+        for (const one of words) {
+            for (const two of words) {
+                total += Commands.distance(one, two);
+            }
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}

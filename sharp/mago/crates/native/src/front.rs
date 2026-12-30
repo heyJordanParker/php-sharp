@@ -3985,6 +3985,114 @@ fn given_body<'signature>(
     signatures.get(&((*most).clone(), name.to_vec(), Vec::new()))
 }
 
+/// The local that holds a text, as a call takes it.
+const fn text_read(text: mir::Local) -> mir::Expression {
+    mir::Expression::Local(text)
+}
+
+/// The number the runtime's `symbol` gives for the text in the local.
+fn from_text(symbol: &'static str, text: mir::Local) -> mir::Expression {
+    mir::Expression::Runtime(symbol, Type::Int, vec![text_read(text)])
+}
+
+/// Of a call of `codePoints`: its text, the local it holds that in, and the call of the method that throws for a text
+/// that is not UTF-8. None for any other expression.
+fn points_of(called: mir::Expression) -> Option<(mir::Expression, mir::Local, mir::Expression)> {
+    match called {
+        mir::Expression::At(_, called) => points_of(*called),
+        mir::Expression::Conditional(is_none, throws, _) => match *is_none {
+            mir::Expression::IsNull(points) => match *points {
+                mir::Expression::Assign(_, points) => match *points {
+                    mir::Expression::Runtime("sharp_text_code_points", _, mut kept) => match kept.pop()? {
+                        mir::Expression::Assign(text, source) => Some((*source, text, *throws)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The first code point of the text `source` gives, which the local `text` holds. The list of them all answers for a
+/// text that has none, and `throws` for one that is not UTF-8.
+fn first_point(
+    body: &mut Body<'_>,
+    source: mir::Expression,
+    text: mir::Local,
+    throws: mir::Expression,
+) -> mir::Expression {
+    let points = Type::List(mir::Element::Word);
+    let listed = body.temporary(points);
+    let every = mir::Expression::Runtime("sharp_text_code_points", points, vec![text_read(text)]);
+    let is_other = mir::Expression::IsNull(Box::new(mir::Expression::Assign(listed, Box::new(every))));
+    let every =
+        mir::Expression::Conditional(Box::new(is_other), Box::new(throws), Box::new(mir::Expression::Local(listed)));
+    let read = mir::Expression::Index(Box::new(every), Box::new(mir::Expression::Int(0)), Type::Int);
+    let point = body.temporary(Type::Int);
+    let local = |local| Box::new(mir::Expression::Local(local));
+    let found = mir::Expression::Assign(point, Box::new(from_text("sharp_text_first_point", text)));
+    let is_none =
+        mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(found), Box::new(mir::Expression::Int(0)));
+    let answer = mir::Expression::Conditional(Box::new(is_none), Box::new(read), local(point));
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(text, Box::new(source))), Box::new(answer))
+}
+
+/// Has code that changes a table and then leaves the loop, which is `depth` loops out, let go of the table the loop
+/// holds first: the change is made where the table lies, as nothing reads the one the loop began with again.
+fn lets_go(statements: &mut Vec<mir::Statement>, release: &mir::Statement, depth: usize) {
+    let leaves = match statements.last() {
+        Some(mir::Statement::Break(out)) => *out >= depth,
+        Some(mir::Statement::Return(_)) => true,
+        _ => false,
+    };
+    if leaves && !goes_on(statements, depth) {
+        if statements.iter().any(changes_table) {
+            statements.insert(0, release.clone());
+        }
+
+        return;
+    }
+    for statement in statements {
+        match statement {
+            mir::Statement::If { then, otherwise, .. } => {
+                lets_go(then, release, depth);
+                lets_go(otherwise, release, depth);
+            }
+            mir::Statement::Loop { body, .. } => lets_go(body, release, depth + 1),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the statements can go on with the loop that is `depth` loops out.
+fn goes_on(statements: &[mir::Statement], depth: usize) -> bool {
+    statements.iter().any(|statement| match statement {
+        mir::Statement::Continue(out) => *out >= depth,
+        mir::Statement::If { then, otherwise, .. } => goes_on(then, depth) || goes_on(otherwise, depth),
+        mir::Statement::Loop { body, step, .. } => goes_on(body, depth + 1) || goes_on(step, depth + 1),
+        mir::Statement::ForEach { .. } | mir::Statement::Try { .. } | mir::Statement::Goto(_) => true,
+        _ => false,
+    })
+}
+
+/// Whether the statement itself adds an entry to a table or takes one out.
+fn changes_table(statement: &mir::Statement) -> bool {
+    let mir::Statement::Evaluate(value) = statement else {
+        return false;
+    };
+    let mut value = value;
+    while let mir::Expression::At(_, inner) = value {
+        value = inner;
+    }
+
+    matches!(value, mir::Expression::Put(..) | mir::Expression::Remove(..))
+}
+
 /// The function that gives what `method` gives for its object, as a value of any type. None for a value `Any` can't
 /// hold.
 fn json_read(owner: &[u8], name: &[u8], method: mir::FunctionId, gives: &Concrete) -> Option<mir::Function> {
@@ -8709,7 +8817,11 @@ impl<'program, 'check> Front<'program, 'check> {
             values.extend(value.map(|value| (value, mir::Expression::EntryValue(read(map), place, value))));
             let mut turn = Vec::new();
             self.bind(body, each, values, &mut turn)?;
-            turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
+            let mut rest = self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?;
+            let gone =
+                mir::Expression::Null(Type::Table { text, values: value.map_or(mir::Element::Word, Type::element) });
+            lets_go(&mut rest, &mir::Statement::Set(map, gone), 0);
+            turn.append(&mut rest);
             body.scopes.pop();
             written.push(mir::Statement::Set(place, mir::Expression::Int(0)));
             let next =
@@ -8821,16 +8933,53 @@ impl<'program, 'check> Front<'program, 'check> {
         let ClassLikeMemberSelector::Identifier(name) = &call.method else {
             return Ok(false);
         };
-        if !on_text || !matches!(name.value, b"split" | b"lines") {
+        if !on_text || !matches!(name.value, b"split" | b"lines" | b"characters" | b"codePoints") {
             return Ok(false);
         }
         let mut called = self.expression(body, each.expression)?;
+        if name.value == b"codePoints" {
+            let Some((source, text, throws)) = points_of(called) else {
+                return Ok(false);
+            };
+            let place = body.temporary(Type::Int);
+            written.push(mir::Statement::Set(text, source));
+            written.push(mir::Statement::Set(place, from_text("sharp_text_points_from", text)));
+            let is_none = mir::Expression::Binary(
+                mir::Binary::Less,
+                Type::Int,
+                Box::new(mir::Expression::Local(place)),
+                Box::new(mir::Expression::Int(-1)),
+            );
+            let then = vec![mir::Statement::Evaluate(throws)];
+            written.push(mir::Statement::If { condition: is_none, then, otherwise: Vec::new() });
+            self.each_cut(body, each, (place, "sharp_text_next_point", Type::Int), vec![text_read(text)], written)?;
+
+            return Ok(true);
+        }
         while let mir::Expression::At(_, inner) = called {
             called = *inner;
         }
         let mir::Expression::Call(_, mut values) = called else {
             return Ok(false);
         };
+        if name.value == b"characters" {
+            if values.len() != 1 {
+                return Ok(false);
+            }
+            let text = body.temporary(Type::Text);
+            let place = body.temporary(Type::Int);
+            written.push(mir::Statement::Set(text, values.remove(0)));
+            written.push(mir::Statement::Set(place, from_text("sharp_text_characters_from", text)));
+            self.each_cut(
+                body,
+                each,
+                (place, "sharp_text_next_character", Type::Text),
+                vec![text_read(text)],
+                written,
+            )?;
+
+            return Ok(true);
+        }
         let cuts = match values.as_slice() {
             [_, mir::Expression::Text(delimiter), mir::Expression::Int(0)] => !delimiter.is_empty(),
             [_] => true,
@@ -8839,30 +8988,43 @@ impl<'program, 'check> Front<'program, 'check> {
         if !cuts {
             return Ok(false);
         }
-        let read = |local| Box::new(mir::Expression::Local(local));
-        body.scopes.push(HashMap::default());
         let text = body.temporary(Type::Text);
         written.push(mir::Statement::Set(text, values.remove(0)));
         let place = body.temporary(Type::Int);
         written.push(mir::Statement::Set(place, mir::Expression::Int(0)));
         values.truncate(1);
         let cut = if values.is_empty() { "sharp_text_next_line" } else { "sharp_text_next_part" };
-        values.insert(0, *read(text));
-        let part = mir::Expression::Mutate(cut, Box::new(mir::Place::Local(place)), values, Some(Type::Text));
+        values.insert(0, text_read(text));
+        self.each_cut(body, each, (place, cut, Type::Text), values, written)?;
+
+        Ok(true)
+    }
+
+    /// The loop of [`Self::each_piece`], whose turns each read what `cut` gives at the place, until that is below 0.
+    fn each_cut(
+        &self,
+        body: &mut Body<'_>,
+        each: &ForOf<'_>,
+        (place, cut, given): (mir::Local, &'static str, Type),
+        values: Vec<mir::Expression>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        body.scopes.push(HashMap::default());
+        let part = mir::Expression::Mutate(cut, Box::new(mir::Place::Local(place)), values, Some(given));
         let mut turn = Vec::new();
-        self.bind(body, each, vec![(Type::Text, part)], &mut turn)?;
+        self.bind(body, each, vec![(given, part)], &mut turn)?;
         turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
         body.scopes.pop();
         // The place is below 0 once the last part was cut.
         let condition = mir::Expression::Binary(
             mir::Binary::GreaterOrEqual,
             Type::Int,
-            read(place),
+            Box::new(mir::Expression::Local(place)),
             Box::new(mir::Expression::Int(0)),
         );
         written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
 
-        Ok(true)
+        Ok(())
     }
 
     /// The type of the elements of the `Iterable` `expression` gives, and the paused body that gives them: itself, or
@@ -10783,7 +10945,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 let element = self.element_of(body, access.array)?;
                 let list = self.expression(body, access.array)?;
                 let index = self.expression(body, access.index)?;
-                let read = mir::Expression::Index(Box::new(list), Box::new(index), element);
+                let first = matches!(index, mir::Expression::Int(0)).then(|| points_of(list.clone())).flatten();
+                let read = match first {
+                    Some((source, text, throws)) => first_point(body, source, text, throws),
+                    None => mir::Expression::Index(Box::new(list), Box::new(index), element),
+                };
 
                 self.narrowed(body, expression, element, read)
             }

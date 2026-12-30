@@ -693,6 +693,66 @@ mod text {
         List::new(made)
     }
 
+    /// Where a walk over the characters of the text starts, or below 0 for one that has none.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_characters_from(text: Taken) -> i64 {
+        if text.is_empty() { -1 } else { 0 }
+    }
+
+    /// The character of the text at `place`, as `mb_str_split` cuts it, and moves the place past it, or below 0 at the
+    /// end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_character(place: &mut i64, text: Taken) -> Text {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+        let length = match rest.first() {
+            Some(byte) if byte.is_ascii() => 1,
+            Some(&byte) => mbstring::character_length(byte).min(rest.len()),
+            None => 0,
+        };
+        *place = if length == rest.len() { -1 } else { *place + length as i64 };
+
+        if let [byte] = rest[..length] { Text::of_byte(byte) } else { Text::cut(rest, length) }
+    }
+
+    /// Where a walk over the code points of the text starts, below 0 for a text that has none, and -2 for one that is
+    /// not UTF-8.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_points_from(text: Taken) -> i64 {
+        if crate::value::Chars::utf8(&*text).is_none() { -2 } else { sharp_text_characters_from(text) }
+    }
+
+    /// The code point of the character of a UTF-8 text at `place`, and moves the place past it, or below 0 at the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_point(place: &mut i64, text: Taken) -> i64 {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+        let (point, length) = point_of(rest);
+        *place = if length >= rest.len() { -1 } else { *place + length as i64 };
+
+        point
+    }
+
+    /// The code point of the first character, or below 0 for a text that has none or is not UTF-8.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_first_point(text: Taken) -> i64 {
+        match &text[..] {
+            [byte] if byte.is_ascii() => i64::from(*byte),
+            text if text.is_empty() || crate::value::Chars::utf8(text).is_none() => -1,
+            text => point_of(text).0,
+        }
+    }
+
+    /// The code point the UTF-8 text starts with, and how many bytes it takes.
+    #[inline]
+    fn point_of(text: &[u8]) -> (i64, usize) {
+        let part = |at: usize| text.get(at).map_or(0, |byte| i64::from(byte & 0x3F));
+        match text.first().copied().unwrap_or_default() {
+            first @ 0..=0x7F => (i64::from(first), 1),
+            first @ 0x80..=0xDF => (i64::from(first & 0x1F) << 6 | part(1), 2),
+            first @ 0xE0..=0xEF => (i64::from(first & 0xF) << 12 | part(1) << 6 | part(2), 3),
+            first => (i64::from(first & 7) << 18 | part(1) << 12 | part(2) << 6 | part(3), 4),
+        }
+    }
+
     /// The code point of each character, or null for a text that is not UTF-8.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_code_points(text: Taken) -> Option<List<i64>> {

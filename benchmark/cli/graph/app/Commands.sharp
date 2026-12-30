@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const nodes = 100000;
+        List<List<int>> edges = [];
+        for (let i = 0; i < nodes; i++) {
+            edges.add([]);
+        }
+        let x = 1;
+        for (let i = 0; i < nodes * 4; i++) {
+            x = x * 48271 % 2147483647;
+            const from = x % nodes;
+            x = x * 48271 % 2147483647;
+            const to = x % nodes;
+            edges[from].add(to);
+            edges[to].add(from);
+        }
+        List<int> depths = [];
+        for (let i = 0; i < nodes; i++) {
+            depths.add(-1);
+        }
+        List<int> queue = [0];
+        depths[0] = 0;
+        let next = 0;
+        let total = 0;
+        while (next < queue.count()) {
+            const node = queue[next];
+            next++;
+            const depth = depths[node];
+            total += depth;
+            for (const to of edges[node]) {
+                if (depths[to] < 0) {
+                    depths[to] = depth + 1;
+                    queue.add(to);
+                }
+            }
+        }
+        this.console.writeLine(`${queue.count()} ${total}`);
+
+        return ExitCode.success;
+    }
+}

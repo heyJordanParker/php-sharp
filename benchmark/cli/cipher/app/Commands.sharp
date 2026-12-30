@@ -1,0 +1,44 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shifted(string text, int by, List<string> small, List<string> large)
+    {
+        let changed = "";
+        for (const letter of text.characters()) {
+            const point = letter.codePoints()[0];
+            if (point >= 97 && point <= 122) {
+                changed += small[(point - 97 + by) % 26];
+            } else if (point >= 65 && point <= 90) {
+                changed += large[(point - 65 + by) % 26];
+            } else {
+                changed += letter;
+            }
+        }
+
+        return changed;
+    }
+
+    public ExitCode main()
+    {
+        const small = "abcdefghijklmnopqrstuvwxyz".characters();
+        const large = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".characters();
+        let text = "";
+        for (let i = 0; i < 200; i++) {
+            text += `The quick brown Fox number ${i} jumps over the lazy Dog, again. `;
+        }
+        for (let i = 0; i < 60; i++) {
+            text = Commands.shifted(text, i % 25 + 1, small, large);
+        }
+        this.console.writeLine(`${text.length()} ${text.substring(0, 40)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -3353,7 +3353,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let gone = self.builder.build_int_compare(IntPredicate::EQ, next, half.const_int(GONE, false), "")?;
         self.expect_not(gone, passes, done)?;
         self.builder.position_at_end(passes);
+        // The first entry says how many were removed from it on, and each other one says 0.
+        let word = self.builder.build_struct_gep(layouts::entry(self.context), entry, 0, "")?;
+        let removed = self.builder.build_load(integer, word, "")?.into_int_value();
         let after = self.builder.build_int_nuw_add(here, integer.const_int(1, false), "")?;
+        let further = self.builder.build_int_compare(IntPredicate::UGT, removed, after, "")?;
+        let after = self.builder.build_select(further, removed, after, "")?.into_int_value();
         self.builder.build_unconditional_branch(looks)?;
         at.add_incoming(&[(&first, before), (&after, passes)]);
         self.builder.position_at_end(done);
@@ -3783,7 +3788,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Adds to the text in the local what follows it in the `string` it is set to, and says whether the value is one.
     fn append_text(&mut self, local: Local, value: &'body Expression) -> Result<bool, Failure> {
-        let (Expression::Join(parts), None) = (borrow::without_site(value), &self.coroutine) else {
+        let Expression::Join(parts) = borrow::without_site(value) else {
             return Ok(false);
         };
         let mut flat = Vec::new();
@@ -3807,6 +3812,83 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for value in owned {
             self.release(value)?;
         }
+
+        Ok(true)
+    }
+
+    /// As [`Self::append_text`], for a text that a field holds. The object is one that a local holds.
+    fn append_field(
+        &mut self,
+        object: &'body Expression,
+        (class, index): (ClassId, usize),
+        value: &'body Expression,
+    ) -> Result<bool, Failure> {
+        let (Expression::Join(parts), Expression::Local(local)) =
+            (borrow::without_site(value), borrow::without_site(object))
+        else {
+            return Ok(false);
+        };
+        let mut flat = Vec::new();
+        flatten(parts, &mut flat);
+        let Some((first, added)) = flat.split_first() else {
+            return Ok(false);
+        };
+        let reads = matches!(borrow::without_site(first), Expression::Field(held, of, at)
+            if *borrow::without_site(held) == Expression::Local(*local) && *of == class && *at == index);
+        if !reads
+            || added.is_empty()
+            || added.iter().any(|part| borrow::writes(part, *local))
+            || self.classes[class.0].late.iter().any(|unset| unset.field == index)
+        {
+            return Ok(false);
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let memory = Memory::Field(self.families[class.0], index);
+        let (object, lent, slot, _) = self.field(object, class, index, (added, true))?;
+        let mark = self.kept.len();
+        if !lent {
+            self.keep(object);
+        }
+        // The text is held while the parts are worked out, so what a call in them adds to the field goes to a copy.
+        let text = self.builder.build_load(pointer, slot, "")?;
+        self.tag(text, memory)?;
+        let quiet = added.iter().all(|part| match borrow::without_site(part) {
+            Expression::IntToText(value) => borrow::is_quiet(value),
+            part => borrow::is_quiet(part),
+        });
+        if !quiet {
+            self.retain(text)?;
+            self.keep(text);
+        }
+        let from = self.kept.len();
+        let [words, count, ints] = self.parts(added)?;
+        let owned = self.kept.split_off(from);
+        self.kept.truncate(mark);
+        let given = self.room(pointer.into())?;
+        self.builder.build_store(given, text)?;
+        let changed = if quiet {
+            None
+        } else {
+            let now = self.builder.build_load(pointer, slot, "")?;
+            self.tag(now, memory)?;
+            let (one, two) = (now.into_pointer_value(), text.into_pointer_value());
+            let same = self.builder.build_int_compare(IntPredicate::EQ, one, two, "")?;
+            let none = pointer.const_null();
+            // The field is again the one holder, unless a call gave it another text.
+            let again = self.builder.build_select(same, two, none, "")?;
+            self.release(again)?;
+
+            Some(self.builder.build_select(same, none, one, "")?)
+        };
+        let append = self.runtime.append;
+        self.builder.build_call(append, &[given.into(), words.into(), count.into(), ints.into()], "")?;
+        let longer = self.builder.build_load(pointer, given, "")?;
+        self.tag_store(self.builder.build_store(slot, longer)?, memory)?;
+        for value in owned.into_iter().chain(changed) {
+            self.release(value)?;
+        }
+        self.flag_write(object.into_pointer_value(), class, index)?;
+        self.let_go(object, lent)?;
 
         Ok(true)
     }
@@ -4000,6 +4082,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         match expression {
             Expression::Assign(local, value) => self.set(*local, value),
             Expression::SetField(object, class, index, value) => {
+                if self.append_field(object, (*class, *index), value)? {
+                    return Ok(());
+                }
                 self.set_field(object, (*class, *index), value, false).map(drop)
             }
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, false).map(drop),

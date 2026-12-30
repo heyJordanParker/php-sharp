@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.Math;
+
+internal class Sphere
+{
+    internal Sphere(
+        internal Vector center { get; },
+        internal float radius { get; },
+        internal float light { get; },
+    ) {}
+
+    internal float? hit(Vector from, Vector direction)
+    {
+        const offset = from - this.center;
+        const half = offset.dot(direction);
+        const inside = half * half - offset.dot(offset) + this.radius * this.radius;
+        if (inside < 0.0) {
+            return null;
+        }
+        const near = -half - Math.sqrt(inside);
+
+        return near > 0.001 ? near : null;
+    }
+}

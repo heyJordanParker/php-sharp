@@ -843,6 +843,11 @@ where
     Ok(count as i64)
 }
 
+/// How many bytes the UTF-8 character that starts with `byte` takes, 1 for a byte that starts none.
+pub(crate) fn character_length(byte: u8) -> usize {
+    utf8().lengths().map_or(1, |lengths| usize::from(lengths[usize::from(byte)]))
+}
+
 /// PHP's `mb_str_split`.
 ///
 /// # Errors

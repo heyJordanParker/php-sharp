@@ -1,0 +1,22 @@
+namespace App;
+
+import Sharp.Math;
+
+internal struct Vector
+{
+    internal Vector(
+        public float x { get; },
+        public float y { get; },
+        public float z { get; },
+    ) {}
+
+    public static Vector operator +(Vector a, Vector b) => new Vector(a.x + b.x, a.y + b.y, a.z + b.z);
+
+    public static Vector operator -(Vector a, Vector b) => new Vector(a.x - b.x, a.y - b.y, a.z - b.z);
+
+    internal Vector times(float by) => new Vector(this.x * by, this.y * by, this.z * by);
+
+    internal float dot(Vector other) => this.x * other.x + this.y * other.y + this.z * other.z;
+
+    internal Vector unit() => this.times(1.0 / Math.sqrt(this.dot(this)));
+}

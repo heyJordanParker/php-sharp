@@ -784,6 +784,11 @@ unsafe extern "C" fn free_view(object: NonNull<Header>) {
     drop(unsafe { Box::from_raw(object.cast::<Object<View>>().as_ptr()) });
 }
 
+thread_local! {
+    /// The text of each byte, once code reads it.
+    static BYTES: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
+}
+
 /// A text at most this long is copied where it could have kept the bytes it is made of.
 const COPIED: usize = 256;
 
@@ -912,6 +917,28 @@ impl Text {
         Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
     }
 
+    /// Adds a text of at most a word where this one has room for a word more and no other holder, and gives whether it
+    /// did.
+    #[inline]
+    fn add_short(&mut self, part: &Self) -> bool {
+        if part.len() > WORD || !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
+            return false;
+        }
+        let word = word_of(part, 0);
+        // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
+        let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
+        let bytes = &mut grown.held.bytes;
+        if grown.capacity - bytes.length < WORD {
+            return false;
+        }
+        // SAFETY: the buffer has room for a word past the last byte.
+        unsafe { bytes.start.add(bytes.length).cast::<u64>().write_unaligned(word) };
+        bytes.length += part.len();
+        grown.held.hash = AtomicU64::new(0);
+
+        true
+    }
+
     /// Adds the bytes `write` writes at the end, `more` in number. No other holder sees the change.
     ///
     /// # Safety
@@ -956,14 +983,16 @@ impl Text {
     /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
     /// `ZSTR_CHAR`.
     pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
-        thread_local! {
-            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
-        }
-
         // The thread's table is found once for them all.
-        MADE.with(|made| {
+        BYTES.with(|made| {
             bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())).collect()
         })
+    }
+
+    /// The one text the thread has for the byte.
+    #[inline]
+    pub(crate) fn of_byte(byte: u8) -> Self {
+        BYTES.with(|made| made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -1208,6 +1237,14 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const u64, count: usize, ints: 
 pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, count: usize, ints: u64) {
     // SAFETY: the caller's contract above.
     let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
+    // Most calls add one short text to one that has room for it.
+    if let ([word], 0) = (parts.words, ints) {
+        // SAFETY: the word is a text's, which is one pointer that is never null.
+        let part = unsafe { &*std::ptr::from_ref(word).cast::<Text>() };
+        if text.add_short(part) {
+            return;
+        }
+    }
     let mut itself = false;
     parts.each(|part| itself |= part.is_ok_and(|part| part.0.same(&text.0)));
     // A second holder has the text copied, so the part stays as it is.
@@ -1942,7 +1979,8 @@ pub const ANY: Layout = Layout { name: "Any", offsets: &[0, size_of::<u64>()], s
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Entry {
-    /// An int key itself, or the object of a `string` key.
+    /// An int key itself, or the object of a `string` key. The first entry of a table, once removed, says here how many
+    /// of those from it on were removed too, so a walk goes past them at once.
     word: u64,
     /// 0 for an int key. A `string` key's is the low 31 bits of its hash, under [`TEXT_KEY`].
     mark: u32,
@@ -2176,9 +2214,15 @@ impl Listed {
         unsafe { self.at(place).cast().as_mut() }
     }
 
+    /// How many of the entries before the first that is there were removed.
+    #[inline]
+    fn passed(&self) -> usize {
+        if self.length > 0 && self.entry(0).is_gone() { self.entry(0).word as usize } else { 0 }
+    }
+
     /// The places of the entries that are there.
     fn places(&self) -> impl DoubleEndedIterator<Item = usize> {
-        (0..self.length).filter(|&place| !self.entry(place).is_gone())
+        (self.passed()..self.length).filter(|&place| !self.entry(place).is_gone())
     }
 
     /// The key and the value of the entry at `place`, unless it was removed.
@@ -2469,6 +2513,13 @@ impl Entries {
         }
         while !self.listed.is_empty() && self.listed.entry(self.listed.len() - 1).is_gone() {
             self.listed.length -= 1;
+        }
+        let mut passed = self.listed.passed();
+        if place == passed && place < self.listed.len() {
+            while self.listed.entry(passed).is_gone() {
+                passed += 1;
+            }
+            self.listed.entry_mut(0).word = passed as u64;
         }
     }
 }
@@ -3059,7 +3110,8 @@ impl Keyed {
     pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, KeyRef<'_>, &Slot)> {
         let listed = &self.entries().listed;
 
-        (position..listed.len()).find_map(|place| listed.pair(place).map(|(key, value)| (place, key, value)))
+        (position.max(listed.passed())..listed.len())
+            .find_map(|place| listed.pair(place).map(|(key, value)| (place, key, value)))
     }
 
     pub(crate) fn cursor(&self) -> usize {
@@ -3160,7 +3212,7 @@ impl Keyed {
     pub fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
         let listed = &self.entries().listed;
 
-        (0..listed.len()).filter_map(|place| listed.pair(place))
+        (listed.passed()..listed.len()).filter_map(|place| listed.pair(place))
     }
 
     /// Makes room for `entries` in an empty table.

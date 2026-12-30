@@ -1,0 +1,56 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static float traced(List<Sphere> spheres, Vector from, Vector direction, int depth)
+    {
+        Sphere? nearest = null;
+        let distance = 1000000.0;
+        for (const sphere of spheres) {
+            if (sphere.hit(from, direction) is float found && found < distance) {
+                nearest = sphere;
+                distance = found;
+            }
+        }
+        if (nearest is not Sphere held) {
+            return 0.5 * (direction.y + 1.0);
+        }
+        const point = from + direction.times(distance);
+        const normal = (point - held.center).unit();
+        const lit = normal.dot(new Vector(0.5, 0.7, -0.5));
+        const own = held.light * (lit > 0.0 ? lit : 0.0);
+        if (depth == 0) {
+            return own;
+        }
+        const reflected = direction - normal.times(2.0 * direction.dot(normal));
+
+        return own * 0.7 + 0.3 * Commands.traced(spheres, point, reflected, depth - 1);
+    }
+
+    public ExitCode main()
+    {
+        List<Sphere> spheres = [];
+        for (let i = 0; i < 12; i++) {
+            const at = (float) i;
+            spheres.add(new Sphere(new Vector(at - 6.0, (float) (i % 3) - 1.0, (float) (8 + i % 4)), 1.0, 0.5 + at / 24.0));
+        }
+        const eye = new Vector(0.0, 0.0, -3.0);
+        let total = 0.0;
+        for (let y = 0; y < 300; y++) {
+            for (let x = 0; x < 300; x++) {
+                const direction = new Vector((float) (x - 150) / 150.0, (float) (150 - y) / 150.0, 1.5).unit();
+                total += Commands.traced(spheres, eye, direction, 3);
+            }
+        }
+        this.console.writeLine(`${(int) (total * 1000.0)}`);
+
+        return ExitCode.success;
+    }
+}
