@@ -366,9 +366,7 @@ fn sets_element(expression: &Expression, written: &mut Vec<Local>) {
 pub(super) fn makes_list(expression: &Expression) -> bool {
     match without_site(expression) {
         Expression::List(..) => true,
-        Expression::Runtime(symbol, ..) => {
-            ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_"].iter().any(|made| symbol.starts_with(made))
-        }
+        Expression::Runtime(symbol, ..) => ROOMS.iter().any(|made| symbol.starts_with(made)),
         _ => false,
     }
 }
@@ -379,6 +377,9 @@ pub(super) fn without_site(expression: &Expression) -> &Expression {
         _ => expression,
     }
 }
+
+/// What the functions start with that make a new list with room for what a loop adds to it.
+pub(super) const ROOMS: [&str; 3] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_"];
 
 /// Whether working the expression out can write the local.
 pub(super) fn writes(expression: &Expression, local: Local) -> bool {

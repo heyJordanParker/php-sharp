@@ -476,7 +476,6 @@ fn emit<'context>(
         given::with_given,
         grouped::with_grouped,
         made::with_allocated,
-        lanes::with_lanes,
         spelled::with_spelled,
         last::with_last,
         joined::with_joined,
@@ -490,6 +489,7 @@ fn emit<'context>(
         |program| known::with_copies(&program),
         fused::with_fused,
         laid::with_laid,
+        lanes::with_lanes,
         scattered::with_scattered,
         flattened::with_flattened,
         lasting::with_lasting,
@@ -736,6 +736,7 @@ fn emit<'context>(
         kinds: Vec::new(),
         types: &[],
         alone: Vec::new(),
+        with_room: Vec::new(),
         aliases: Vec::new(),
         headers: Vec::new(),
         rows: Vec::new(),
@@ -2096,6 +2097,8 @@ struct Writer<'context, 'program, 'body> {
     types: &'body [Type],
     /// The lists in locals that have no other holder for as long as the loop around the code runs.
     alone: Vec<loops::Held>,
+    /// The lists in locals that the function makes with room for what a loop adds.
+    with_room: Vec<Local>,
     /// The locals that hold in each turn of the loops around the code what another one does.
     aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.
@@ -2169,6 +2172,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
         self.types = &function.locals;
+        self.with_room = loops::made_with_room(function);
         // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
         // paused.
         let generator = match function.yields {
@@ -3871,11 +3875,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
         self.lead(list, value)?;
         let (start, length) = self.elements(list)?;
-        let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
-        let room = self.builder.build_load(integer, room, "")?;
-        self.tag(room, Memory::Room)?;
+        if let Place::Local(local) = place
+            && self.proven.has_room(*local)
+        {
+            return self.add_at(list, (start, length), value, element);
+        }
+        let room = self.room_of(list)?;
         // The room of a list whose first elements went is negative, and holds more than how much is left.
-        let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room.into_int_value(), "")?;
+        let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room, "")?;
         let fits = match place {
             Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
@@ -3885,7 +3892,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let negative = self.block("negative");
             self.expect(fits, writes, negative)?;
             self.builder.position_at_end(negative);
-            let room = room.into_int_value();
             let is_queue = self.builder.build_int_compare(IntPredicate::SLT, room, integer.const_zero(), "")?;
             let left = self.builder.build_and(room, integer.const_int((1 << layouts::BEFORE) - 1, false), "")?;
             let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, left, "")?;
@@ -3896,12 +3902,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.expect(fits, writes, grows)?;
         }
         self.builder.position_at_end(writes);
-        // SAFETY: the list has room for one more past its last.
-        let end = unsafe { self.builder.build_gep(value.get_type(), start, &[length], "")? };
-        self.tag_store(self.builder.build_store(end, value)?, Memory::of_element(element))?;
-        let longer = self.builder.build_int_nuw_add(length, integer.const_int(1, false), "")?;
-        let place = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
-        self.tag_store(self.builder.build_store(place, longer)?, Memory::Length)?;
+        self.add_at(list, (start, length), value, element)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(grows);
         let moved = self.give_slot(slot)?;
@@ -3914,6 +3915,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
+    }
+
+    /// How many elements the list has room for where it is.
+    fn room_of(&self, list: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
+        let room = self.builder.build_load(self.context.i64_type(), room, "")?;
+        self.tag(room, Memory::Room)?;
+
+        Ok(room.into_int_value())
+    }
+
+    /// Adds the value to a list with room for it, which starts there and is that long.
+    fn add_at(
+        &self,
+        list: PointerValue<'context>,
+        (start, length): (PointerValue<'context>, IntValue<'context>),
+        value: BasicValueEnum<'context>,
+        element: Element,
+    ) -> Result<(), Failure> {
+        // SAFETY: the list has room for one more past its last.
+        let end = unsafe { self.builder.build_gep(value.get_type(), start, &[length], "")? };
+        self.tag_store(self.builder.build_store(end, value)?, Memory::of_element(element))?;
+        let longer = self.builder.build_int_nuw_add(length, self.context.i64_type().const_int(1, false), "")?;
+        let place = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
+
+        self.tag_store(self.builder.build_store(place, longer)?, Memory::Length)
     }
 
     /// Tells the collector of the list, once it is about to hold the value, where the value is the first in it that can

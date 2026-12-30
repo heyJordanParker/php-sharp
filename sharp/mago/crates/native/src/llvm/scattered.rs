@@ -12,6 +12,7 @@ use super::borrow::each;
 use super::borrow::each_in;
 use super::borrow::each_named;
 use super::borrow::without_site;
+use super::fused::in_blocks;
 use super::lanes::literal;
 use super::lanes::sited;
 use crate::mir::Class;
@@ -34,6 +35,10 @@ pub(super) fn with_scattered(mut program: Program) -> Program {
     let open = program.classes.iter().map(is_open).collect::<Vec<_>>();
     if !open.contains(&true) {
         return program;
+    }
+    for function in &mut program.functions {
+        let locals = &function.locals;
+        in_blocks(&mut function.body, &mut |statements| throw_ahead(statements, locals));
     }
     let kinds = program.classes.iter().map(|class| Numbers::of(&class.fields)).collect();
     let mut scattered = Scattered {
@@ -68,6 +73,25 @@ pub(super) fn with_scattered(mut program: Program) -> Program {
     }
 
     program
+}
+
+/// Has a statement of its own throw where the value of an object's local may throw instead, as `queue.removeFirst()`
+/// does for an empty list, so what is left makes the object in every case.
+fn throw_ahead(statements: &mut Vec<Statement>, locals: &[Type]) {
+    let mut at = 0;
+    while at < statements.len() {
+        if let Statement::Set(local, value) = &mut statements[at]
+            && matches!(locals[local.0], Type::Object | Type::Tuple(_))
+            && let Expression::Conditional(fails, then, otherwise) = without_site(value)
+            && matches!(without_site(then), Expression::Throw(..))
+        {
+            let [condition, thrown, left] = [fails, then, otherwise].map(|part| sited(value, part.as_ref().clone()));
+            *value = left;
+            let then = vec![Statement::Evaluate(thrown)];
+            statements.insert(at, Statement::If { condition, then, otherwise: Vec::new() });
+        }
+        at += 1;
+    }
 }
 
 /// Whether an object of the class is no more than the values of its fields to code that only reads them.

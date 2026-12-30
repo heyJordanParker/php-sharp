@@ -22,6 +22,7 @@ use crate::mir::Binary;
 use crate::mir::ClassId;
 use crate::mir::Element;
 use crate::mir::Expression;
+use crate::mir::Function;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Statement;
@@ -136,11 +137,17 @@ pub(super) struct Proven {
     inside: Vec<*const Expression>,
     /// The operators that never overflow.
     exact: Vec<*const Expression>,
+    /// The lists with room for all that the loop adds to them.
+    roomy: Vec<Local>,
 }
 
 impl Proven {
     pub(super) fn is_inside(&self, index: &Expression) -> bool {
         self.inside.iter().any(|one| std::ptr::eq(*one, index))
+    }
+
+    pub(super) fn has_room(&self, list: Local) -> bool {
+        self.roomy.contains(&list)
     }
 
     pub(super) fn is_exact(&self, operator: &Expression) -> bool {
@@ -176,6 +183,8 @@ struct Counted<'body> {
     indexes: Vec<(Held, &'body Expression, usize)>,
     /// The steps that never overflow, as the number is less than another one before each.
     steps: Vec<*const Expression>,
+    /// The lists each turn adds at most one element to.
+    filled: Vec<Local>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -237,7 +246,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.position_at_end(unchecked);
             self.alone.extend(rows.iter().filter(|row| row.is_written).map(|row| row.held));
             let inside = counted.indexes.iter().map(|(_, index, _)| std::ptr::from_ref(*index)).collect();
-            let outer = std::mem::replace(&mut self.proven, Proven { inside, exact });
+            let outer = std::mem::replace(&mut self.proven, Proven { inside, exact, roomy: counted.filled });
             self.run(turns, false, after)?;
             self.proven = outer;
             self.alone.truncate(own);
@@ -793,7 +802,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
         }
 
-        (size <= TWICE && !indexes.is_empty()).then_some(Counted { movers, indexes, steps })
+        let filled = self.filled(turns);
+
+        (size <= TWICE && !(indexes.is_empty() && filled.is_empty())).then_some(Counted {
+            movers,
+            indexes,
+            steps,
+            filled,
+        })
+    }
+
+    /// The lists made with room for what a loop adds, which each turn of this one adds at most one element to.
+    fn filled(&self, turns: Turns<'body>) -> Vec<Local> {
+        let mut added: Vec<Local> = Vec::new();
+        turns.each(&mut |node| {
+            if let Node::Statement(Statement::Append(Place::Local(list), _)) = node {
+                added.push(*list);
+            }
+        });
+        let mut once = Vec::new();
+        once_in(turns.body, &mut once);
+        once.retain(|list| {
+            self.alone.contains(&Held::Local(*list))
+                && self.with_room.contains(list)
+                && added.iter().filter(|other| *other == list).count() == 1
+        });
+
+        once
     }
 
     /// The locals on the sides of the condition that the loop only steps towards the other side.
@@ -893,6 +928,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             };
             ends.push((mover.local, [first, last]));
         }
+        for list in &counted.filled {
+            let [start, end] = ends[0].1;
+            let turns = if counted.movers[0].down {
+                self.builder.build_int_sub(start, end, "")?
+            } else {
+                self.builder.build_int_sub(end, start, "")?
+            };
+            let list = self.load(list.0)?.into_pointer_value();
+            let (_, length) = self.elements(list)?;
+            let room = self.room_of(list)?;
+            let some = self.builder.build_int_compare(IntPredicate::SLT, length, room, "")?;
+            let left = self.builder.build_int_sub(room, length, "")?;
+            let enough = self.builder.build_int_compare(IntPredicate::ULT, turns, left, "")?;
+            holds = self.builder.build_and(holds, self.builder.build_and(some, enough, "")?, "")?;
+        }
         for (list, index, mover) in &counted.indexes {
             let Some(header) = self.headers.iter().find(|header| header.list == *list) else {
                 continue;
@@ -957,6 +1007,35 @@ impl<'body> Turns<'body> {
         borrow::each(self.condition, found);
         borrow::each_in(self.body, found);
         borrow::each_in(self.step, found);
+    }
+}
+
+/// The locals the function sets to a new list with room for what a loop adds to it.
+pub(super) fn made_with_room(function: &Function) -> Vec<Local> {
+    let mut found = Vec::new();
+    borrow::each_in(&function.body, &mut |node| {
+        if let Node::Statement(Statement::Set(local, value)) = node
+            && let Expression::Runtime(symbol, ..) = borrow::without_site(value)
+            && borrow::ROOMS.iter().any(|made| symbol.starts_with(made))
+        {
+            found.push(*local);
+        }
+    });
+
+    found
+}
+
+/// The lists that the statements add to outside of a loop among them.
+fn once_in(statements: &[Statement], found: &mut Vec<Local>) {
+    for statement in statements {
+        match statement {
+            Statement::Append(Place::Local(list), _) => found.push(*list),
+            Statement::If { then, otherwise, .. } => {
+                once_in(then, found);
+                once_in(otherwise, found);
+            }
+            _ => {}
+        }
     }
 }
 

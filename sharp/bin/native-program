@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10031,6 +10031,104 @@ diff - bothends.out <<'OUTPUT'
 met
 OUTPUT
 echo "a sort keeps every value and the order of equal ones"
+}
+
+# A loop that counts adds to a list made with room for its turns with no test, and an object that may throw instead is no object.
+roomy_loops() {
+cd "$project"
+"$sharp" new console roomyloops-app
+cd roomyloops-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(List<int> numbers) => numbers.map(one => `${one}`).join(",");
+
+    private static List<int> filled(int count, int value)
+    {
+        List<int> numbers = [];
+        for (let i = 0; i < count; i++) {
+            numbers.add(value);
+        }
+
+        return numbers;
+    }
+
+    private static string chosen(int count)
+    {
+        List<int> some = [];
+        List<int> down = [];
+        List<[int, int]> pairs = [];
+        for (let i = count; i > 0; i--) {
+            if (i % 3 == 0) {
+                continue;
+            }
+            if (i == 4) {
+                break;
+            }
+            some.add(some.count() * 10 + i);
+            if (some.count() > 2) {
+                some[0] = some[0] + some[1];
+            }
+            for (let j = 0; j < 2; j++) {
+                down.add(j - i);
+            }
+            pairs.add([i, some[0]]);
+        }
+
+        return `${Commands.shown(some)} ${Commands.shown(down)} ${pairs.map(pair => `${pair[0]}:${pair[1]}`).join(" ")}`;
+    }
+
+    private static string queued(int count)
+    {
+        List<[int, int]> waiting = [[count, 0]];
+        let text = "";
+        while (waiting.isNotEmpty()) {
+            const [left, depth] = waiting.removeFirst();
+            text += `${left}/${depth} `;
+            if (left > 1) {
+                waiting.add([left / 2, depth + 1]);
+                waiting.add([left - left / 2, depth + 1]);
+            }
+        }
+        try {
+            const [one, two] = waiting.removeFirst();
+            text += `${one}${two}`;
+        } catch (InvalidOperationException) {
+            text += "none left";
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${Commands.shown(Commands.filled(5, 7))}|${Commands.shown(Commands.filled(0, 7))}|${Commands.filled(5000, 2).fold(0, (sum, one) => sum + one)}`);
+        this.console.writeLine(Commands.chosen(11));
+        this.console.writeLine(Commands.chosen(3));
+        this.console.writeLine(Commands.queued(5));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/roomyloops" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/roomyloops" > roomyloops.out
+diff - roomyloops.out <<'OUTPUT'
+7,7,7,7,7||10000
+71,20,28,37,45 -11,-10,-10,-9,-8,-7,-7,-6,-5,-4 11:11 10:11 8:31 7:51 5:71
+2,11 -2,-1,-1,0 2:2 1:2
+5/0 2/1 3/1 1/2 1/2 1/2 2/2 1/3 1/3 none left
+OUTPUT
+echo "a loop fills a list it has the room for"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.
