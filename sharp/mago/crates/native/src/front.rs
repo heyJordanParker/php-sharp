@@ -6690,7 +6690,6 @@ impl<'program, 'check> Front<'program, 'check> {
                 cases,
                 constants: Vec::new(),
                 case_constants: Vec::new(),
-                case_constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
                 wraps: None,
