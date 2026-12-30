@@ -89,8 +89,8 @@ use mago_syntax::parser::parse_file;
 use mago_syntax::walker::MutWalker;
 use mago_syntax::walker::walk_program_mut;
 
+use crate::commands::compile::last_run;
 use crate::commands::compile::objects;
-use crate::commands::compile::sources_folder;
 use crate::commands::compile::stored_analysis;
 use crate::commands::stdin_input::resolve_stdin_override;
 use crate::config::Configuration;
@@ -210,7 +210,7 @@ impl SavedAnalysis {
     fn of(configuration: &Configuration) -> Option<Self> {
         let root = configuration.source.workspace.canonicalize().ok()?;
         let compiled_folder = root.join(unit::COMPILED_FOLDER);
-        let tree = stored_analysis(&sources_folder(configuration, &compiled_folder))?;
+        let tree = stored_analysis(&last_run(configuration, &compiled_folder))?;
 
         Some(Self { objects: objects(&compiled_folder), root, tree })
     }

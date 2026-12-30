@@ -20,6 +20,7 @@ use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::membership::CanonicalFolders;
+use mago_objects::Batch;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
@@ -298,6 +299,22 @@ impl Server {
     /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
     pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, ServerError> {
         Ok(self.service.persist(key, marker, objects)?)
+    }
+
+    /// Stores the state as [`Server::persist`] does, into `batch`, a batch of `objects` that the caller finishes, as
+    /// [`IncrementalAnalysisService::persist_into`] says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
+    pub fn persist_into(
+        &self,
+        key: &[u8],
+        marker: i64,
+        objects: &Objects,
+        batch: &Batch<'_>,
+    ) -> Result<ObjectId, ServerError> {
+        Ok(self.service.persist_into(key, marker, objects, batch)?)
     }
 
     /// Recheck each file whose contents changed since the analysis the server holds, hashing every file of the

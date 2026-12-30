@@ -39,14 +39,14 @@ $process = proc_open([getenv('TEST_PHP_EXECUTABLE'), '-n', 'app/Run.sharp'], [['
     $pipes, $root);
 echo fgets($pipes[1]);
 
-// A compile publishes the edit, and the process loads Greeting.sharp while a run holds .sharp/write.lock.
+// A compile publishes the edit, and the process loads Greeting.sharp while a run holds its file in .sharp/runs/live.
 run_mago($root);
-$lock = fopen("$root/.sharp/write.lock", 'r');
-flock($lock, LOCK_EX);
+$run = fopen("$root/.sharp/runs/live/held", 'w');
+flock($run, LOCK_SH);
 fwrite($pipes[0], "\n");
 fclose($pipes[0]);
-flock($lock, LOCK_UN);
-fclose($lock);
+flock($run, LOCK_UN);
+fclose($run);
 echo stream_get_contents($pipes[1]);
 echo 'exit ', proc_close($process), "\n";
 

@@ -48,6 +48,7 @@
 7	Zend/tests/sharp/symlinked_input.phpt
 7	Zend/tests/sharp/type_parameter_statics.phpt
 6	Zend/tests/sharp/nesting.phpt
+4	sharp/mago/tests/main.rs::compile::compiles_that_start_together_each_pass_and_leave_what_one_compile_writes
 4	Zend/tests/sharp/refusal_damaged.phpt
 204	sharp/mago/tests/laws.rs::compile_proves_by_recursion_that_the_sum_of_a_joined_list_is_the_sum_of_its_parts
 163	sharp/mago/tests/laws.rs::a_law_no_small_value_breaks_is_refused_as_needing_a_proof_body
@@ -74,7 +75,6 @@
 14	sharp/mago/tests/laws.rs::a_call_of_a_when_law_where_each_part_of_its_condition_is_known_proves
 14	sharp/mago/tests/laws.rs::compile_proves_a_law_that_orders_two_instants_through_their_own_comparison
 14	sharp/mago/tests/main.rs::compile::compile_deletes_the_staging_folder_a_dead_build_left_and_proves_its_law
-14	sharp/mago/tests/main.rs::compile::compiles_that_start_together_take_turns_on_the_sharp_folder
 14	sharp/mago/tests/main.rs::sharp::compile_proves_a_law_that_reads_a_field_of_a_case
 13	sharp/mago/tests/laws.rs::a_law_over_an_instant_it_takes_reads_the_checks_of_instant_s_constructor
 13	sharp/mago/tests/laws.rs::a_law_whose_body_joins_cases_with_or_is_refused_in_the_case_it_does_not_prove
@@ -254,7 +254,6 @@
 3	sharp/mago/tests/laws.rs::an_implementer_that_breaks_its_interface_s_law_is_refused_naming_the_law
 3	sharp/mago/tests/laws.rs::build_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors
 3	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_condition_or_body_reads_a_nullable_parameter
-3	sharp/mago/tests/main.rs::compile::a_compile_takes_its_turn_after_the_run_that_holds_the_write_lock
 3	sharp/mago/tests/main.rs::compile::a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_leaves_it_out
 3	sharp/mago/tests/main.rs::compile::a_test_in_an_autoload_dev_folder_and_production_code_of_a_required_package_compile
 3	sharp/mago/tests/main.rs::compile::a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_creates_renames_and_edits

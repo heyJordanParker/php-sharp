@@ -26,6 +26,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 use memmap2::Mmap;
 
@@ -222,6 +225,13 @@ const GC_AUTO_SAMPLE: &str = "17";
 /// How many packs a store holds before [`Objects::collect`] packs them into one, as Git's `gc.autoPackLimit` sets it.
 const GC_AUTO_PACK_LIMIT: usize = 50;
 
+/// A number no other writer of this process marks packs by.
+fn next_freshening() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The folder of a store that holds its packs, as `.git/objects/pack` does.
 const PACK_FOLDER: &str = "pack";
 
@@ -231,22 +241,31 @@ const PACK_SIGNATURE: &[u8; 4] = b"PACK";
 /// The bytes that start a pack's index, as they start Git's version 2 index.
 const INDEX_SIGNATURE: &[u8; 4] = b"\xfftOc";
 
+/// Where a pack's index holds its first ID, after its signature, its version and its fan-out table.
+const INDEX_IDS: usize = 8 + 256 * 4;
+
 /// The version of a pack and of its index, as Git's.
 const PACK_VERSION: u32 = 2;
 
 /// A pack of a store, as Git's packfile holds a store's objects in one file, with an index of where each one starts.
 ///
 /// It is Git's format without its compression and its deltas, with 32-byte BLAKE3 IDs, 64-bit offsets, and its numbers
-/// little-endian, as the compiled files' headers keep theirs. The pack's file is mapped once it opens, as Git maps its
-/// packs, so a read copies an object's content from the mapping with no call to the system.
+/// little-endian, as the compiled files' headers keep theirs. The pack's file and its index's are mapped once it opens,
+/// as Git maps both, so opening a pack costs the same however many objects it holds, and a read copies an object's content
+/// from the mapping with no call to the system.
 #[derive(Debug)]
 struct Pack {
     /// The pack's file, mapped.
     map: Mmap,
-    /// The ID of each object the pack holds, in ID order, with the offset of its entry in the pack.
-    entries: Vec<(ObjectId, u64)>,
+    /// The pack's index, mapped: after its header and fan-out table, the ID of each object the pack holds, in ID order,
+    /// then the offset of each one's entry in the pack, in the same order.
+    index: Mmap,
+    /// How many objects the pack holds.
+    count: usize,
     /// The pack's file and its index's file.
     paths: [PathBuf; 2],
+    /// The [`freshening`] that last marked the pack's file as found, zero while none has.
+    freshened: AtomicU64,
 }
 
 impl Pack {
@@ -258,25 +277,33 @@ impl Pack {
     /// The pack whose index is the file at `index`, whose errors name no path but a pack file's.
     fn read_index(index: &Path) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("{} is no index", index.display()));
-        let bytes = fs::read(index)?;
+        // SAFETY: a pack's index, as its pack, is never written or truncated once it is in the store's pack folder.
+        let bytes = unsafe { Mmap::map(&fs::File::open(index)?)? };
         let version = PACK_VERSION.to_le_bytes();
         if bytes.get(..4) != Some(INDEX_SIGNATURE.as_slice()) || bytes.get(4..8) != Some(version.as_slice()) {
             return Err(invalid());
         }
         let count = usize::try_from(read_u32(&bytes, 8 + 255 * 4).ok_or_else(invalid)?).map_err(|_| invalid())?;
-        let ids = 8 + 256 * 4;
-        let offsets = ids + count * 32;
-        let (ids, _) = bytes.get(ids..offsets).ok_or_else(invalid)?.as_chunks::<32>();
-        let (offsets, _) = bytes.get(offsets..offsets + count * 8).ok_or_else(invalid)?.as_chunks::<8>();
-        let entries =
-            ids.iter().zip(offsets).map(|(id, offset)| (ObjectId(*id), u64::from_le_bytes(*offset))).collect();
+        if bytes.len() < INDEX_IDS + count * (32 + 8) {
+            return Err(invalid());
+        }
         let pack = index.with_extension("pack");
         let file = fs::File::open(&pack).map_err(at(Operation::ReadFile, &pack))?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
         let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
 
-        Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
+        Ok(Self { map, index: bytes, count, paths: [pack, index.to_path_buf()], freshened: AtomicU64::new(0) })
+    }
+
+    /// The ID of each object the pack holds, in ID order.
+    fn ids(&self) -> &[[u8; 32]] {
+        self.index[INDEX_IDS..INDEX_IDS + self.count * 32].as_chunks().0
+    }
+
+    /// The place of the object `id` among [`Self::ids`], when the pack holds it.
+    fn find(&self, id: ObjectId) -> Option<usize> {
+        self.ids().binary_search(&id.0).ok()
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
@@ -285,11 +312,12 @@ impl Pack {
     }
 
     fn read_entry(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
-        let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
+        let Some(found) = self.find(id) else {
             return Ok(None);
         };
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of a pack is damaged"));
-        let offset = usize::try_from(self.entries[found].1).map_err(|_| invalid())?;
+        let offsets = self.index[INDEX_IDS + self.count * 32..].as_chunks::<8>().0;
+        let offset = usize::try_from(u64::from_le_bytes(offsets[found])).map_err(|_| invalid())?;
         let entry = self.map.get(offset..).ok_or_else(invalid)?;
         let (kind, size, header_length) = parse_entry_header(entry).ok_or_else(invalid)?;
         let size = usize::try_from(size).map_err(|_| invalid())?;
@@ -350,6 +378,47 @@ fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
     }
 
     Some((kind, size, length))
+}
+
+/// The folder beside a store's folder that holds what its runs keep, and in it the folder that holds one file for each
+/// run that reads or writes the store now.
+const LIVE_FOLDER: &str = "runs/live";
+
+/// What a run that restores nothing writes in its live file, in place of a base.
+const NO_BASE: &str = "-\n";
+
+/// A run that reads or writes a store now, as [`Objects::live`] starts one.
+///
+/// Its file is in [`LIVE_FOLDER`], under a shared lock for as long as the run holds it, and the run's end deletes it. A
+/// collection spares what was written since the oldest such run started and the trees each one names as its base.
+#[derive(Debug)]
+pub struct Live {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl Live {
+    /// Names the trees the run restores from, none for a run that starts from nothing, once it has read which they are.
+    /// Until then a collection deletes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing the run's file.
+    pub fn base(&mut self, trees: &[ObjectId]) -> io::Result<()> {
+        let mut named: String = trees.iter().flat_map(|tree| [tree.to_string(), "\n".to_owned()]).collect();
+        if named.is_empty() {
+            named.push_str(NO_BASE);
+        }
+
+        self.file.write_all(named.as_bytes()).map_err(at(Operation::WriteFile, &self.path))
+    }
+}
+
+impl Drop for Live {
+    /// Deletes the run's file. One it can't delete holds no lock once the run ends, so a later collection deletes it.
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.path));
+    }
 }
 
 /// A store of objects in a folder, as `.git/objects` holds them.
@@ -430,14 +499,21 @@ impl Objects {
                 for entry in entries {
                     let path = entry.map_err(at(Operation::WalkFolder, &folder))?.path();
                     if path.extension().is_some_and(|extension| extension == "idx") {
-                        loaded.push(Pack::open(&path)?);
+                        match Pack::open(&path) {
+                            Ok(pack) => loaded.push(pack),
+                            // As Git does, a store reads on without a pack whose index is damaged, or whose file another
+                            // collection deleted, so what only that pack held is missing and a run makes it again.
+                            Err(error)
+                                if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(at(Operation::OpenFolder, &folder)(error)),
         }
-        loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.entries.len()), pack.paths[1].clone()));
+        loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.count), pack.paths[1].clone()));
         let loaded: Arc<[Pack]> = loaded.into();
         *packs = Some(Arc::clone(&loaded));
 
@@ -450,7 +526,7 @@ impl Objects {
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let header = header(kind, content.len());
         let id = object_id(&header, content);
-        if self.holds(id)? {
+        if self.holds(id, next_freshening())? {
             return Ok(id);
         }
         let path = self.path(id);
@@ -464,23 +540,57 @@ impl Objects {
         Ok(id)
     }
 
-    /// Whether a pack of the store or a loose file holds the object `id`.
-    fn holds(&self, id: ObjectId) -> io::Result<bool> {
-        Ok(self.packs()?.iter().any(|pack| pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok())
-            || self.path(id).exists())
+    /// Whether a pack of the store or a loose file holds the object `id`, whose file it then marks as found now, as Git
+    /// freshens an object a write finds, so a collection that started before spares it. A pack the writer's `freshening`
+    /// marked is marked already, as Git marks each pack once.
+    fn holds(&self, id: ObjectId, freshening: u64) -> io::Result<bool> {
+        for pack in self.packs()?.iter() {
+            if pack.find(id).is_some() {
+                if pack.freshened.load(Ordering::Relaxed) == freshening {
+                    return Ok(true);
+                }
+                if freshen(&pack.paths[0])? {
+                    pack.freshened.store(freshening, Ordering::Relaxed);
+
+                    return Ok(true);
+                }
+            }
+        }
+
+        freshen(&self.path(id))
     }
 
     /// The content of the object `id`, of `kind`, from a pack that holds it, as Git looks in its packs first, or else
     /// from its loose file.
     fn read(&self, kind: Kind, id: ObjectId) -> io::Result<Vec<u8>> {
         let no_kind = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is no {kind:?}"));
-        for pack in self.packs()?.iter() {
-            if let Some((found, content)) = pack.read(id)? {
-                return if found == kind { Ok(content) } else { Err(no_kind()) };
+        let packed = || -> io::Result<Option<(Kind, Vec<u8>)>> {
+            for pack in self.packs()?.iter() {
+                if let Some(found) = pack.read(id)? {
+                    return Ok(Some(found));
+                }
             }
+
+            Ok(None)
+        };
+        let of_kind = |(found, content)| if found == kind { Ok(content) } else { Err(no_kind()) };
+        if let Some(found) = packed()? {
+            return of_kind(found);
         }
         let path = self.path(id);
-        let mut bytes = fs::read(&path).map_err(at(Operation::ReadFile, &path))?;
+        let mut bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            // Another process may have packed the object since this one listed the packs, as Git lists them again.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
+
+                return match packed()? {
+                    Some(found) => of_kind(found),
+                    None => Err(at(Operation::ReadFile, &path)(error)),
+                };
+            }
+            Err(error) => return Err(at(Operation::ReadFile, &path)(error)),
+        };
         let end = bytes.iter().position(|byte| *byte == 0);
         match end {
             Some(end) if bytes[..end] == header(kind, bytes.len() - end - 1)[..end] => {
@@ -508,24 +618,122 @@ impl Objects {
         self.folder.join(&hex[..2]).join(&hex[2..])
     }
 
+    /// The store's [`LIVE_FOLDER`].
+    fn live_folder(&self) -> PathBuf {
+        self.folder.with_file_name(LIVE_FOLDER)
+    }
+
+    /// Starts a run, which holds what it returns until it has published what it writes. It starts before the run reads
+    /// which trees it restores from.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating, locking or renaming the run's file.
+    pub fn live(&self) -> io::Result<Live> {
+        let folder = self.live_folder();
+        fs::create_dir_all(&folder).map_err(at(Operation::CreateFolder, &folder))?;
+        fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
+        // Locked before a collection can find it, so none takes it for a run that ended.
+        let (file, temporary) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        file.lock_shared().map_err(at(Operation::WriteFile, &temporary))?;
+        let path = folder.join(temporary.file_name().unwrap_or_default());
+        fs::rename(&temporary, &path).map_err(at(Operation::RenameFile, &temporary))?;
+
+        Ok(Live { file, path })
+    }
+
+    /// `before`, or the start of the oldest run that is [`Self::live`] when that is earlier, so what was written since
+    /// may be that run's. None while one of them has not named its base.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of listing or reading the runs' files.
+    pub fn spared_since(&self, before: SystemTime) -> io::Result<Option<SystemTime>> {
+        Ok(self.live_runs(before)?.map(|(_, before)| before))
+    }
+
+    /// The base trees of the runs that hold their file now, and `before`, or the start of the oldest of those runs when
+    /// that is earlier. None while one of them has not named its base. Deletes the file of each run that ended. It takes
+    /// each lock with `try_lock`, so it never waits.
+    fn live_runs(&self, mut before: SystemTime) -> io::Result<Option<(Vec<ObjectId>, SystemTime)>> {
+        let folder = self.live_folder();
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some((Vec::new(), before))),
+            Err(error) => return Err(at(Operation::OpenFolder, &folder)(error)),
+        };
+        let mut bases = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(at(Operation::WalkFolder, &folder))?.path();
+            let file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(at(Operation::ReadFile, &path)(error)),
+            };
+            if file.try_lock().is_ok() {
+                remove_unless_gone(&path)?;
+                continue;
+            }
+            let named = io::read_to_string(&file).map_err(at(Operation::ReadFile, &path))?;
+            if !named.ends_with('\n') {
+                return Ok(None);
+            }
+            bases.extend(named.lines().filter_map(ObjectId::from_hex));
+            // The run started when its file was created, or, where the filesystem keeps no creation time, no later than
+            // the write that named its base.
+            let started = file
+                .metadata()
+                .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()))
+                .map_err(at(Operation::ReadFile, &path))?;
+            before = before.min(started);
+        }
+
+        Ok(Some((bases, before)))
+    }
+
+    /// The moment a collection starts, by the clock of the store's filesystem: it spares each file written from then on,
+    /// so a run that writes beside it loses nothing. The caller takes it before it reads the collection's roots.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating the store's folder or a file in it.
+    pub fn moment(&self) -> io::Result<SystemTime> {
+        fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
+        let (file, path) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        let moment =
+            file.metadata().and_then(|metadata| metadata.modified()).map_err(at(Operation::ReadFile, &path))?;
+        drop(file);
+        remove_unless_gone(&path)?;
+
+        Ok(moment)
+    }
+
     /// Does nothing while the store holds no more loose objects than Git's `gc.auto`, estimated from the one fan-out
     /// folder [`GC_AUTO_SAMPLE`] as `git gc --auto` estimates them, and no more packs than its `gc.autoPackLimit`, so an
     /// object no root reaches stays until then. Over them, deletes each loose object no tree of `roots` reaches, and each
     /// file a write left behind, and once more loose objects than `gc.auto` remain, or more packs than
     /// `gc.autoPackLimit`, packs every object the roots reach into one pack and deletes the loose objects and the other
-    /// packs, as `git gc --auto` repacks, while nothing else writes to the store. Gives how many files it deleted.
+    /// packs, as `git gc --auto` repacks. It deletes no file written since `before`, its [`Self::moment`], as
+    /// `git gc --prune` spares what is newer than its cutoff. It also spares what was written since the oldest run that
+    /// is [`Self::live`] started, and what that run's base reaches. A root the store never held reaches nothing, as a ref
+    /// an earlier release left may name one. Gives how many files it deleted.
     ///
     /// # Errors
     ///
     /// Returns the error of reading an object, or of listing, writing or deleting a file.
-    pub fn collect(&self, roots: &[ObjectId]) -> io::Result<usize> {
+    pub fn collect(&self, roots: &[ObjectId], before: SystemTime) -> io::Result<usize> {
         if !self.over_gc_auto()? {
             return Ok(0);
         }
-        let reached = self.reached(roots)?;
-        let (mut deleted, loose) = self.sweep(&reached)?;
+        let Some((bases, before)) = self.live_runs(before)? else {
+            return Ok(0);
+        };
+        let mut held = [roots, &bases].concat();
+        held.retain(|root| self.read_tree(*root).is_ok());
+        let reached = self.reached(&held)?;
+        let (mut deleted, loose) = self.sweep(&reached, Some(before))?;
         if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
-            deleted += self.repack(&reached)?;
+            deleted += self.repack(&reached, Some(before))?;
         }
 
         Ok(deleted)
@@ -539,7 +747,7 @@ impl Objects {
     ///
     /// Returns the error of reading an object, or of listing, writing or deleting a file.
     pub fn keep_only(&self, roots: &[ObjectId]) -> io::Result<()> {
-        self.repack(&self.reached(roots)?)?;
+        self.repack(&self.reached(roots)?, None)?;
 
         Ok(())
     }
@@ -578,9 +786,9 @@ impl Objects {
         Ok(reached)
     }
 
-    /// Deletes each loose object not in `reached`, each fan-out folder it empties, and each temporary file. Gives how
-    /// many files it deleted, and how many loose objects remain.
-    fn sweep(&self, reached: &HashSet<ObjectId>) -> io::Result<(usize, usize)> {
+    /// Deletes each loose object not in `reached`, each fan-out folder it empties, and each temporary file, but none
+    /// written since `before`. Gives how many files it deleted, and how many loose objects remain.
+    fn sweep(&self, reached: &HashSet<ObjectId>, before: Option<SystemTime>) -> io::Result<(usize, usize)> {
         let entries = match fs::read_dir(&self.folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
@@ -592,8 +800,7 @@ impl Objects {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(TEMPORARY_PREFIX) {
-                fs::remove_file(&path).map_err(at(Operation::DeleteFile, &path))?;
-                deleted += 1;
+                deleted += usize::from(delete_unused_since(&path, before)?);
                 continue;
             }
             if name.len() != 2 || !entry.file_type().map_err(at(Operation::WalkFolder, &self.folder))?.is_dir() {
@@ -606,14 +813,23 @@ impl Objects {
                 if id.is_some_and(|id| reached.contains(&id)) {
                     kept = true;
                     loose += 1;
-                } else {
-                    let object = object.path();
-                    fs::remove_file(&object).map_err(at(Operation::DeleteFile, &object))?;
+                } else if delete_unused_since(&object.path(), before)? {
                     deleted += 1;
+                } else {
+                    kept = true;
+                    loose += 1;
                 }
             }
             if !kept {
-                fs::remove_dir(&path).map_err(at(Operation::DeleteFolder, &path))?;
+                // A run that writes beside this one may have put an object in the folder since it was listed.
+                match fs::remove_dir(&path) {
+                    Err(error)
+                        if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) =>
+                    {
+                        return Err(at(Operation::DeleteFolder, &path)(error));
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -623,17 +839,17 @@ impl Objects {
     /// Writes every object of `reached` into one new pack, then deletes the store's loose objects and its other packs.
     /// The pack is written as each object is read, as Git's `pack-objects` streams its pack, so the store never holds
     /// more than one object in memory. Gives how many files it deleted.
-    fn repack(&self, reached: &HashSet<ObjectId>) -> io::Result<usize> {
+    fn repack(&self, reached: &HashSet<ObjectId>, before: Option<SystemTime>) -> io::Result<usize> {
         let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
         ids.sort_unstable();
-        let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
-        let old: Vec<PathBuf> = self.packs()?.iter().flat_map(|pack| pack.paths.clone()).collect();
+        let (pack_path, _) = self.write_pack(&ids, |id| self.read_any(id))?;
+        let old: Vec<[PathBuf; 2]> = self.packs()?.iter().map(|pack| pack.paths.clone()).collect();
         *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
-        let mut deleted = self.sweep(&HashSet::new())?.0;
-        for path in old {
-            if path != pack_path && path != index_path {
-                fs::remove_file(&path).map_err(at(Operation::DeleteFile, &path))?;
-                deleted += 1;
+        // Every reached object is in the new pack now, and no other is wanted but the ones written since `before`.
+        let mut deleted = self.sweep(&HashSet::new(), before)?.0;
+        for paths in old {
+            if paths[0] != pack_path {
+                deleted += delete_pack_unused_since(&paths, before)?;
             }
         }
 
@@ -703,6 +919,80 @@ impl Objects {
     }
 }
 
+/// Deletes the file at `path` unless it was [`used_since`] `before`. Gives whether it deleted it: a file that is gone
+/// already, as another collection leaves it, is not one.
+fn delete_unused_since(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
+    if used_since(path, before)? {
+        return Ok(false);
+    }
+
+    remove_unless_gone(path)
+}
+
+/// Deletes a pack, whose pack file and index file are `paths`, unless either was [`used_since`] `before`, as a pack is
+/// one thing: a write marks its pack file alone, and a read its index. The index goes first, so a delete that stops
+/// between the two leaves no index that names a pack that is gone. Gives how many files it deleted.
+fn delete_pack_unused_since(paths: &[PathBuf; 2], before: Option<SystemTime>) -> io::Result<usize> {
+    let [pack, index] = paths;
+    if used_since(pack, before)? || used_since(index, before)? {
+        return Ok(0);
+    }
+
+    Ok(usize::from(remove_unless_gone(index)?) + usize::from(remove_unless_gone(pack)?))
+}
+
+/// Whether the file at `path` was written, or found by a write, at `before` or later. A file that is gone was not, and
+/// with no `before` none was.
+fn used_since(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
+    let Some(before) = before else {
+        return Ok(false);
+    };
+    match fs::metadata(path).and_then(|metadata| Ok(metadata.modified()?.max(metadata.accessed()?))) {
+        Ok(used) => Ok(used >= before),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(Operation::ReadFile, path)(error)),
+    }
+}
+
+/// Deletes the file at `path`. Gives whether it was there.
+fn remove_unless_gone(path: &Path) -> io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(Operation::DeleteFile, path)(error)),
+    }
+}
+
+/// Marks the file at `path` as found now, by setting its access time alone to now by the clock of its filesystem, so a
+/// collection that started before spares it and no reader sees it written. Gives whether it was there.
+fn freshen(path: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    let freshened = {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let times = [
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        ];
+        // SAFETY: `name` is a NUL-terminated path, and `times` holds the two times `utimensat` reads.
+        if unsafe { libc::utimensat(libc::AT_FDCWD, name.as_ptr(), times.as_ptr(), 0) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    #[cfg(not(unix))]
+    let freshened = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_times(fs::FileTimes::new().set_accessed(SystemTime::now())));
+    match freshened {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(Operation::WriteFile, path)(error)),
+    }
+}
+
 /// A pack's header: its signature, its version and how many objects it holds, `count`.
 fn pack_header(count: usize) -> [u8; 12] {
     let mut header = [0; 12];
@@ -727,6 +1017,8 @@ pub struct Batch<'objects> {
     path: PathBuf,
     /// The pack being written, or none once a write to it failed.
     pack: Mutex<Option<BatchPack>>,
+    /// The number by which the batch marks each of the store's packs its writes find an object in, once.
+    freshening: u64,
 }
 
 /// The pack a [`Batch`] writes: its file, its length so far, and the offset of each object's entry in it, by ID.
@@ -755,6 +1047,7 @@ impl Objects {
             objects: self,
             path,
             pack: Mutex::new(Some(BatchPack { file, length: to_u64(header.len()), entries: BTreeMap::new() })),
+            freshening: next_freshening(),
         })
     }
 }
@@ -783,7 +1076,7 @@ impl Batch<'_> {
     /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let id = object_id(&header(kind, content.len()), content);
-        if self.objects.holds(id)? {
+        if self.objects.holds(id, self.freshening)? {
             return Ok(id);
         }
         let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
@@ -964,6 +1257,8 @@ fn temporary_in(folder: &Path, prefix: &str) -> io::Result<(fs::File, PathBuf)> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -1036,6 +1331,219 @@ mod tests {
         assert_eq!(read.get(b"a"), Some((Kind::Tree, inner_id)));
     }
 
+    /// A collection's moment that every file a test wrote comes before, however coarse the filesystem's clock.
+    fn after_every_write() -> SystemTime {
+        SystemTime::now() + Duration::from_mins(1)
+    }
+
+    fn written(path: &Path, at: SystemTime) {
+        let times = fs::FileTimes::new().set_accessed(at).set_modified(at);
+        fs::File::options().write(true).open(path).unwrap().set_times(times).unwrap();
+    }
+
+    /// A store over Git's `gc.auto`, so a collection deletes and repacks, with every file written a day ago.
+    fn old_store_over_gc_auto(objects: &Objects) -> ObjectId {
+        let mut tree = Tree::new();
+        let mut number = 0;
+        let sampled = || fs::read_dir(objects.folder().join(GC_AUTO_SAMPLE)).map_or(0, Iterator::count);
+        while number <= GC_AUTO || sampled() <= GC_AUTO.div_ceil(256) {
+            tree.insert(number.to_string(), Kind::Blob, objects.write_blob(number.to_string().as_bytes()).unwrap());
+            number += 1;
+        }
+        let root = objects.write_tree(&tree).unwrap();
+        let yesterday = SystemTime::now() - Duration::from_hours(24);
+        for folder in fs::read_dir(objects.folder()).unwrap() {
+            for file in fs::read_dir(folder.unwrap().path()).unwrap() {
+                written(&file.unwrap().path(), yesterday);
+            }
+        }
+
+        root
+    }
+
+    #[test]
+    fn a_collection_spares_what_is_written_after_its_moment() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let moment = objects.moment().unwrap();
+        let beside = objects.write_blob(b"written beside the collection").unwrap();
+        written(&objects.path(beside), moment);
+        let temporary = objects.folder().join(format!("{TEMPORARY_PREFIX}1_1"));
+        fs::write(&temporary, b"being written").unwrap();
+        written(&temporary, moment);
+
+        objects.collect(&[root], moment).unwrap();
+
+        assert_eq!(objects.read_blob(beside).unwrap(), b"written beside the collection");
+        assert!(temporary.exists());
+    }
+
+    #[test]
+    fn a_collection_spares_an_old_object_that_a_write_found_after_its_moment() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let unreached = objects.write_blob(b"unreached").unwrap();
+        written(&objects.path(unreached), SystemTime::now() - Duration::from_hours(24));
+        let moment = objects.moment().unwrap();
+
+        objects.write_blob(b"unreached").unwrap();
+        objects.collect(&[root], moment).unwrap();
+
+        assert_eq!(objects.read_blob(unreached).unwrap(), b"unreached");
+    }
+
+    #[test]
+    fn a_store_reads_an_object_another_process_packed_since_it_listed_the_packs() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let blob = objects.write_blob(b"kept").unwrap();
+        let mut tree = Tree::new();
+        tree.insert("kept", Kind::Blob, blob);
+        let root = objects.write_tree(&tree).unwrap();
+        let reader = Objects::at(objects.folder());
+        reader.read_blob(blob).unwrap();
+
+        objects.keep_only(&[root]).unwrap();
+
+        assert_eq!(reader.read_blob(blob).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_collection_spares_what_a_live_run_wrote_before_the_collection_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let mut run = objects.live().unwrap();
+        run.base(&[]).unwrap();
+        let unpublished = objects.write_blob(b"not yet named by a ref").unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert_eq!(objects.read_blob(unpublished).unwrap(), b"not yet named by a ref");
+    }
+
+    #[test]
+    fn a_collection_keeps_the_base_a_live_run_restores_from() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let blob = objects.write_blob(b"of the base").unwrap();
+        let mut tree = Tree::new();
+        tree.insert("kept", Kind::Blob, blob);
+        let base = objects.write_tree(&tree).unwrap();
+        let yesterday = SystemTime::now() - Duration::from_hours(24);
+        written(&objects.path(blob), yesterday);
+        written(&objects.path(base), yesterday);
+        let mut run = objects.live().unwrap();
+        run.base(&[base]).unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert_eq!(objects.read_blob(blob).unwrap(), b"of the base");
+        drop(run);
+        assert_eq!(fs::read_dir(objects.live_folder()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_collection_deletes_nothing_while_a_live_run_has_not_named_its_base() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let _run = objects.live().unwrap();
+
+        assert_eq!(objects.collect(&[root], after_every_write()).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_collection_deletes_the_file_of_a_run_that_ended_without_deleting_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let root = old_store_over_gc_auto(&objects);
+        let left = objects.live_folder().join("left");
+        fs::create_dir_all(objects.live_folder()).unwrap();
+        fs::write(&left, b"").unwrap();
+
+        objects.collect(&[root], after_every_write()).unwrap();
+
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_store_reads_on_without_a_pack_whose_index_is_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let kept = objects.write_blob(b"loose").unwrap();
+        let batch = objects.batch().unwrap();
+        let packed = batch.write_blob(b"packed").unwrap();
+        batch.finish().unwrap();
+        for file in fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "idx") {
+                fs::write(&path, b"damaged").unwrap();
+            }
+        }
+
+        let reopened = Objects::at(objects.folder());
+
+        assert_eq!(reopened.read_blob(kept).unwrap(), b"loose");
+        reopened.read_blob(packed).unwrap_err();
+    }
+
+    /// A collection that lands between the delete of a pack and of its index, or one that ended there, leaves an index
+    /// with no pack.
+    #[test]
+    fn a_store_reads_on_without_a_pack_whose_file_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let kept = objects.write_blob(b"loose").unwrap();
+        let batch = objects.batch().unwrap();
+        let packed = batch.write_blob(b"packed").unwrap();
+        batch.finish().unwrap();
+        for file in fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "pack") {
+                fs::remove_file(&path).unwrap();
+            }
+        }
+
+        let reopened = Objects::at(objects.folder());
+
+        assert_eq!(reopened.read_blob(kept).unwrap(), b"loose");
+        reopened.read_blob(packed).unwrap_err();
+        reopened.write_blob(b"packed").unwrap();
+        assert_eq!(reopened.read_blob(packed).unwrap(), b"packed");
+    }
+
+    /// A pack file and its index carry their own times, as a write marks the pack and a read the index. The collection's
+    /// moment is ahead of the clock, so no read of its own counts as a use.
+    #[test]
+    fn a_collection_deletes_both_files_of_a_pack_or_neither() {
+        for used in [None, Some("pack"), Some("idx")] {
+            let folder = tempfile::tempdir().unwrap();
+            let objects = Objects::at(folder.path().join("objects"));
+            let root = old_store_over_gc_auto(&objects);
+            let batch = objects.batch().unwrap();
+            batch.write_blob(b"unreached, in a pack").unwrap();
+            batch.finish().unwrap();
+            let files: Vec<PathBuf> =
+                fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap().map(|file| file.unwrap().path()).collect();
+            let moment = SystemTime::now() + Duration::from_hours(1);
+            for file in &files {
+                let used = file.extension().and_then(|extension| extension.to_str()) == used;
+                let at = if used { moment } else { SystemTime::now() - Duration::from_hours(24) };
+                written(file, at);
+            }
+
+            objects.collect(&[root], moment).unwrap();
+
+            for file in &files {
+                assert_eq!(file.exists(), used.is_some(), "{file:?}, with the pack's {used:?} file used");
+            }
+        }
+    }
+
     #[test]
     fn a_collection_under_git_s_gc_auto_reads_no_tree_and_deletes_nothing() {
         let folder = tempfile::tempdir().unwrap();
@@ -1049,7 +1557,7 @@ mod tests {
         let temporary = objects.folder().join(format!("{TEMPORARY_PREFIX}1_1"));
         fs::write(&temporary, b"left").unwrap();
 
-        let deleted = objects.collect(&[root_id]).unwrap();
+        let deleted = objects.collect(&[root_id], after_every_write()).unwrap();
 
         assert_eq!(deleted, 0);
         for id in [kept, gone] {
@@ -1073,7 +1581,7 @@ mod tests {
         let gone = objects.write_blob(b"gone").unwrap();
         fs::write(objects.folder().join(format!("{TEMPORARY_PREFIX}1_1")), b"left").unwrap();
 
-        objects.collect(&[root]).unwrap();
+        objects.collect(&[root], after_every_write()).unwrap();
 
         let files: Vec<PathBuf> = fs::read_dir(objects.folder()).unwrap().map(|entry| entry.unwrap().path()).collect();
         assert_eq!(files, [objects.folder().join(PACK_FOLDER)]);
@@ -1146,7 +1654,7 @@ mod tests {
 
         let packs = Objects::at(objects.folder()).packs().unwrap();
         let packed: Vec<Vec<ObjectId>> =
-            packs.iter().map(|pack| pack.entries.iter().map(|(id, _)| *id).collect()).collect();
+            packs.iter().map(|pack| pack.ids().iter().map(|id| ObjectId(*id)).collect()).collect();
         assert_eq!(packed, [vec![new]]);
         assert_eq!(objects.read_blob(held).unwrap(), b"held");
         assert_eq!(objects.read_blob(new).unwrap(), b"new");
@@ -1170,7 +1678,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "idx"))
-            .map(|path| (Pack::open(&path).unwrap().entries.len(), path))
+            .map(|path| (Pack::open(&path).unwrap().count, path))
             .collect();
 
         for newest_is_largest in [false, true] {
@@ -1182,7 +1690,7 @@ mod tests {
 
             let listed = Objects::at(objects.folder()).packs().unwrap();
 
-            let sizes: Vec<usize> = listed.iter().map(|pack| pack.entries.len()).collect();
+            let sizes: Vec<usize> = listed.iter().map(|pack| pack.count).collect();
             assert_eq!(sizes, [4, 3, 2, 1]);
         }
     }
@@ -1202,12 +1710,12 @@ mod tests {
         };
         let pack_files = || fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap().count();
         let mut roots: Vec<ObjectId> = (0..GC_AUTO_PACK_LIMIT).map(pack).collect();
-        objects.collect(&roots).unwrap();
+        objects.collect(&roots, after_every_write()).unwrap();
         assert_eq!(pack_files(), 2 * GC_AUTO_PACK_LIMIT);
 
         roots.push(pack(GC_AUTO_PACK_LIMIT));
         let last = roots[GC_AUTO_PACK_LIMIT];
-        objects.collect(&[last]).unwrap();
+        objects.collect(&[last], after_every_write()).unwrap();
 
         assert_eq!(pack_files(), 2);
         let reopened = Objects::at(objects.folder());

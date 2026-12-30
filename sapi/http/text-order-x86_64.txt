@@ -1326,7 +1326,6 @@ sharp_type_read_union
 http_worker_singleton_failed
 zend_call_destructors
 zend_unset_timeout
-sharp_unlock_compiles
 php_zlib_cleanup_ob_gzhandler_mess
 zm_deactivate_pcre
 zend_extension_deactivator

@@ -2765,7 +2765,7 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
         )
     };
 
-    for round in 0..10 {
+    for round in 0..12 {
         let word = if round % 2 == 0 { "first" } else { "second" };
         write(root, "app/Word.sharp", &class("App", "Word", word));
         for file in 0..60 {
@@ -4769,11 +4769,11 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
-            Path::new("sources/*/analysis"),
-            Path::new("sources/*/compiled.bin"),
-            Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
-            Path::new("write.lock")
+            Path::new("runs/*/analysis"),
+            Path::new("runs/*/compiled.bin"),
+            Path::new("runs/*/generation"),
+            Path::new("runs/*/inputs.json"),
+            Path::new("sources/*/newest")
         ]
     );
 }
@@ -4829,21 +4829,22 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
-            Path::new("sources/*/analysis"),
-            Path::new("sources/*/compiled.bin"),
-            Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
-            Path::new("write.lock")
+            Path::new("runs/*/analysis"),
+            Path::new("runs/*/compiled.bin"),
+            Path::new("runs/*/generation"),
+            Path::new("runs/*/inputs.json"),
+            Path::new("sources/*/newest")
         ]
     );
 }
 
-/// The folder of `root`'s `.sharp` folder where its one list of sources keeps its record.
+/// The folder of the last run of `root`'s one list of sources, which holds its record.
 fn kept_folder(root: &Path) -> PathBuf {
     let mut folders = std::fs::read_dir(root.join(".sharp/sources")).unwrap().map(|entry| entry.unwrap().path());
     let folder = folders.next().unwrap();
     assert_eq!(folders.next(), None, "one command compiled one list of sources");
-    folder
+
+    root.join(".sharp/runs").join(std::fs::read_to_string(folder.join("newest")).unwrap())
 }
 
 /// The stamp the newest generation lists for each input the compiled file of `name` names.
@@ -5002,11 +5003,7 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let directory = lawful_project(&files);
     let root = directory.path();
     compile_succeeds(root);
-    let generations = || {
-        let mut files = files_under(&root.join(".sharp"));
-        files.retain(|file| !file.starts_with("analysis-objects"));
-        files
-    };
+    let generations = || files_under(&root.join(".sharp"));
     let before = generations();
 
     write(root, "app/Shop/Item7.sharp", &item(7, 8));
@@ -5017,8 +5014,10 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let deleted: Vec<&PathBuf> = before.iter().filter(|file| !after.contains(file)).collect();
     let newest = newest_generation(root);
     let newest = newest.strip_prefix(root.join(".sharp")).unwrap();
-    assert_eq!(deleted, [Path::new("generations/1")], "the compile deletes the previous generation's ref alone");
-    assert_eq!(added.len(), 3, "{added:?}");
+    let replaced: Vec<&&PathBuf> = deleted.iter().filter(|file| !file.starts_with("runs")).collect();
+    assert_eq!(replaced, [&Path::new("generations/1")], "the compile deletes the previous generation's ref and run");
+    let added_beside_the_run: Vec<&&PathBuf> = added.iter().filter(|file| !file.starts_with("runs")).collect();
+    assert_eq!(added_beside_the_run.len(), 3, "the run's one pack with its index, and the ref: {added:?}");
     assert!(added.iter().any(|file| file.as_path() == newest), "{added:?}");
     for extension in ["pack", "idx"] {
         assert!(
@@ -5428,12 +5427,11 @@ fn compiles_with_different_threads_share_one_compile() {
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile on 2 threads wrote nothing");
 }
 
-/// Compiles of one tree that start together take turns on the `.sharp` folder's write lock, so none deletes a file
-/// another is writing, each passes, and the folder holds what one compile writes. Each round edits every source first,
-/// so every run finds the folder stale, and 60 more files keep each compile writing long enough for three runs to meet
-/// in the folder.
+/// Compiles of one tree that start together each pass, none deleting a file another reads or writes, and the next
+/// compile leaves the folder holding what one compile writes. Each round edits every source first, so every run finds the
+/// folder stale, and 60 more files keep each compile writing long enough for three runs to meet in the folder.
 #[test]
-fn compiles_that_start_together_take_turns_on_the_sharp_folder() {
+fn compiles_that_start_together_each_pass_and_leave_what_one_compile_writes() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let class = |class: &str, word: &str| {
@@ -5457,6 +5455,8 @@ fn compiles_that_start_together_take_turns_on_the_sharp_folder() {
             assert!(output.status.success(), "round {round}: {}", printed(output));
         }
     }
+    write(root, "app/Words/Word0.sharp", &class("Word0", "last"));
+    compile_succeeds(root);
     let together = sharp_folder_files(root);
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
     compile_succeeds(root);
@@ -5464,34 +5464,9 @@ fn compiles_that_start_together_take_turns_on_the_sharp_folder() {
     assert_eq!(together, sharp_folder_files(root));
 }
 
-/// A compile that starts while another run holds the `.sharp` folder's write lock writes nothing until the lock is let
-/// go, and then compiles.
-#[test]
-fn a_compile_takes_its_turn_after_the_run_that_holds_the_write_lock() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let held = mago_database::lock::exclusive(&root.join(".sharp/write.lock")).unwrap();
-
-    let output = std::thread::scope(|scope| {
-        let run = scope.spawn(|| compile(root));
-        // A compile of a copy of the project, run meanwhile, takes as long as one that took no turn would.
-        let copy = project(ORDER, MONEY);
-        compile_succeeds(copy.path());
-        assert!(
-            generation_file(&compiled(root, "app/Order.sharp")).is_none(),
-            "the compile wrote while the lock was held"
-        );
-        drop(held);
-        run.join().unwrap()
-    });
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
-}
-
-/// A compile publishes only on the generation it started from. A build on another machine, which the write lock doesn't
-/// hold off across a shared folder, publishes while the law checker runs, after a source was saved. The compile starts
-/// again, and its generation holds the saved source.
+/// A compile publishes only on the generation it started from. Another run, as a build on another machine that shares the
+/// folder, publishes while the law checker runs, after a source was saved. The compile starts again, and its generation
+/// holds the saved source.
 #[cfg(unix)]
 #[test]
 fn a_compile_overtaken_by_another_publish_starts_again_from_the_saved_sources() {
@@ -5529,42 +5504,6 @@ fn a_compile_overtaken_by_another_publish_starts_again_from_the_saved_sources() 
 
     assert!(output.status.success(), "{}", printed(&output));
     let bytes = generation_file(&compiled(root, "app/Shared/Word.sharp")).unwrap();
-    assert!(
-        bytes.windows(14).any(|window| window == b"after-the-save"),
-        "the generation holds the source from before the save"
-    );
-}
-
-/// A compile that waited for the write lock while another run published starts again once it holds the lock, before it
-/// analyzes, so it analyzes once, the saved sources. The test holds the lock as the other run.
-#[test]
-fn a_compile_that_waited_out_a_publish_analyzes_the_saved_sources_once() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let word = |word: &str| {
-        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
-    };
-    write(root, "app/Word.sharp", &word("before-the-save"));
-    let held = mago_database::lock::exclusive(&root.join(".sharp/write.lock")).unwrap();
-
-    let output = std::thread::scope(|scope| {
-        let run = scope.spawn(|| process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap());
-        // A compile of a copy of the project, run meanwhile, takes longer than the walk of the project.
-        let copy = project(ORDER, MONEY);
-        compile_succeeds(copy.path());
-        write(root, "app/Word.sharp", &word("after-the-save"));
-        let objects = mago_objects::Objects::at(root.join(".sharp").join(sharp::OBJECTS));
-        let tree = objects.write_tree(&mago_objects::Tree::new()).unwrap();
-        std::fs::create_dir_all(root.join(".sharp/generations")).unwrap();
-        mago_objects::write_ref(&root.join(".sharp/generations/1"), tree).unwrap();
-        drop(held);
-        run.join().unwrap()
-    });
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let analyses = String::from_utf8_lossy(&output.stderr).matches("Phase analysis took").count();
-    assert_eq!(analyses, 1, "{}", printed(&output));
-    let bytes = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     assert!(
         bytes.windows(14).any(|window| window == b"after-the-save"),
         "the generation holds the source from before the save"
@@ -6063,17 +6002,31 @@ fn a_compile_after_a_failed_one_with_nothing_changed_prints_each_error_again() {
     assert!(kept_folder(root).join("inputs.json").exists(), "the compile kept the record");
 }
 
-/// The engine holds the lock of `.sharp/compile.lock` while it compiles on demand, so the compile keeps that file, as
-/// a compile that deleted it would leave the next request a lock on another file.
+/// A compile deletes what an earlier release wrote in the `.sharp` folder: its two lock files, the store of its
+/// analyses, and the record a list of sources kept in its own folder.
 #[test]
-fn compile_keeps_the_engine_s_compile_lock() {
+fn compile_deletes_the_locks_and_records_of_an_earlier_release() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
+    compile_succeeds(root);
+    let list = std::fs::read_dir(root.join(".sharp/sources")).unwrap().next().unwrap().unwrap().path();
+    let old = [
+        root.join(".sharp/write.lock"),
+        root.join(".sharp/compile.lock"),
+        root.join(".sharp/analysis-objects"),
+        list.join("inputs.json"),
+    ];
+    write(root, ".sharp/write.lock", "");
     write(root, ".sharp/compile.lock", "");
+    write(root, ".sharp/analysis-objects/pack/old.pack", "");
+    std::fs::write(&old[3], "").unwrap();
+    write(root, "app/Order.sharp", &format!("{ORDER}\n"));
 
     compile_succeeds(root);
 
-    assert!(root.join(".sharp/compile.lock").exists());
+    for path in old {
+        assert!(!path.exists(), "{} is left", path.display());
+    }
 }
 
 /// The walk follows a link as the loader does, and the compile writes the compiled file at the source's real path, so
@@ -7772,20 +7725,14 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
     );
 }
 
-/// An analysis the compile can't read, here one damaged after the compile that wrote it, leaves the next compile to
-/// analyze from scratch, which gives what a full compile gives.
+/// An analysis the compile can't read, here a ref that names a tree of another kind, leaves the next compile to analyze
+/// from scratch, which gives what a full compile gives.
 #[test]
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            let store = root.join(".sharp/analysis-objects");
-            let objects = files_under(&store);
-            assert!(!objects.is_empty(), "the analysis is in {}", store.display());
-            for object in objects {
-                let path = store.join(object);
-                let bytes = std::fs::read(&path).unwrap();
-                std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-            }
+            let generation = mago_objects::read_ref(&newest_generation(root)).unwrap();
+            mago_objects::write_ref(&kept_folder(root).join("analysis"), generation).unwrap();
         },
         |root| write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2")),
     );
