@@ -1,0 +1,9 @@
+namespace App;
+
+internal final class Link<T>
+{
+    internal Link(
+        internal T value { get; },
+        internal Link<T>? next { get; },
+    ) {}
+}

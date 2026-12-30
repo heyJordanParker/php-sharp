@@ -1,0 +1,44 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int value(Term term, Map<string, int> names) => match (term) {
+        Term.Number(int value) => value,
+        Term.Name(string name) => names[name] ?? 0,
+        Term.Sum(Term left, Term right) => Commands.value(left, names) + Commands.value(right, names),
+        Term.Product(Term left, Term right) => Commands.value(left, names) * Commands.value(right, names) % 1000003,
+        Term.Negative(Term of) => -Commands.value(of, names),
+    };
+
+    private static int size(Term term) => match (term) {
+        Term.Sum(Term left, Term right) => 1 + Commands.size(left) + Commands.size(right),
+        Term.Product(Term left, Term right) => 1 + Commands.size(left) + Commands.size(right),
+        Term.Negative(Term of) => 1 + Commands.size(of),
+        Term.Number(int value) => 1,
+        Term.Name(string name) => 1,
+    };
+
+    public ExitCode main()
+    {
+        Term term = Term.Number(1);
+        for (let i = 0; i < 12; i++) {
+            term = Term.Sum(Term.Product(term, Term.Number(i % 5 + 1)), Term.Negative(Term.Name(i % 2 == 0 ? "x" : "y")));
+            term = i % 4 == 3 ? Term.Sum(term, term) : term;
+        }
+        let sum = 0;
+        for (let i = 0; i < 60000; i++) {
+            Map<string, int> names = ["x": i % 17, "y": i % 23];
+            sum = (sum + Commands.value(term, names)) % 1000000007;
+        }
+        this.console.writeLine(`${sum} ${Commands.size(term)}`);
+
+        return ExitCode.success;
+    }
+}

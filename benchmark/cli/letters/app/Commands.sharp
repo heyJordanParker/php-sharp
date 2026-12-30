@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const text = "The quick brown fox jumps over the lazy dog and runs away from the angry bear ".repeat(400);
+        Map<string, int> counts = [:];
+        for (const letter of text.lowercase().characters()) {
+            if (letter.isLetter()) {
+                counts[letter] = (counts[letter] ?? 0) + 1;
+            }
+        }
+        const words = text.trim().split(" ");
+        let palindromes = 0;
+        let titles = "";
+        for (const word of words) {
+            const back = word.characters().reversed().join("");
+            if (back.lowercase() == word.lowercase()) {
+                palindromes++;
+            }
+            titles += word.capitalized() + " ";
+        }
+        const order = counts.keys().sortedWith((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0));
+        this.console.writeLine(`${order.slice(0, 5).map((letter) => `${letter}${counts[letter] ?? 0}`).join(" ")}`);
+        this.console.writeLine(`${palindromes} ${titles.length()} ${titles.replace("The", "A").length()}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,28 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Time.Instant;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let last = "";
+        for (let i = 0; i < 60000; i++) {
+            const moment = new Instant(1700000000 + i * 7919, 0);
+            const text = moment.toString();
+            const read = Instant.parse(text).unwrap();
+            sum += read.epochSeconds % 1000;
+            last = text;
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,35 @@
+namespace App;
+
+internal final class Chain<T>
+{
+    private Link<T>? first = null;
+
+    internal int count { get; private set; } = 0;
+
+    internal void push(T value)
+    {
+        this.first = new Link<T>(value, this.first);
+        this.count++;
+    }
+
+    internal T? pop()
+    {
+        const link = this.first;
+        if (link == null) {
+            return null;
+        }
+        this.first = link.next;
+        this.count--;
+
+        return link.value;
+    }
+
+    internal Iterable<T> elements()
+    {
+        Link<T>? at = this.first;
+        while (at != null) {
+            yield at.value;
+            at = at.next;
+        }
+    }
+}

@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Security.Hash;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let text = "start";
+        let sum = 0;
+        for (let i = 0; i < 20000; i++) {
+            const digest = Hash.sha256(text.toBytes());
+            sum += digest.length();
+            text = digest;
+        }
+        this.console.writeLine(`${text} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "digests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sha2 = "0.10"
+[workspace]

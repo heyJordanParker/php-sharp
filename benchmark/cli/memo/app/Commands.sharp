@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, int> known = [:];
+        let total = 0;
+        let last = "";
+        for (let round = 0; round < 10; round++) {
+            known = [:];
+            for (let y = 0; y < 100; y++) {
+                for (let x = 0; x < 100; x++) {
+                    const ways = x == 0 || y == 0 ? 1 : ((known[`${x - 1},${y}`] ?? 0) + (known[`${x},${y - 1}`] ?? 0)) % 1000003;
+                    last = `${x},${y}`;
+                    known[last] = ways;
+                }
+            }
+            total += known[last] ?? 0;
+        }
+        this.console.writeLine(`${total} ${known.count()}`);
+
+        return ExitCode.success;
+    }
+}

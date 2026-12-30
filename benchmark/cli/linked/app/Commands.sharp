@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const numbers = new Chain<int>();
+        const names = new Chain<string>();
+        let sum = 0;
+        for (let round = 0; round < 60; round++) {
+            for (let i = 0; i < 5000; i++) {
+                numbers.push(i * round);
+                if (i % 5 == 0) {
+                    names.push(`n${i}`);
+                }
+            }
+            for (let i = 0; i < 4000; i++) {
+                sum += numbers.pop() ?? 0;
+            }
+            for (let i = 0; i < 900; i++) {
+                sum += (names.pop() ?? "").length();
+            }
+        }
+        for (const value of numbers.elements()) {
+            sum = (sum * 7 + value) % 1000000007;
+        }
+        this.console.writeLine(`${sum} ${numbers.count} ${names.count}`);
+
+        return ExitCode.success;
+    }
+}

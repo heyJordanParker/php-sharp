@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<int>> orders(List<int> values)
+    {
+        if (values.count() <= 1) {
+            return [values];
+        }
+        List<List<int>> found = [];
+        for (let i = 0; i < values.count(); i++) {
+            const rest = [...values.slice(0, i), ...values.slice(i + 1)];
+            for (const order of Commands.orders(rest)) {
+                found.add([values[i], ...order]);
+            }
+        }
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        let count = 0;
+        let sum = 0;
+        for (const order of Commands.orders([1, 2, 3, 4, 5, 6, 7, 8])) {
+            count++;
+            sum = (sum * 31 + order[0] * order[7] + order[3]) % 1000003;
+        }
+        this.console.writeLine(`${count} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

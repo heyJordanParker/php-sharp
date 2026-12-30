@@ -1,0 +1,67 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int steps(List<List<int>> grid, int size)
+    {
+        List<List<int>> distances = [];
+        for (let y = 0; y < size; y++) {
+            List<int> row = [];
+            for (let x = 0; x < size; x++) {
+                row.add(-1);
+            }
+            distances.add(row);
+        }
+        distances[0][0] = 0;
+        List<[int, int]> sides = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        List<[int, int]> waiting = [[0, 0]];
+        let far = 0;
+        while (waiting.isNotEmpty()) {
+            const [x, y] = waiting.removeFirst();
+            const next = distances[y][x] + 1;
+            for (const side of sides) {
+                const toX = x + side[0];
+                const toY = y + side[1];
+                if (toX < 0 || toY < 0 || toX >= size || toY >= size) {
+                    continue;
+                }
+                if (grid[toY][toX] == 1 || distances[toY][toX] >= 0) {
+                    continue;
+                }
+                distances[toY][toX] = next;
+                far = next > far ? next : far;
+                waiting.add([toX, toY]);
+            }
+        }
+
+        return far;
+    }
+
+    public ExitCode main()
+    {
+        const size = 60;
+        let total = 0;
+        for (let round = 0; round < 20; round++) {
+            List<List<int>> grid = [];
+            for (let y = 0; y < size; y++) {
+                List<int> row = [];
+                for (let x = 0; x < size; x++) {
+                    row.add((x * 7 + y * 13 + x * y + round) % 5 == 0 ? 1 : 0);
+                }
+                grid.add(row);
+            }
+            grid[0][0] = 0;
+            total += Commands.steps(grid, size);
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}
