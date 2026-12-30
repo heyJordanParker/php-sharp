@@ -27,7 +27,8 @@ public static class Toml
         };
     }
 
-    public static string encode([Encoded] [EncodedTable] Any? value) => Internal.tomlEncode(value);
+    public static string encode([Encoded]
+        [EncodedTable] Any? value) => Internal.tomlEncode(value);
 
     private static Any? read(string toml) => Internal.tomlDecode(toml);
 }
