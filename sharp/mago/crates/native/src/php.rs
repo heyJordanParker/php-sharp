@@ -2137,6 +2137,35 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// The call of a method PHP's `Throwable` gives every exception, on an exception that may be one `Sharp` throws,
+    /// which has no table of PHP's methods, so the runtime answers by the object it is.
+    fn thrown_call(
+        &self,
+        held: usize,
+        name: &[u8],
+        arguments: &[mir::Expression],
+        returns: Option<Kind>,
+    ) -> Option<mir::Expression> {
+        let full = self.classes[held].full;
+        let thrown: [&[u8]; 3] = [b"Throwable", b"Exception", b"Error"];
+        let method = name.to_ascii_lowercase();
+        let given: [&[u8]; 5] = [b"getmessage", b"getfile", b"getline", b"getcode", b"gettraceasstring"];
+        if !thrown.iter().any(|class| full.eq_ignore_ascii_case(class)) || !given.contains(&method.as_slice()) {
+            return None;
+        }
+        let object = boxed(Type::Object, arguments.first()?.clone());
+        let call = mir::Expression::Runtime(
+            "sharp_throwable_method",
+            Type::Mixed,
+            vec![object, mir::Expression::Text(method)],
+        );
+
+        Some(match returns.map(|kind| kind.0) {
+            Some(Type::Mixed) | None => call,
+            Some(kind) => mir::Expression::Cast(kind, Box::new(call)),
+        })
+    }
+
     /// The slot of a method the object's class picks.
     fn slot_of(&mut self, declared: usize, name: &[u8]) -> usize {
         let first = self.closure(declared).into_iter().rfind(|at| self.find_method(*at, name).is_some());
@@ -5369,6 +5398,12 @@ impl<'program> Front<'program> {
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object && reference && method.ampersand.is_some() {
             return self.refuse(expression, "A reference returned through an interface or an override");
+        }
+        if !above
+            && !forwards
+            && let Some(call) = self.thrown_call(held, called, &arguments, returns)
+        {
+            return Ok((after(told, Self::written_back(body, from, call)), returns));
         }
         if by_object {
             let slot = self.slot_of(held, called);

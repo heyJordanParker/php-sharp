@@ -3,6 +3,7 @@
 use std::mem::offset_of;
 
 use crate::layout::Layout;
+use crate::mixed::Mixed;
 use crate::value;
 
 /// An exception object, as compiled code lays it out.
@@ -83,6 +84,28 @@ impl Exception {
         let namespace = if self.kind < SHARP_TYPES { "Sharp\\" } else { "" };
 
         format!("{}:{}: {namespace}{name}: {message}", whole(&file), self.line)
+    }
+}
+
+impl Exception {
+    /// What PHP's method of the name gives for this exception, or none for a method it holds nothing of.
+    ///
+    /// # Safety
+    ///
+    /// The exception's file points at its bytes.
+    #[must_use]
+    pub unsafe fn answered(&self, method: &[u8]) -> Option<Mixed> {
+        let text = |bytes: Vec<u8>| Mixed::String(value::Text::new(bytes));
+
+        match method.to_ascii_lowercase().as_slice() {
+            b"getmessage" => Some(Mixed::String(self.message.clone())),
+            // SAFETY: the caller's contract above.
+            b"getfile" => Some(text(unsafe { self.file.read() }.into_owned().into_bytes())),
+            b"getline" => Some(Mixed::Int(self.line)),
+            b"getcode" => Some(Mixed::Int(0)),
+            b"gettraceasstring" => Some(text(b"#0 {main}".to_vec())),
+            _ => None,
+        }
     }
 }
 

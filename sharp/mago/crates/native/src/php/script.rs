@@ -787,19 +787,11 @@ impl<'program> Front<'program> {
                 types.push(self.caught.len() as u64);
                 self.caught.push(name);
             }
-            // The exception arrives as the object it is, and the variable holds it as a value of any type.
-            let (local, held) = match &clause.variable {
-                Some(variable) => {
-                    let variable = self.store(body, clause, variable.name, (mir::Type::Mixed, None))?;
-                    let object = body.temporary((mir::Type::Object, None));
-                    let boxed = super::boxed(mir::Type::Object, mir::Expression::Local(object));
-
-                    (Some(object), Some(mir::Statement::Set(variable, boxed)))
-                }
-                None => (None, None),
+            let local = match &clause.variable {
+                Some(variable) => Some(self.store(body, clause, variable.name, (mir::Type::Mixed, None))?),
+                None => None,
             };
-            let mut taken: Vec<mir::Statement> = held.into_iter().collect();
-            taken.extend(self.statements(body, clause.block.statements.as_slice())?);
+            let taken = self.statements(body, clause.block.statements.as_slice())?;
             catches.push(mir::Catch { types, local, body: taken });
         }
         let finally = match &attempt.finally_clause {

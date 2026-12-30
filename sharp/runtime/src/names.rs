@@ -2885,6 +2885,30 @@ fn compiled_throwable(value: Mixed) -> Option<Mixed> {
     Some(sited(made, read(b"getFile"), read(b"getLine")))
 }
 
+/// A method PHP's `Throwable` gives, on an exception object: the one its class has, or what an exception `Sharp`
+/// throws holds, which has no class of PHP's.
+///
+/// # Safety
+///
+/// `object` is one holder of an exception object, and `name` is a method's name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_throwable_method(object: Words, name: Text) -> Words {
+    let name = std::mem::ManuallyDrop::new(name);
+    let class = {
+        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+        names.tables.contains_key(&table(object.word as *const c_void))
+    };
+    if class {
+        return call_method(&name, &[object], b"");
+    }
+    // SAFETY: an object that is of no class is an exception `Sharp` throws, and its holder is this call's.
+    let answer = unsafe { (*(object.word as *const crate::throw::Exception)).answered(&name) };
+    // SAFETY: the caller gives one holder of the object.
+    drop(unsafe { object.take() });
+
+    Words::new(answer.unwrap_or(Mixed::Null))
+}
+
 /// The object of a `?Throwable` argument a call by name passes, with its holder, or null.
 ///
 /// # Panics
