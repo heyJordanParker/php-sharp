@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0.0;
+        for (let i = 1; i <= 200000; i++) {
+            const t = i / 1000.0;
+            const near = Math.atan(t) + Math.exp(-t / 50.0) * Math.log(t + 1.0);
+            sum += (Math.tan(t / 200.0) + near).clamp(-3.0, 3.0) + (t * 7.3).ceil() * 0.001 + (t * 1.7).floor() * 0.002;
+            if (sum.isNaN() || !sum.isFinite()) {
+                return ExitCode.failure;
+            }
+        }
+        this.console.writeLine(sum.format(6));
+
+        return ExitCode.success;
+    }
+}

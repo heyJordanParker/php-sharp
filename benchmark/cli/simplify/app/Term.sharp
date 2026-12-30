@@ -1,0 +1,9 @@
+namespace App;
+
+internal enum Term
+{
+    case Number(int value);
+    case Variable(string name);
+    case Sum(Term left, Term right);
+    case Product(Term left, Term right);
+}

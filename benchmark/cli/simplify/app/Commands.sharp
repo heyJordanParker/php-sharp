@@ -1,0 +1,89 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Term grown(int depth, int seed)
+    {
+        if (depth == 0) {
+            return seed % 3 == 0 ? Term.Variable("x") : Term.Number(seed % 3 - 1);
+        }
+        const left = Commands.grown(depth - 1, seed * 5 % 1009 + 1);
+        const right = Commands.grown(depth - 1, seed * 7 % 1013 + 2);
+
+        return (seed + depth) % 2 == 0 ? Term.Sum(left, right) : Term.Product(left, right);
+    }
+
+    private static Term simplified(Term term) => match (term) {
+        Term.Sum(Term left, Term right) => Commands.sum(Commands.simplified(left), Commands.simplified(right)),
+        Term.Product(Term left, Term right) => Commands.product(Commands.simplified(left), Commands.simplified(right)),
+        Term.Number(int value) => Term.Number(value),
+        Term.Variable(string name) => Term.Variable(name),
+    };
+
+    private static int? number(Term term) => match (term) {
+        Term.Number(int value) => value,
+        Term.Variable => null,
+        Term.Sum => null,
+        Term.Product => null,
+    };
+
+    private static Term sum(Term left, Term right)
+    {
+        const one = Commands.number(left);
+        const two = Commands.number(right);
+        if (one != null && two != null) {
+            return Term.Number((one + two) % 1009);
+        }
+
+        return one == 0 ? right : two == 0 ? left : Term.Sum(left, right);
+    }
+
+    private static Term product(Term left, Term right)
+    {
+        const one = Commands.number(left);
+        const two = Commands.number(right);
+        if (one != null && two != null) {
+            return Term.Number(one * two % 1009);
+        }
+        if (one == 0 || two == 0) {
+            return Term.Number(0);
+        }
+
+        return one == 1 ? right : two == 1 ? left : Term.Product(left, right);
+    }
+
+    private static int size(Term term) => match (term) {
+        Term.Number => 1,
+        Term.Variable => 1,
+        Term.Sum(Term left, Term right) => 1 + Commands.size(left) + Commands.size(right),
+        Term.Product(Term left, Term right) => 1 + Commands.size(left) + Commands.size(right),
+    };
+
+    private static int value(Term term, int x) => match (term) {
+        Term.Number(int value) => value,
+        Term.Variable => x,
+        Term.Sum(Term left, Term right) => (Commands.value(left, x) + Commands.value(right, x)) % 1009,
+        Term.Product(Term left, Term right) => Commands.value(left, x) * Commands.value(right, x) % 1009,
+    };
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let round = 0; round < 40; round++) {
+            const term = Commands.grown(12, round);
+            const simple = Commands.simplified(term);
+            sum = (sum * 31 + Commands.size(term) * 7 + Commands.size(simple)) % 1000000007;
+            sum += Commands.value(simple, round % 10);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

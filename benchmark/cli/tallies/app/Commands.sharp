@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const names = ["apple", "pear", "plum", "fig", "cherry", "quince", "melon", "grape"];
+        let left = 0;
+        const taken = (int amount) => {
+            left += amount;
+        };
+        for (let i = 0; i < 300000; i++) {
+            Tally.add(names[i * 7 % 8], i % 5);
+            taken(i % 3);
+        }
+        let sum = left + Tally.count();
+        for (const name of names) {
+            sum = sum * 3 + Tally.of(name);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

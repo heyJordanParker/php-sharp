@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> permuted(string left)
+    {
+        if (left.length() == 1) {
+            return [left];
+        }
+        List<string> found = [];
+        for (let at = 0; at < left.length(); at++) {
+            const first = left.substring(at, at + 1);
+            const rest = left.substring(0, at) + left.substring(at + 1);
+            for (const word of Commands.permuted(rest)) {
+                found.add(first + word);
+            }
+        }
+
+        return found;
+    }
+
+    private static bool isMirrored(string word)
+    {
+        const letters = word.characters();
+        for (let at = 0; at < letters.count() / 2; at++) {
+            if (letters[at] != letters[letters.count() - 1 - at]) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (const word of Commands.permuted("abcdefg")) {
+            sum += Commands.isMirrored(word + word.characters().reversed().join("")) ? 1 : 0;
+            sum += word.startsWith("gf") ? 10 : 0;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

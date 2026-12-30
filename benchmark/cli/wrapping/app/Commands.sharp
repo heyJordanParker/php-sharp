@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const words = ["the", "committee", "of", "a", "small", "town", "discussed", "bridges", "and", "its", "river"];
+        let text = "";
+        let x = 3;
+        for (let i = 0; i < 40000; i++) {
+            x = x * 48271 % 2147483647;
+            text += `${words[x % words.count()]} `;
+        }
+        let sum = 0;
+        for (const width of [30, 50, 72, 100]) {
+            let line = "";
+            List<string> lines = [];
+            for (const word of text.split(" ")) {
+                if (line.length() + word.length() + 1 > width) {
+                    lines.add(line.trim());
+                    line = "";
+                }
+                line += `${word} `;
+            }
+            lines.add(line.trim());
+            const page = lines.map(held => held.padEnd(width)).join("|\n");
+            sum = (sum * 31 + page.length() + lines.count()) % 1000000007;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

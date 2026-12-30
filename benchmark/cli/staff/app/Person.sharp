@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Person
+{
+    public Person(
+        public string name { get; },
+        public string team { get; },
+        public int age { get; },
+        public float pay { get; },
+    ) {}
+}

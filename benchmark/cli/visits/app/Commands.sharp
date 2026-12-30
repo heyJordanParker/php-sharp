@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Shape> shapes = [];
+        for (let i = 0; i < 3000; i++) {
+            const size = (i % 17) * 1.0 + 1.0;
+            shapes.add(i % 3 == 0 ? new Circle(size) : new Box(size, (i % 5) * 1.0 + 1.0));
+        }
+        List<Shape> groups = shapes.chunked(10).map(part => new Group(part));
+        let sum = 0.0;
+        let letters = 0;
+        for (let round = 0; round < 60; round++) {
+            const by = round % 2 == 0 ? 1.25 : 0.8;
+            groups = groups.map(group => group.scaled(by));
+            sum += groups.sumOf(group => group.area());
+            letters += groups[round].name().length();
+        }
+        this.console.writeLine(`${sum.round(2)} ${letters}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 120;
+        let x = 5;
+        List<List<float>> left = [];
+        List<List<float>> right = [];
+        for (let row = 0; row < size; row++) {
+            List<float> one = [];
+            List<float> two = [];
+            for (let column = 0; column < size; column++) {
+                x = x * 48271 % 2147483647;
+                one.add(x % 100 / 10.0);
+                two.add(x % 77 / 7.0);
+            }
+            left.add(one);
+            right.add(two);
+        }
+        List<List<float>> turned = [];
+        for (let column = 0; column < size; column++) {
+            turned.add(right.map(row => row[column]));
+        }
+        const product = left.map(row => turned.map(column => row.zip(column).sumOf(pair => pair[0] * pair[1])));
+        let trace = 0.0;
+        for (let at = 0; at < size; at++) {
+            trace += product[at][at];
+        }
+        const largest = product.map(row => row.maxBy(value => value)).maxBy(value => value);
+        this.console.writeLine(`${trace.round(3)} ${largest.round(3)}`);
+
+        return ExitCode.success;
+    }
+}

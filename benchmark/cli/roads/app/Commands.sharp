@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 220;
+        List<List<int>> far = [];
+        let x = 7;
+        for (let from = 0; from < size; from++) {
+            List<int> row = [];
+            for (let to = 0; to < size; to++) {
+                x = x * 48271 % 2147483647;
+                row.add(from == to ? 0 : x % 10 < 3 ? x % 1000 + 1 : 1000000);
+            }
+            far.add(row);
+        }
+        for (let over = 0; over < size; over++) {
+            for (let from = 0; from < size; from++) {
+                for (let to = 0; to < size; to++) {
+                    const way = far[from][over] + far[over][to];
+                    if (way < far[from][to]) {
+                        far[from][to] = way;
+                    }
+                }
+            }
+        }
+        let sum = 0;
+        for (const row of far) {
+            sum += row.sumOf(way => way);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

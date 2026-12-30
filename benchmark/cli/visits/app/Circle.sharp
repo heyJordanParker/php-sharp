@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Circle : Shape
+{
+    public Circle(private float radius) {}
+
+    public float area() => this.radius * this.radius * 3.14159;
+
+    public Shape scaled(float by) => new Circle(this.radius * by);
+
+    public string name() => "circle";
+}

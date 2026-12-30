@@ -1,0 +1,8 @@
+namespace App;
+
+internal interface Shape
+{
+    float area();
+    Shape scaled(float by);
+    string name();
+}

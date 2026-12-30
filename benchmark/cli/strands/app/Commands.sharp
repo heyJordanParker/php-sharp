@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const letters = ["A", "C", "G", "T"];
+        const pairs = ["A": "T", "C": "G", "G": "C", "T": "A"];
+        List<string> parts = [];
+        let x = 42;
+        for (let i = 0; i < 120000; i++) {
+            x = (x * 3877 + 29573) % 139968;
+            parts.add(letters[x * 4 / 139968]);
+        }
+        const strand = parts.join("");
+        const other = strand.characters().reversed().map(letter => pairs[letter] ?? "?").join("");
+        for (let from = 0; from < other.length(); from += 60) {
+            this.console.writeLine(other.substring(from, from + 60));
+        }
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,7 @@
+namespace App;
+
+internal struct Point
+{
+    internal int x { get; init; }
+    internal int y { get; init; }
+}

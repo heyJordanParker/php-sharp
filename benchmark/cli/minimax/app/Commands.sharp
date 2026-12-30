@@ -1,0 +1,70 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static bool wins(List<int> board, int player)
+    {
+        const lines = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+        for (const line of lines) {
+            if (board[line[0]] == player && board[line[1]] == player && board[line[2]] == player) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int best(List<int> board, int player)
+    {
+        if (Commands.wins(board, 3 - player)) {
+            return -1;
+        }
+        let best = -2;
+        for (let at = 0; at < 9; at++) {
+            if (board[at] == 0) {
+                let next = board;
+                next[at] = player;
+                const found = -Commands.best(next, 3 - player);
+                best = found > best ? found : best;
+            }
+        }
+
+        return best == -2 ? 0 : best;
+    }
+
+    private static int games(List<int> board, int player)
+    {
+        if (Commands.wins(board, 3 - player)) {
+            return 1;
+        }
+        let found = 0;
+        let moves = 0;
+        for (let at = 0; at < 9; at++) {
+            if (board[at] == 0) {
+                let next = board.toList();
+                next[at] = player;
+                moves++;
+                if (moves < 3) {
+                    found += Commands.games(next, 3 - player);
+                }
+            }
+        }
+
+        return moves == 0 ? 1 : found;
+    }
+
+    public ExitCode main()
+    {
+        List<int> board = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+        this.console.writeLine(`${Commands.best(board, 1)} ${Commands.games(board, 1)}`);
+
+        return ExitCode.success;
+    }
+}

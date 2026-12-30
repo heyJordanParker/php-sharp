@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let last = "";
+        for (let i = 0; i < 30000; i++) {
+            const raw = `  --the quick brown fox ${i} jumps, over the LAZY dog!  `;
+            const plain = raw.trimStart().trimEnd().trimStart("-");
+            const title = plain.titlecase();
+            const name = title.removeSuffix("!").decapitalized();
+            let letters = 0;
+            for (const character of name.characters()) {
+                letters += character.isLetterOrDigit() ? 1 : character.isWhitespace() ? 2 : 0;
+            }
+            last = name.uppercase().padStart(60, ".").padEnd(64, "*");
+            sum += letters + last.length() + (name.equals(plain, true) ? 1 : 0);
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

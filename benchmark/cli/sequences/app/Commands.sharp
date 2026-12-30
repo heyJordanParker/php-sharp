@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int compared([string, int] a, [string, int] b)
+    {
+        const [oneName, one] = a;
+        const [twoName, two] = b;
+
+        return one == two ? oneName.compareTo(twoName) : two - one;
+    }
+
+    public ExitCode main()
+    {
+        const letters = ["A", "C", "G", "T"];
+        List<string> parts = [];
+        let x = 42;
+        for (let i = 0; i < 100000; i++) {
+            x = (x * 3877 + 29573) % 139968;
+            parts.add(letters[x * 4 / 139968]);
+        }
+        const sequence = parts.join("");
+        for (const size of [1, 2, 4, 8]) {
+            const counts = new Map<string, int>();
+            for (let at = 0; at + size <= sequence.length(); at++) {
+                const frame = sequence.substring(at, at + size);
+                counts[frame] = (counts[frame] ?? 0) + 1;
+            }
+            List<[string, int]> found = [];
+            for (const [name, count] of counts) {
+                found.add([name, count]);
+            }
+            const [name, count] = found.sortedWith((a, b) => Commands.compared(a, b))[0];
+            this.console.writeLine(`${size} ${counts.count()} ${name} ${count}`);
+        }
+
+        return ExitCode.success;
+    }
+}

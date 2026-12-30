@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> values = [];
+        let x = 11;
+        let sum = 0;
+        for (let i = 0; i < 6000; i++) {
+            x = x * 48271 % 2147483647;
+            values.insert(x % (values.count() + 1), x % 1000);
+        }
+        for (let i = 0; i < 4000; i++) {
+            x = x * 48271 % 2147483647;
+            sum += values.removeAt(x % values.count()) * (i % 7) + values.last();
+            sum += values.getOrNull(x % 4000) ?? 1;
+        }
+        List<int> few = [];
+        for (let i = 0; i < 300000; i++) {
+            if (few.count() == 12) {
+                sum += few.min() + few.last();
+                few.clear();
+            }
+            few.add((i * 31 + sum) % 97);
+        }
+        this.console.writeLine(`${values.count()} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

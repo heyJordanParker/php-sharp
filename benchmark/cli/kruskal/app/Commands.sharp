@@ -1,0 +1,51 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 20000;
+        List<[int, int, int]> edges = [];
+        let x = 9;
+        for (let i = 0; i < 80000; i++) {
+            x = x * 48271 % 2147483647;
+            const start = x % size;
+            x = x * 48271 % 2147483647;
+            edges.add([x % 100000, start, x / 7 % size]);
+        }
+        List<int> parents = [];
+        for (let i = 0; i < size; i++) {
+            parents.add(i);
+        }
+        let sum = 0;
+        let joined = 0;
+        for (const edge of edges.sortedBy(edge => edge[0])) {
+            const [weight, start, end] = edge;
+            let one = start;
+            while (parents[one] != one) {
+                parents[one] = parents[parents[one]];
+                one = parents[one];
+            }
+            let two = end;
+            while (parents[two] != two) {
+                parents[two] = parents[parents[two]];
+                two = parents[two];
+            }
+            if (one != two) {
+                parents[one] = two;
+                sum += weight;
+                joined++;
+            }
+        }
+        this.console.writeLine(`${joined} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

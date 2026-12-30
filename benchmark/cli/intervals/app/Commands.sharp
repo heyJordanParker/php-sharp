@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<[int, int]> spans = [];
+        let x = 13;
+        for (let i = 0; i < 40000; i++) {
+            x = x * 48271 % 2147483647;
+            const start = x % 1000000;
+            spans.add([start, start + x % 23]);
+        }
+        let sum = 0;
+        for (let round = 0; round < 3; round++) {
+            List<[int, int]> merged = [];
+            for (const span of spans.sortedBy(span => span[0])) {
+                const [start, end] = span;
+                if (merged.isNotEmpty() && merged.last()[1] >= start) {
+                    const [first, before] = merged.removeLast();
+                    merged.add([first, end > before ? end : before]);
+                } else {
+                    merged.add([start, end]);
+                }
+            }
+            sum += merged.count() + merged.sumOf(span => span[1] - span[0]);
+            spans = merged.map(span => [span[0], span[1] + 9]);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

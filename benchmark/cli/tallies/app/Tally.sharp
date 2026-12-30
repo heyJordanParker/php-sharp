@@ -1,0 +1,17 @@
+namespace App;
+
+internal class Tally
+{
+    private static Map<string, int> totals = [:];
+    private static int calls = 0;
+
+    public static void add(string name, int amount)
+    {
+        Tally.calls++;
+        Tally.totals[name] = (Tally.totals[name] ?? 0) + amount;
+    }
+
+    public static int count() => Tally.calls;
+
+    public static int of(string name) => Tally.totals[name] ?? 0;
+}
