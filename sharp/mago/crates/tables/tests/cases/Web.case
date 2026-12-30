@@ -93,5 +93,14 @@ public class Counted
 {
     public string count() => typeof(List<int>).none(); // expect: invalid-return-statement
 
+    public int letter(string word) => word[0]; // expect: invalid-return-statement
+
+    public bool shelved(Shelf shelf) => shelf[0]; // expect: invalid-return-statement
+
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
+}
+
+public class Shelf
+{
+    public string this[int place] => "";
 }
