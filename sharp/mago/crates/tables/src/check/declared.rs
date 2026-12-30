@@ -76,6 +76,8 @@ impl Checker<'_> {
             return;
         };
         self.start(0, u32::MAX);
+        // A module is no class, so its `this` has no type.
+        self.this = ANY;
         self.parameters_of(at);
         for one in self.parts(value) {
             if self.kind(one) != NodeKind::Identifier {
