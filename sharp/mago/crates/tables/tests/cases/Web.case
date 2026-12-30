@@ -462,3 +462,63 @@ public class Gauge
 
     law own() => Gauge.made() == 1;
 }
+
+public abstract effect class Store
+{
+    public abstract void save(string line);
+}
+
+public effect class Disk : Store
+{
+    public override void save(string line) {}
+}
+
+public interface Saves
+{
+    void keep();
+
+    void log() uses Store;
+
+    void shout() uses Printer;
+}
+
+public class Quiet : Saves
+{
+    public Quiet(private Store store, private Printer printer, private Disk disk) {}
+
+    public void keep()
+    {
+        this.store.save(""); // expect: incompatible-effects
+    }
+
+    public void log()
+    {
+        this.disk.save("");
+    }
+
+    public void shout()
+    {
+        this.printer.print("");
+        this.store.save(""); // expect: incompatible-effects
+    }
+}
+
+public abstract class Base
+{
+    public abstract void run();
+}
+
+public class Runner : Base
+{
+    public Runner(private Printer printer) {}
+
+    public override void run()
+    {
+        this.go(); // expect: incompatible-effects
+    }
+
+    private void go()
+    {
+        this.printer.print("");
+    }
+}
