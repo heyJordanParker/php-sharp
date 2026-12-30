@@ -69,8 +69,10 @@ impl Checker<'_> {
 
     /// The class of plain PHP that declares the method `member` of the class `full`, in lowercase.
     fn declaring_class(&mut self, full: &[u8], member: &[u8]) -> Option<Vec<u8>> {
-        let called = self.tables.names.intern(full);
-        self.outside_class(called)?;
+        // The walk takes the classes declared so far, so reading one here declares none.
+        if self.prelude.get_class_like(word(full)).is_none() {
+            self.load(full);
+        }
         let declaring = self.prelude.get_declaring_method_class(word(full), word(member))?;
 
         Some(declaring.as_bytes().to_ascii_lowercase())
