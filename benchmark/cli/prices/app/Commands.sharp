@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.Decimal;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Decimal> prices = [];
+        for (let i = 0; i < 1000; i++) {
+            prices.add(Decimal.parse(`${i * 7 % 300}.${i % 90 + 10}`).unwrap());
+        }
+        const rate = Decimal.parse("0.21").unwrap();
+        let total = Decimal.of(0);
+        let taxes = Decimal.of(0);
+        let dear = 0;
+        const limit = Decimal.of(200);
+        for (let round = 0; round < 200; round++) {
+            for (const price of prices) {
+                const tax = (price * rate).round(2);
+                taxes = taxes + tax;
+                total = total + price + tax;
+                if (price > limit) {
+                    dear++;
+                }
+            }
+        }
+        this.console.writeLine(`${total.toString()} ${taxes.toString()} ${dear}`);
+
+        return ExitCode.success;
+    }
+}

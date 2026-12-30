@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use crate::base64;
 use crate::bcmath;
+use crate::bcmath::Few;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
@@ -131,6 +132,18 @@ fn scale_of(number: &[u8]) -> i64 {
     memchr::memchr(b'.', number).map_or(0, |point| i64::try_from(number.len() - point - 1).unwrap_or(i64::MAX))
 }
 
+/// The answer of `work` over two numbers of few digits, or else of `slow` over their texts.
+fn of_few(
+    first: &Text,
+    second: &Text,
+    work: impl FnOnce(Few, Few) -> Option<Few>,
+    slow: impl FnOnce() -> Result<Vec<u8>, bcmath::Refused>,
+) -> Option<Text> {
+    let answer = Few::read(first).zip(Few::read(second)).and_then(|(first, second)| work(first, second));
+
+    answer.map_or_else(|| number(slow()), |answer| Some(answer.written(Text::copied)))
+}
+
 /// The answer of a `BcMath\Number`, which compiled code holds as its canonical text, or null where it throws.
 fn number(answer: Result<Vec<u8>, bcmath::Refused>) -> Option<Text> {
     answer.ok().map(Text::new)
@@ -143,6 +156,14 @@ pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> i64 {
+    if let Some((one, two)) = Few::read(&first).zip(Few::read(&second))
+        && one.fits(scale)
+        && two.fits(scale)
+        && let Some(order) = one.compare(two)
+    {
+        return order as i64;
+    }
+
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
 }
 
@@ -154,6 +175,10 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
+    if bcmath::is_canonical(&text) {
+        return Some(Text::clone(&text));
+    }
+
     number(bcmath::number(&text))
 }
 
@@ -164,17 +189,19 @@ pub extern "C" fn sharp_number_scale(value: ManuallyDrop<Text>) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_add(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    number(bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
+    of_few(&first, &second, Few::plus, || bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_sub(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    number(bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
+    of_few(&first, &second, Few::less, || bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_mul(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    number(bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second))))
+    of_few(&first, &second, Few::times, || {
+        bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second)))
+    })
 }
 
 /// Null on a divisor of zero.
@@ -215,11 +242,18 @@ pub extern "C" fn sharp_number_round(value: ManuallyDrop<Text>, precision: i64, 
         _ => RoundingMode::PositiveInfinity,
     };
 
+    if let Some(rounded) = Few::read(&value).and_then(|value| value.rounded(precision, mode)) {
+        return Some(rounded.written(Text::copied));
+    }
+
     number(bcmath::bcround_by(&value, precision, mode))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    if let Some(order) = Few::read(&first).zip(Few::read(&second)).and_then(|(first, second)| first.compare(second)) {
+        return order as i64;
+    }
     let scale = scale_of(&first).max(scale_of(&second));
 
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
@@ -227,7 +261,7 @@ pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: Manual
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_numeric(text: ManuallyDrop<Text>) -> bool {
-    number::is_numeric(&text)
+    bcmath::is_canonical(&text) || number::is_numeric(&text)
 }
 
 /// The questions one `string` answers of another.
@@ -862,7 +896,7 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::rtrim(&text, Some(&characters), warn)))
     }
 
     #[unsafe(no_mangle)]

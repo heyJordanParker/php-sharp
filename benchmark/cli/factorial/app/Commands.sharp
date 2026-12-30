@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.BigInteger;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let product = BigInteger.of(1);
+        for (let i = 2; i <= 2000; i++) {
+            product = product * BigInteger.of(i);
+        }
+        let one = BigInteger.of(0);
+        let two = BigInteger.of(1);
+        for (let i = 0; i < 5000; i++) {
+            const next = one + two;
+            one = two;
+            two = next;
+        }
+        this.console.writeLine(`${product.toString().length()} ${one.toString().substring(0, 40)} ${(product % BigInteger.of(1000003)).toString()}`);
+
+        return ExitCode.success;
+    }
+}

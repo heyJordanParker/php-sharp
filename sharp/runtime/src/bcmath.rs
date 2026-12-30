@@ -468,6 +468,153 @@ pub fn number(text: &[u8]) -> Result<Vec<u8>, Refused> {
     Ok(held)
 }
 
+/// Whether [`number`] gives `text` as it is.
+pub(crate) fn is_canonical(text: &[u8]) -> bool {
+    if Few::read(text).is_some() {
+        return true;
+    }
+    let Some(read) = Number::parse(text, usize::MAX) else {
+        return false;
+    };
+    let decimals = find(b'.', text).map_or(0, |point| text.len() - point);
+
+    // A point with no decimals after it is left out.
+    decimals != 1
+        && text.first() != Some(&b'+')
+        && read.negative == (text.first() == Some(&b'-'))
+        && text.len() == usize::from(read.negative) + read.whole.len().max(1) + decimals
+}
+
+/// A number whose digits fit one machine number: `value`, with its last `scale` digits after the point. Most prices
+/// and amounts are one, so their arithmetic writes no digits but the answer's.
+#[derive(Clone, Copy)]
+pub(crate) struct Few {
+    value: i64,
+    scale: u32,
+}
+
+impl Few {
+    /// Of a canonical text of at most 18 digits. None is no answer: the arithmetic over texts then gives it.
+    pub(crate) fn read(text: &[u8]) -> Option<Self> {
+        let (negative, digits) = match text {
+            [b'-', rest @ ..] => (true, rest),
+            rest => (false, rest),
+        };
+        if digits.is_empty()
+            || digits.len() > 19
+            || (digits[0] == b'0' && digits.get(1).is_some_and(|&next| next != b'.'))
+        {
+            return None;
+        }
+        let (mut value, mut point) = (0u64, None);
+        for (at, &byte) in digits.iter().enumerate() {
+            if byte.is_ascii_digit() {
+                value = value * 10 + u64::from(byte - b'0');
+            } else if byte == b'.' && at > 0 && point.is_none() {
+                point = Some(at);
+            } else {
+                return None;
+            }
+        }
+        let scale = match point {
+            Some(point) if point + 1 == digits.len() => return None,
+            Some(point) => (digits.len() - point - 1) as u32,
+            None if digits.len() > 18 => return None,
+            None => 0,
+        };
+        if negative && value == 0 {
+            return None;
+        }
+        let value = value.cast_signed();
+
+        Some(Self { value: if negative { -value } else { value }, scale })
+    }
+
+    /// The number with `scale` decimals, which is no fewer than it has.
+    fn at(self, scale: u32) -> Option<i64> {
+        self.value.checked_mul(10i64.checked_pow(scale - self.scale)?)
+    }
+
+    pub(crate) fn plus(self, other: Self) -> Option<Self> {
+        let scale = self.scale.max(other.scale);
+
+        Some(Self { value: self.at(scale)?.checked_add(other.at(scale)?)?, scale })
+    }
+
+    pub(crate) fn less(self, other: Self) -> Option<Self> {
+        self.plus(Self { value: -other.value, scale: other.scale })
+    }
+
+    pub(crate) fn times(self, other: Self) -> Option<Self> {
+        Some(Self { value: self.value.checked_mul(other.value)?, scale: self.scale + other.scale })
+    }
+
+    pub(crate) fn compare(self, other: Self) -> Option<Ordering> {
+        let scale = self.scale.max(other.scale);
+
+        Some(self.at(scale)?.cmp(&other.at(scale)?))
+    }
+
+    /// Whether the number has no more than `scale` decimals.
+    pub(crate) fn fits(self, scale: i64) -> bool {
+        i64::from(self.scale) <= scale
+    }
+
+    /// The number with `precision` decimals, by `mode`.
+    pub(crate) fn rounded(self, precision: i64, mode: RoundingMode) -> Option<Self> {
+        let scale = u32::try_from(precision).ok()?;
+        if scale >= self.scale {
+            return Some(Self { value: self.at(scale)?, scale });
+        }
+        let unit = 10i64.checked_pow(self.scale - scale)?;
+        let (kept, dropped) = (self.value / unit, (self.value % unit).abs());
+        let half = dropped.cmp(&(unit / 2));
+        let away = match mode {
+            RoundingMode::HalfAwayFromZero => half.is_ge(),
+            RoundingMode::HalfTowardsZero => half.is_gt(),
+            RoundingMode::HalfEven => half.is_gt() || (half.is_eq() && kept % 2 != 0),
+            RoundingMode::HalfOdd => half.is_gt() || (half.is_eq() && kept % 2 == 0),
+            RoundingMode::TowardsZero => false,
+            RoundingMode::AwayFromZero => dropped > 0,
+            RoundingMode::NegativeInfinity => self.value < 0 && dropped > 0,
+            RoundingMode::PositiveInfinity => self.value > 0 && dropped > 0,
+        };
+
+        Some(Self { value: if away { kept + self.value.signum() } else { kept }, scale })
+    }
+
+    /// The canonical text, which `give` takes.
+    pub(crate) fn written<R>(self, give: impl FnOnce(&[u8]) -> R) -> R {
+        // Room for a sign, a point, and the zeros of a product below one.
+        let mut held = [b'0'; 64];
+        let mut at = held.len();
+        let mut left = self.value.unsigned_abs();
+        let mut decimals = self.scale;
+        while left > 0 || decimals > 0 {
+            at -= 1;
+            held[at] = b'0' + (left % 10) as u8;
+            left /= 10;
+            if decimals > 0 {
+                decimals -= 1;
+                if decimals == 0 {
+                    at -= 1;
+                    held[at] = b'.';
+                }
+            }
+        }
+        // A number below one has a zero before its point, and zero is one digit.
+        if held.get(at).is_none_or(|&byte| byte == b'.') {
+            at -= 1;
+        }
+        if self.value < 0 {
+            at -= 1;
+            held[at] = b'-';
+        }
+
+        give(&held[at..])
+    }
+}
+
 /// PHP's `bcsub`.
 ///
 /// # Errors

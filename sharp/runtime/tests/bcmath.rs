@@ -1,7 +1,18 @@
+use std::mem::ManuallyDrop;
+
 use sharp_runtime::ValueError;
 use sharp_runtime::bcmath;
 use sharp_runtime::bcmath::bccomp;
+use sharp_runtime::builtin::sharp_bccomp;
+use sharp_runtime::builtin::sharp_is_numeric;
+use sharp_runtime::builtin::sharp_number_add;
+use sharp_runtime::builtin::sharp_number_compare;
+use sharp_runtime::builtin::sharp_number_mul;
+use sharp_runtime::builtin::sharp_number_new;
+use sharp_runtime::builtin::sharp_number_round;
+use sharp_runtime::builtin::sharp_number_sub;
 use sharp_runtime::math::RoundingMode;
+use sharp_runtime::value::Text;
 
 #[test]
 fn bccomp_compares_decimals_to_a_scale() {
@@ -127,6 +138,74 @@ fn the_arithmetic_gives_what_whole_numbers_give() {
             let quotient = left * 10i128.pow(6) / right;
             assert_eq!(text(bcmath::bcdiv(first, second, 6)), written(quotient, 6), "{one:?} / {two:?}");
         }
+    }
+}
+
+/// What a compiled program's calls give is what the arithmetic over the digits gives, of few digits and of many.
+#[test]
+fn a_compiled_number_gives_what_its_digits_give() {
+    let mut state = 0x1234_5678_9abc_def1u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let of = |text: &str| ManuallyDrop::new(Text::copied(text.as_bytes()));
+    let held = |answer: Option<Text>| answer.map(|answer| String::from_utf8_lossy(&answer).into_owned());
+    let slow = |answer: Result<Vec<u8>, bcmath::Refused>| {
+        answer.ok().map(|answer| String::from_utf8_lossy(&answer).into_owned())
+    };
+    let modes = [
+        RoundingMode::HalfAwayFromZero,
+        RoundingMode::HalfTowardsZero,
+        RoundingMode::HalfEven,
+        RoundingMode::HalfOdd,
+        RoundingMode::TowardsZero,
+        RoundingMode::AwayFromZero,
+        RoundingMode::NegativeInfinity,
+        RoundingMode::PositiveInfinity,
+    ];
+    for _ in 0..200_000 {
+        let mut number = || {
+            let digits = u32::try_from(next() % 20).unwrap_or_default();
+            // Many end in a five or a zero, which a rounding and a comparison turn on.
+            let size = i128::from(next() % 10u64.pow(digits)) * if next() % 3 == 0 { 5 } else { 1 };
+            let value = if next() % 2 == 0 { size } else { -size };
+            (value, u32::try_from(next() % 7).unwrap_or_default())
+        };
+        let (one, two) = (number(), number());
+        let (first, second) = (written(one.0, one.1), written(two.0, two.1));
+        let (a, b) = (first.as_bytes(), second.as_bytes());
+        let scale = i64::from(one.1.max(two.1));
+        assert_eq!(held(sharp_number_new(of(&first))).as_deref(), Some(first.as_str()));
+        assert!(sharp_is_numeric(of(&first)));
+        assert_eq!(held(sharp_number_add(of(&first), of(&second))), slow(bcmath::bcadd(a, b, scale)));
+        assert_eq!(held(sharp_number_sub(of(&first), of(&second))), slow(bcmath::bcsub(a, b, scale)));
+        let product = slow(bcmath::bcmul(a, b, i64::from(one.1 + two.1)));
+        assert_eq!(held(sharp_number_mul(of(&first), of(&second))), product, "{first} * {second}");
+        assert_eq!(Ok(sharp_number_compare(of(&first), of(&second))), bccomp(a, b, scale), "{first} <=> {second}");
+        let cut = i64::try_from(next() % 8).unwrap_or_default();
+        assert_eq!(Ok(sharp_bccomp(of(&first), of(&second), cut)), bccomp(a, b, cut), "{first} <=> {second}");
+        let precision = i64::try_from(next() % 10).unwrap_or_default() - 2;
+        let mode = usize::try_from(next() % 8).unwrap_or_default();
+        let rounded = held(sharp_number_round(of(&first), precision, i64::try_from(mode).unwrap_or_default()));
+        assert_eq!(rounded, slow(bcmath::bcround_by(a, precision, modes[mode])), "{first} to {precision} by {mode}");
+    }
+    for (text, number) in [
+        ("007.50", Some("7.50")),
+        ("-0.00", Some("0.00")),
+        ("-0", Some("0")),
+        ("+.5", Some("0.5")),
+        ("00", Some("0")),
+        ("1.", Some("1")),
+        ("", Some("0")),
+        ("5.5\0", Some("5.50")),
+        ("1e5", None),
+        ("1.2.3", None),
+        ("-", Some("0")),
+    ] {
+        assert_eq!(held(sharp_number_new(of(text))).as_deref(), number, "{text:?}");
     }
 }
 

@@ -1083,9 +1083,12 @@ impl Text {
         Self(Reference(NonNull::from(Box::leak(Box::new(object))).cast()))
     }
 
-    /// The text of `part`, some of this one's bytes: this text's own where it is most of them, and a copy where it
-    /// would keep many more alive than it is.
+    /// The text of `part`, some of this one's bytes: this text itself where it is all of them, its own bytes where it
+    /// is most of them, and a copy where it would keep many more alive than it is.
     pub(crate) fn part(&self, part: &[u8]) -> Self {
+        if part.len() == self.len() {
+            return self.clone();
+        }
         let from = (part.as_ptr() as usize).wrapping_sub(self.as_ptr() as usize);
         let inside = from.checked_add(part.len()).is_some_and(|end| end <= self.len());
         if inside && part.len() >= self.len() / 2 { self.view(from..from + part.len()) } else { Self::copied(part) }

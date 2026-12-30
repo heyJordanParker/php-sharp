@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const address = Regex.parse("/([a-z0-9.]+)@([a-z]+)\\.(com|org)/").unwrap();
+        const digits = Regex.parse("/\\d+/").unwrap();
+        let found = 0;
+        let length = 0;
+        for (let i = 0; i < 100000; i++) {
+            const line = `order ${i} from user.${i % 700}@example${i % 3 == 0 ? ".net" : ".org"} at 10:${i % 60}`;
+            const groups = address.match(line);
+            if (groups != null) {
+                found++;
+                length += (groups.get(1) ?? "").length();
+            }
+            length += digits.replace("#", line).length();
+        }
+        this.console.writeLine(`${found} ${length}`);
+
+        return ExitCode.success;
+    }
+}

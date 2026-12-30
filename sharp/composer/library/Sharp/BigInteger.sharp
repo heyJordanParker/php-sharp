@@ -37,19 +37,19 @@ public struct BigInteger : string
     public static BigInteger of(int value) => BigInteger.from(new Number(value));
 
     public static BigInteger operator +(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).add(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).add(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator -(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).sub(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).sub(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator *(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mul(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).mul(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator /(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).div(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).div(BigInteger.numberOf(b.digits), 0));
 
     public static BigInteger operator %(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mod(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).mod(BigInteger.numberOf(b.digits), 0));
 
     public static int operator <=>(BigInteger a, BigInteger b) =>
         a.digits == b.digits ? 0 : BigInteger.compared(a.digits, b.digits, 0);
