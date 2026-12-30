@@ -57,3 +57,13 @@ PYTHON
 python3 -I "$scripts/suite.py" vendor/under/test/tests app/Harness/Suite.php
 system="$(RUSTUP_HOME="$root/sharp/build/rustup" rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained"
 "$sharp" debug native "$work/native" --runtime "$runtime" --system "$system"
+# A test reads its data by a path from the package's folder, where its suite runs on the engine. Copied once the program
+# is built, so the build reads none of it.
+python3 -I - "$package" <<'PYTHON'
+import os, shutil, sys
+
+for name in os.listdir(sys.argv[1]):
+    source = os.path.join(sys.argv[1], name)
+    if name != "vendor" and not os.path.exists(name):
+        (shutil.copytree if os.path.isdir(source) else shutil.copy)(source, name)
+PYTHON
