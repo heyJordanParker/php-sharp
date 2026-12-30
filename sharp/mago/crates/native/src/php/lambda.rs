@@ -111,13 +111,13 @@ impl Front<'_> {
     fn function_text(
         &self,
         parameters: &FunctionLikeParameterList<'_>,
-        returned: &Option<FunctionLikeReturnTypeHint<'_>>,
+        returned: Option<&FunctionLikeReturnTypeHint<'_>>,
     ) -> Option<Vec<u8>> {
         let mut taken = Vec::new();
         for parameter in parameters.parameters.iter() {
             taken.push(self.hint_text(parameter.hint.as_ref())?);
         }
-        let gives = self.hint_text(returned.as_ref().map(|returned| &returned.hint))?;
+        let gives = self.hint_text(returned.map(|returned| &returned.hint))?;
 
         Some([b"Function<".as_slice(), &gives, b"(", &taken.join(&b", "[..]), b")>"].concat())
     }
@@ -270,7 +270,7 @@ impl Front<'_> {
             let hidden = [super::YIELDS, &name, b"\x03", INVOKE].concat();
             self.function_of(place, &hidden)
         });
-        let text = self.function_text(parameters, hint);
+        let text = self.function_text(parameters, hint.as_ref());
         self.lambdas.push(Lambda { class, invoke, body, name: name.clone(), taken: defaults, text });
         if !self.script {
             (self.runs_text, self.raises) = (true, true);
