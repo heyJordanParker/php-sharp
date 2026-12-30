@@ -167,7 +167,6 @@ pub type ChangedLines = HashMap<PathBuf, Vec<Range<u32>>>;
 /// # Errors
 ///
 /// Returns [`Error::RunningGit`] when git can't start, and [`Error::GitFailed`] with git's reason when it fails.
-#[cfg_attr(not(test), expect(dead_code, reason = "`--break` enters the parser with its laws"))]
 pub fn changed_lines(workspace: &Path) -> Result<Option<ChangedLines>, Error> {
     let Some(head) = commit(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])? else {
         return Ok(None);
