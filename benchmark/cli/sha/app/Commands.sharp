@@ -1,0 +1,81 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int rotated(int x, int by) => (x >> by | x << 32 - by) & 0xffffffff;
+
+    private static List<int> compressed(List<int> state, List<int> words, List<int> keys)
+    {
+        let schedule = words;
+        for (let i = 16; i < 64; i++) {
+            const a = schedule[i - 15];
+            const b = schedule[i - 2];
+            const first = Commands.rotated(a, 7) ^ Commands.rotated(a, 18) ^ a >> 3;
+            const second = Commands.rotated(b, 17) ^ Commands.rotated(b, 19) ^ b >> 10;
+            schedule.add(schedule[i - 16] + first + schedule[i - 7] + second & 0xffffffff);
+        }
+        let a = state[0];
+        let b = state[1];
+        let c = state[2];
+        let d = state[3];
+        let e = state[4];
+        let f = state[5];
+        let g = state[6];
+        let h = state[7];
+        for (let i = 0; i < 64; i++) {
+            const high = Commands.rotated(e, 6) ^ Commands.rotated(e, 11) ^ Commands.rotated(e, 25);
+            const choice = e & f ^ (e ^ 0xffffffff) & g;
+            const one = h + high + choice + keys[i] + schedule[i] & 0xffffffff;
+            const low = Commands.rotated(a, 2) ^ Commands.rotated(a, 13) ^ Commands.rotated(a, 22);
+            const most = a & b ^ a & c ^ b & c;
+            const two = low + most & 0xffffffff;
+            h = g;
+            g = f;
+            f = e;
+            e = d + one & 0xffffffff;
+            d = c;
+            c = b;
+            b = a;
+            a = one + two & 0xffffffff;
+        }
+
+        return [
+            state[0] + a & 0xffffffff,
+            state[1] + b & 0xffffffff,
+            state[2] + c & 0xffffffff,
+            state[3] + d & 0xffffffff,
+            state[4] + e & 0xffffffff,
+            state[5] + f & 0xffffffff,
+            state[6] + g & 0xffffffff,
+            state[7] + h & 0xffffffff,
+        ];
+    }
+
+    public ExitCode main()
+    {
+        List<int> keys = [];
+        let x = 1116352408;
+        for (let i = 0; i < 64; i++) {
+            keys.add(x);
+            x = x * 1664525 + 1013904223 & 0xffffffff;
+        }
+        List<int> state = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225];
+        for (let block = 0; block < 100000; block++) {
+            List<int> words = [];
+            for (let i = 0; i < 16; i++) {
+                words.add(block * 2654435761 + i & 0xffffffff);
+            }
+            state = Commands.compressed(state, words, keys);
+        }
+        this.console.writeLine(`${state[0]} ${state[7]}`);
+
+        return ExitCode.success;
+    }
+}

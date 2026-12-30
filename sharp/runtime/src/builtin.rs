@@ -1498,20 +1498,20 @@ macro_rules! list_changes {
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $remove_at(list: &mut List<$element>, index: usize) -> $element {
-            list.change(|values| values.remove(index))
+            list.remove(index)
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $insert(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> bool {
             let value = <$element>::clone(&value);
-            list.change(|values| values.insert(index, value));
+            list.insert(index, value);
 
             true
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $extend(list: &mut List<$element>, more: ManuallyDrop<List<$element>>) {
-            list.change(|values| values.extend_from_slice(&more));
+            list.extend(&more);
         }
     )* };
 }
@@ -1530,7 +1530,7 @@ macro_rules! list_runs {
         #[unsafe(no_mangle)]
         pub extern "C" fn $set(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> $element {
             let value = <$element>::clone(&value);
-            list.change(|values| std::mem::replace(&mut values[index], value))
+            list.replace(index, value)
         }
 
         #[unsafe(no_mangle)]
@@ -1557,7 +1557,7 @@ macro_rules! list_remove {
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(list: &mut List<$element>, value: $element) -> bool {
             let found = list.iter().position(|held| *held == value);
-            found.map(|at| list.change(|values| values.remove(at))).is_some()
+            found.map(|at| list.remove(at)).is_some()
         }
     )* };
 }
@@ -1571,7 +1571,7 @@ list_remove! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyDrop<Text>) -> bool {
     let found = list.iter().position(|held| **held == **value);
-    found.map(|at| list.change(|values| values.remove(at))).is_some()
+    found.map(|at| list.remove(at)).is_some()
 }
 
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.

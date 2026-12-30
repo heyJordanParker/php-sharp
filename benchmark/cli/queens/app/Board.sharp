@@ -1,0 +1,41 @@
+namespace App;
+
+internal class Board
+{
+    private List<bool> columns = [];
+    private List<bool> rising = [];
+    private List<bool> falling = [];
+
+    internal Board(private int size)
+    {
+        for (let i = 0; i < size * 2; i++) {
+            this.columns.add(false);
+            this.rising.add(false);
+            this.falling.add(false);
+        }
+    }
+
+    internal int solutions(int row)
+    {
+        if (row == this.size) {
+            return 1;
+        }
+        let found = 0;
+        for (let column = 0; column < this.size; column++) {
+            const up = row + column;
+            const down = row - column + this.size - 1;
+            if (this.columns[column] || this.rising[up] || this.falling[down]) {
+                continue;
+            }
+            this.columns[column] = true;
+            this.rising[up] = true;
+            this.falling[down] = true;
+            found += this.solutions(row + 1);
+            this.columns[column] = false;
+            this.rising[up] = false;
+            this.falling[down] = false;
+        }
+
+        return found;
+    }
+}

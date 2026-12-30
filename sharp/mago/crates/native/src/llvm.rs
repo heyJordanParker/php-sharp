@@ -3610,6 +3610,52 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Takes the element at an index the list in the slot has out of it. The last one of a list with one holder goes with
+    /// its length alone.
+    fn remove_at(
+        &self,
+        symbol: &str,
+        slot: PointerValue<'context>,
+        index: IntValue<'context>,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let held = value_type(self.context, kind);
+        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let (start, length) = self.elements(list)?;
+        let rest = self.builder.build_int_sub(length, integer.const_int(1, false), "")?;
+        let is_last = self.builder.build_int_compare(IntPredicate::EQ, index, rest, "")?;
+        let (ends, shortens) = (self.block("ends"), self.block("shortens"));
+        let (calls, after) = (self.block("calls"), self.block("after"));
+        self.builder.build_conditional_branch(is_last, ends, calls)?;
+        self.builder.position_at_end(ends);
+        self.expect(self.held_alone(list)?, shortens, calls)?;
+        self.builder.position_at_end(shortens);
+        // SAFETY: the list has the element.
+        let place = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        let taken = self.builder.build_load(held, place, "")?;
+        self.tag(taken, Memory::of_element(kind.element()))?;
+        let counted = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
+        self.tag_store(self.builder.build_store(counted, rest)?, Memory::Length)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(calls);
+        let moved = self.give_slot(slot)?;
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let signature = held.fn_type(&[pointer.into(), integer.into()], false);
+            self.module.add_function(symbol, signature, None)
+        });
+        let called = self.builder.build_call(function, &[moved.into(), index.into()], "")?;
+        self.take_slot(slot, moved)?;
+        let called = called.try_as_basic_value().unwrap_basic();
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(held, "")?;
+        phi.add_incoming(&[(&taken, shortens), (&called, calls)]);
+
+        Ok(phi.as_basic_value())
+    }
+
     /// Makes the slot the only holder of the list in it, which becomes a copy where it has another.
     fn hold_alone(&self, slot: PointerValue<'context>, element: Element) -> Result<(), Failure> {
         let list = self.builder.build_load(self.context.ptr_type(AddressSpace::default()), slot, "")?;
@@ -4570,6 +4616,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         (object, slot, arguments)
                     }
                 };
+                if let (Some(returns), [index]) = (returns, arguments.as_slice())
+                    && symbol.starts_with("sharp_list_remove_at_")
+                    && returns.element() != Element::Mixed
+                {
+                    let removed = self.remove_at(symbol, slot, index.into_int_value(), *returns)?;
+                    if let Some(object) = object {
+                        self.release(object)?;
+                    }
+                    return Ok(Some(removed));
+                }
                 let moved = self.give_slot(slot)?;
                 let passed: Vec<BasicValueEnum<'context>> =
                     std::iter::once(moved.into()).chain(arguments.iter().copied()).collect();

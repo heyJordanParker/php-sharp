@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.Int;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        for (let i = 0; i < 200000; i++) {
+            lines.add(`${i},customer ${i * 7 % 1000},${i % 28 + 1}/${i % 12 + 1}/2026,${i % 500}`);
+        }
+        const text = lines.join("\n");
+        Map<string, int> totals = [:];
+        for (const line of text.split("\n")) {
+            const cells = line.split(",");
+            const name = cells[1].uppercase();
+            totals[name] = (totals[name] ?? 0) + (Int.parse(cells[3]).ok() ?? 0);
+        }
+        let written = "";
+        for (const [name, total] of totals) {
+            written += `${name.padEnd(20)}|${`${total}`.padStart(10)}\n`;
+        }
+        this.console.writeLine(`${written.length()} ${totals.count()}`);
+        this.console.writeLine(written.substring(0, 31));
+
+        return ExitCode.success;
+    }
+}

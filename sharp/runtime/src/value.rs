@@ -1546,17 +1546,68 @@ impl<T: Element> List<T> {
         }
     }
 
-    /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
+    /// Changes the elements as a `Vec`'s, and adds none. A list with other holders becomes a copy first, which they
+    /// don't see change.
     pub fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R
     where
         T: Clone,
     {
-        let given = self.own().change(change);
-        if self.is_green() && self.iter().any(T::leads) {
+        self.own().change(change)
+    }
+
+    /// Puts `element` at `index`, before the one there. A list with other holders becomes a copy first.
+    pub fn insert(&mut self, index: usize, element: T)
+    where
+        T: Clone,
+    {
+        let leads = T::COUNTS && element.leads();
+        self.change(|elements| elements.insert(index, element));
+        if leads && self.is_green() {
+            self.lead();
+        }
+    }
+
+    /// Adds each of `more` at the end. A list with other holders becomes a copy first.
+    pub fn extend(&mut self, more: &[T])
+    where
+        T: Clone,
+    {
+        self.change(|elements| elements.extend_from_slice(more));
+        if self.is_green() && more.iter().any(T::leads) {
+            self.lead();
+        }
+    }
+
+    /// Puts `element` in place of the one at `index`, which it gives. A list with other holders becomes a copy first.
+    pub fn replace(&mut self, index: usize, element: T) -> T
+    where
+        T: Clone,
+    {
+        let leads = T::COUNTS && element.leads();
+        let held = std::mem::replace(&mut self.own()[index], element);
+        if leads && self.is_green() {
             self.lead();
         }
 
-        given
+        held
+    }
+
+    /// Takes the element at `index` out. A list with other holders becomes a copy first.
+    pub fn remove(&mut self, index: usize) -> T
+    where
+        T: Clone,
+    {
+        let elements = self.own();
+        assert!(index < elements.length, "a list has the element that goes");
+        // SAFETY: the element is one of the list's, and what stood after it takes its place.
+        unsafe {
+            let place = elements.start.add(index);
+            let removed = place.read();
+            place.copy_from(place.add(1), elements.length - index - 1);
+            elements.length -= 1;
+
+            removed
+        }
     }
 }
 
@@ -1697,13 +1748,13 @@ pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usiz
 /// Adds each value of `more` to the list the slot holds, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyDrop<List<Held>>) {
-    list.change(|values| values.extend_from_slice(&more));
+    list.extend(&more);
 }
 
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.remove(index));
+    drop(list.remove(index));
 
     true
 }
@@ -1711,7 +1762,7 @@ pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize
 /// Puts a null at an index the list the slot holds has, or just past its last.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.insert(index, Held([0, 0])));
+    list.insert(index, Held([0, 0]));
 
     true
 }

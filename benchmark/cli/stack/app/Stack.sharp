@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Stack<T>
+{
+    private List<T> held = [];
+
+    internal void push(T value) => this.held.add(value);
+
+    internal T pop() => this.held.removeLast();
+
+    internal bool isEmpty() => this.held.isEmpty();
+}

@@ -1,0 +1,9 @@
+namespace App;
+
+internal enum Op
+{
+    case Push;
+    case Add;
+    case Multiply;
+    case Subtract;
+}

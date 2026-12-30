@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Op> program = [];
+        for (let i = 0; i < 1000; i++) {
+            program.add(Op.Push);
+            program.add(Op.Push);
+            program.add(i % 3 == 0 ? Op.Add : i % 3 == 1 ? Op.Multiply : Op.Subtract);
+            program.add(Op.Add);
+        }
+        let total = 0;
+        for (let round = 0; round < 3000; round++) {
+            const stack = new Stack<int>();
+            stack.push(round);
+            let next = 1;
+            for (const op of program) {
+                if (op == Op.Push) {
+                    stack.push(next);
+                    next = next * 31 % 1009;
+                    continue;
+                }
+                const right = stack.pop();
+                const left = stack.pop();
+                stack.push(match (op) {
+                    Op.Add => (left + right) % 1000003,
+                    Op.Multiply => left * right % 1000003,
+                    Op.Subtract => left - right,
+                });
+            }
+            while (!stack.isEmpty()) {
+                total += stack.pop();
+            }
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}
