@@ -161,6 +161,8 @@ mod values;
 
 /// The class that matches a request's route.
 const ROUTES: &[u8] = b"sharp\\net\\routes";
+/// The status a program ends with, which a `main` may give.
+const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
 /// PHP's `WeakMap`, which compiled code holds as the object sharp/runtime makes.
 const WEAK_MAP: &[u8] = b"weakmap";
 /// The class of PHP#'s that holds one, whose keys compiled code numbers.
@@ -2000,12 +2002,13 @@ impl Tables {
                             equality_functions.push((function, written));
                         }
                     }
+                    let exits = matches!(&method.returns, Some(Written::Class(class, _)) if class == EXIT_CODE);
                     if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && (taken.parameters.is_empty() || entry == web::ENTRY)
-                        && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
+                        && (exits || matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int)))
                     {
-                        main = Some((function, taken.gives, taken.returns, method.is_static));
+                        main = Some((function, taken.gives, taken.returns, method.is_static, exits));
                     }
                     if tests && let Some(runs) = &method.test {
                         for argument in runs {
@@ -2313,7 +2316,7 @@ impl Tables {
         });
         let mut worker = None;
         let start = match entry_point {
-            Some((instance, (main, gives, returns, is_static))) => {
+            Some((instance, (main, gives, returns, is_static, exits))) => {
                 let mut container = Container {
                     bindings,
                     templates: &templates,
@@ -2354,7 +2357,20 @@ impl Tables {
                     receiver.push(mir::Expression::Local(mir::Local(container.locals.len() - 1)));
                 }
                 let asked = receiver.last().cloned();
-                let call = mir::Expression::Call(main, receiver);
+                let mut call = mir::Expression::Call(main, receiver);
+                let mut returns = returns;
+                // An `ExitCode` is the status its `code` holds.
+                if exits {
+                    let exit = Instance { class: EXIT_CODE.to_vec(), arguments: Vec::new() };
+                    let Some((info, (index, _))) = classes
+                        .get(&exit)
+                        .and_then(|info| info.fields.get(b"code".as_slice()).map(|held| (info, *held)))
+                    else {
+                        return Err(format!("{entry} gives an `ExitCode` that the program never makes."));
+                    };
+                    call = mir::Expression::Field(Box::new(call), info.id, index);
+                    returns = Some(Type::Int);
+                }
                 let mut start = match gives {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                     None => start_of(call, returns),
