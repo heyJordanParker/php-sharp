@@ -513,16 +513,11 @@ impl Checker<'_> {
             let (at, class) = (declared.at, declared.class);
             if at.file as usize >= self.tables.files.len()
                 || declared.sort != Sort::Property
-                || !self.modified(at, b"extern")
+                || !self.member_modified(at, b"extern")
             {
                 continue;
             }
-            let writes = self.child(at, NodeKind::PropertyHookList).is_some_and(|list| {
-                self.parts(list).into_iter().any(|hook| {
-                    self.child(hook, NodeKind::LocalIdentifier)
-                        .is_some_and(|one| matches!(self.text(self.name(one)), b"set" | b"init"))
-                })
-            });
+            let writes = self.member_written(at);
             let instance = self.instance(class);
             if self.find(instance, get).is_none() || writes && self.find(instance, set).is_none() {
                 self.found("missing-magic-method", at);

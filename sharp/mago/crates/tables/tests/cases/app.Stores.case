@@ -37,7 +37,7 @@ internal class Kept : Shelf
 
 internal class Stores
 {
-    private void main()
+    public void main()
     {
         new Record().wrong();
         const lost = new Lost().price;

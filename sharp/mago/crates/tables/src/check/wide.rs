@@ -160,8 +160,8 @@ impl Checker<'_> {
                 || sort == Sort::Case
                 || at.file as usize >= self.tables.files.len()
                 || name == own
-                || self.modified(at, b"protected")
-                || self.modified(at, b"extern")
+                || self.member_modified(at, b"protected")
+                || self.member_modified(at, b"extern")
                 || above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name))
                 || self.called_by_the_library(class, name)
                 || self.marked(&attributes)
@@ -202,6 +202,30 @@ impl Checker<'_> {
                 self.found("too-wide-member", named);
             }
         }
+    }
+
+    /// The rows of the member at `at` of kind `wanted`, which a property holds one level down, before its hooks end.
+    fn member_rows(&self, at: At, wanted: NodeKind) -> impl Iterator<Item = At> + '_ {
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let hooks = (at.row + 1..end)
+            .find(|&row| self.kind(At { file: at.file, row }) == NodeKind::PropertyHookList)
+            .map_or(end, |row| row + 1);
+
+        (at.row + 1..hooks).map(move |row| At { file: at.file, row }).filter(move |&one| self.kind(one) == wanted)
+    }
+
+    pub(super) fn member_modified(&self, at: At, word: &[u8]) -> bool {
+        self.member_rows(at, NodeKind::Modifier).any(|one| self.text(self.name(one)) == word)
+    }
+
+    /// Whether the property at `at` has a `set` or `init` hook.
+    pub(super) fn member_written(&self, at: At) -> bool {
+        self.member_rows(at, NodeKind::PropertyHookList).any(|list| {
+            self.parts(list).into_iter().any(|hook| {
+                self.child(hook, NodeKind::LocalIdentifier)
+                    .is_some_and(|one| matches!(self.text(self.name(one)), b"set" | b"init"))
+            })
+        })
     }
 
     /// Whether the standard library may call the member `name` of `class` for code that names no call of it.
