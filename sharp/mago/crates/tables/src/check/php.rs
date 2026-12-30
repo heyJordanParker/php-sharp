@@ -207,7 +207,8 @@ impl Checker<'_> {
         let member = self.outside_function(&found, 0);
         let full = self.tables.names.text(called).to_vec();
         let split = full.iter().rposition(|&byte| byte == b'\\');
-        let (namespace, name) = split.map_or((&full[..0], &full[..]), |split| (&full[..split], &full[split + 1..]));
+        let (namespace, name) =
+            split.map_or((b"".as_slice(), full.as_slice()), |split| (&full[..split], &full[split + 1..]));
         self.state(member, 0, namespace, name);
         self.declarations.functions.insert(called, member);
 
