@@ -118,12 +118,13 @@ impl Header {
 
     /// Counts `holders` more, or fewer, and gives how many there are then.
     pub(crate) fn count(&self, holders: i64) -> i64 {
+        // A text the source writes and a case are never freed, so no thread writes their counts, which every thread of a
+        // web program would do at once.
+        let held = self.holders();
+        if held >= LASTING {
+            return held;
+        }
         if parallel::running() {
-            // A text the source writes and a case are never freed, so no thread writes their counts.
-            let held = self.holders();
-            if held >= LASTING {
-                return held;
-            }
             return (self.counted().fetch_add(holders * HOLDER, Ordering::AcqRel) + holders * HOLDER) / HOLDER;
         }
         let counted = self.holders.get() + holders * HOLDER;
@@ -609,11 +610,12 @@ impl Clone for Reference {
 impl Drop for Reference {
     fn drop(&mut self) {
         let table = self.header().table.get();
-        if self.header().count(-1) == 0 {
+        let left = self.header().count(-1);
+        if left == 0 {
             let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
             unsafe { free(self.0) };
-        } else if table.visit.is_some() {
+        } else if left < LASTING && table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }

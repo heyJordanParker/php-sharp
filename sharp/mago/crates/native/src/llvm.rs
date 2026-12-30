@@ -491,9 +491,10 @@ fn emit<'context>(
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
     let destructs = program.classes.iter().any(|class| class.destructs);
-    let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, false)?;
+    let counting =
+        Counting::new(context, module, &runtime, program.acyclic, destructs, (false, program.worker.is_some()))?;
     // The counts of the copy that `parallel()` runs.
-    let atomic = Counting::new(context, module, &runtime, program.acyclic, destructs, true)?;
+    let atomic = Counting::new(context, module, &runtime, program.acyclic, destructs, (true, true))?;
     let mut classes = program
         .classes
         .iter()
@@ -1480,13 +1481,15 @@ struct Counting<'context, 'module> {
 }
 
 impl<'context, 'module> Counting<'context, 'module> {
+    /// The functions that count holders, atomically where the objects are `shared`. Where the program has `threads`, they
+    /// leave the count of what the program holds for good alone.
     fn new(
         context: &'context Context,
         module: &'module Module<'context>,
         runtime: &Runtime<'context>,
         acyclic: bool,
         destructs: bool,
-        shared: bool,
+        (shared, threads): (bool, bool),
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let integer = context.i64_type();
@@ -1511,7 +1514,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.position_at_end(counts);
             let by = integer.const_int(step.cast_unsigned(), true);
             // A text the source writes and a case are never freed, so no thread writes their counts.
-            if shared {
+            if threads {
                 let held = builder.build_load(integer, object, "")?.into_int_value();
                 if let Some(load) = held.as_instruction() {
                     load.set_atomic_ordering(AtomicOrdering::Monotonic)
