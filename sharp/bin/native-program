@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6921,6 +6921,372 @@ past 6
 00!11!22!33!44!55!66!77!88!99!1010!1111!1212!1313!1414!1515!1616!1717!1818!1919!2020!2121!2222!2323!2424!2525!2626!2727!2828!2929!3030!3131!3232!3333!3434!3535!3636!3737!3838!3939!
 OUTPUT
 echo "The native program's lists held what they were given."
+}
+
+# Code that walks linked objects and changes them on the way reads each as it stands.
+walked_nodes() {
+cd "$project"
+"$sharp" new console walkednodes-app
+cd walkednodes-app
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal final class Node
+{
+    internal Node(
+        internal int key { get; },
+    ) {
+        this.name = `node ${key}`;
+    }
+
+    internal string name { get; set; }
+
+    internal Node? next { get; set; } = null;
+
+    internal Node? left { get; set; } = null;
+
+    internal Node? right { get; set; } = null;
+
+    internal List<int> values { get; set; } = [];
+
+    internal Map<string, Node> children { get; set; } = [:];
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal final class Holder
+{
+    internal Node? first { get; set; } = null;
+
+    internal List<int> numbers { get; set; } = [1, 2, 3];
+
+    internal List<Node> nodes { get; set; } = [];
+
+    internal void push(int key)
+    {
+        const node = new Node(key);
+        node.next = this.first;
+        this.first = node;
+    }
+
+    internal void append(int key)
+    {
+        let at = this.first;
+        if (at == null) {
+            this.first = new Node(key);
+            return;
+        }
+        while (at.next is Node next) {
+            at = next;
+        }
+        at.next = new Node(key);
+    }
+
+    // Reads what it took out after the write that lets it go.
+    internal string removed(int key)
+    {
+        Node? before = null;
+        let at = this.first;
+        while (at != null) {
+            if (at.key == key) {
+                if (before == null) {
+                    this.first = at.next;
+                } else {
+                    before.next = at.next;
+                }
+                const next = at.next;
+                return `${at.name} then ${next?.name ?? "none"}`;
+            }
+            before = at;
+            at = at.next;
+        }
+
+        return "none";
+    }
+
+    internal bool remove(int key)
+    {
+        Node? before = null;
+        let at = this.first;
+        while (at != null) {
+            const next = at.next;
+            if (at.key == key) {
+                if (before == null) {
+                    this.first = next;
+                } else {
+                    before.next = next;
+                }
+                return true;
+            }
+            before = at;
+            at = next;
+        }
+
+        return false;
+    }
+
+    // Goes on past what it lets go.
+    internal int removeEven()
+    {
+        let gone = 0;
+        Node? before = null;
+        let at = this.first;
+        while (at != null) {
+            if (at.key % 2 == 0) {
+                if (before == null) {
+                    this.first = at.next;
+                } else {
+                    before.next = at.next;
+                }
+                gone += at.key;
+                at = at.next;
+                continue;
+            }
+            before = at;
+            at = at.next;
+        }
+
+        return gone;
+    }
+
+    internal void reverse()
+    {
+        Node? back = null;
+        let at = this.first;
+        while (at != null) {
+            const next = at.next;
+            at.next = back;
+            back = at;
+            at = next;
+        }
+        this.first = back;
+    }
+
+    internal string snapshot()
+    {
+        const before = this.numbers;
+        this.numbers.add(before.count() + 1);
+        const nodes = this.nodes;
+        this.nodes = [];
+        const text = `${before.count()} ${this.numbers.count()} ${nodes.count()} ${this.nodes.count()}`;
+        this.nodes = nodes;
+
+        return text;
+    }
+
+    internal string swapped()
+    {
+        const one = this.nodes[0];
+        const two = this.nodes[1];
+        this.nodes[0] = two;
+        this.nodes[1] = one;
+        const last = this.nodes.removeLast();
+        const name = last.name;
+        this.nodes.clear();
+
+        return `${one.name} ${two.name} ${name} ${this.nodes.count()}`;
+    }
+
+    internal string keys()
+    {
+        let text = "";
+        let at = this.first;
+        while (at != null) {
+            text += `${at.key} `;
+            at = at.next;
+        }
+
+        return text;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static void insert(Node root, int key)
+    {
+        let at = root;
+        while (true) {
+            const next = key < at.key ? at.left : at.right;
+            if (next != null) {
+                at = next;
+                continue;
+            }
+            if (key < at.key) {
+                at.left = new Node(key);
+            } else {
+                at.right = new Node(key);
+            }
+            break;
+        }
+    }
+
+    // Takes the least key below `root.right` out, and gives its name once it stands nowhere.
+    private static string takeLeast(Node root)
+    {
+        let above = root;
+        let at = root.right;
+        if (at == null) {
+            return "none";
+        }
+        while (at.left is Node less) {
+            above = at;
+            at = less;
+        }
+        if (above.key == root.key) {
+            above.right = at.right;
+        } else {
+            above.left = at.right;
+        }
+
+        return at.name;
+    }
+
+    private static string walked(Node? root)
+    {
+        if (root == null) {
+            return "";
+        }
+
+        return `${Commands.walked(root.left)}${root.key} ${Commands.walked(root.right)}`;
+    }
+
+    private static int put(Node root, string word)
+    {
+        let at = root;
+        let made = 0;
+        for (const letter of word.characters()) {
+            let next = at.children.get(letter);
+            if (next == null) {
+                next = new Node(word.length());
+                at.children[letter] = next;
+                made++;
+            }
+            at = next;
+            at.values.add(made);
+        }
+
+        return at.values.count();
+    }
+
+    private static string cut(Node root, string word)
+    {
+        let at = root;
+        let last = root;
+        for (const letter of word.characters()) {
+            const next = at.children.get(letter);
+            if (next == null) {
+                return "missing";
+            }
+            last = at;
+            at = next;
+        }
+        const values = at.values;
+        last.children.remove(word.substring(word.length() - 1));
+        at.values.add(9);
+
+        return `${at.name} ${values.count()} ${at.values.count()} ${last.children.count()}`;
+    }
+
+    private static void rename(Node at, string name)
+    {
+        at.name = name;
+    }
+
+    private static string renamed(Node root)
+    {
+        const old = root.name;
+        Commands.rename(root, `new ${old}`);
+        const now = root.name;
+        root.name = "third";
+
+        return `${old} ${now} ${root.name}`;
+    }
+
+    private static string dropped(Holder holder)
+    {
+        const first = holder.first;
+        holder.first = null;
+        let text = first?.name ?? "none";
+        let at = first;
+        while (at != null) {
+            text += `, ${at.key}`;
+            at = at.next;
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        const holder = new Holder();
+        for (let i = 0; i < 6; i++) {
+            holder.push(i);
+            holder.append(10 + i);
+        }
+        this.console.writeLine(holder.keys());
+        this.console.writeLine(`${holder.removed(5)}; ${holder.removed(10)}; ${holder.removed(15)}; ${holder.removed(99)}`);
+        this.console.writeLine(`${holder.remove(4)} ${holder.remove(14)} ${holder.remove(4)} ${holder.keys()}`);
+        holder.reverse();
+        this.console.writeLine(`${holder.keys()}${holder.removeEven()} ${holder.keys()}`);
+        holder.reverse();
+        this.console.writeLine(`${holder.keys()}| ${Commands.dropped(holder)} | ${holder.keys()}`);
+        holder.nodes = [new Node(7), new Node(8), new Node(9)];
+        this.console.writeLine(`${holder.snapshot()} ${holder.snapshot()} ${holder.swapped()}`);
+        const root = new Node(50);
+        let x = 7;
+        for (let i = 0; i < 40; i++) {
+            x = x * 48271 % 2147483647;
+            Commands.insert(root, x % 100);
+        }
+        this.console.writeLine(Commands.walked(root));
+        let taken = "";
+        for (let i = 0; i < 12; i++) {
+            taken += `${Commands.takeLeast(root)}; `;
+        }
+        this.console.writeLine(`${taken}${Commands.walked(root)}`);
+        const words = new Node(0);
+        for (const word of ["tree", "trie", "try", "tree", "a", "tr"]) {
+            this.console.writeLine(`${word} ${Commands.put(words, word)}`);
+        }
+        this.console.writeLine(`${Commands.cut(words, "tree")}; ${Commands.cut(words, "tree")}; ${Commands.cut(words, "a")}; ${Commands.cut(words, "try")}`);
+        this.console.writeLine(Commands.renamed(root));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/walkednodes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/walkednodes" > walkednodes.out
+diff - walkednodes.out <<'OUTPUT'
+5 4 3 2 1 0 10 11 12 13 14 15 
+node 5 then node 4; node 10 then node 11; node 15 then none; none
+true true false 3 2 1 0 11 12 13 
+13 12 11 0 1 2 3 14 13 11 1 3 
+3 1 11 13 | node 3, 3, 1, 11, 13 | 
+3 4 3 0 4 5 3 0 node 7 node 8 node 9 0
+1 1 1 3 5 8 8 9 10 14 14 15 17 21 26 32 34 34 35 35 41 41 43 44 46 50 58 58 63 70 76 77 77 78 78 82 83 86 90 97 97 
+node 58; node 58; node 63; node 70; node 76; node 77; node 77; node 78; node 78; node 82; node 83; node 86; 1 1 1 3 5 8 8 9 10 14 14 15 17 21 26 32 34 34 35 35 41 41 43 44 46 50 90 97 97 
+tree 1
+trie 1
+try 1
+tree 2
+a 1
+tr 5
+node 4 2 3 0; missing; node 1 1 2 1; node 3 1 2 2
+node 50 new node 50 third
+OUTPUT
+echo "The native program's walks came as expected."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.

@@ -58,7 +58,7 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
     let Statement::Loop { condition, body, step, test_first: true } = &statements[at] else {
         return at;
     };
-    let Some((counter, bound)) = counted(condition, step) else {
+    let Some((counter, bound)) = counted(condition, step, tries) else {
         return at;
     };
     if leaves(body) {
@@ -105,7 +105,11 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
 }
 
 /// The local a loop counts up by one, and the bound it stays below.
-fn counted<'loops>(condition: &'loops Expression, step: &[Statement]) -> Option<(Local, &'loops Expression)> {
+fn counted<'loops>(
+    condition: &'loops Expression,
+    step: &[Statement],
+    tries: bool,
+) -> Option<(Local, &'loops Expression)> {
     let Expression::Binary(Binary::Less, Type::Int, counter, bound) = without_site(condition) else {
         return None;
     };
@@ -123,7 +127,15 @@ fn counted<'loops>(condition: &'loops Expression, step: &[Statement]) -> Option<
     };
     let ones = without_site(from) == &Expression::Local(*counter) && without_site(by) == &Expression::Int(1);
 
-    (changed == counter && ones && is_quiet(bound)).then_some((*counter, bound))
+    (changed == counter && ones && (is_quiet(bound) || (!tries && is_number(bound)))).then_some((*counter, bound))
+}
+
+/// Whether working the expression out does nothing but to count, which may throw.
+fn is_number(expression: &Expression) -> bool {
+    match without_site(expression) {
+        Expression::Binary(_, Type::Int, one, two) => is_number(one) && is_number(two),
+        expression => is_quiet(expression),
+    }
 }
 
 /// Whether a turn may end before the last statement of the body, so that it may add less.

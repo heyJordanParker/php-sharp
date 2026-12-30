@@ -80,6 +80,7 @@ mod decimal;
 mod declared;
 mod ending;
 mod facts;
+mod flows;
 mod goto;
 mod grouped;
 mod keys;
@@ -396,9 +397,20 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
-    let program = &lasting::with_lasting(known::with_copies(&ready::with_ready(&letters::with_letters(
-        rooms::with_rooms(grouped::with_grouped(sources::with_sources(program.clone()))),
-    ))));
+    let mut program = program.clone();
+    for change in [
+        sources::with_sources,
+        grouped::with_grouped,
+        rooms::with_rooms,
+        flows::with_stored,
+        letters::with_letters,
+        |program| ready::with_ready(&program),
+        |program| known::with_copies(&program),
+        lasting::with_lasting,
+    ] {
+        program = change(program);
+    }
+    let program = &program;
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
     let integer = context.i64_type();
@@ -505,6 +517,7 @@ fn emit<'context>(
     let constructors = borrow::constructors(program);
     let mut written_fields = borrow::written(program, &constructors);
     let written_anywhere = written_fields.pop().unwrap_or_default();
+    let frees = flows::Frees::of(program, &written_fields);
     let cyclic = borrow::cyclic(program, &constructors, &written_anywhere);
     let families = families(&program.classes);
     let mut classes = program
@@ -634,7 +647,8 @@ fn emit<'context>(
     writer(exception.make).write_exception_maker()?;
     let last = if closes || settings.is_some() { None } else { ending::last(program) };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
+        let lender =
+            Some(borrow::Lender::new(program, id, constructors.contains(&id), Some(&frees), &written_fields[id]));
         // LLVM puts no call of a function in place of itself, so a small one that calls itself is written a few times,
         // each calling the next, and the first then holds the code of all of them.
         let turns: Vec<FunctionValue<'context>> = if borrow::is_small(function) && borrow::calls_itself(function, id) {
@@ -942,7 +956,7 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
+            let lender = Some(borrow::Lender::new(program, id, constructors.contains(&id), None, &written_fields[id]));
             let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
@@ -4273,7 +4287,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Gives the local the value.
     fn set(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
         if self.lender.as_ref().is_some_and(|lender| lender.local(local)) {
-            let (value, _) = self.lend(value)?;
+            let value = self.lent_to(local, value)?;
             self.builder.build_store(self.locals[local.0], value)?;
             return Ok(());
         }
@@ -4481,7 +4495,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Assign(local, value) => {
                 if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
-                    let (value, _) = self.lend(value)?;
+                    let value = self.lent_to(*local, value)?;
                     self.builder.build_store(self.locals[local.0], value)?;
                     self.retain(value)?;
                     value
@@ -5040,6 +5054,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.lend_beside(expression, &[], true)
     }
 
+    /// The value of an expression for a local that is lent what it holds.
+    fn lent_to(&mut self, local: Local, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        if self.lender.as_ref().is_some_and(|lender| lender.flows(local)) {
+            return self.borrowed(value);
+        }
+
+        Ok(self.lend(value)?.0)
+    }
+
     /// As [`Self::lend`], for an operator that works out the operands `after` this one before it reads it. `calls` says
     /// whether the operator runs code of the program's.
     fn lend_beside(
@@ -5113,6 +5136,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::EntryKey(table, place, kind) => self.entry_part(table, *place, *kind, true)?,
             Expression::EntryValue(table, place, kind) => self.entry_part(table, *place, *kind, false)?,
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value, true)?,
+            // What is stored just now is held where it stands.
+            Expression::SetField(object, class, index, value) => {
+                self.set_field(object, (*class, *index), value, false)?
+            }
+            Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind, false)?,
             // A text the source writes, the statics of a class and null have no count to take.
             _ => self.value(expression)?,
         })

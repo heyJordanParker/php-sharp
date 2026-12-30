@@ -12,6 +12,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use super::flows;
+use super::flows::Frees;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
@@ -32,16 +34,33 @@ pub(super) struct Lender<'program> {
     locals: Vec<bool>,
     /// Whether each local keeps the value it is given for as long as code that reads it runs.
     fixed: Vec<bool>,
+    /// Which of them walk what the parameters lead to beside writes of it, as [`flows`](super::flows) finds.
+    flows: Vec<bool>,
     written: &'program Written,
     constructs: bool,
     jumps: bool,
 }
 
 impl<'program> Lender<'program> {
-    pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
+    /// `frees` says what may let an object go, and is none for a copy that other threads run beside each other.
+    pub(super) fn new(
+        program: &Program,
+        id: usize,
+        constructs: bool,
+        frees: Option<&Frees>,
+        written: &'program Written,
+    ) -> Self {
+        let function = &program.functions[id];
+        let shared = frees.is_none();
         let count = function.locals.len();
-        let mut lender =
-            Self { locals: vec![false; count], fixed: vec![false; count], written, constructs, jumps: false };
+        let mut lender = Self {
+            locals: vec![false; count],
+            fixed: vec![false; count],
+            flows: vec![false; count],
+            written,
+            constructs,
+            jumps: false,
+        };
         // The collector reads the locals of a paused `yield`, and takes each for a holder.
         if function.yields.is_some() {
             return lender;
@@ -52,11 +71,16 @@ impl<'program> Lender<'program> {
         // An `async` body outlives the call that gave its values, so it holds each of them. Only a copy lends what a
         // local that is written more than once took from elsewhere.
         let walks = if function.asynchronous { vec![false; count] } else { lender.walks(function, &uses) };
+        if let Some(frees) = frees
+            && !uses.jumps
+        {
+            lender.flows = flows::walks(program, frees, function, &lender);
+        }
         let lends = |local: usize| {
             if local < function.parameters {
                 !function.asynchronous
             } else {
-                (shared && !function.asynchronous) || lender.fixed[local] || walks[local]
+                (shared && !function.asynchronous) || lender.fixed[local] || walks[local] || lender.flows[local]
             }
         };
         lender.locals = (0..count).map(lends).collect();
@@ -111,6 +135,16 @@ impl<'program> Lender<'program> {
             Expression::Conditional(_, then, otherwise) => self.leads(then, held) && self.leads(otherwise, held),
             _ => self.keeps(expression, held),
         }
+    }
+
+    /// Whether the local walks beside writes, so that what it is given is held elsewhere until it is read no more.
+    pub(super) fn flows(&self, local: Local) -> bool {
+        self.flows[local.0]
+    }
+
+    /// Whether the function writes the fields of a new object.
+    pub(super) fn constructs(&self) -> bool {
+        self.constructs
     }
 
     /// Whether a jump can run a body from its middle.
@@ -190,7 +224,8 @@ impl<'program> Lender<'program> {
     /// Adds each local that the node gives a value it holds itself.
     fn owns(&self, node: Node<'_>, parameters: usize, owned: &mut Vec<Local>) {
         // A parameter is its caller's only until it is given another value.
-        let set = |local: &Local, value: &Expression| local.0 < parameters || !self.lends(value);
+        let set =
+            |local: &Local, value: &Expression| local.0 < parameters || !(self.flows[local.0] || self.lends(value));
         match node {
             Node::Expression(Expression::Assign(local, value)) if set(local, value) => owned.push(*local),
             Node::Expression(Expression::Replace(local, _) | Expression::Address(local)) => owned.push(*local),
