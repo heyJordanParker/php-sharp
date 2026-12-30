@@ -379,7 +379,6 @@ impl Checker<'_> {
                     self.classed(word("Sharp\\Class"), &[held])
                 }
                 TScalar::Generic | TScalar::Numeric => self.types.unwritable(),
-                _ => ANY,
             },
             TAtomic::Resource(_) => self.types.unwritable(),
             TAtomic::Object(TObject::WithProperties(_) | TObject::HasMethod(_) | TObject::HasProperty(_)) => {

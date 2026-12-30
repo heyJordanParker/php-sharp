@@ -74,9 +74,9 @@ public class Packer
     }
 }
 
-public class Holder<T>
+public class Vessel<T>
 {
-    public Holder(T value) {}
+    public Vessel(T value) {}
 }
 
 public class Loosely
@@ -94,9 +94,9 @@ public class Loosely
         Loosely.each(Loose.listed()); // expect: missing-template-parameter
         const local = Loose.scalar();
         Loosely.keep(local); // expect: missing-template-parameter
-        const made = new Holder(Loose.scalar()); // expect: missing-template-parameter
-        const told = new Holder<Any?>(Loose.scalar());
-        const Holder<Any?> held = new Holder(Loose.scalar()); // expect: missing-template-parameter
+        const made = new Vessel(Loose.scalar()); // expect: missing-template-parameter
+        const told = new Vessel<Any?>(Loose.scalar());
+        const Vessel<Any?> held = new Vessel(Loose.scalar()); // expect: missing-template-parameter
         const Any? passed = Loose.scalar();
         Loose.unused();
     }
