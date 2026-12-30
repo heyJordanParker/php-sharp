@@ -188,6 +188,7 @@ One case is open: a static's `via` behavior reading its own static can't run, si
 
 ## Revisions
 
+- 13: A9, each thread takes its own connection to a `singleton` database, with its Verification line.
 - 12: the build's differences: more static types are refused, the help offers no `readonly`, a class's statics never run again, the antiforgery token is on `HttpContext`, the extension host classes are `synchronized`, and test modules and type parameters are not judged.
 - 11: A3 runs user initialization outside `OnceLock`'s blocking closure with retry on failure, A5 tracks `synchronized` ownership by call chain across workers, and both share one wait graph per generation throwing `DeadlockError` on cycles, from php# Astra's settlement and php# Neon's finalization.
 - 10: S1 picked A, and a value never freed is never counted.
