@@ -319,3 +319,22 @@ public class Owned
     law own() => Owned.made() == 1;
     law outside(Tallied given) => Owned.touch(given) == 1; // expect: impure-law
 }
+
+public class Guarded
+{
+    private int count = 0;
+
+    public bool bump()
+    {
+        this.count = this.count + 1;
+        return this.count > 0;
+    }
+
+    public bool ready(int n) => n > 0;
+
+    public void pure(int n) when (this.ready(n)) {}
+
+    public void changes(int n) when (this.bump()) {} // expect: invalid-condition
+
+    public void prints(Printer printer) when (printer.print("") == null) {} // expect: invalid-condition
+}
