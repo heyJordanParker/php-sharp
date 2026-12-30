@@ -6,6 +6,7 @@ use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
+use super::effects;
 use super::effects::OWN;
 use super::effects::Writes;
 use super::effects::called;
@@ -293,7 +294,7 @@ impl Checker<'_> {
     /// Refuses each site for the first thing its function may not do, once `has` says which members reach an effect,
     /// and `writes` which write what was there before them.
     pub(super) fn refuse_sites(&mut self, has: &[bool], writes: &Writes) {
-        let walks = self.sites.iter().any(|site| site.again).then(|| self.walks()).unwrap_or_default();
+        let walks = if self.sites.iter().any(|site| site.again) { self.walks() } else { effects::Walks::default() };
         for site in std::mem::take(&mut self.sites) {
             if site.again {
                 self.refuse_counts(&walks, &site.ran, &site.shared);
