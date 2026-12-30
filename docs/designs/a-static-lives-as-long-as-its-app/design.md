@@ -79,9 +79,9 @@ flowchart TB
 
 - A1 `Generation::start` builds the app once, its singletons included, before its threads take a request. A thread's `start` sets up only that thread. A new compile builds a new app, and the old one ends with its last request.
 - A2 `holders` becomes an `AtomicI64`, counted as `swift_retain` and `swift_release` count, and the uniqueness test loads with `Acquire`. A value that is never freed is never counted. [runtime.md](runtime.md) holds each place that changes.
-- A3 Every static runs its initial value on first use, as `docs/spec.md` line 925 says. A get-only static is a `OnceLock` of its value, and a static with storage a `OnceLock` of an `RwLock` slot, whose lock is never held across user code. [runtime.md](runtime.md) holds the rules.
+- A3 Every static runs its initial value on first use, as `docs/spec.md` line 925 says. The ready value lives in a `OnceLock` (or `OnceLock<RwLock<...>>` for a mutable static), while user initialization runs outside `OnceLock`'s blocking closure under call-chain ownership in the generation's wait graph: success publishes once and wakes waiters; failure propagates, clears ownership, and lets the next reader retry. [runtime.md](runtime.md) holds the rules.
 - A4 The analyzer in `sharp/mago` refuses a static, a `singleton` and a static's `via` behavior whose type isn't shareable: a value type, a `readonly` object of shareable fields, or a `synchronized` object, with UX's error. Its Capabilities and API stay as they are.
-- A5 A `synchronized` object runs one call at a time across threads, sync and async, Orleans' grain as its rules copy: a call from another thread pauses its request until the running call ends.
+- A5 A `synchronized` object is owned by the call chain (preserving `docs/spec.md` section 34 and `sharp_async.c` lines 710 to 745 across workers): an awaited nested call in the same chain re-enters and increments depth, each `Async.parallel` branch has its own chain, and independent callers suspend and queue until outermost exit even on the same thread. A3 and A5 share one wait graph per generation, throwing `DeadlockError` naming the participants whenever a wait would close a cycle.
 - A6 Object handles take their numbers from one counter per process, and the cycle collector leaves app state alone, which lives until its count ends or its app does.
 - A7 In the library, `EntityModel.built` and `DbContext.models` hold readonly models, `Antiforgery.issued` becomes a scoped service, and `MetadataCache` becomes `synchronized`. `Hosts.*` pass as they are.
 - A8 `per_request`, `COPIED`, `Copied` and `statics::forget` go. Plain PHP statics stay per request, under PHP's rules.
@@ -144,6 +144,7 @@ In `sharp/bin/native-program`:
 - A static's `via` behavior that reads the same static ends, with no deadlock.
 - A class no request uses runs no initial value.
 - A new compile runs each initial value again.
+- Call-chain ownership and wait-graph checks (across workers and on one worker): nested re-entry on a `synchronized` object, independent caller queuing on the same thread, self-read of an unfinished static, two-initializer `A`/`B` cycle, mixed static and `synchronized` cycle (each throwing `DeadlockError` naming the participants), and retry after a throwing lazy initializer.
 
 ## Done when
 
@@ -153,6 +154,7 @@ In `sharp/bin/native-program`:
 
 ## Revisions
 
+- 11: A3 runs user initialization outside `OnceLock`'s blocking closure with retry on failure, A5 tracks `synchronized` ownership by call chain across workers, and both share one wait graph per generation throwing `DeadlockError` on cycles, from php# Astra's settlement and php# Neon's finalization.
 - 10: S1 picked A, and a value never freed is never counted.
 - 9: the uniqueness test loads with `Acquire`, a static with storage reads under a shared read lock that never covers user code, and every static starts on first use, from php# Neon's review.
 - 8: one app per process, as ASP.NET Core's host runs it, with atomic counts and Swift 6's `Sendable` for app state.
