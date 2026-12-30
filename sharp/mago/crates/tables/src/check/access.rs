@@ -33,7 +33,9 @@ impl Checker<'_> {
 
     /// Refuses a reach of `member` at `at` that its modifiers don't let through, with `code` for a `private` one.
     pub(super) fn reach(&mut self, member: u32, writes: bool, at: At, code: &'static str) {
-        self.reached.members.insert((member, self.declarations.classes[self.class as usize].outer));
+        if self.reached.kept {
+            self.reached.members.insert((member, self.declarations.classes[self.class as usize].outer));
+        }
         if let Some(noted) = &mut self.noted {
             noted.push(member);
         }

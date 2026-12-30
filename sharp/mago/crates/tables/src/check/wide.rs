@@ -16,6 +16,8 @@ const NOWHERE: u32 = 0;
 /// Who uses each class and member, by the class the code is in.
 #[derive(Default)]
 pub(super) struct Reached {
+    /// Whether a project has a class to check, which alone reads the record.
+    pub(super) kept: bool,
     /// Each member a body reaches.
     pub(super) members: HashSet<(u32, u32)>,
     /// Each class a row names.
@@ -25,13 +27,10 @@ pub(super) struct Reached {
 impl Checker<'_> {
     /// Refuses each class of a project that nothing uses.
     pub(super) fn unused_classes(&mut self) {
-        if self.tables.library {
+        if !self.reached.kept {
             return;
         }
         let checked = self.project_classes();
-        if checked.is_empty() {
-            return;
-        }
         self.named_classes();
         let mut used = HashSet::default();
         let classes = self.reached.classes.iter().copied();
@@ -70,6 +69,11 @@ impl Checker<'_> {
         };
 
         tests(from) && !tests(on)
+    }
+
+    /// Keeps the record of who reaches what, when a project has a class to check.
+    pub(super) fn record_reaches(&mut self) {
+        self.reached.kept = !self.tables.library && !self.project_classes().is_empty();
     }
 
     /// The classes the project's own code declares, its tests apart.

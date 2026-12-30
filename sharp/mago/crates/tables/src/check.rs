@@ -229,6 +229,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         reached: wide::Reached::default(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
+    checker.record_reaches();
     checker.externs();
     checker.stated_signatures();
     for class in 1..checker.declarations.classes.len() as u32 {
