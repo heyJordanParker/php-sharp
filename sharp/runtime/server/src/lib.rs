@@ -277,6 +277,12 @@ pub trait App: Send + Sync + 'static {
         true
     }
 
+    /// Builds what every thread of a generation shares, before its threads start. False when it can't be built, which
+    /// stops a server that hasn't listened yet.
+    fn start_app(&self) -> bool {
+        true
+    }
+
     /// Ends the calling worker thread.
     fn stop_worker(&self) {}
 
@@ -500,8 +506,10 @@ impl Generation {
     /// A generation on the build the server took last: its runtime of one thread more than `workers`' permits, each of
     /// which starts its PHP context on that build as it starts.
     fn start(workers: Workers) -> std::io::Result<Arc<Self>> {
+        let built = app().start_app();
         if app().waits() {
             let generation = Self::new(workers.permits, workers.permits);
+            generation.failed.fetch_add(usize::from(!built), Ordering::SeqCst);
             let (handles, loops) = (0..workers.permits)
                 .map(|_| looping(Arc::downgrade(&generation), workers))
                 .collect::<std::io::Result<(Vec<_>, Vec<_>)>>()?;
@@ -510,6 +518,7 @@ impl Generation {
             return Ok(generation);
         }
         let generation = Self::new(workers.permits, workers.permits + 1);
+        generation.failed.fetch_add(usize::from(!built), Ordering::SeqCst);
         let starting = Arc::downgrade(&generation);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(generation.threads)

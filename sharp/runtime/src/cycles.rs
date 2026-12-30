@@ -13,6 +13,8 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -371,12 +373,11 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
-    let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };
     for &object in &garbage {
         // SAFETY: no object is freed yet.
         for (slot, _) in unsafe { children(object) } {
             // SAFETY: the slot is one of the object's, which only the collector reads now.
-            unsafe { slot.write(std::ptr::from_ref(&nothing).cast_mut()) };
+            unsafe { slot.write(std::ptr::from_ref(&NOTHING.0).cast_mut()) };
         }
     }
     // SAFETY: no object is freed yet.
@@ -390,6 +391,15 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
 
     Some(freed)
 }
+
+/// The object a slot of freed garbage takes. A shared variable outside the garbage may keep the slot past the run.
+struct Nothing(Header);
+
+// SAFETY: no thread writes it: its count never ends, so none is counted, and its table visits nothing, so none records
+// it as a root.
+unsafe impl Sync for Nothing {}
+
+static NOTHING: Nothing = Nothing(Header { holders: AtomicI64::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) });
 
 /// Keeps each of `objects` as a root for a later run.
 ///
@@ -432,7 +442,7 @@ unsafe fn hold_again(object: NonNull<Header>, colors: &mut HashMap<NonNull<Heade
 unsafe fn add_holders(object: NonNull<Header>, holders: i64) {
     // SAFETY: the caller's contract above.
     let held = unsafe { &object.as_ref().holders };
-    held.set(held.get() + holders);
+    held.fetch_add(holders, Ordering::Relaxed);
 }
 
 /// Each slot of `object` that holds an object which takes part, and that object.

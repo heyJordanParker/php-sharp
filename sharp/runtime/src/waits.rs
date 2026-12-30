@@ -22,6 +22,14 @@ pub fn pause_with(pause: Pause) {
     PAUSE.set(Some(pause));
 }
 
+/// Waits at most `longest`, while a thread with other work does it.
+pub(crate) fn pause(longest: Duration) {
+    match PAUSE.get() {
+        Some(pause) => pause(Some(longest)),
+        None => std::thread::sleep(longest),
+    }
+}
+
 /// The time `nanoseconds` from now.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_wait_until(nanoseconds: i64) -> i64 {
