@@ -8,6 +8,7 @@ mod filtering;
 mod hashing;
 mod intl;
 mod multibyte;
+mod openssl;
 mod program;
 mod signals;
 mod standard;
@@ -1511,6 +1512,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
         .chain(curl::CURL)
+        .chain(openssl::OPENSSL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)

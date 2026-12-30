@@ -490,6 +490,7 @@ curl_strerror 0 0
 curl_version 0 0
 curl_escape 0 0
 curl_unescape 0 0
+openssl_x509_parse 0 0
 current 0 0
 key 0 0
 array_first 0 0
