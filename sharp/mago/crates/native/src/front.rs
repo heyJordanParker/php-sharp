@@ -150,6 +150,7 @@ mod number;
 mod parse;
 mod plain;
 pub use plain::plain_outside;
+pub use plain::plain_raw;
 pub use plain::stub_name;
 pub use plain::{PlainChild, PlainInterface, PlainMade, PlainMember};
 mod reflect;

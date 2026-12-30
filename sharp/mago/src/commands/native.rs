@@ -138,87 +138,98 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let (program, plain, children, interfaces, made) = loop {
-            let tables = match front::Tables::new(
-                declared.clone(),
-                &used,
-                self.program.as_deref(),
-                self.records.as_deref(),
-                &bindings,
-                self.tests,
-                plain.clone(),
-            ) {
-                Ok(tables) => tables,
-                Err(message) => return Ok(refuse(&message)),
-            };
-            let mut functions = Vec::new();
-            let mut plain = BTreeSet::new();
-            let mut found = used.clone();
-            for file in
-                server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
-            {
-                match file {
-                    Ok(Ok(lowered)) => {
-                        functions.extend(lowered.functions);
-                        found.extend(lowered.used);
-                        plain.extend(lowered.plain);
+        let program = 'program: loop {
+            let (program, plain, children, interfaces, made) = loop {
+                let tables = match front::Tables::new(
+                    declared.clone(),
+                    &used,
+                    self.program.as_deref(),
+                    self.records.as_deref(),
+                    &bindings,
+                    self.tests,
+                    plain.clone(),
+                ) {
+                    Ok(tables) => tables,
+                    Err(message) => return Ok(refuse(&message)),
+                };
+                let mut functions = Vec::new();
+                let mut plain = BTreeSet::new();
+                let mut found = used.clone();
+                for file in
+                    server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
+                {
+                    match file {
+                        Ok(Ok(lowered)) => {
+                            functions.extend(lowered.functions);
+                            found.extend(lowered.used);
+                            plain.extend(lowered.plain);
+                        }
+                        Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
+                        Err(issues) => return Ok(refuse_all(&issues)),
                     }
-                    Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
-                    Err(issues) => return Ok(refuse_all(&issues)),
                 }
-            }
-            if found == used {
-                let children = tables.plain_children();
-                let interfaces = tables.plain_interfaces();
-                let made = tables.plain_made();
-                break (tables.program(functions), plain, children, interfaces, made);
-            }
-            if found.len() > SPECIALIZATIONS {
-                return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
-            }
-            used = found;
-        };
+                if found == used {
+                    let children = tables.plain_children();
+                    let interfaces = tables.plain_interfaces();
+                    let made = tables.plain_made();
+                    break (tables.program(functions), plain, children, interfaces, made);
+                }
+                if found.len() > SPECIALIZATIONS {
+                    return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
+                }
+                used = found;
+            };
 
-        let program = if plain.is_empty() {
-            program
-        } else {
-            let stubs: Vec<(String, Vec<u8>)> = children
-                .iter()
-                .map(|child| (format!("stub {}", String::from_utf8_lossy(&child.name)), stub_source(child)))
-                .collect();
-            let sources: Vec<(&str, &[u8])> =
-                packages.iter().chain(&stubs).map(|(name, text)| (name.as_str(), text.as_slice())).collect();
-            let calls: Vec<(&[u8], &[u8])> =
-                plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
-            let mut outside = front::plain_outside(&declared);
-            outside.records =
-                self.records.as_ref().map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
-            outside.stubs = children
-                .iter()
-                .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
-                .collect();
-            outside.interfaces = interfaces
-                .iter()
-                .map(|interface| {
-                    (interface.name.clone(), interface.methods.iter().map(|held| held.name.clone()).collect())
-                })
-                .collect();
-            match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
-                Ok(linked) => {
-                    let made: Vec<_> =
-                        made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
-                    mago_native::package::join(
-                        program,
-                        linked.classes,
-                        linked.functions,
-                        &linked.slots,
-                        &children,
-                        &interfaces,
-                        &made,
-                    )
+            break if plain.is_empty() {
+                program
+            } else {
+                let stubs: Vec<(String, Vec<u8>)> = children
+                    .iter()
+                    .map(|child| (format!("stub {}", String::from_utf8_lossy(&child.name)), stub_source(child)))
+                    .collect();
+                let sources: Vec<(&str, &[u8])> =
+                    packages.iter().chain(&stubs).map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+                let calls: Vec<(&[u8], &[u8])> =
+                    plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
+                let mut outside = front::plain_outside(&declared);
+                outside.records =
+                    self.records.as_ref().map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
+                outside.stubs = children
+                    .iter()
+                    .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
+                    .collect();
+                outside.interfaces = interfaces
+                    .iter()
+                    .map(|interface| {
+                        (interface.name.clone(), interface.methods.iter().map(|held| held.name.clone()).collect())
+                    })
+                    .collect();
+                match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
+                    Ok(linked) => {
+                        // A generic class the files make by its name is compiled with its bounds as type arguments.
+                        let raw: Vec<_> = front::plain_raw(&declared, &linked.made_by_name)
+                            .into_iter()
+                            .filter(|specialization| !used.contains(specialization))
+                            .collect();
+                        if !raw.is_empty() {
+                            used.extend(raw);
+                            continue 'program;
+                        }
+                        let made: Vec<_> =
+                            made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
+                        mago_native::package::join(
+                            program,
+                            linked.classes,
+                            linked.functions,
+                            &linked.slots,
+                            &children,
+                            &interfaces,
+                            &made,
+                        )
+                    }
+                    Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
                 }
-                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
-            }
+            };
         };
 
         let system = if cfg!(target_os = "macos") {

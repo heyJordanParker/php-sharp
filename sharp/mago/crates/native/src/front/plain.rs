@@ -450,6 +450,37 @@ pub fn stub_name(class: &[u8]) -> Vec<u8> {
     class.iter().map(|byte| if *byte == b'.' { b'\\' } else { byte.to_ascii_lowercase() }).collect()
 }
 
+/// The type arguments of a generic class that plain PHP makes by its name, which are its bounds (spec section 11).
+fn raw_arguments(template: &Declared) -> Option<Vec<Concrete>> {
+    if template.type_parameters.is_empty() || template.is_abstract {
+        return None;
+    }
+
+    template
+        .bounds
+        .iter()
+        .map(|bound| match bound {
+            Some(written) => written.with(&[]),
+            None => Some(Concrete::Value(Type::Mixed)),
+        })
+        .collect()
+}
+
+/// Each class of `declared` that is generic, and plain PHP makes by one of `names`, as `Tables::new` is told to
+/// compile it with its bounds as type arguments.
+#[must_use]
+pub fn plain_raw(declared: &[Declared], names: &[Vec<u8>]) -> Vec<super::Specialization> {
+    declared
+        .iter()
+        .filter(|template| names.contains(&stub_name(&template.key)))
+        .filter_map(|template| {
+            let arguments = raw_arguments(template)?;
+
+            Some(super::Specialization(super::Use::Class(Instance { class: template.key.clone(), arguments })))
+        })
+        .collect()
+}
+
 /// A class of the program that plain PHP may make by its name.
 #[derive(Debug)]
 pub struct PlainMade {
@@ -619,7 +650,11 @@ impl Tables {
             let Some(template) = self.templates.get(&instance.class) else {
                 continue;
             };
-            if !instance.arguments.is_empty() || template.is_abstract || self.plain_base(&instance.class).is_some() {
+            let raw = raw_arguments(template).is_some_and(|arguments| arguments == instance.arguments);
+            if !(instance.arguments.is_empty() || raw)
+                || template.is_abstract
+                || self.plain_base(&instance.class).is_some()
+            {
                 continue;
             }
             made.push(PlainMade {
