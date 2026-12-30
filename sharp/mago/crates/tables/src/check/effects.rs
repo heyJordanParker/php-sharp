@@ -30,8 +30,8 @@ pub(super) struct Effects {
     calls: Vec<(u32, u32)>,
     /// The calls each method runs after its first route, with what running each one calls.
     after: Vec<(u32, At, Vec<u32>)>,
-    /// What an `extern` line gives an effect: a class and its method, or a class or function and no method.
-    externs: HashSet<(Vec<u8>, Vec<u8>)>,
+    /// Whether each `extern` line gives an effect: to a class and its method, or to a class or function and no method.
+    externs: HashMap<(Vec<u8>, Vec<u8>), bool>,
     /// The number of the body being walked, when it may have no effect.
     pub(super) pure: Option<u32>,
     bodies: u32,
@@ -40,7 +40,7 @@ pub(super) struct Effects {
 }
 
 impl Checker<'_> {
-    /// Reads each `extern` line that gives an effect.
+    /// Reads each `extern` line.
     pub(super) fn externs(&mut self) {
         for file in 0..self.tables.files.len() as u32 {
             for row in 0..self.tables.files[file as usize].len() as u32 {
@@ -51,9 +51,7 @@ impl Checker<'_> {
                 let Some(uses) = self.child(at, NodeKind::Uses) else {
                     continue;
                 };
-                if self.parts(uses).into_iter().all(|one| self.text(self.name(one)) == b"none") {
-                    continue;
-                }
+                let gives = self.parts(uses).into_iter().any(|one| self.text(self.name(one)) != b"none");
                 let Some(target) = self.child(at, NodeKind::Identifier) else {
                     continue;
                 };
@@ -63,16 +61,20 @@ impl Checker<'_> {
                 let method = self.child(at, NodeKind::LocalIdentifier).map(|one| self.text(self.name(one)));
                 let dotted = written.iter().rposition(|&byte| byte == b'.').map(|dot| &written[dot + 1..]);
                 let method = method.or(dotted).unwrap_or_default().to_vec();
-                self.effects.externs.insert((full, method));
+                self.effects.externs.insert((full, method), gives);
             }
         }
     }
 
-    /// Whether an `extern` line gives an effect to the method `method` of `class`, or to all of `class`.
+    /// Whether an `extern` line gives an effect to the method `method` of `class`: the method's own line says, and
+    /// else the line of the whole class.
     pub(super) fn externed(&self, class: &[u8], method: &[u8]) -> bool {
-        !self.effects.externs.is_empty()
-            && (self.effects.externs.contains(&(class.to_vec(), method.to_vec()))
-                || self.effects.externs.contains(&(class.to_vec(), Vec::new())))
+        if self.effects.externs.is_empty() {
+            return false;
+        }
+        let own = self.effects.externs.get(&(class.to_vec(), method.to_vec()));
+
+        own.or_else(|| self.effects.externs.get(&(class.to_vec(), Vec::new()))) == Some(&true)
     }
 
     /// Records the call at `at`, which reaches `callee`, and whose parts called what `made` holds past `start`. A

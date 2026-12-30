@@ -2529,7 +2529,11 @@ impl Checker<'_> {
         let reached = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
         let returned = self.apply(returned, &given);
         let maps = self.is_routes(of) || self.is_routes(returned) || self.takes_routes(arguments);
-        self.ran(at, maps, reached, start);
+        if self.reads_attributes(member, &given) {
+            self.effects.made.truncate(start);
+        } else {
+            self.ran(at, maps, reached, start);
+        }
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
@@ -2655,6 +2659,29 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether a call of `member` creates only attributes of a PHP# class, which have no effect, spec section 1.
+    fn reads_attributes(&mut self, member: u32, given: &Given) -> bool {
+        let creates = self.declarations.members[member as usize].attributes.clone();
+        if !creates.into_iter().any(|one| self.short_of(one) == b"CreatesAttributes") {
+            return false;
+        }
+        let parameter = self.types.make(Shape::Parameter, member << 8, &[]);
+
+        given.iter().any(|&(of, asked)| {
+            of == parameter
+                && self.types.shape(asked) == Shape::Class
+                && !self.outside.contains_key(&self.types.all[asked as usize].key)
+        })
+    }
+
+    /// The name the attribute at `at` writes, without its namespace.
+    fn short_of(&mut self, at: At) -> Vec<u8> {
+        let written = self.child(at, NodeKind::Identifier).map_or(0, |one| self.name(one));
+        let short = self.short_name(written);
+
+        self.text(short).to_vec()
     }
 
     fn instantiation(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {

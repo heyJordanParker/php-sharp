@@ -174,3 +174,18 @@ public struct Stamp(int at)
 {
     public void show(Printer printer) => printer.print(""); // expect: incompatible-effects
 }
+
+[Attribute]
+public class Noted
+{
+}
+
+public class Reader
+{
+    private int found;
+
+    public Reader(Sharp.Type type)
+    {
+        this.found = type.attributes<Noted>().count();
+    }
+}
