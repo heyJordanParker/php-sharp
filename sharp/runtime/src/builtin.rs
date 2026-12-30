@@ -693,7 +693,7 @@ mod text {
         ($($symbol:ident $function:ident |$given:ident| $bytes:expr,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
-                if one_byte_each(&text, &encoding) && crate::value::Chars::utf8(&**needle).is_some() {
+                if one_byte_each(&text, &encoding) && crate::value::Chars::utf8(&*needle).is_some() {
                     let $given = offset;
                     if let Some(found) = $bytes(&text, &needle) {
                         return found;
@@ -1176,16 +1176,21 @@ mod text {
         }
         let mut near = [0; NEAR];
         let mut count = 0;
-        for at in string::places(&search, &subject) {
-            if let Some(place) = near.get_mut(count) {
-                *place = at;
-            }
+        let mut places = string::places(&search, &subject);
+        for (place, at) in near.iter_mut().zip(places.by_ref()) {
+            *place = at;
             count += 1;
         }
         if count == 0 {
             return Text::clone(&subject);
         }
-        let pieces = |places: &mut dyn Iterator<Item = usize>, start: *mut u8| {
+        if let Some(next) = places.next().filter(|_| count == NEAR) {
+            let first = near.into_iter().chain([next]);
+
+            return replaced_at(&subject, first.chain(places), search.len(), &replace);
+        }
+        let length = subject.len() - count * search.len() + count * replace.len();
+        let write = |start: *mut u8| {
             let (mut to, mut from) = (start, 0);
             let mut put = |piece: &[u8]| {
                 // SAFETY: the pieces are as long together as the text that is made.
@@ -1193,21 +1198,30 @@ mod text {
                 // SAFETY: as above.
                 to = unsafe { to.add(piece.len()) };
             };
-            for at in places {
+            for &at in &near[..count] {
                 put(&subject[from..at]);
                 put(&replace);
                 from = at + search.len();
             }
             put(&subject[from..]);
         };
-        let length = subject.len() - count * search.len() + count * replace.len();
+
         // SAFETY: the pieces between the places and what stands at each fill the text.
-        unsafe {
-            Text::written(length, |start| match near.get(..count) {
-                Some(near) => pieces(&mut near.iter().copied(), start),
-                None => pieces(&mut string::places(&search, &subject), start),
-            })
+        unsafe { Text::written(length, write) }
+    }
+
+    /// The text with the replacement for the `length` bytes at each of many places.
+    fn replaced_at(text: &[u8], places: impl Iterator<Item = usize>, length: usize, replacement: &[u8]) -> Text {
+        let mut replaced = Vec::with_capacity(text.len());
+        let mut from = 0;
+        for at in places {
+            replaced.extend_from_slice(&text[from..at]);
+            replaced.extend_from_slice(replacement);
+            from = at + length;
         }
+        replaced.extend_from_slice(&text[from..]);
+
+        Text::new(replaced)
     }
 
     /// The text from the first of `characters` on, or null where PHP gives `false`.
@@ -1361,6 +1375,34 @@ mod text {
         let fields = csv::str_getcsv(&text, delimiter, enclosure, first(&escape));
 
         List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::mem::ManuallyDrop;
+
+        use super::sharp_str_replace;
+        use crate::value::Text;
+
+        #[test]
+        fn a_text_is_replaced_at_each_place_it_stands() {
+            let held = |text: &str| ManuallyDrop::new(Text::new(text.as_bytes().to_vec()));
+            for gap in [0, 1, 5, 31, 32, 33, 70] {
+                for count in [0, 1, 2, 31, 32, 33, 34, 100] {
+                    for (search, replacement) in
+                        [("ab", "c"), ("ab", ""), ("x", "long one"), ("abcabd", "abc"), ("-a", "--a")]
+                    {
+                        let subject = format!("{}{search}", "-a".repeat(gap)).repeat(count) + "abcab";
+                        let replaced = sharp_str_replace(held(search), held(replacement), held(&subject));
+                        assert_eq!(
+                            &*replaced,
+                            subject.replace(search, replacement).as_bytes(),
+                            "{search} {gap} {count}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1553,14 +1595,13 @@ macro_rules! list_has {
 }
 
 list_has! {
-    sharp_list_has_int i64,
     sharp_list_has_float f64,
     sharp_list_has_bool bool,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: ManuallyDrop<Text>) -> bool {
-    values.iter().any(|held| **held == **value)
+    values.iter().any(|held| held.same(&value))
 }
 
 /// The functions that give a `List`'s values in a new `List`, last first.

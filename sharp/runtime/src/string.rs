@@ -91,12 +91,54 @@ pub(crate) fn are_same(one: &[u8], other: &[u8]) -> bool {
 /// How many places that start as `needle` does a search tries before it takes a linear one.
 const TRIES: usize = 64;
 
+/// How long a text is at most that is looked through eight bytes at a time, with no call.
+const SHORT: usize = 32;
+
+/// Where the first `byte` stands from `from` on, or how many bytes there are.
+#[inline(always)]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+pub(crate) fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let mut at = from;
+    while let Some(eight) = bytes.get(at..at + 8) {
+        let same = u64::from_le_bytes(eight.try_into().unwrap_or_default()) ^ (LOW * u64::from(byte));
+        let found = same.wrapping_sub(LOW) & !same & (LOW << 7);
+        if found != 0 {
+            return at + found.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    if let Some(last) = bytes.last_chunk::<8>()
+        && at < bytes.len()
+    {
+        let start = bytes.len() - 8;
+        let same = u64::from_le_bytes(*last) ^ (LOW * u64::from(byte));
+        // No byte says anything of the one after it here, so those before `at` can be left out.
+        let others = ((same & (LOW * 0x7f)) + LOW * 0x7f) | same | (LOW * 0x7f);
+        let found = !others >> (8 * (at - start)) << (8 * (at - start));
+
+        return if found == 0 { bytes.len() } else { start + found.trailing_zeros() as usize / 8 };
+    }
+    while bytes.get(at).is_some_and(|&held| held != byte) {
+        at += 1;
+    }
+
+    at
+}
+
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
 pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {
-        return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
+        return match needle.first() {
+            Some(&byte) if text.len() <= SHORT => Some(find_byte(text, 0, byte)).filter(|&at| at < text.len()),
+            Some(&byte) => memchr(byte, text),
+            None => Some(0),
+        };
     };
     let starts = text.len().checked_sub(needle.len())? + 1;
+    if starts <= SHORT {
+        return find_near(text, needle);
+    }
     for (tried, at) in memchr_iter(first, &text[..starts]).enumerate() {
         if text[at + needle.len() - 1] == last && &text[at..at + needle.len()] == needle {
             return Some(at);
@@ -451,10 +493,42 @@ pub(crate) fn lacks(byte: u8, text: &[u8]) -> bool {
 
 /// Where the text holds the needle, of which one starts past the end of the one before. An empty one stands nowhere.
 pub(crate) fn places<'text>(needle: &'text [u8], text: &'text [u8]) -> impl Iterator<Item = usize> + 'text {
-    let one = if let [byte] = needle { Some(memchr_iter(*byte, text)) } else { None };
-    let many = if needle.len() > 1 { Some(memmem::find_iter(text, needle)) } else { None };
+    let mut finder = None;
+    let mut from = if needle.is_empty() { text.len() + 1 } else { 0 };
 
-    one.into_iter().flatten().chain(many.into_iter().flatten())
+    std::iter::from_fn(move || {
+        let rest = text.get(from..)?;
+        // Many needles stand close to one another, and a search of what is near takes no call.
+        let near = &rest[..rest.len().min(SHORT)];
+        let at = match find_near(near, needle) {
+            Some(at) => at,
+            None if near.len() == rest.len() => return None,
+            None => {
+                let looked_at = (near.len() + 1).saturating_sub(needle.len());
+
+                looked_at + finder.get_or_insert_with(|| memmem::Finder::new(needle)).find(&rest[looked_at..])?
+            }
+        };
+        let place = from + at;
+        from = place + needle.len();
+
+        Some(place)
+    })
+}
+
+/// Where the needle of one byte or more first starts in a text of few.
+#[inline(always)]
+fn find_near(text: &[u8], needle: &[u8]) -> Option<usize> {
+    let starts = (text.len() + 1).checked_sub(needle.len())?;
+    let mut at = find_byte(text, 0, needle[0]);
+    while at < starts {
+        if are_same(&text[at..at + needle.len()], needle) {
+            return Some(at);
+        }
+        at = find_byte(text, at + 1, needle[0]);
+    }
+
+    None
 }
 
 /// [`str_replace`], which adds to `count` each text it gave way.

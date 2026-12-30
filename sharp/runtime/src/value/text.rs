@@ -38,6 +38,7 @@ use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
 use crate::string::are_same;
+use crate::string::find_byte;
 
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
@@ -970,6 +971,23 @@ impl Text {
             && has_room(BEFORE + self.len(), BEFORE + total)
     }
 
+    /// What a text with a buffer holds, where it has room for `more` bytes, and how many bytes it has with them.
+    ///
+    /// # Safety
+    ///
+    /// Nobody reads the text while it is written.
+    #[inline(always)]
+    unsafe fn buffer_with_room<'held>(&self, more: usize) -> Option<(&'held mut Buffered, usize)> {
+        if self.holders() != 1 || !std::ptr::eq(self.0.header().table.get(), &raw const BUFFERED) {
+            return None;
+        }
+        // SAFETY: only a text with a buffer has this table, and nobody else holds it.
+        let held = unsafe { &mut self.0.0.cast::<Object<Buffered>>().as_mut().body };
+        let total = self.len() + more;
+
+        (held.capacity >= total).then_some((held, total))
+    }
+
     /// The text with as many bytes as `total` says, of which `write` writes those behind its own.
     ///
     /// # Safety
@@ -1225,9 +1243,20 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
 pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count: usize) -> Text {
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
+    let length: usize = parts.iter().map(|part| length_of(*part)).sum();
+    // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
+    if let Some((held, total)) = unsafe { text.buffer_with_room(length) } {
+        let known = known_of(parts) & held.apart.bytes.known();
+        let start = held.apart.start;
+        // SAFETY: there is room for the parts behind the text's own bytes.
+        unsafe { write_parts(parts, start.as_ptr().add(total - length)) };
+        held.apart.place(start, total);
+        held.apart.bytes.keep(known & UTF8_ASCII);
+
+        return text;
+    }
     let own = text.as_ptr_range();
     let within = parts.iter().any(|part| part[1] != INT && own.contains(&(part[0] as *const u8)));
-    let length = parts.iter().map(|part| length_of(*part)).sum();
     // A text added to itself is read as it grows, so another holder keeps it as it is.
     let _kept = within.then(|| text.clone());
 
@@ -1261,16 +1290,13 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
 
             return text;
         }
-        if std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
-            let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
-            if held.capacity >= total {
-                let to = held.apart.start;
-                copy(start, to.as_ptr().add(before), length);
-                held.apart.place(to, total);
-                held.apart.bytes.keep(kept);
+        if let Some((held, total)) = text.buffer_with_room(length) {
+            let to = held.apart.start;
+            copy(start, to.as_ptr().add(before), length);
+            held.apart.place(to, total);
+            held.apart.bytes.keep(kept);
 
-                return text;
-            }
+            return text;
         }
         append_with_room(text, start, word)
     }
@@ -1327,26 +1353,6 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
     let (left, right): (&[u8], &[u8]) = (&left, &right);
 
     left.cmp(right) as i64
-}
-
-/// Where the first `byte` stands from `from` on, or how many bytes there are.
-#[inline(always)]
-fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
-    const LOW: u64 = 0x0101_0101_0101_0101;
-    let mut at = from;
-    while let Some(eight) = bytes.get(at..at + 8) {
-        let same = u64::from_le_bytes(eight.try_into().unwrap_or_default()) ^ (LOW * u64::from(byte));
-        let found = same.wrapping_sub(LOW) & !same & (LOW << 7);
-        if found != 0 {
-            return at + found.trailing_zeros() as usize / 8;
-        }
-        at += 8;
-    }
-    while bytes.get(at).is_some_and(|&held| held != byte) {
-        at += 1;
-    }
-
-    at
 }
 
 /// Where the part of `text` that starts at `start` ends: at the next `delimiter`, or at the end of the text.
