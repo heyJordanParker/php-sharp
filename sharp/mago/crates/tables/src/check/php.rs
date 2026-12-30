@@ -146,6 +146,7 @@ impl Checker<'_> {
             let found = prelude.get_class_like(owner)?;
             let variable = word([b"$".as_slice(), &text].concat());
             let declaring = found.declaring_property_ids.get(&variable).and_then(|&one| prelude.get_class_like(one));
+            let owner_of = declaring.map(|one| one.name);
             let (sort, value, is_static, private) =
                 if let Some(property) = declaring.and_then(|one| one.properties.get(&variable)) {
                     let value = property.type_metadata.as_ref().map(|one| one.type_union.clone());
@@ -167,7 +168,7 @@ impl Checker<'_> {
             };
             // A property takes the line of the class that declares it, whose effects cover the class's members.
             let declaring = match sort {
-                Sort::Property => declaring.map(|one| one.name),
+                Sort::Property => owner_of,
                 _ => None,
             };
             let number = self.declarations.members.len() as u32;
