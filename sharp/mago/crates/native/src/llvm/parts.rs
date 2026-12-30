@@ -59,8 +59,10 @@ pub(super) fn compile(
     unsafe { sharp_split(module.as_mut_ptr(), parts, (&raw mut pieces).cast(), take) };
     let objects: Vec<_> = (0..pieces.len()).map(|place| path(object, place)).collect();
     let compiled = std::thread::scope(|scope| {
-        let threads: Vec<_> =
-            pieces.into_iter().zip(&objects).map(|(piece, object)| scope.spawn(move || part(&piece, object))).collect();
+        let mut threads = Vec::with_capacity(objects.len());
+        for (piece, object) in pieces.into_iter().zip(&objects) {
+            threads.push(scope.spawn(move || part(&piece, object)));
+        }
 
         threads
             .into_iter()
@@ -73,9 +75,10 @@ pub(super) fn compile(
 
 /// Takes one part's bitcode into the parts `sharp_split` is given.
 unsafe extern "C" fn take(taken: *mut c_void, bytes: *const c_char, length: usize) {
-    // SAFETY: `compile` passes its parts, and the split gives `length` bytes that live through the call.
-    let (pieces, bytes) =
-        unsafe { (&mut *taken.cast::<Vec<Vec<u8>>>(), std::slice::from_raw_parts(bytes.cast(), length)) };
+    // SAFETY: `compile` passes its parts.
+    let pieces = unsafe { &mut *taken.cast::<Vec<Vec<u8>>>() };
+    // SAFETY: the split gives `length` bytes that live through the call.
+    let bytes = unsafe { std::slice::from_raw_parts(bytes.cast(), length) };
     pieces.push(bytes.to_vec());
 }
 

@@ -106,9 +106,10 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
-/// Writes `program` to the objects it gives, optimized at `-O2`: `object`, and beside it one for each further part of a
-/// large program and one for the table its traces are read from. The first's `main` calls the program's and returns its
-/// exit code.
+/// Writes `program` to the objects it gives, optimized at `-O2`.
+///
+/// They are `object`, and beside it one for each further part of a large program and one for the table its traces are
+/// read from. The `main` among them calls the program's and returns its exit code.
 ///
 /// # Errors
 ///

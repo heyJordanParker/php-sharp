@@ -24,6 +24,11 @@ use mago_native::mir::Type;
 use sharp_runtime::layout;
 
 fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
+    Ok(run_counting(program)?.0)
+}
+
+/// What the program gives, and how many objects it was written to.
+fn run_counting(program: &Program) -> Result<(Output, usize), Box<dyn std::error::Error>> {
     let runtime = PathBuf::from(std::env::var("SHARP_RUNTIME_ARCHIVE")?);
     let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
@@ -35,7 +40,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     mago_native::link::link(&objects, &runtime, &[], &system, &executable)?;
 
     // The locale of C, so no program answers by the locale of the machine that tests it.
-    Ok(process::output(Command::new(&executable).env("LC_ALL", "C"))?)
+    Ok((process::output(Command::new(&executable).env("LC_ALL", "C"))?, objects.len()))
 }
 
 fn int(value: i64) -> Expression {
@@ -6123,6 +6128,41 @@ class Posting
     functions.insert(0, main);
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "acd cde\n"));
+
+    Ok(())
+}
+
+/// A program past the size of one part compiles as several, which call each other, and whose throw says where it was
+/// thrown from across them.
+#[test]
+fn a_large_program_compiles_in_parts_that_call_each_other() -> Result<(), Box<dyn std::error::Error>> {
+    let mut source = String::from("<?php\nnamespace App;\n\nclass Posting\n{\n");
+    for method in 0..600 {
+        source.push_str(&format!("    private static function step{method}(string $told, int $sum): string\n    {{\n"));
+        for line in 0..40 {
+            source.push_str(&format!("        $told .= $sum + {line};\n        $told = substr($told, -4);\n"));
+        }
+        let next = match method {
+            599 => "throw new \\RuntimeException($told);".to_owned(),
+            _ => format!("return self::step{}($told, $sum + 1);", method + 1),
+        };
+        source.push_str(&format!("        {next}\n    }}\n"));
+    }
+    source.push_str(
+        "    public static function run(int $turns): string\n    {\n        try {\n            \
+         return self::step0('', $turns);\n        } catch (\\RuntimeException $error) {\n            \
+         return $error->getMessage() . ' ' . count($error->getTrace());\n        }\n    }\n}\n",
+    );
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let files = [("Posting.php", source.as_bytes())];
+    let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let (output, objects) = run_counting(&program)?;
+    assert!(objects > 2, "{objects} objects");
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "9639 601\n"));
 
     Ok(())
 }
