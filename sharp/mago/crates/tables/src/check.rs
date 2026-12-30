@@ -107,6 +107,8 @@ struct Checker<'tables> {
     lambdas: u32,
     /// The row of a call that is a statement of its own.
     alone: Option<At>,
+    /// Whether the assignment being checked reads what it writes, as `+=` does.
+    compound: bool,
     /// What every condition above the current row is known to say.
     known: Vec<Atom>,
     breaks: Vec<Option<Locals>>,
@@ -148,6 +150,7 @@ pub fn check(tables: &mut Tables) -> Report {
         uses: Vec::new(),
         lambdas: 0,
         alone: None,
+        compound: false,
         known: Vec::new(),
         breaks: Vec::new(),
         class: 0,
@@ -1116,6 +1119,8 @@ impl Checker<'_> {
                 for one in parts {
                     self.alone = Some(one);
                     self.value(one, ANY);
+                    // A `throw` inside an expression, as `?? throw`, leaves the statements after it reached.
+                    self.now.dead |= self.kind(one) == NodeKind::Throw;
                 }
             }
             NodeKind::LocalDeclaration => self.declaration(&parts),
@@ -1595,7 +1600,6 @@ impl Checker<'_> {
                 for one in parts {
                     self.value(one, ANY);
                 }
-                self.now.dead = true;
 
                 NEVER
             }
@@ -1650,6 +1654,7 @@ impl Checker<'_> {
             Some(local) => (self.locals[local].declared, Some(local)),
             None => {
                 self.writing = Some(target);
+                self.compound = operator.as_slice() != b"=";
                 let wanted = self.value(target, ANY);
                 self.writing = None;
 
@@ -1990,7 +1995,7 @@ impl Checker<'_> {
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
         } else {
-            let writes = self.writing == Some(at);
+            let writes = self.writing == Some(at) && !self.compound;
             let code = if writes { "invalid-property-write" } else { "invalid-property-read" };
             self.reach(member, writes, at, code);
             if writes && self.declarations.members[member as usize].private {
