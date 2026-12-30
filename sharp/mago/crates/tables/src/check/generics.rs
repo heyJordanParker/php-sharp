@@ -50,7 +50,9 @@ impl Checker<'_> {
         let called = self.name(named);
         let short = self.short_name(called);
         let (required, count) = match self.text(short) {
-            b"List" | b"Set" => (1, 1),
+            // A bare `List` is a list of any value.
+            b"List" => (0, 1),
+            b"Set" => (1, 1),
             b"Map" => (2, 2),
             _ => match self.class_named(called, named) {
                 Some(class) => {
@@ -125,6 +127,10 @@ impl Checker<'_> {
     /// Refuses `at`, a call or a method value of `member` that leaves a type parameter of the method unfixed, where
     /// `made` names them and goes where `wanted` is.
     pub(super) fn unfixed_of_member(&mut self, member: u32, given: &Given, made: TypeId, wanted: TypeId, at: At) {
+        // Plain PHP's engine carries no type argument, so its methods need none.
+        if self.declarations.members[member as usize].at.file as usize >= self.tables.files.len() {
+            return;
+        }
         let count = self.declarations.members[member as usize].type_parameters().len();
         let written = self.child(at, NodeKind::TypeArgumentList).map_or(0, |list| self.parts(list).len());
         if written < count && self.unfixed(member << 8, count, given, made, wanted) {

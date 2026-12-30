@@ -34,7 +34,7 @@ public class Packer
     public void few(Couple<int> one) {} // expect: missing-template-parameter
     public void many(Crate<int, string> one) {} // expect: excess-template-parameter
     public void inside(List<Crate> one) {} // expect: missing-template-parameter
-    public void list(List one) {} // expect: missing-template-parameter
+    public void list(List one) {}
     public int stat() => Crate.count + Crate.size(); // expect: missing-template-parameter, missing-template-parameter
     public void set()
     {
