@@ -186,6 +186,28 @@ fn padded(bytes: &[u8]) -> u64 {
     }
 }
 
+/// Writes the bytes from `to` on, with zeros up to the end of the last word. It writes whole words, since a processor
+/// waits to read a word it just wrote in parts, as the hash of a text reads it.
+///
+/// # Safety
+///
+/// There is room for as many words, which start at a multiple of 8.
+#[inline(always)]
+unsafe fn write_words(bytes: &[u8], to: *mut u8) {
+    let mut to = to.cast::<[u8; 8]>();
+    let mut words = bytes.chunks_exact(8);
+    // SAFETY: the caller's contract above.
+    unsafe {
+        for word in words.by_ref() {
+            to.write(*word.as_ptr().cast());
+            to = to.add(1);
+        }
+        if !words.remainder().is_empty() {
+            to.write(padded(words.remainder()).to_le_bytes());
+        }
+    }
+}
+
 /// The two halves of the product, one over the other, which every bit of both numbers changes.
 #[inline(always)]
 const fn folded(one: u64, other: u64) -> u64 {
@@ -231,16 +253,7 @@ impl Text {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, bytes.len());
                     return;
                 }
-                // Whole words, since a processor waits to read a word it just wrote in parts, as the hash reads it.
-                let mut words = bytes.chunks_exact(8);
-                let mut to = room.cast::<[u8; 8]>();
-                for word in words.by_ref() {
-                    to.write(*word.as_ptr().cast());
-                    to = to.add(1);
-                }
-                if !words.remainder().is_empty() {
-                    to.write(padded(words.remainder()).to_le_bytes());
-                }
+                write_words(bytes, room);
             })
         }
     }
@@ -300,7 +313,12 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn view(&self, range: Range<usize>) -> Self {
-        let part = &self[range];
+        self.view_of(&self[range])
+    }
+
+    /// [`Text::view`] of some of its own bytes.
+    #[inline]
+    fn view_of(&self, part: &[u8]) -> Self {
         // A view takes as much memory as this many bytes do, and holds the whole text.
         if part.len() <= size_of::<Object<View>>() - size_of::<Object<Bytes>>() {
             return Self::of(part);
@@ -308,6 +326,67 @@ impl Text {
         let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len(), hash: AtomicU64::new(0) };
 
         Self(Reference::tabled(&VIEW, View { bytes, of: self.owner().clone() }))
+    }
+
+    /// The text of `part`, some of this one's bytes: this one where that is all of them, a copy of a few, and else a view.
+    #[must_use]
+    pub(crate) fn part(&self, part: &[u8]) -> Self {
+        if part.len() == self.len() {
+            return self.clone();
+        }
+        // A view holds all of this text, so it is one of most of it alone.
+        if part.len() <= SHORT || part.len() < self.len() / 4 {
+            return Self::new_of(part);
+        }
+
+        self.view_of(part)
+    }
+
+    /// A text with a copy of the bytes, however many there are.
+    fn new_of(bytes: &[u8]) -> Self {
+        if bytes.len() > WHOLE_MOST { Self::buffered(bytes.to_vec()) } else { Self::of(bytes) }
+    }
+
+    /// The parts of the text between each `byte`.
+    pub(crate) fn cut(&self, byte: u8) -> Vec<Self> {
+        let bytes: &[u8] = self;
+        // They are counted first, because most texts have few parts, which then take no more room than they need.
+        let mut parts = Vec::with_capacity(bytes.iter().filter(|&&held| held == byte).count() + 1);
+        let mut start = 0;
+        loop {
+            let end = find_byte(bytes, start, byte);
+            parts.push(Self::new_of(&bytes[start..end]));
+            if end == bytes.len() {
+                return parts;
+            }
+            start = end + 1;
+        }
+    }
+
+    /// The texts one after another, with `separator` between each two.
+    pub(crate) fn joined(separator: &[u8], pieces: &[Self]) -> Self {
+        let Some((first, rest)) = pieces.split_first() else {
+            return Self::of(b"");
+        };
+        let length = pieces.iter().map(|piece| piece.len()).sum::<usize>() + separator.len() * rest.len();
+
+        // SAFETY: the bytes written are those this counted.
+        unsafe {
+            Self::written(length, |mut to| {
+                let mut put = |bytes: &[u8]| {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+                    to = to.add(bytes.len());
+                };
+                put(first);
+                for piece in rest {
+                    match separator {
+                        &[byte] => put(&[byte]),
+                        separator => put(separator),
+                    }
+                    put(piece);
+                }
+            })
+        }
     }
 
     /// The text whose bytes these are.
@@ -651,6 +730,35 @@ pub extern "C" fn sharp_text_line_after(text: ManuallyDrop<Text>, end: i64) -> i
         Some([b'\r', b'\n', ..]) => end + 2,
         Some(_) => end + 1,
     }
+}
+
+/// [`sharp_text_part`], in the memory of `last` where nobody else holds that one and it is as large.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_next_part(
+    text: ManuallyDrop<Text>,
+    start: i64,
+    end: i64,
+    last: ManuallyDrop<Option<Text>>,
+) -> Text {
+    let bytes = text.get(start as usize..end as usize).unwrap_or_default();
+    if let Some(last) = &*last
+        && last.holders() == 1
+        && last.is_whole()
+        && bytes.len() <= SHORT
+        && bytes.len().div_ceil(8) == last.len().div_ceil(8)
+    {
+        // SAFETY: the text has one holder, which gives it up, and room for as many words.
+        unsafe {
+            let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
+            write_words(bytes, object.add(1).cast());
+            (*object).body.length = bytes.len();
+            *(*object).body.hash.get_mut() = 0;
+        }
+
+        return last.clone();
+    }
+
+    sharp_text_part(text, start, end)
 }
 
 /// The bytes of `text` from `start` to `end`.

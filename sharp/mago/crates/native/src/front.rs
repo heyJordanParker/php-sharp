@@ -7475,13 +7475,33 @@ impl<'program, 'check> Front<'program, 'check> {
         let zone = zone.filter(|_| owner == b"TimeZone");
         // What `Query` asks PHP's `parse_str`.
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
+        // The number a text writes, which `Int` and `Float` find by a pattern and then digit by digit.
+        let number = match (owner, method.name) {
+            (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
+            (b"Float", b"read") => Some(("sharp_float_read", Type::Float)),
+            _ => None,
+        };
+        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns))).or(number);
         let native = native.filter(|_| self.checked.file().is_standard_library);
         let statements = match method.body {
             _ if let Some((symbol, gives)) = native => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
+                let given = mir::Expression::Runtime(symbol, gives, values);
+                // A `float?` comes from the runtime as a `float`, and null as the one that is not equal to itself.
+                if gives == Type::Float && returns == Some(Type::MaybeFloat) {
+                    let read = body.temporary(Type::Float);
+                    let local = || Box::new(mir::Expression::Local(read));
+                    let there = mir::Expression::Binary(mir::Binary::Equal, Type::Float, local(), local());
+                    let some = Box::new(mir::Expression::Some(local()));
+                    let none = Box::new(mir::Expression::Null(Type::MaybeFloat));
 
-                vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
+                    vec![
+                        mir::Statement::Set(read, given),
+                        mir::Statement::Return(Some(mir::Expression::Conditional(Box::new(there), some, none))),
+                    ]
+                } else {
+                    vec![mir::Statement::Return(Some(given))]
+                }
             }
             _ if initial => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();

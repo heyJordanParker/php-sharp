@@ -70,6 +70,11 @@ impl Front<'_, '_> {
         let part = asked("sharp_text_part", Type::Text, vec![local(text), local(start), local(end)]);
         let mut turn = vec![mir::Statement::Set(end, ends)];
         self.bind(body, each, vec![(Type::Text, part)], &mut turn)?;
+        // The part of the turn before goes, and where nobody kept it, the next one takes its place.
+        if let Some(mir::Statement::Set(held, mir::Expression::Runtime(symbol, _, taken))) = turn.last_mut() {
+            *symbol = "sharp_text_next_part";
+            taken.push(mir::Expression::Replace(*held, Box::new(mir::Expression::Null(Type::Text))));
+        }
         turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
         body.scopes.pop();
         written.push(mir::Statement::Set(text, cut.text));

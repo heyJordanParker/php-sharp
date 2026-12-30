@@ -473,6 +473,10 @@ where
     if encoding.width() != 0 {
         return text.len() / encoding.width();
     }
+    // Most texts have a byte for each character, which takes no mark to know.
+    if encoding.kind() & UTF8_ITSELF != 0 && text.is_ascii() {
+        return text.len();
+    }
     if let Some(valid) = valid_utf8(chars, encoding) {
         return valid.chars().count();
     }

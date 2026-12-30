@@ -525,7 +525,7 @@ mod text {
     }
 
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
-        List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
+        List::new(parts.into_iter().map(Text::of).collect())
     }
 
     // What `Sharp.Time.TimeZone` asks PHP's `DateTimeZone`. A `TimeZone` holds only names that say a zone.
@@ -663,12 +663,12 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
-        Text::new(string::substr(&text, from, None).to_vec())
+        text.part(string::substr(&text, from, None))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
-        Text::new(string::substr(&text, from, Some(length)).to_vec())
+        text.part(string::substr(&text, from, Some(length)))
     }
 
     #[unsafe(no_mangle)]
@@ -696,17 +696,17 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
-        Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+        text.part(quietly(|warn| string::trim(&text, None, warn)))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_characters(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::trim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::trim(&text, Some(&characters), warn)))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_ltrim_characters(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::ltrim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::ltrim(&text, Some(&characters), warn)))
     }
 
     /// PHP's `str_split`: each byte of the text.
@@ -737,7 +737,7 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::rtrim(&text, Some(&characters), warn)))
     }
 
     #[unsafe(no_mangle)]
@@ -915,18 +915,20 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_implode(separator: Taken, pieces: ManuallyDrop<List<Text>>) -> Text {
-        let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
-
-        Text::new(string::implode(&separator, &pieces))
+        Text::joined(&separator, &pieces)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_explode_all(separator: Taken, text: Taken) -> List<Text> {
-        texts(string::explode(&separator, &text, i64::MAX).unwrap_or_default())
+        sharp_explode(separator, text, i64::MAX)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_explode(separator: Taken, text: Taken, limit: i64) -> List<Text> {
+        if let (&[byte], i64::MAX) = (&**separator, limit) {
+            return List::new(text.cut(byte));
+        }
+
         texts(string::explode(&separator, &text, limit).unwrap_or_default())
     }
 
@@ -1438,5 +1440,83 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
+    if crate::value::Chars::utf8(&**bytes).is_some() {
+        return Text::clone(&bytes);
+    }
     Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
+}
+
+/// An `int?` as compiled code holds it.
+#[repr(C)]
+pub struct MaybeInt {
+    int: i64,
+    there: bool,
+}
+
+/// The `int` that `text` writes in `radix`, from 2 to 36, after a sign or none, or null where it writes none or one that
+/// is out of range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeInt {
+    let none = MaybeInt { int: 0, there: false };
+    let (below, digits) = match &**text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() {
+        return none;
+    }
+    // It counts down, since the smallest `int` has no counterpart above zero.
+    let mut int = 0_i64;
+    for &byte in digits {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'z' => byte - b'a' + 10,
+            b'A'..=b'Z' => byte - b'A' + 10,
+            _ => return none,
+        };
+        let digit = i64::from(digit);
+        if digit >= radix {
+            return none;
+        }
+        let Some(next) = int.checked_mul(radix).and_then(|int| int.checked_sub(digit)) else {
+            return none;
+        };
+        int = next;
+    }
+    if below {
+        return MaybeInt { int, there: true };
+    }
+
+    int.checked_neg().map_or(none, |int| MaybeInt { int, there: true })
+}
+
+/// The `float` that `text` writes in decimal, or `NaN` where it writes none or one that is out of range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
+    let digits = |bytes: &[u8]| bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let bytes: &[u8] = &text;
+    let unsigned = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
+    let whole = digits(unsigned);
+    let mut rest = &unsigned[whole..];
+    let mut written = whole > 0;
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let places = digits(fraction);
+        written = places > 0;
+        rest = &fraction[places..];
+    }
+    if let Some(exponent) = rest.strip_prefix(b"e").or_else(|| rest.strip_prefix(b"E")) {
+        let exponent = exponent.strip_prefix(b"-").or_else(|| exponent.strip_prefix(b"+")).unwrap_or(exponent);
+        let places = digits(exponent);
+        written &= places > 0;
+        rest = &exponent[places..];
+    }
+    if !written || !rest.is_empty() {
+        return f64::NAN;
+    }
+
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|float| float.is_finite())
+        .unwrap_or(f64::NAN)
 }

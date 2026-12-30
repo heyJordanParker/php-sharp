@@ -1288,6 +1288,19 @@ fn chain_of(hash: u64, chains: usize) -> usize {
     hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
 }
 
+/// How many chains a table with room for as many entries has. In a large one each chain start is read from far away, so
+/// it has two for each entry, and few chains are longer than one.
+#[inline]
+const fn heads_of(room: usize) -> usize {
+    if room < 64 { room } else { room * 2 }
+}
+
+/// How many entries a table with as many chains has room for.
+#[inline]
+const fn room_of(heads: usize) -> usize {
+    if heads < 128 { heads } else { heads / 2 }
+}
+
 impl Entries {
     /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
     #[inline]
@@ -1336,7 +1349,7 @@ impl Entries {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
-        if self.listed.len() == self.heads.len() {
+        if self.listed.len() == room_of(self.heads.len()) {
             self.make_room();
         }
         let chain = self.chain(hash);
@@ -1357,8 +1370,8 @@ impl Entries {
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
-            let room = (self.heads.len() * 2).max(LEAST);
-            self.heads.resize(room, END);
+            let room = (room_of(self.heads.len()) * 2).max(LEAST);
+            self.heads.resize(heads_of(room), END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
@@ -2072,7 +2085,7 @@ impl Keyed {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
-            table.heads = vec![END; room];
+            table.heads = vec![END; heads_of(room)];
             table.listed.change(|listed| listed.reserve_exact(room));
         }
     }
@@ -2092,7 +2105,7 @@ impl Keyed {
         let table = self.own();
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; room];
+        table.heads = vec![END; heads_of(room)];
         table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
