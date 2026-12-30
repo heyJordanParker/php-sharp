@@ -8925,6 +8925,42 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(held, Some(Concrete::Map(_, value)) if matches!(*value, Concrete::Nullable(_)))
     }
 
+    /// `Internal.compare` of two values of one type that has an order of its own: a tuple, or an object, which its class's
+    /// `operator <=>` orders, either of which may be null.
+    fn key_order(
+        &self,
+        body: &mut Body<'_>,
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let [Argument::Positional(left), Argument::Positional(right)] = arguments.arguments.as_slice() else {
+            return Ok(None);
+        };
+        let concrete =
+            |side: &Expression<'_>| self.concrete(self.checked.types().expression_type(side), body.arguments);
+        let Some(key) = concrete(left.value).filter(|key| concrete(right.value).as_ref() == Some(key)) else {
+            return Ok(None);
+        };
+        if matches!(key, Concrete::Value(_)) {
+            return Ok(None);
+        }
+        let tables = body.tables;
+        let operator = |instance: &Instance| {
+            self.method_of(tables, instance, COMPARISON, Vec::new()).map(|signature| signature.id)
+        };
+        let kind = key.kind();
+        let [one, other] = [body.temporary(kind), body.temporary(kind)];
+        let Some(order) =
+            body.tables.order(&key, mir::Expression::Local(one), mir::Expression::Local(other), &operator)
+        else {
+            return Ok(None);
+        };
+        let left = mir::Expression::Assign(one, Box::new(self.expression_as(body, left.value, Some(kind))?));
+        let right = mir::Expression::Assign(other, Box::new(self.expression_as(body, right.value, Some(kind))?));
+        let compared = mir::Expression::Then(Box::new(right), Box::new(order));
+
+        Ok(Some(mir::Expression::Then(Box::new(left), Box::new(compared))))
+    }
+
     /// The key the function of a `sortedBy` gives, when an order of its own orders it: a tuple, or an object, which its
     /// class's `operator <=>` orders, either of which may be null.
     fn ordered_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Concrete> {
@@ -12243,6 +12279,11 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 builtin = builtins::PACK_INTS;
                 variadic = Some(Type::Int);
+            }
+            if builtin.symbol == "sharp_compare"
+                && let Some(order) = self.key_order(body, arguments)?
+            {
+                return Ok(order);
             }
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
