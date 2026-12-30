@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -1356,6 +1356,246 @@ quick cleans up
 quick
 OUTPUT
 echo "The native program's requests ran at once as expected."
+}
+
+waits() {
+# Spec section 34's waits, and a static's: a chain of calls enters its own `synchronized` object again, another waits
+# its turn, and a wait that would never end throws `DeadlockError`. A `static lazy` that threw computes on its next read.
+cd "$project"
+"$sharp" new console waits-app
+cd waits-app
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    internal static string lines { get; set; } = "";
+}
+SHARP
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+internal synchronized class Desk
+{
+    internal async void twice(Clock clock)
+    {
+        await this.step(clock, "a");
+        await this.step(clock, "b");
+    }
+
+    internal async int step(Clock clock, string name)
+    {
+        Log.lines += `${name} in\n`;
+        await clock.sleep(Duration.ofMilliseconds(10));
+        Log.lines += `${name} out\n`;
+
+        return 1;
+    }
+
+    internal async int after(Clock clock, Desk other)
+    {
+        await clock.sleep(Duration.ofMilliseconds(10));
+
+        return await other.step(clock, "other");
+    }
+}
+SHARP
+cat > app/Table.sharp <<'SHARP'
+namespace App;
+
+internal class Table
+{
+    internal static lazy int size => Table.size + 1;
+}
+SHARP
+cat > app/Left.sharp <<'SHARP'
+namespace App;
+
+internal class Left
+{
+    internal static lazy int value => Right.value + 1;
+}
+SHARP
+cat > app/Right.sharp <<'SHARP'
+namespace App;
+
+internal class Right
+{
+    internal static lazy int value => Left.value + 1;
+}
+SHARP
+cat > app/Rate.sharp <<'SHARP'
+namespace App;
+
+internal class Rate
+{
+    private static int tries = 0;
+
+    internal static lazy int value => Rate.load();
+
+    private static int load()
+    {
+        Rate.tries += 1;
+        if (Rate.tries == 1) {
+            throw new InvalidOperationException("not yet");
+        }
+
+        return 6 + Rate.tries;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(private Console console, private Clock clock) {}
+
+    public async void main()
+    {
+        const desk = new Desk();
+        await desk.twice(this.clock);
+        await Async.parallel(desk.step(this.clock, "x"), desk.step(this.clock, "y"));
+        const second = new Desk();
+        try {
+            await Async.parallel(desk.after(this.clock, second), second.after(this.clock, desk));
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        await desk.step(this.clock, "free");
+        this.console.writeLine(Log.lines);
+        try {
+            this.console.writeLine(`${Table.size}`);
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            this.console.writeLine(`${Left.value}`);
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            this.console.writeLine(`${Rate.value}`);
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(`${Rate.value} ${Rate.value}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/waiting" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$(timeout 30 "$project/waiting")"
+expected='Deadlock: `Desk` waits for `Desk`, which is held by a call that waits for `Desk`.
+a in
+a out
+b in
+b out
+x in
+x out
+y in
+y out
+free in
+free out
+
+Deadlock: `Table.size` reads itself while it is computed.
+Deadlock: `Left.value` reads itself while it is computed.
+not yet
+8 8'
+if [[ $output != "$expected" ]]; then
+  echo "The native program's waits printed: $output" >&2
+  exit 1
+fi
+echo "The native program's waits ran as expected."
+
+# Across two requests: one holds a `synchronized` object and then reads a `static lazy` another computes, which waits for
+# that object.
+(cd .. && "$sharp" new web mixed-app)
+cd ../mixed-app
+rm -r app/Home tests
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+internal synchronized class Desk
+{
+    internal async string hold(Clock clock)
+    {
+        Count.holding = true;
+        await clock.sleep(Duration.ofMilliseconds(500));
+        try {
+            return `${Count.value}`;
+        } catch (DeadlockError error) {
+            return error.getMessage();
+        }
+    }
+
+    internal int count() => 7;
+}
+SHARP
+cat > app/Count.sharp <<'SHARP'
+namespace App;
+
+internal class Count
+{
+    internal static Desk desk { get; } = new Desk();
+    internal static bool holding { get; set; } = false;
+
+    internal static lazy int value => Count.desk.count();
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+
+public class Web
+{
+    public Web(private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        if (context.request.url.contains("/holding")) {
+            context.response.write(`${Count.holding}`);
+        } else if (context.request.url.contains("/hold")) {
+            context.response.write(await Count.desk.hold(this.clock));
+        } else {
+            context.response.write(`${Count.value}`);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/mixed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo mixed-address
+"$project/mixed" --listen 127.0.0.1:0 > mixed-address &
+local server=$! address holding
+read -r -t 30 _ _ _ address < mixed-address
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/hold" > held &
+holding=$!
+# The request of `/count` comes once the first holds the object, well before its sleep ends.
+local counted ask
+for ((ask = 0; ask < 200; ask++)); do
+  [[ $("$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/holding") == true ]] && break
+done
+counted="$("$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/count")"
+wait "$holding"
+kill "$server"
+wait "$server"
+if [[ $(<held) != 'Deadlock: `Desk` waits for `Count.value`, which is held by a call that waits for `Desk`.' ||
+  $counted != 7 ]]; then
+  echo "The native web program's waits answered: $(<held) and $counted" >&2
+  exit 1
+fi
+echo "The native web program ended the wait of two requests for each other."
 }
 
 statics() {
