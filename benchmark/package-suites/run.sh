@@ -56,7 +56,8 @@ if os.path.exists(installed):
 PYTHON
 python3 -I "$scripts/suite.py" vendor/under/test/tests app/Harness/Suite.php
 system="$(RUSTUP_HOME="$root/sharp/build/rustup" rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained"
-"$sharp" debug native "$work/native" --runtime "$runtime" --system "$system"
+TIMEFORMAT='compiled in %R s, with %U user and %S system processor seconds'
+time "$sharp" debug native "$work/native" --runtime "$runtime" --system "$system"
 # A test reads its data by a path from the package's folder, where its suite runs on the engine. Copied once the program
 # is built, so the build reads none of it.
 python3 -I - "$package" <<'PYTHON'
