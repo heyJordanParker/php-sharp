@@ -2792,7 +2792,7 @@ impl Tables {
             mir::Statement::Throw(mir::Expression::Exception(mir::Exception::InvalidOperation, message))
         };
         let text = |key: Type| match key {
-            Type::Int => Some(false),
+            Type::Int | Type::Object => Some(false),
             Type::Text => Some(true),
             _ => None,
         };
@@ -3638,7 +3638,7 @@ impl Tables {
     /// value is added, so the group is added to in place.
     fn group(&self, element: Type, kind: Type, given: Type) -> Option<mir::FunctionId> {
         let text = match given {
-            Type::Int => false,
+            Type::Int | Type::Object => false,
             Type::Text => true,
             _ => return None,
         };
@@ -3656,25 +3656,30 @@ impl Tables {
                 given,
             ))
         };
-        let taken = mir::Statement::If {
-            condition: mir::Expression::Has(read(result), read(key), given),
-            then: vec![
-                mir::Statement::Set(members, mir::Expression::Lookup(read(result), read(key), given, group)),
-                put(empty()),
-            ],
-            otherwise: vec![mir::Statement::Set(members, empty())],
-        };
+        // The table gets the group back once it has the element, so nothing copies it.
+        let taken = [
+            mir::Statement::Set(
+                members,
+                mir::Expression::Take(Box::new(mir::Place::Local(result)), read(key), Some(given), group),
+            ),
+            mir::Statement::If {
+                condition: mir::Expression::IsNull(read(members)),
+                then: vec![mir::Statement::Set(members, empty())],
+                otherwise: Vec::new(),
+            },
+        ];
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let count = Box::new(mir::Expression::Count(read(list)));
         let each = mir::Statement::Loop {
             condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
-            body: vec![
+            body: [
                 mir::Statement::Set(held, mir::Expression::Index(read(list), read(index), element)),
                 mir::Statement::Set(key, mir::Expression::Invoke(0, Some(given), vec![*read(function), *read(held)])),
-                taken,
-                mir::Statement::Append(mir::Place::Local(members), *read(held)),
-                put(*read(members)),
-            ],
+            ]
+            .into_iter()
+            .chain(taken)
+            .chain([mir::Statement::Append(mir::Place::Local(members), *read(held)), put(*read(members))])
+            .collect(),
             step: vec![mir::Statement::Set(index, next)],
             test_first: true,
         };
@@ -12705,6 +12710,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     mir::Expression::Call(walk, vec![keys, function, *table])
                 }
                 (b"union" | b"intersect" | b"subtract" | b"isSubsetOf", None, [other]) => {
+                    if self.keyed_by_members(body, object) {
+                        return self.refuse(expression, "This method of a `Set` of these values");
+                    }
                     let set = Type::Table { text: key == Type::Text, values: mir::Element::Word };
                     let other = self.expression_as(body, other, Some(set))?;
                     let keys = |table| mir::Expression::Keys(Box::new(table), key, None);
@@ -13814,6 +13822,7 @@ impl<'program, 'check> Front<'program, 'check> {
             return Ok(mir::Expression::Call(sort, vec![source.clone()]));
         }
         let walk = match argument {
+            _ if self.keyed_by_members(body, expression) => None,
             Some((kind, given)) if name == b"groupBy" => body.tables.group(element, kind, given),
             _ => body.tables.walk(name, element, argument, None),
         };

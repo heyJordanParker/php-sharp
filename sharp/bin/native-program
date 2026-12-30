@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5727,6 +5727,211 @@ word 0 34 99, word 1 33 97, word 2 33 98
 [«tea»] [«tea»] [«tea] [«tea»] [«tea»]
 OUTPUT
 echo "a list is taken out of its map"
+}
+
+nested_lists() {
+# Lists of objects that change where they lie in another list
+cd "$project"
+"$sharp" new console nested-lists-app
+cd nested-lists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.SortedMap;
+import Sharp.Collections.SortedSet;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<List<Pin>> board = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const seats = new SortedSet<Seat>();
+        for (let index = 0; index < 3000; index++) {
+            seats.add(new Seat(index * 7919 % 97, index % 31));
+        }
+        this.console.writeLine(`${seats.count()} ${seats.first().row} ${seats.last().number}`);
+        this.console.writeLine(`${seats.ceiling(new Seat(50, 99))?.row ?? -1} ${seats.floor(new Seat(50, 99))?.number ?? -1}`);
+        for (let index = 0; index < 2900; index++) {
+            seats.remove(new Seat(index * 7919 % 97, index % 31));
+        }
+        this.console.writeLine(seats.toList().slice(0, 5).map((Seat seat) => `${seat.row}/${seat.number}`).join(" "));
+
+        const names = new SortedMap<string, Seat>();
+        for (let index = 0; index < 900; index++) {
+            names[`name ${index * 331 % 700}`] = new Seat(index, index);
+        }
+        this.console.writeLine(`${names.count()} ${names.keys()[3]} ${names.values()[3].row}`);
+
+        for (let row = 0; row < 4; row++) {
+            List<Pin> pins = [];
+            for (let place = 0; place < 3; place++) {
+                pins.add(new Pin(`${row}-${place}`));
+            }
+            this.board.add(pins);
+        }
+        const before = this.board[1];
+        const extra = new Pin("extra");
+        extra.meet(extra);
+        const row = 1;
+        this.board[row].add(extra);
+        this.board[row][0] = extra;
+        this.board[row][2].hits++;
+        this.console.writeLine(`${before.count()} ${this.board[1].count()} ${before[0].name} ${this.board[1][0].name}`);
+        this.console.writeLine(`${before[2].hits} ${this.board[1].last().near.count()}`);
+
+        List<List<Seat>> plans = [];
+        plans.add([new Seat(1, 1)]);
+        plans.add([new Seat(2, 2), new Seat(2, 3)]);
+        const kept = plans[0];
+        const at = 0;
+        plans[at].add(new Seat(1, 2));
+        plans[at].insert(0, new Seat(0, 0));
+        plans[at][1] = new Seat(5, 5);
+        plans[1].removeAt(0);
+        this.console.writeLine(plans.map((List<Seat> plan) => plan.map((Seat seat) => `${seat.row}/${seat.number}`).join(" ")).join(", "));
+        this.console.writeLine(`${kept.count()} ${kept[0].row}`);
+
+        List<List<[string, int]>> pairs = [[["a", 1]], []];
+        pairs[at].add(["b", 2]);
+        pairs[1].add(["c", 3]);
+        this.console.writeLine(pairs.map((List<[string, int]> held) => held.map(([string, int] one) => `${one[0]}${one[1]}`).join("")).join(" "));
+
+        List<List<List<int>>> deep = [[[1], [2]], [[3]]];
+        deep[at].add([4, 5]);
+        this.console.writeLine(`${deep[0].count()} ${deep[0][2][1]}`);
+    }
+}
+SHARP
+cat > app/Pin.sharp <<'SHARP'
+namespace App;
+
+internal class Pin
+{
+    internal int hits { get; set; } = 0;
+
+    internal List<Pin> near { get; private set; } = [];
+
+    internal Pin(
+        internal string name { get; },
+    ) {}
+
+    internal void meet(Pin other)
+    {
+        this.near.add(other);
+    }
+}
+SHARP
+cat > app/Seat.sharp <<'SHARP'
+namespace App;
+
+internal struct Seat
+{
+    internal Seat(
+        internal int row { get; },
+        internal int number { get; },
+    ) {}
+
+    public static int operator <=>(Seat a, Seat b) =>
+        a.row == b.row ? a.number <=> b.number : a.row <=> b.row;
+
+    public static bool operator ==(Seat a, Seat b) => a.row == b.row && a.number == b.number;
+
+    public int hash() => this.row * 100 + this.number;
+}
+SHARP
+"$sharp" debug native "$project/nested-lists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/nested-lists" > nested-lists.out
+diff - nested-lists.out <<'OUTPUT'
+3000 0 30
+51 30
+0/27 1/1 2/6 3/7 4/12
+700 name 100 400
+3 4 1-0 extra
+1 1
+0/0 5/5 1/2, 2/3
+1 1
+a1b2 c3
+3 5
+OUTPUT
+echo "a list of objects changes in the list that holds it"
+}
+
+object_groups() {
+# Lists that are grouped by an enum, by a struct and by neither
+cd "$project"
+"$sharp" new console object-groups-app
+cd object-groups-app
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+internal struct Card
+{
+    internal Card(
+        internal Suit suit { get; },
+        internal int rank { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const suits = [Suit.Hearts, Suit.Spades, Suit.Clubs];
+        List<Card> cards = [];
+        for (let index = 0; index < 20; index++) {
+            cards.add(new Card(suits[index * 5 % 3], index % 7));
+        }
+        for (const [suit, held] of cards.groupBy((Card card) => card.suit)) {
+            this.console.writeLine(`${suit.name} ${held.count()} ${held.sumOf((Card card) => card.rank)}`);
+        }
+        const same = cards.groupBy((Card card) => card);
+        this.console.writeLine(`${same.count()} ${same[new Card(Suit.Hearts, 0)]?.count() ?? 0}`);
+        const bySuit = cards.associateBy((Card card) => card.suit);
+        this.console.writeLine(`${bySuit.count()} ${bySuit[Suit.Clubs]?.rank ?? -1}`);
+        const ranks = same.groupBy((List<Card> held) => held[0].suit);
+        this.console.writeLine(`${ranks.count()} ${ranks[Suit.Spades]?.count() ?? 0}`);
+        const unique = cards.map((Card card) => card.suit).toSet();
+        this.console.writeLine(`${unique.count()} ${unique.contains(Suit.Clubs)}`);
+    }
+}
+SHARP
+cat > app/Suit.sharp <<'SHARP'
+namespace App;
+
+internal enum Suit
+{
+    case Hearts;
+    case Spades;
+    case Clubs;
+}
+SHARP
+"$sharp" debug native "$project/object-groups" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/object-groups" > object-groups.out
+diff - object-groups.out <<'OUTPUT'
+Hearts 7 21
+Clubs 7 21
+Spades 6 15
+20 1
+3 5
+3 6
+3 true
+OUTPUT
+echo "a list is grouped by an object"
 }
 
 text_parse() {

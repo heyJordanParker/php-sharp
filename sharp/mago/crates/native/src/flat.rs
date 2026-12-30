@@ -1523,6 +1523,9 @@ impl Flattens {
         let Some(keys) = known.element else {
             return false;
         };
+        if self.are_themselves(keys, classes) {
+            return !std::mem::replace(&mut self.know(keys).pinned, true);
+        }
         for class in self.know(keys).classes.clone() {
             let Some((equals, hash)) = classes[class].keyed.filter(|_| self.plain_keys[class]) else {
                 self.know(node).pinned = true;
@@ -1534,6 +1537,13 @@ impl Flattens {
         }
 
         changed
+    }
+
+    /// Whether each object of the node is a key of its own, as the case of an enum is: its class has no `==`.
+    fn are_themselves(&self, node: Node, classes: &[Class]) -> bool {
+        let known = &self.known[self.root(node)];
+
+        !known.arrives && !known.classes.is_empty() && known.classes.iter().all(|class| classes[*class].keyed.is_none())
     }
 
     /// [`Self::moves`] once the walk is done, which says whether that changed anything.
@@ -1622,6 +1632,9 @@ impl Flattens {
             return None;
         }
         let (key, keyed, leads) = match table.key.unwrap_or(Type::Int) {
+            Type::Object if known.element.is_some_and(|keys| self.are_themselves(keys, classes)) => {
+                (Type::Object, None, true)
+            }
             Type::Object => {
                 let element = known.element.filter(|element| !self.is_nullable(*element))?;
                 let class = self.class_of(element)?;
