@@ -3231,7 +3231,7 @@ class Kept
 }
 
 #[test]
-fn a_package_s_reference_into_an_entry_of_a_nested_array_is_written_through() -> Result<(), Box<dyn std::error::Error>> {
+fn a_package_s_reference_into_a_nested_entry_is_written_through() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
 class Kept
