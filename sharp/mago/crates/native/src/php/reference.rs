@@ -342,7 +342,7 @@ impl Front<'_> {
     /// The statements that bind the loop's variable to the entry of the array the loop walks, which the loop's own
     /// variable named: that array is the loop's alone, so its entries are shared in the local that holds it.
     pub(super) fn bound_own_entry(
-        &mut self,
+        &self,
         body: &mut Body,
         each: &Foreach<'_>,
         name: &[u8],
