@@ -23,6 +23,7 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::walk::Node;
+use crate::walk::each;
 use crate::walk::each_in;
 
 /// The class and the index of each field that is written while a function runs, after its object is made.
@@ -168,6 +169,63 @@ fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
         ) => local_of(place).into_iter().for_each(changed),
         _ => {}
     }
+}
+
+/// The locals whose list every turn of the loop writes an element of, and that no turn gives another holder.
+pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[Statement]) -> Vec<Local> {
+    let mut written: Vec<Local> = Vec::new();
+    for statement in body {
+        let Statement::Evaluate(expression) = statement else {
+            // A turn that ends early writes nothing after it.
+            if matches!(statement, Statement::Set(..) | Statement::Append(..)) {
+                continue;
+            }
+            break;
+        };
+        let mut inner = expression;
+        while let Expression::At(_, within) = inner {
+            inner = within;
+        }
+        if let Expression::SetElement(place, ..) = inner
+            && let Some(local) = local_of(place)
+            && !written.contains(&local)
+        {
+            written.push(local);
+        }
+    }
+    if written.is_empty() {
+        return written;
+    }
+    // How often each is named, less how often what names it only reads the list.
+    let mut kept = vec![0_isize; written.len()];
+    let mut look = |node: Node<'_>| {
+        let at = |local: &Local| written.iter().position(|found| found == local);
+        match node {
+            Node::Expression(Expression::Local(local)) => {
+                if let Some(at) = at(local) {
+                    kept[at] += 1;
+                }
+            }
+            Node::Expression(Expression::Index(list, ..) | Expression::Find(list, ..) | Expression::Count(list)) => {
+                if let Expression::Local(local) = &**list
+                    && let Some(at) = at(local)
+                {
+                    kept[at] -= 1;
+                }
+            }
+            Node::Expression(Expression::SetElement(..)) | Node::Statement(Statement::Append(..)) => {}
+            _ => changed_by(node, &mut |local| {
+                if let Some(at) = at(&local) {
+                    kept[at] += 1;
+                }
+            }),
+        }
+    };
+    each(condition, &mut look);
+    each_in(body, &mut look);
+    each_in(step, &mut look);
+
+    written.into_iter().zip(kept).filter(|(_, kept)| *kept == 0).map(|(local, _)| local).collect()
 }
 
 /// How the function uses each of its locals.

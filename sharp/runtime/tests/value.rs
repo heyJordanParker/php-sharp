@@ -4,7 +4,6 @@ use sharp_runtime::value::Held;
 use sharp_runtime::value::List;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
-use sharp_runtime::value::sharp_list_add_mixed;
 use sharp_runtime::value::sharp_list_extend_mixed;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
@@ -54,9 +53,7 @@ fn a_list_of_any_values_takes_the_values_of_another_and_holds_them_too() {
     let mut list = List::<Held>::new(Vec::new());
     let mut more = List::<Held>::new(Vec::new());
     for value in [Mixed::String(text.clone()), Mixed::Int(2)] {
-        let slot = value.into_slot();
-        // SAFETY: the list becomes the holder of the value the slot holds.
-        unsafe { sharp_list_add_mixed(&mut more, &raw const slot) };
+        more.add(Held::from(value));
     }
 
     let more = ManuallyDrop::new(more);

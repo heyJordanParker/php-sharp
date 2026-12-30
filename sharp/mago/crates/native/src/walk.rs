@@ -114,7 +114,8 @@ fn each_place<'body>(place: &'body Place, found: &mut dyn FnMut(Node<'body>)) {
     }
 }
 
-fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
+/// [`each_in`] of one expression.
+pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
     found(Node::Expression(expression));
     match expression {
         Expression::Int(_)

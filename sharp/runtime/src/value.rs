@@ -797,8 +797,9 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, header.table),
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
+        offset_of!(Object<Elements<u64>>, body.capacity),
     ],
-    size: None,
+    size: Some(size_of::<Object<Elements<u64>>>()),
 };
 
 impl<T> Elements<T> {
@@ -956,6 +957,22 @@ impl<T: 'static> List<T> {
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
     }
 
+    /// The list with one holder and room for one more element: a copy of one with other holders.
+    fn with_room(mut self) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            let mut copy = Vec::with_capacity(self.len() + self.len().max(4));
+            copy.extend_from_slice(&self);
+
+            return Self::new(copy);
+        }
+        self.change(|held| held.reserve(1));
+
+        self
+    }
+
     /// Adds `element` at the end. A list with other holders becomes a copy first, which they don't see change.
     pub fn add(&mut self, element: T)
     where
@@ -1048,6 +1065,12 @@ impl Held {
     }
 }
 
+impl From<Mixed> for Held {
+    fn from(value: Mixed) -> Self {
+        Self(value.into_slot())
+    }
+}
+
 impl Clone for Held {
     fn clone(&self) -> Self {
         Self::taking(self.0)
@@ -1083,28 +1106,6 @@ pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_clear_mixed(list: &mut List<Held>) {
     list.change(Vec::clear);
-}
-
-/// Adds a value of any type to the list the slot holds, which becomes its holder.
-///
-/// # Safety
-///
-/// `value` points at a value the caller gives up.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *const Slot) {
-    // SAFETY: the caller's contract above.
-    list.add(Held(unsafe { value.read() }));
-}
-
-/// Replaces a value at an index the list the slot holds has, which becomes the holder of the new one.
-///
-/// # Safety
-///
-/// `value` points at a value the caller gives up.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
-    // SAFETY: the caller's contract above.
-    list.set(index, Held(unsafe { value.read() }));
 }
 
 /// Adds each value of `more` to the list the slot holds, which holds each one too.
@@ -1162,38 +1163,31 @@ pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<
     List::new([&*left, &*right].concat())
 }
 
-/// Adds an `int`, or the bits of a `float`, to the list the slot holds.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_word(list: &mut List<i64>, value: i64) {
-    list.add(value);
+/// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, and the
+/// same with room for one more element.
+macro_rules! changes {
+    ($($element:ty: $own:ident $grow:ident,)*) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $own(mut list: List<$element>) -> List<$element> {
+                list.own();
+
+                list
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $grow(list: List<$element>) -> List<$element> {
+                list.with_room()
+            }
+        )*
+    };
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_byte(list: &mut List<bool>, value: bool) {
-    list.add(value);
-}
-
-/// Adds an object to the list the slot holds, which becomes its holder.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_reference(list: &mut List<Reference>, value: Reference) {
-    list.add(value);
-}
-
-/// Replaces the `int`, or the bits of a `float`, at an index the list the slot holds has.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_word(list: &mut List<i64>, index: usize, value: i64) {
-    list.set(index, value);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: usize, value: bool) {
-    list.set(index, value);
-}
-
-/// Replaces an object at an index the list the slot holds has, which becomes the holder of the new one.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: usize, value: Reference) {
-    list.set(index, value);
+changes! {
+    i64: sharp_list_own_words sharp_list_grow_words,
+    bool: sharp_list_own_bytes sharp_list_grow_bytes,
+    Reference: sharp_list_own_references sharp_list_grow_references,
+    Held: sharp_list_own_mixed sharp_list_grow_mixed,
 }
 
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
@@ -2365,14 +2359,6 @@ unsafe fn slot(values: *const Slot, index: usize) -> Slot {
 
     // SAFETY: the slot is there to read.
     unsafe { value.read() }
-}
-
-/// The slot of the `List` at `index`, inside the `List`, which becomes a copy first when it has other holders.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_element(list: &mut List<Reference>, index: i64) -> *mut Reference {
-    let index = usize::try_from(index).unwrap_or(usize::MAX);
-
-    &raw mut list.own()[index]
 }
 
 /// The text that stands for a `Set` where it is a key: its elements in order, each with where it ends.
