@@ -1,5 +1,6 @@
 //! The constants a program reads by a bare name, and those a text declares with `const`.
 
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
@@ -7,6 +8,7 @@ use mago_syntax::cst::ConstantAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Front;
@@ -26,6 +28,46 @@ pub(super) fn names_constants(name: &[u8]) -> bool {
 pub(super) struct Declared {
     pub(super) names: HashSet<Vec<u8>>,
     pub(super) computed: bool,
+    /// The value of each `const` of a file that is a literal, by its full name. Such a file declares nothing else to
+    /// load it by, so the value stands where it is read, as a function of any file is called.
+    pub(super) literals: HashMap<Vec<u8>, (mir::Expression, mir::Type)>,
+}
+
+/// Adds the literal `const`s of the statements, which stand in the namespace, to `found`.
+pub(super) fn literals(statements: &[Statement<'_>], namespace: &[u8], found: &mut Declared) {
+    for statement in statements {
+        match statement {
+            Statement::Namespace(inner) => {
+                let name = inner.name.as_ref().map_or(&b""[..], |name| name.value());
+                literals(inner.statements().as_slice(), name, found);
+            }
+            Statement::Constant(constant) => {
+                for item in constant.items.iter() {
+                    let Expression::Literal(literal) = item.value else {
+                        continue;
+                    };
+                    let Some(value) = literal_value(literal) else {
+                        continue;
+                    };
+                    let separator: &[u8] = if namespace.is_empty() { b"" } else { b"\\" };
+                    found.literals.insert([namespace, separator, item.name.value].concat(), value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The value of a literal, but for `null`, an `int` past its range and a text that does not read.
+fn literal_value(literal: &Literal<'_>) -> Option<(mir::Expression, mir::Type)> {
+    Some(match literal {
+        Literal::Integer(integer) => (mir::Expression::Int(i64::try_from(integer.value?).ok()?), mir::Type::Int),
+        Literal::Float(float) => (mir::Expression::Float(float.value.into_inner()), mir::Type::Float),
+        Literal::String(text) => (mir::Expression::Text(text.value?.to_vec()), mir::Type::Text),
+        Literal::True(_) => (mir::Expression::Bool(true), mir::Type::Bool),
+        Literal::False(_) => (mir::Expression::Bool(false), mir::Type::Bool),
+        Literal::Null(_) => return None,
+    })
 }
 
 /// Adds what the node and the ones in it declare to `found`.
@@ -85,6 +127,9 @@ impl Front<'_> {
         let unit = self.classes.get(self.text).map(|held| held.unit);
         let full = unit.and_then(|unit| self.names.get(unit)).map_or(global, |names| full_name(names, &access.name));
         let full = full.strip_prefix(b"\\").unwrap_or(full).to_vec();
+        if let Some(held) = self.constants.literals.get(&full).filter(|_| !self.script) {
+            return held.clone();
+        }
         // A name no file declares in any namespace is PHP's, wherever it is read.
         if full == global || (!written.contains(&b'\\') && !self.may_be_declared(global)) {
             return magic::constant(global).unwrap_or_else(|| (self.read_constant(access, global), mir::Type::Mixed));
