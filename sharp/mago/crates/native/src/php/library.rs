@@ -51,6 +51,7 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
 }
 
 /// The runtime's function that runs the row of the number with no table, so the program links no other row.
+#[cfg(feature = "llvm")]
 pub(crate) fn row_alone(number: i64) -> Option<String> {
     let line = ROWS.lines().nth(usize::try_from(number / 2).ok()?)?;
     let (name, said) = line.split_once(' ')?;

@@ -18,6 +18,7 @@ pub(crate) enum Node<'body> {
 
 impl<'body> Node<'body> {
     /// The place that the statement or the expression changes.
+    #[cfg(feature = "llvm")]
     pub(crate) fn changes(self) -> Option<&'body Place> {
         match self {
             Node::Statement(
@@ -320,6 +321,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
 }
 
 /// Calls `found` on each run of statements that stands directly inside the statement.
+#[cfg(feature = "llvm")]
 pub(crate) fn blocks(statement: &mut Statement, found: &mut dyn FnMut(&mut Vec<Statement>)) {
     match statement {
         Statement::If { then, otherwise, .. } => {
@@ -351,6 +353,7 @@ pub(crate) enum Child<'body> {
 }
 
 /// Calls `found` on each expression that is the child, or stands in it with no other around it.
+#[cfg(feature = "llvm")]
 pub(crate) fn each_child(child: Child<'_>, found: &mut dyn FnMut(&mut Expression)) {
     match child {
         Child::Expression(expression) => found(expression),
