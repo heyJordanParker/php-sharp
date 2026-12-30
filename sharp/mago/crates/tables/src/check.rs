@@ -782,15 +782,16 @@ impl Checker<'_> {
 
     /// A property's default and the bodies of its hooks.
     fn initial(&mut self, class: u32, at: At) {
-        let property = self.declarations.by_row.get(&(at.file, self.parts(at).first().map_or(0, |one| one.row)));
+        let row = self.parts(at).first().map_or(0, |one| one.row);
+        let property = self.declarations.by_row.get(&(at.file, row)).copied();
         let hint = self.parts(at).first().and_then(|&inner| self.child(inner, NodeKind::Hint));
         let held = match (hint, property) {
             (Some(hint), _) => self.hint(hint, class, u32::MAX),
-            (None, Some(&member)) => self.value_of(member),
+            (None, Some(member)) => self.value_of(member),
             (None, None) => ANY,
         };
         // A static's initial value runs on the first use of the statics, and builds nothing.
-        let builds = property.is_some_and(|&member| !self.declarations.members[member as usize].is_static);
+        let builds = property.is_some_and(|member| !self.declarations.members[member as usize].is_static);
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let mut row = at.row + 1;
         while row < end {
