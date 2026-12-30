@@ -22,6 +22,7 @@ static const struct {
 	void (*mime_name)(void);
 	void (*mime_data)(void);
 	void (*mime_free)(void);
+	void (*version_info)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(curl_global_init),
@@ -43,6 +44,7 @@ static const struct {
 	FUNCTION(curl_mime_name),
 	FUNCTION(curl_mime_data),
 	FUNCTION(curl_mime_free),
+	FUNCTION(curl_version_info),
 };
 
 const void *sharp_curl(void)

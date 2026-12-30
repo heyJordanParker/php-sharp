@@ -18,8 +18,14 @@ for root, dirs, names in os.walk(tests):
         if not declared:
             continue
         class_name = "\\" + (namespace.group(1) + "\\" if namespace else "") + declared.group(1)
-        for method in re.finditer(r"public\s+function\s+(test\w*)\s*\(", source):
-            calls.append((class_name, method.group(1)))
+        read = 0
+        for method in re.finditer(r"public\s+function\s+(test\w*)\s*\(([^)]*)\)", source):
+            # What stands between the method before and this one, where its data provider is named.
+            before = source[read : method.start()]
+            before = before[before.rfind("\n    }") + 1 :]
+            provider = re.search(r"@dataProvider\s+(\w+)|DataProvider\(\s*'(\w+)'", before)
+            read = method.end()
+            calls.append((class_name, method.group(1), method.group(2).count("$"), provider and provider[provider.lastindex]))
 
 lines = [
     "<?php",
@@ -29,6 +35,7 @@ lines = [
     "final class Suite",
     "{",
     "    private static int $passed = 0;",
+    "    private static int $run = 0;",
     "",
     "    public static function run(): void",
     "    {",
@@ -36,23 +43,46 @@ lines = [
 for number in range(len(calls)):
     lines.append("        self::test%d();" % number)
 lines += [
-    "        echo self::$passed, ' of %d passed', \"\\n\";" % len(calls),
+    "        echo self::$passed, ' of ', self::$run, ' passed', \"\\n\";",
     "    }",
 ]
-for number, (class_name, method) in enumerate(calls):
+for number, (class_name, method, takes, provider) in enumerate(calls):
     label = (class_name[1:] + "::" + method).replace("\\", "\\\\")
+    failed = "            echo '%s: ', $error->getMessage(), \"\\n\";" % label
+    row = ""
+    if provider:
+        lines += [
+            "",
+            "    private static function test%d(): void" % number,
+            "    {",
+            "        foreach ((new %s())->%s() as $row) {" % (class_name, provider),
+            "            self::case%d(array_values($row));" % number,
+            "        }",
+            "    }",
+        ]
+        row = ", ".join("$row[%d]" % place for place in range(takes))
     lines += [
         "",
-        "    private static function test%d(): void" % number,
+        "    private static function %s%d(%s): void" % ("case" if provider else "test", number, "array $row" if provider else ""),
         "    {",
+        "        self::$run++;",
+        "        $test = new %s();" % class_name,
         "        try {",
-        "            $test = new %s();" % class_name,
         "            $test->before();",
-        "            $test->%s();" % method,
+        "            $test->%s(%s);" % (method, row),
+        "            $test->returned();",
+        "        } catch (\\Throwable $error) {",
+        "            if (!$test->threw($error)) {",
+        "    " + failed,
+        "",
+        "                return;",
+        "            }",
+        "        }",
+        "        try {",
         "            $test->after();",
         "            self::$passed++;",
         "        } catch (\\Throwable $error) {",
-        "            echo '%s: ', $error->getMessage(), \"\\n\";" % label,
+        failed,
         "        }",
         "    }",
     ]

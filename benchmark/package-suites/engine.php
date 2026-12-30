@@ -5,6 +5,7 @@
 require __DIR__ . '/TestCase.php';
 [, $package, $suite] = $argv;
 require $package . '/vendor/autoload.php';
+require dirname($suite) . '/Mocks.php';
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($package . '/tests')) as $file) {
     if (str_ends_with($file->getFilename(), 'Test.php')) {
         require_once $file->getPathname();

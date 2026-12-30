@@ -24,6 +24,7 @@ use crate::classes::reflection_class::taken;
 use crate::console;
 use crate::curl;
 use crate::curl::Curl;
+use crate::curl::Version;
 use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -680,6 +681,101 @@ fn escaped(a: &[Mixed], function: &str, unescape: bool) -> Given {
     Ok(written(result))
 }
 
+/// The features `curl_version` names, each with its bit of curl.h.
+const FEATURES: &[(&str, c_int)] = &[
+    ("AsynchDNS", 1 << 7),
+    ("CharConv", 1 << 12),
+    ("Debug", 1 << 6),
+    ("GSS-Negotiate", 1 << 5),
+    ("IDN", 1 << 10),
+    ("IPv6", 1 << 0),
+    ("krb4", 1 << 1),
+    ("Largefile", 1 << 9),
+    ("libz", 1 << 3),
+    ("NTLM", 1 << 4),
+    ("NTLMWB", 1 << 15),
+    ("SPNEGO", 1 << 8),
+    ("SSL", 1 << 2),
+    ("SSPI", 1 << 11),
+    ("TLS-SRP", 1 << 14),
+    ("HTTP2", 1 << 16),
+    ("GSSAPI", 1 << 17),
+    ("KERBEROS5", 1 << 18),
+    ("UNIX_SOCKETS", 1 << 19),
+    ("PSL", 1 << 20),
+    ("HTTPS_PROXY", 1 << 21),
+    ("MULTI_SSL", 1 << 22),
+    ("BROTLI", 1 << 23),
+    ("ALTSVC", 1 << 24),
+    ("HTTP3", 1 << 25),
+    ("UNICODE", 1 << 27),
+    ("ZSTD", 1 << 26),
+    ("HSTS", 1 << 28),
+    ("GSASL", 1 << 29),
+];
+
+/// The array `curl_version` gives.
+fn version(found: &Version) -> Mixed {
+    let text = |given: *const c_char| {
+        if given.is_null() {
+            return Mixed::text(b"");
+        }
+        // SAFETY: libcurl ends each of its strings in NUL, and keeps it while the program runs.
+        Mixed::text(unsafe { CStr::from_ptr(given) }.to_bytes())
+    };
+    let named = |entries: Vec<(&str, Mixed)>| {
+        let mut array = Array::new();
+        for (name, value) in entries {
+            array.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+        }
+
+        Mixed::Array(array)
+    };
+    let int = |number: i64| Mixed::Int(number);
+    let mut protocols = Array::new();
+    let mut protocol = found.protocols;
+    // SAFETY: libcurl ends the list in a null pointer.
+    while !unsafe { *protocol }.is_null() {
+        // SAFETY: as above.
+        protocols.push(text(unsafe { *protocol }));
+        // SAFETY: the null pointer that ends the list is still ahead.
+        protocol = unsafe { protocol.add(1) };
+    }
+    let features = FEATURES.iter().map(|(name, bit)| (*name, Mixed::Bool(found.features & bit != 0))).collect();
+    let mut entries = vec![
+        ("version_number", int(found.version_num.into())),
+        ("age", int(found.age.into())),
+        ("features", int(found.features.into())),
+        ("feature_list", named(features)),
+        ("ssl_version_number", int(found.ssl_version_num)),
+        ("version", text(found.version)),
+        ("host", text(found.host)),
+        ("ssl_version", text(found.ssl_version)),
+        ("libz_version", text(found.libz_version)),
+        ("protocols", Mixed::Array(protocols)),
+    ];
+    if found.age >= 1 {
+        entries.extend([("ares", text(found.ares)), ("ares_num", int(found.ares_num.into()))]);
+    }
+    if found.age >= 2 {
+        entries.push(("libidn", text(found.libidn)));
+    }
+    if found.age >= 3 {
+        entries.extend([
+            ("iconv_ver_num", int(found.iconv_ver_num.into())),
+            ("libssh_version", text(found.libssh_version)),
+        ]);
+    }
+    if found.age >= 4 {
+        entries.extend([
+            ("brotli_ver_num", int(found.brotli_ver_num.into())),
+            ("brotli_version", text(found.brotli_version)),
+        ]);
+    }
+
+    named(entries)
+}
+
 pub(super) const CURL: &[(&str, Function)] = &[
     ("curl_init(?string $url=)", |a| {
         let curl = library("curl_init")?;
@@ -758,6 +854,13 @@ pub(super) const CURL: &[(&str, Function)] = &[
         let curl = library("curl_strerror")?;
 
         Ok(error_text(curl, int(at(a, 0)) as c_int).map_or(Mixed::Null, written))
+    }),
+    ("curl_version()", |_| {
+        let curl = library("curl_version")?;
+        // SAFETY: libcurl gives its own facts, whatever version of the struct is asked, for as long as the program runs.
+        let found = unsafe { (curl.version_info)(0).as_ref() };
+
+        Ok(found.map_or(Mixed::Bool(false), version))
     }),
     ("curl_escape(mixed $handle, string $string)", |a| escaped(a, "curl_escape", false)),
     ("curl_unescape(mixed $handle, string $string)", |a| escaped(a, "curl_unescape", true)),
