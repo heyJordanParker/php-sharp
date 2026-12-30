@@ -1715,7 +1715,6 @@ impl Names {
         let name = class.map_or(key, |held| held.name.as_slice());
         let called = format!("{}::{}()", String::from_utf8_lossy(name), String::from_utf8_lossy(method));
         let Some(found) = found else {
-            eprintln!("DBG4 key={} methods={:?} all={:?}", String::from_utf8_lossy(key), class.map(|c| c.methods.keys().map(|k| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>()), self.classes.iter().filter(|(k, c)| c.methods.contains_key(&folded(method))).map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>());
             return Found::Refused(format!("Call to undefined method {called}"));
         };
         let visibility = if found.visibility == Visibility::Private { "private" } else { "protected" };

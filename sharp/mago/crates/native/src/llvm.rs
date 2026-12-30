@@ -677,7 +677,6 @@ fn emit<'context>(
                 let parts = [wrapper.class.as_slice(), &wrapper.method, signature];
                 builder.build_call(declare_signature, &parts.map(|part| names.literal(part).into()), "")?;
             }
-            if wrapper.method.eq_ignore_ascii_case(b"count") || wrapper.method.eq_ignore_ascii_case(b"show") { eprintln!("DBG5 {:?} {:?} {}", String::from_utf8_lossy(&wrapper.class), String::from_utf8_lossy(&wrapper.method), wrapper.instance); }
             if wrapper.class.is_empty() {
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];

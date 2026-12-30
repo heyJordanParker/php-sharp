@@ -2214,12 +2214,18 @@ impl Tables {
             layout.json = json;
             layout.writes = writes;
             // A call by name finds each method under the class's full name, which its function's name leaves out.
-            let named = template
-                .methods
-                .iter()
-                .filter(|method| !method.computed && method.type_parameters.is_empty() && method.name != CONSTRUCTOR);
+            let named = template.methods.iter().filter(|method| !method.computed && method.name != CONSTRUCTOR);
             for method in named.filter(|method| !method.name.contains(&b'#')) {
-                if let Some(held) = inheritance::implementation(&templates, &signatures, instance, &method.name) {
+                if method.type_parameters.is_empty() {
+                    if let Some(held) = inheritance::implementation(&templates, &signatures, instance, &method.name) {
+                        layout.inherited.push((method.name.clone(), held.id));
+                    }
+                    continue;
+                }
+                // A generic method a call by name reaches is the one compiled for its bounds.
+                let bounds = plain::raw_bounds(&method.bounds);
+                let raw = bounds.and_then(|bounds| signatures.get(&(instance.clone(), method.name.clone(), bounds)));
+                if let Some(held) = raw {
                     layout.inherited.push((method.name.clone(), held.id));
                 }
             }
