@@ -1941,7 +1941,8 @@ impl Tables {
                     arguments.extend(bound(&method.type_parameters, &types).ok_or_else(|| unknown(&method.name))?);
                     let function = mir::FunctionId(next);
                     next += 1;
-                    let taken = signature(method, arguments, function).ok_or_else(|| unknown(&method.name))?;
+                    let mut taken = signature(method, arguments, function).ok_or_else(|| unknown(&method.name))?;
+                    taken.optional = constants::late(&templates, &instance.class, taken.optional);
                     if method.name == CONSTRUCTOR {
                         constructor = Some(function);
                         if let (true, [(_, Some(mir::CaseValue::Int(tag)))]) = (made, template.cases.as_slice()) {
@@ -2005,7 +2006,8 @@ impl Tables {
                         }
                         let function = mir::FunctionId(next);
                         next += 1;
-                        let taken = signature(method, Vec::new(), function).ok_or_else(|| unknown(&method.name))?;
+                        let mut taken = signature(method, Vec::new(), function).ok_or_else(|| unknown(&method.name))?;
+                        taken.optional = constants::late(&templates, &instance.class, taken.optional);
                         signatures.insert(key, Arc::new(taken));
                     }
                     above = class.base.as_ref().and_then(|base| templates.get(base));
@@ -6936,6 +6938,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     let declared = self.caller(field, call.span().start.offset).ok_or(OTHER)?;
 
                     Fallback::Caller(field, Box::new(declared))
+                }
+                (Expression::Self_(_), ClassLikeMemberSelector::Identifier(constant)) => {
+                    Fallback::SelfConstant(constant.value.to_vec())
                 }
                 (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(limit))
                     if matches!(limit.value, b"MAX" | b"MIN")
@@ -14760,6 +14765,8 @@ enum Fallback {
     Arithmetic(mir::Binary, Box<Fallback>, Box<Fallback>),
     /// A `new` of the class, a lowercase name, with written arguments.
     Made(Vec<u8>, Vec<Fallback>),
+    /// The constant of the name that `Self` has, which is the class a call names: [`Fallback::late`] gives its value.
+    SelfConstant(Vec<u8>),
     /// One field of `Position.current()`, spec section 27: a direct call gives its own position, and every other call
     /// the value here, of the default's own position.
     Caller(CallerField, Box<Fallback>),
@@ -14805,6 +14812,7 @@ impl Fallback {
             | Fallback::Case(..)
             | Fallback::Static(..)
             | Fallback::Arithmetic(..)
+            | Fallback::SelfConstant(_)
             | Fallback::Made(..) => "null".to_owned(),
             Fallback::Caller(_, declared) => declared.json(),
         }

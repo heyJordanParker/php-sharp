@@ -636,7 +636,7 @@ impl Tables {
         let mut taken = Vec::new();
         for (at, kind) in signature.parameters.iter().enumerate() {
             let default = match at.checked_sub(first) {
-                Some(place) => Some(method.optional.get(place)?.value(*kind, &self.classes)?),
+                Some(place) => Some(signature.optional.get(place)?.value(*kind, &self.classes)?),
                 None => None,
             };
             let name = format!("$arg{at}").into_bytes();
