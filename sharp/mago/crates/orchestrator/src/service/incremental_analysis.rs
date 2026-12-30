@@ -2672,6 +2672,29 @@ impl IncrementalAnalysisService {
             .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
+    /// Every name the file `file_id` writes, each in full, as PHP writes it, in the order its names resolve.
+    #[must_use]
+    pub fn resolved_names(&self, file_id: FileId) -> Vec<Vec<u8>> {
+        let Ok(file) = self.database.get(&file_id) else {
+            return Vec::new();
+        };
+
+        let arena = LocalArena::new();
+        let program = parse_file_with_settings(&arena, &file, self.parser_settings);
+        let resolved_names = NameResolver::new(&arena).resolve_in(
+            program,
+            &self.namespace_classes,
+            &self.changing_members,
+            &self.extern_namespaces,
+        );
+
+        resolved_names
+            .iter()
+            .filter(|(start, _, _, _)| program.writes(*start))
+            .map(|(_, _, name, _)| name.to_vec())
+            .collect()
+    }
+
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
     #[must_use]
     pub fn name_references(&self, file_id: FileId, name: &[u8]) -> Vec<(u32, u32)> {

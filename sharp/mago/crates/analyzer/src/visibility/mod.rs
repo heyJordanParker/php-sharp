@@ -244,6 +244,12 @@ pub(crate) fn check_internal_reach(
     };
     let tested = declare_tested_namespace(context, class, namespace);
     let namespace = dotted(namespace);
+    // A member written `internal` in a class that isn't is made `public` itself.
+    let widened = match member {
+        Some(_) if !class.flags.is_internal_reach() && is_constructor => format!("the constructor of `{class_name}`"),
+        Some(_) if !class.flags.is_internal_reach() => format!("`{reached}`"),
+        _ => format!("`{class_name}`"),
+    };
 
     context.collector.report_with_code(
         IssueCode::InternalAccess,
@@ -252,7 +258,7 @@ pub(crate) fn check_internal_reach(
             .with_note(reason)
             .with_note("An `internal` declaration or member reaches its namespace and every namespace below it.")
             .with_help(tested.unwrap_or_else(|| {
-                format!("Make `{class_name}` `public` where it is the API, or move this code under `{namespace}`.")
+                format!("Make {widened} `public` where it is the API, or move this code under `{namespace}`.")
             })),
     );
 

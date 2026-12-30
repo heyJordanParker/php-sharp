@@ -1606,8 +1606,10 @@ pub(crate) fn check_real_effect_in_test(
     let Some(real) = real_effect(context.codebase, class) else {
         return;
     };
+    let namespace = dotted(context.scope.namespace_name().unwrap_or_default());
+    let written = format!("this file's `module : {namespace} {{ ... }}`");
     let help = match fake_of(context.codebase, real) {
-        Some(fake) => format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`."),
+        Some(fake) => format!("Bind `{fake}` in {written}, as `singleton Effect = new {fake}(...);`."),
         None => {
             let bound = context
                 .codebase
@@ -1628,7 +1630,7 @@ pub(crate) fn check_real_effect_in_test(
                 }
             };
 
-            format!("Bind it in the test module, as `{line}`, and take it through a constructor.")
+            format!("Bind it in {written}, as `{line}`, and take it through a constructor.")
         }
     };
     context.collector.report_with_code(
