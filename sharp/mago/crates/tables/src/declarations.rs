@@ -74,18 +74,46 @@ pub struct Member {
     pub open: bool,
     pub is_async: bool,
     pub parameters: Box<[Parameter]>,
-    pub type_parameters: Box<[(Name, Option<At>)]>,
     /// The hint of its value: what a method returns, or what a property, a constant or an extension's receiver is.
     pub hint: Option<At>,
-    /// The receiver of an extension's method.
-    pub extends: Option<At>,
     pub value: Option<TypeId>,
-    /// The row of each attribute written on it.
-    pub attributes: Vec<At>,
     /// Whether it stores a value with no accessor, which makes it a field and no property.
     pub field: bool,
     /// Whether it is declared with an effect.
     pub effect: bool,
+    /// What few members have, apart from them.
+    pub rare: Option<Box<Rare>>,
+}
+
+/// What few members have.
+#[derive(Default)]
+pub struct Rare {
+    pub type_parameters: Box<[(Name, Option<At>)]>,
+    /// The receiver of an extension's method.
+    pub extends: Option<At>,
+    /// The row of each attribute written on it.
+    pub attributes: Vec<At>,
+}
+
+impl Member {
+    #[must_use]
+    pub fn type_parameters(&self) -> &[(Name, Option<At>)] {
+        self.rare.as_ref().map_or(&[], |rare| &rare.type_parameters)
+    }
+
+    #[must_use]
+    pub fn extends(&self) -> Option<At> {
+        self.rare.as_ref().and_then(|rare| rare.extends)
+    }
+
+    #[must_use]
+    pub fn attributes(&self) -> &[At] {
+        self.rare.as_ref().map_or(&[], |rare| &rare.attributes)
+    }
+
+    pub fn rare_mut(&mut self) -> &mut Rare {
+        self.rare.get_or_insert_default()
+    }
 }
 
 #[derive(Default)]
@@ -274,7 +302,9 @@ impl Declarations {
                     let member = self.method(tables, part, number);
                     let called = self.members[member as usize].name;
                     if what == NodeKind::Extension {
-                        self.members[member as usize].extends = receiver;
+                        if receiver.is_some() {
+                            self.members[member as usize].rare_mut().extends = receiver;
+                        }
                         self.members[member as usize].mutates = child(tables, at, NodeKind::FunctionLikeParameterList)
                             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
                             .is_some_and(|one| modified(tables, one, b"ref"));
@@ -342,11 +372,9 @@ impl Declarations {
             effect: false,
             is_async: false,
             parameters: Box::default(),
-            type_parameters: Box::default(),
             hint: None,
-            extends: None,
             value: None,
-            attributes: Vec::new(),
+            rare: None,
             field: false,
         }
     }
@@ -360,10 +388,10 @@ impl Declarations {
             match kind(tables, part) {
                 NodeKind::Modifier => modifier(tables, part, &mut member),
                 NodeKind::LocalIdentifier | NodeKind::BinaryOperator => member.name = name(tables, part),
-                NodeKind::AttributeList => member.attributes.extend(children(tables, part)),
+                NodeKind::AttributeList => member.rare_mut().attributes.extend(children(tables, part)),
                 // Statements PHP# does not have end what a member is read from.
                 NodeKind::Block => break,
-                NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part).into(),
+                NodeKind::TypeParameterList => member.rare_mut().type_parameters = type_parameters(tables, part).into(),
                 NodeKind::FunctionLikeReturnTypeHint => member.hint = child(tables, part, NodeKind::Hint),
                 NodeKind::FunctionLikeParameterList => member.parameters = parameters(tables, part),
                 _ => {}
@@ -491,7 +519,9 @@ impl Declarations {
                 member.private = shared.private || unwritten;
                 member.internal = shared.internal;
                 member.set = shared.set;
-                member.attributes.clone_from(&shared.attributes);
+                if !shared.attributes.is_empty() {
+                    member.rare_mut().attributes.clone_from(&shared.attributes);
+                }
                 member.field = shared.field;
                 member.is_static = shared.is_static || sort != Sort::Property;
                 if let Some(list) = data {

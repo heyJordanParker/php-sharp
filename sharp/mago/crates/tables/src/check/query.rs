@@ -36,7 +36,7 @@ impl Checker<'_> {
             if !member.field || member.sort != Sort::Property {
                 continue;
             }
-            for at in member.attributes.clone() {
+            for at in member.attributes().to_vec() {
                 if COLUMN_ATTRIBUTES.iter().any(|name| self.is_data_attribute(at, name)) {
                     self.found("invalid-attribute-target", at);
                 }
@@ -109,7 +109,7 @@ impl Checker<'_> {
 
     /// Whether a property is a relation: a table's row, or a list of them, that no `[ToJson]` stores.
     fn is_relation(&mut self, member: u32) -> bool {
-        let attributes = self.declarations.members[member as usize].attributes.clone();
+        let attributes = self.declarations.members[member as usize].attributes().to_vec();
         if self.has_attribute(&attributes, b"ToJson") || self.has_attribute(&attributes, b"NotMapped") {
             return false;
         }
@@ -220,7 +220,7 @@ impl Checker<'_> {
     fn query_reads(&mut self, at: At, class: u32, parameter: Name) {
         if let Some(path) = self.path(at, parameter) {
             if let Some(read) = self.column(class, &path) {
-                let attributes = self.declarations.members[read as usize].attributes.clone();
+                let attributes = self.declarations.members[read as usize].attributes().to_vec();
                 if self.has_attribute(&attributes, b"NotMapped") {
                     self.found("invalid-argument", at);
                 }
@@ -350,7 +350,7 @@ impl Checker<'_> {
         let mut primary = Vec::new();
         let members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
         for member in members {
-            let attributes = self.declarations.members[member as usize].attributes.clone();
+            let attributes = self.declarations.members[member as usize].attributes().to_vec();
             if self.has_attribute(&attributes, b"Key") {
                 primary.push(self.text(self.declarations.members[member as usize].name).to_vec());
             }

@@ -93,7 +93,7 @@ impl Checker<'_> {
     }
 
     fn member_has(&mut self, member: u32, name: &[u8]) -> bool {
-        let attributes = self.declarations.members[member as usize].attributes.clone();
+        let attributes = self.declarations.members[member as usize].attributes().to_vec();
 
         attributes.into_iter().any(|at| self.is_data_attribute(at, name))
     }
@@ -229,7 +229,7 @@ impl Checker<'_> {
 
     /// Whether the `[ForeignKey]` of `member` is on no relation to an entity, or its column has not the key's type.
     fn breaks_foreign_key(&mut self, class: u32, member: u32) -> bool {
-        let attributes = self.declarations.members[member as usize].attributes.clone();
+        let attributes = self.declarations.members[member as usize].attributes().to_vec();
         let Some(attribute) = attributes.into_iter().find(|&at| self.is_data_attribute(at, b"ForeignKey")) else {
             return false;
         };
@@ -288,7 +288,7 @@ impl Checker<'_> {
                 {
                     continue;
                 }
-                let attributes = self.declarations.members[member as usize].attributes.clone();
+                let attributes = self.declarations.members[member as usize].attributes().to_vec();
                 let mut column = self.text(name).to_vec();
                 for at in attributes {
                     if self.is_data_attribute(at, b"Column")

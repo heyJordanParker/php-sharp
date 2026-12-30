@@ -26,6 +26,7 @@ use crate::declarations::At;
 use crate::declarations::Class;
 use crate::declarations::Member;
 use crate::declarations::Parameter;
+use crate::declarations::Rare;
 use crate::declarations::Sort;
 use crate::types::ANY;
 use crate::types::BOOL;
@@ -173,7 +174,7 @@ impl Checker<'_> {
             };
             let number = self.declarations.members.len() as u32;
             self.declarations.members.push(Member {
-                attributes: Vec::new(),
+                rare: None,
                 internal: false,
                 set: Access::Open,
                 mutates: false,
@@ -188,9 +189,7 @@ impl Checker<'_> {
                 private,
                 is_async: false,
                 parameters: Box::default(),
-                type_parameters: Box::default(),
                 hint: None,
-                extends: None,
                 value: Some(value),
             });
 
@@ -229,7 +228,7 @@ impl Checker<'_> {
 
     fn outside_function(&mut self, found: &FunctionLikeMetadata, class: u32) -> u32 {
         let number = self.declarations.members.len() as u32;
-        let type_parameters =
+        let type_parameters: Box<[(Name, Option<At>)]> =
             found.template_types.keys().map(|one| (self.tables.names.intern(one.as_bytes()), None)).collect();
         let parameters: Box<[Parameter]> = found
             .parameters
@@ -247,7 +246,7 @@ impl Checker<'_> {
             })
             .collect();
         self.declarations.members.push(Member {
-            attributes: Vec::new(),
+            rare: (!type_parameters.is_empty()).then(|| Box::new(Rare { type_parameters, ..Rare::default() })),
             internal: false,
             set: Access::Open,
             mutates: false,
@@ -262,9 +261,7 @@ impl Checker<'_> {
             private: found.method_metadata.as_ref().is_some_and(|one| one.visibility == Visibility::Private),
             is_async: false,
             parameters,
-            type_parameters,
             hint: None,
-            extends: None,
             value: Some(ANY),
         });
         let scope = Scope { class, member: number };
@@ -346,7 +343,7 @@ impl Checker<'_> {
             parameters.iter().position(|one| names.text(one.0) == written).map(|at| at as u32)
         };
         if let Some(member) = self.declarations.members.get(scope.member as usize)
-            && let Some(at) = at(&member.type_parameters, &self.tables.names)
+            && let Some(at) = at(member.type_parameters(), &self.tables.names)
         {
             return self.types.make(Shape::Parameter, (scope.member << 8) | at, &[]);
         }

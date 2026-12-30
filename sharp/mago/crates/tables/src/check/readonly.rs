@@ -95,7 +95,7 @@ impl Checker<'_> {
 
         one.sort == Sort::Method
             && !one.is_static
-            && one.extends.is_none()
+            && one.extends().is_none()
             && !self.never_changes(one.class)
             && !self.readonly_method(member)
     }

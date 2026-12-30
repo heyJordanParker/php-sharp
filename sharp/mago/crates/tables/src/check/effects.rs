@@ -225,7 +225,7 @@ impl Checker<'_> {
             }
             let body =
                 self.child(at, NodeKind::MethodBody).and_then(|body| self.child(body, NodeKind::MethodAbstractBody));
-            let attributes = self.declarations.members[member as usize].attributes.clone();
+            let attributes = self.declarations.members[member as usize].attributes().to_vec();
             if body.is_none() || self.has_attribute(&attributes, b"AcceptsAnyEffect") {
                 continue;
             }

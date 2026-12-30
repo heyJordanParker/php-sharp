@@ -452,7 +452,7 @@ impl Checker<'_> {
             _ => {}
         }
         let parameter = self.declarations.members.get(member as usize).and_then(|owner| {
-            owner.type_parameters.iter().position(|one| one.0 == short).map(|at| (member, at as u32))
+            owner.type_parameters().iter().position(|one| one.0 == short).map(|at| (member, at as u32))
         });
         if let Some((owner, at)) = parameter {
             return self.types.make(Shape::Parameter, (owner << 8) | at, &[]);
@@ -996,7 +996,7 @@ impl Checker<'_> {
         if frozen {
             self.this = self.freeze(self.this);
         }
-        if let Some(receiver) = self.declarations.members[member as usize].extends {
+        if let Some(receiver) = self.declarations.members[member as usize].extends() {
             self.this = self.hint(receiver, class, member);
             if frozen {
                 self.this = self.freeze(self.this);
@@ -2372,7 +2372,7 @@ impl Checker<'_> {
         let mut chosen: Option<(u32, Given)> = None;
         for member in candidates {
             let owner = &self.declarations.members[member as usize];
-            let (receiver, class) = (owner.extends, owner.class);
+            let (receiver, class) = (owner.extends(), owner.class);
             let Some(receiver) = receiver else {
                 continue;
             };
@@ -2481,7 +2481,7 @@ impl Checker<'_> {
         }
         let member = key >> 8;
         let owner = &self.declarations.members[member as usize];
-        let (hint, class) = (owner.type_parameters.get(at)?.1?, owner.class);
+        let (hint, class) = (owner.type_parameters().get(at)?.1?, owner.class);
 
         Some(self.hint(hint, class, member))
     }
@@ -2949,7 +2949,7 @@ impl Checker<'_> {
 
     /// Whether a call of `member` creates only attributes of a PHP# class, which have no effect, spec section 1.
     fn reads_attributes(&mut self, member: u32, given: &Given) -> bool {
-        let creates = self.declarations.members[member as usize].attributes.clone();
+        let creates = self.declarations.members[member as usize].attributes().to_vec();
         if !creates.into_iter().any(|one| self.short_of(one) == b"CreatesAttributes") {
             return false;
         }

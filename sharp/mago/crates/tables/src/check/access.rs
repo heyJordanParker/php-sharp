@@ -74,7 +74,7 @@ impl Checker<'_> {
     /// Whether the code or a framework reaches `member` in a way no use shows.
     fn reached_unseen(&mut self, member: u32) -> bool {
         let found = &self.declarations.members[member as usize];
-        let (name, class, at, attributes) = (found.name, found.class, found.at, found.attributes.clone());
+        let (name, class, at, attributes) = (found.name, found.class, found.at, found.attributes().to_vec());
         let text = self.text(name).to_vec();
         let short = self.short_name(self.declarations.classes[class as usize].name);
         if text.starts_with(b"_") || text.starts_with(b"#") || name == short {
