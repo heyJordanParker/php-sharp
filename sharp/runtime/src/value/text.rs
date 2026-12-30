@@ -897,35 +897,40 @@ impl Text {
     /// Whether both hold the same bytes.
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
-        let length = self.len();
-        if length != other.len() {
+        let words = [self.bytes().known(), other.bytes().known()];
+        if words[0] & LENGTH != words[1] & LENGTH {
             return false;
         }
-        if length < 8 && !(length > 0 && self.is_whole() && other.is_whole()) {
-            return self.same_for(other);
+        let (one, other) = (self.held(words[0]), other.held(words[1]));
+        let are_whole = (words[0] | words[1]) & APART == 0;
+        if one.is_empty() || one.len() < 8 && !are_whole {
+            return same_for(one, other, are_whole);
         }
         // SAFETY: each has a word of bytes, which a shorter one that ends in them fills up with zeros.
-        let starts = unsafe { *self.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
+        let starts = unsafe { *one.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
 
-        starts && (length <= 8 || self.same_for(other))
-    }
-
-    /// [`Text::same`], for two texts of one length.
-    #[inline(never)]
-    fn same_for(&self, other: &Self) -> bool {
-        if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
-            return are_same(self, other);
-        }
-        let (one, other) = (self.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
-
-        // SAFETY: each has as many words, the last filled up with zeros.
-        (0..self.len().div_ceil(8)).all(|at| unsafe { *one.add(at) == *other.add(at) })
+        starts && (one.len() <= 8 || same_for(one, other, are_whole))
     }
 
     /// How many hold the text.
     #[must_use]
     pub fn holders(&self) -> i64 {
         self.0.holders()
+    }
+
+    /// The bytes of the text, whose word is `word`: each read of the word is one LLVM keeps.
+    #[inline(always)]
+    fn held(&self, word: u64) -> &[u8] {
+        let start = if word & APART == 0 {
+            // SAFETY: the bytes follow the object.
+            unsafe { self.0.0.cast::<Object<Bytes>>().add(1).cast::<u8>() }
+        } else {
+            // SAFETY: the word says that the object names where its bytes are.
+            unsafe { self.0.body::<Apart>() }.start
+        };
+
+        // SAFETY: as many bytes are there, which the object, or the one it views, keeps unchanged.
+        unsafe { std::slice::from_raw_parts(start.as_ptr(), (word & LENGTH) as usize) }
     }
 
     fn bytes(&self) -> &Bytes {
@@ -1018,18 +1023,20 @@ impl Deref for Text {
 
     #[inline]
     fn deref(&self) -> &[u8] {
-        let bytes = self.bytes();
-        let start = if bytes.known() & APART == 0 {
-            // SAFETY: the bytes follow the object.
-            unsafe { self.0.0.cast::<Object<Bytes>>().add(1).cast::<u8>() }
-        } else {
-            // SAFETY: the word says that the object names where its bytes are.
-            unsafe { self.0.body::<Apart>() }.start
-        };
-
-        // SAFETY: `length` bytes are there, which the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(start.as_ptr(), bytes.length()) }
+        self.held(self.bytes().known())
     }
+}
+
+/// [`Text::same`], for two texts of one length, of which `are_whole` says whether both end in their bytes.
+#[inline(never)]
+fn same_for(one: &[u8], other: &[u8], are_whole: bool) -> bool {
+    if one.len() > SHORT || !are_whole {
+        return are_same(one, other);
+    }
+    let (first, second) = (one.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
+
+    // SAFETY: each has as many words, the last filled up with zeros.
+    (0..one.len().div_ceil(8)).all(|at| unsafe { *first.add(at) == *second.add(at) })
 }
 
 /// A part of a `string` compiled code joins: where its bytes start and how many there are, or an `int`, which
