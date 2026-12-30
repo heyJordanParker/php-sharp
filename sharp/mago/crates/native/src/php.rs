@@ -571,7 +571,12 @@ fn mask(hint: &Hint<'_>) -> Option<u64> {
         Hint::Iterable(_) => ARRAY | OBJECT,
         Hint::Callable(_) => STRING | ARRAY | OBJECT,
         Hint::Identifier(name) if classes::is_std_class(name.value()) => STD_CLASS,
-        Hint::Object(_) | Hint::Identifier(_) | Hint::Self_(_) | Hint::Static(_) | Hint::Intersection(_) => OBJECT,
+        Hint::Object(_)
+        | Hint::Identifier(_)
+        | Hint::Self_(_)
+        | Hint::Static(_)
+        | Hint::Parent(_)
+        | Hint::Intersection(_) => OBJECT,
         _ => return None,
     })
 }
@@ -596,6 +601,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
         Hint::Object(_) => b"object".to_vec(),
         Hint::Self_(_) => b"self".to_vec(),
         Hint::Static(_) => b"static".to_vec(),
+        Hint::Parent(_) => b"parent".to_vec(),
         _ => b"mixed".to_vec(),
     }
 }
@@ -1824,6 +1830,12 @@ impl<'program> Front<'program> {
             Some(Hint::String(_)) => Type::Text,
             Some(Hint::Array(_)) => Type::Array,
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
+            Some(Hint::Parent(_)) => {
+                return match self.parent_of(self.class)? {
+                    Some(parent) => Ok((Type::Object, Some(parent))),
+                    None => self.refuse(node, "`parent` in a class with none"),
+                };
+            }
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) if self.unloadable(class).is_none() => return Ok((Type::Object, Some(class))),
