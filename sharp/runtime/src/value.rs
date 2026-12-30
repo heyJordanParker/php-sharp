@@ -2156,6 +2156,14 @@ impl Keyed {
         })
     }
 
+    /// The value of the key in a `Map<string, string>`, held once more.
+    pub(crate) fn string(&self, key: &Key) -> Option<Text> {
+        let value = *self.find(key)?;
+        retain(value);
+
+        ManuallyDrop::into_inner(held(value)).map(Text)
+    }
+
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
         self.entries().listed.iter().filter_map(Entry::pair)
