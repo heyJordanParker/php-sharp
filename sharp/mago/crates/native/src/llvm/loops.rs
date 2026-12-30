@@ -1073,7 +1073,7 @@ pub(super) fn made_with_room(function: &Function) -> Vec<Local> {
 }
 
 /// The lists that the statements add to outside of a loop among them.
-fn once_in(statements: &[Statement], found: &mut Vec<Local>) {
+pub(super) fn once_in(statements: &[Statement], found: &mut Vec<Local>) {
     for statement in statements {
         match statement {
             Statement::Append(Place::Local(list), _) => found.push(*list),

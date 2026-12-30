@@ -2479,7 +2479,7 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
 /// The functions that make a `List` ahead of the elements code adds to it one by one, and that give back the room it has
 /// too much of. Room nothing was written to takes no memory where the system gives it page by page.
 macro_rules! rooms {
-    ($($room:ident $most:ident $counted:ident $fit:ident $element:ty;)*) => { $(
+    ($($room:ident $most:ident $counted:ident $some:ident $fit:ident $element:ty;)*) => { $(
         /// A `List` of no element with room for `count` of them.
         #[unsafe(no_mangle)]
         pub extern "C" fn $room(count: usize) -> List<$element> {
@@ -2506,6 +2506,15 @@ macro_rules! rooms {
             List::with_room(count, BESIDE).unwrap_or_else(|| List::new(Vec::with_capacity(count)))
         }
 
+        /// A `List` of no element, before a loop that counts `from` up to `to` and adds an element in some turns, with
+        /// room for each and for `more` where that is little.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $some(to: i64, from: i64, more: i64) -> List<$element> {
+            let count = to.saturating_sub(from).max(0).saturating_add(more);
+
+            List::with_room(usize::try_from(count).unwrap_or(0), SPARED_LESS).unwrap_or_else(|| List::new(Vec::new()))
+        }
+
         #[unsafe(no_mangle)]
         pub extern "C" fn $fit(list: &mut List<$element>) {
             let elements = list.own();
@@ -2519,6 +2528,9 @@ macro_rules! rooms {
 /// The most bytes a list has room for that may take none of them.
 const SPARED: usize = 128;
 
+/// As [`SPARED`], of a list whose room nobody gives back.
+const SPARED_LESS: usize = 64;
+
 /// How many elements a `List` has room for ahead of knowing how many it takes.
 const MANY: usize = 1024;
 
@@ -2526,14 +2538,14 @@ const MANY: usize = 1024;
 const MOST_COUNTED: i64 = 1 << 24;
 
 rooms! {
-    sharp_list_room_words sharp_list_most_words sharp_list_counted_words sharp_list_fit_words i64;
-    sharp_list_room_bytes sharp_list_most_bytes sharp_list_counted_bytes sharp_list_fit_bytes bool;
+    sharp_list_room_words sharp_list_most_words sharp_list_counted_words sharp_list_some_words sharp_list_fit_words i64;
+    sharp_list_room_bytes sharp_list_most_bytes sharp_list_counted_bytes sharp_list_some_bytes sharp_list_fit_bytes bool;
     sharp_list_room_references sharp_list_most_references sharp_list_counted_references
-        sharp_list_fit_references Reference;
-    sharp_list_room_mixed sharp_list_most_mixed sharp_list_counted_mixed sharp_list_fit_mixed Held;
-    sharp_list_room_twos sharp_list_most_twos sharp_list_counted_twos sharp_list_fit_twos Wide<2>;
-    sharp_list_room_threes sharp_list_most_threes sharp_list_counted_threes sharp_list_fit_threes Wide<3>;
-    sharp_list_room_fours sharp_list_most_fours sharp_list_counted_fours sharp_list_fit_fours Wide<4>;
+        sharp_list_some_references sharp_list_fit_references Reference;
+    sharp_list_room_mixed sharp_list_most_mixed sharp_list_counted_mixed sharp_list_some_mixed sharp_list_fit_mixed Held;
+    sharp_list_room_twos sharp_list_most_twos sharp_list_counted_twos sharp_list_some_twos sharp_list_fit_twos Wide<2>;
+    sharp_list_room_threes sharp_list_most_threes sharp_list_counted_threes sharp_list_some_threes sharp_list_fit_threes Wide<3>;
+    sharp_list_room_fours sharp_list_most_fours sharp_list_counted_fours sharp_list_some_fours sharp_list_fit_fours Wide<4>;
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.

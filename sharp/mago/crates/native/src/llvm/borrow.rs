@@ -382,7 +382,7 @@ pub(super) fn without_site(expression: &Expression) -> &Expression {
 }
 
 /// What the functions start with that make a new list with room for what a loop adds to it.
-pub(super) const ROOMS: [&str; 3] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_"];
+pub(super) const ROOMS: [&str; 4] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_", "sharp_list_some_"];
 
 /// Whether working the expression out can write the local.
 pub(super) fn writes(expression: &Expression, local: Local) -> bool {
@@ -722,7 +722,7 @@ const WRITES_BY_NAME: [&str; 9] = [
 ];
 
 /// What the functions of sharp/runtime start with that work on texts and numbers, and run no code of the program's.
-const ONLY_READS: [&str; 27] = [
+const ONLY_READS: [&str; 28] = [
     "sharp_letter_",
     "sharp_mb_",
     "sharp_int",
@@ -749,6 +749,7 @@ const ONLY_READS: [&str; 27] = [
     "sharp_list_room_",
     "sharp_list_most_",
     "sharp_list_counted_",
+    "sharp_list_some_",
     "sharp_text_",
 ];
 

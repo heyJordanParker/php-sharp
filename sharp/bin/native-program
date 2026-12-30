@@ -10413,7 +10413,8 @@ OUTPUT
 echo "a short text is asked where it lies"
 }
 
-# Short lists that are made with room for what a loop adds, and that then grow, lose their first elements and end.
+
+# Short lists that are made with room for what a loop adds, in each turn or in some, and that then grow, lose their first elements and end.
 small_rooms() {
 cd "$project"
 "$sharp" new console smallrooms-app
@@ -10461,6 +10462,31 @@ public class Commands
         return `${odd.sumOf(one => one)}:${odd.count()}:${numbers.map(one => `${one}`).join(",")}`;
     }
 
+    private static string picked(int count)
+    {
+        List<int> some = [];
+        List<string> texts = [];
+        List<[int, int]> pairs = [];
+        for (let at = 0; at < count; at++) {
+            if (at % 4 == 1) {
+                continue;
+            }
+            if (at % 3 == 0) {
+                some.add(at);
+                texts.add(`t${at}`);
+            } else {
+                pairs.add([at, count]);
+            }
+        }
+        while (some.count() < count) {
+            some.add(-1);
+        }
+        pairs.add([count, 0]);
+        texts.add("end");
+
+        return `${some.map(one => `${one}`).join(",")} ${texts.join(",")} ${pairs.sumOf(one => one[0] * 3 + one[1])}`;
+    }
+
     public ExitCode main()
     {
         List<List<string>> kept = [];
@@ -10479,6 +10505,7 @@ public class Commands
         this.console.writeLine(`${kept.count()} ${kept.sumOf(names => names.join("").length())} ${kept[9].join(" ")}`);
         for (let count = 0; count < 12; count++) {
             this.console.writeLine(Commands.turned(count));
+            this.console.writeLine(Commands.picked(count * 2));
         }
 
         return ExitCode.success;
@@ -10490,17 +10517,29 @@ SHARP
 diff - smallrooms.out <<'OUTPUT'
 160 9188 name 2 name 1 name 0
 0:0:0
+ end 0
 0:1:1,1
+0,-1 t0,end 6
 1:2:4,2
+0,3,-1,-1 t0,t3,end 22
 12:4:9,3
+0,3,-1,-1,-1,-1 t0,t3,end 48
 6:4:16,4
+0,3,6,-1,-1,-1,-1,-1 t0,t3,t6,end 87
 35:6:25,5
+0,3,6,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,end 133
 40:7:36,6
+0,3,6,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,end 234
 70:8:49,7
+0,3,6,12,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,end 252
 77:9:64,8
+0,3,6,12,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,t15,end 328
 166:11:81,9
+0,3,6,12,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,t15,end 414
 126:11:100,10
+0,3,6,12,15,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,t15,t18,end 513
 257:13:121,11
+0,3,6,12,15,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,t15,t18,end 619
 OUTPUT
 echo "a short list keeps its room in its own object"
 }

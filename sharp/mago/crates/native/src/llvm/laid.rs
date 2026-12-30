@@ -937,7 +937,13 @@ fn shows_objects(function: &Function) -> bool {
 
 /// Whether the function of sharp/runtime makes a list with nothing in it.
 fn makes(symbol: &str) -> bool {
-    matches!(symbol, "sharp_list_room_references" | "sharp_list_most_references" | "sharp_list_counted_references")
+    matches!(
+        symbol,
+        "sharp_list_room_references"
+            | "sharp_list_most_references"
+            | "sharp_list_counted_references"
+            | "sharp_list_some_references"
+    )
 }
 
 /// Whether the function of sharp/runtime gives a list of elements of the first list it takes.
@@ -968,6 +974,7 @@ fn widened(symbol: &str, element: Element) -> Option<&'static str> {
         "sharp_list_room_references" => "sharp_list_room_twos" "sharp_list_room_threes" "sharp_list_room_fours",
         "sharp_list_most_references" => "sharp_list_most_twos" "sharp_list_most_threes" "sharp_list_most_fours",
         "sharp_list_counted_references" => "sharp_list_counted_twos" "sharp_list_counted_threes" "sharp_list_counted_fours",
+        "sharp_list_some_references" => "sharp_list_some_twos" "sharp_list_some_threes" "sharp_list_some_fours",
         "sharp_list_fit_references" => "sharp_list_fit_twos" "sharp_list_fit_threes" "sharp_list_fit_fours",
         "sharp_list_clear_references" => "sharp_list_clear_twos" "sharp_list_clear_threes" "sharp_list_clear_fours",
         "sharp_list_remove_at_references" => "sharp_list_remove_at_twos" "sharp_list_remove_at_threes" "sharp_list_remove_at_fours",

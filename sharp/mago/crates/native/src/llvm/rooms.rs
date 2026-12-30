@@ -2,7 +2,8 @@
 //!
 //! A loop that counts to a bound and adds to the list in every turn, as `for (let x = 0; x < size; x++) { row.add(0); }`,
 //! says how many elements the list gets. Made with room for them, it never grows, and has no room it doesn't use. The
-//! room is a guess that nothing rests on: a list grows past it, and room without elements stays unwritten.
+//! room is a guess that nothing rests on: a list grows past it, and room without elements stays unwritten. A list that
+//! only some turns add to has room where the loop is a short one.
 
 use super::borrow::Node;
 use super::borrow::each;
@@ -62,16 +63,27 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
     let Some(Counted { from, to, ends }) = counted(condition, step, tries) else {
         return at;
     };
-    if leaves(body) {
-        return at;
-    }
+    // How many turns add an element is then not known, as where a condition says which do.
+    let all = !leaves(body);
     let mut filled: Vec<(Local, i64)> = Vec::new();
     for statement in body {
         if let Statement::Append(Place::Local(list), _) = statement {
             match filled.iter_mut().find(|(known, _)| known == list) {
-                Some((_, times)) => *times += 1,
-                None => filled.push((*list, 1)),
+                Some((_, times)) => *times += i64::from(all),
+                None => filled.push((*list, i64::from(all))),
             }
+        }
+    }
+    let mut perhaps = Vec::new();
+    for statement in body {
+        if let Statement::If { then, otherwise, .. } = statement {
+            super::loops::once_in(then, &mut perhaps);
+            super::loops::once_in(otherwise, &mut perhaps);
+        }
+    }
+    for list in perhaps {
+        if !filled.iter().any(|(known, _)| *known == list) {
+            filled.push((list, 0));
         }
     }
     let mut moved: Vec<(usize, Vec<Statement>)> = Vec::new();
@@ -86,6 +98,10 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
             && (first.is_empty() || (!tries && stay(first, &statements[made + 1..at])))
         {
             let symbol = match element {
+                Element::Word if times == 0 => "sharp_list_some_words",
+                Element::Byte if times == 0 => "sharp_list_some_bytes",
+                Element::Counted if times == 0 => "sharp_list_some_references",
+                _ if times == 0 => "sharp_list_some_mixed",
                 Element::Word => "sharp_list_counted_words",
                 Element::Byte => "sharp_list_counted_bytes",
                 Element::Counted => "sharp_list_counted_references",
@@ -98,8 +114,11 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
                 _ => None,
             });
             let more = i64::try_from(first.len() + after.sum::<usize>()).unwrap_or(0);
-            let more = if ends { more + times } else { more };
-            let given = vec![to.clone(), from.clone(), Expression::Int(times), Expression::Int(more)];
+            let more = if ends { more + times.max(1) } else { more };
+            let mut given = vec![to.clone(), from.clone(), Expression::Int(times), Expression::Int(more)];
+            if times == 0 {
+                given.remove(2);
+            }
             let mut set = vec![Statement::Set(list, Expression::Runtime(symbol, Type::List(*element), given))];
             set.extend(first.iter().map(|value| Statement::Append(Place::Local(list), value.clone())));
             moved.push((made, set));
