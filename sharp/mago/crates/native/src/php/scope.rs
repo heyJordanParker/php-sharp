@@ -21,6 +21,7 @@ use super::Front;
 use super::Unsupported;
 use super::Value;
 use super::boxed;
+use super::visit_code;
 use crate::mir;
 use crate::mir::Type;
 
@@ -88,7 +89,7 @@ pub(super) fn runs_text(node: Node<'_, '_>) -> bool {
                 | Construct::RequireOnce(_)
         )
     );
-    node.visit_children(&mut |child| found = found || runs_text(child));
+    visit_code(node, &mut |child| found = found || runs_text(child));
 
     found
 }
