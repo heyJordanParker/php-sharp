@@ -1509,6 +1509,15 @@ impl Checker<'_> {
 
                 self.unknown("an element of a class")
             }
+            // Either of two lists is iterated, so an element is either's.
+            Shape::Union => {
+                let all = self.types.all[over as usize].arguments.clone();
+
+                all.iter().fold(NEVER, |sum, &one| {
+                    let one = self.element(one, at);
+                    self.types.unite(sum, one)
+                })
+            }
             Shape::Int | Shape::Float | Shape::Bool | Shape::Null => {
                 self.found("invalid-iterator", at);
 
@@ -1637,6 +1646,12 @@ impl Checker<'_> {
                             std::str::from_utf8(self.text(self.name(parts[1]))).ok().and_then(|n| n.parse().ok());
 
                         number.map_or(ANY, |number| self.types.argument(of, number))
+                    }
+                    Shape::Tuple => {
+                        self.value(parts[1], INT);
+                        let all = self.types.all[of as usize].arguments.clone();
+
+                        all.iter().fold(NEVER, |sum, &one| self.types.unite(sum, one))
                     }
                     Shape::Text => {
                         let index = self.value(parts[1], INT);

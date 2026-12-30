@@ -5,6 +5,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::symbol::SymbolKind;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
+use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
@@ -377,7 +378,25 @@ impl Checker<'_> {
 
                     self.types.make(Shape::Map, 0, &both)
                 }
-                None => ANY,
+                // An array shape that names its places in order is a tuple, and one that names keys is a map of them.
+                None => match &keyed.known_items {
+                    Some(items)
+                        if items.keys().enumerate().all(|(place, key)| *key == ArrayKey::Integer(place as i64)) =>
+                    {
+                        let all: Vec<TypeId> = items.values().map(|(_, one)| self.union(one, scope)).collect();
+
+                        self.types.make(Shape::Tuple, 0, &all)
+                    }
+                    Some(items) => {
+                        let held = items.values().fold(NEVER, |all, (_, one)| {
+                            let one = self.union(one, scope);
+                            self.types.unite(all, one)
+                        });
+
+                        self.types.make(Shape::Map, 0, &[TEXT, held])
+                    }
+                    None => ANY,
+                },
             },
             TAtomic::Array(TArray::Set(element)) => {
                 let element = self.union(element, scope);
