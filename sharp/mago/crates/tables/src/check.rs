@@ -1903,7 +1903,9 @@ impl Checker<'_> {
         let class = self.types.all[of as usize].key;
         let member = self.declarations.classes[class as usize].members.get(&called).copied();
         if let Some(member) = member.or_else(|| self.outside_member(class, called)) {
-            if self.declarations.members[member as usize].private {
+            // A call the access rules refuse is no use.
+            let found = &self.declarations.members[member as usize];
+            if found.private && self.shares(found.class) {
                 self.uses.push(access::Use { member, from: self.member, write: false });
             }
             let mut given = Given::new();

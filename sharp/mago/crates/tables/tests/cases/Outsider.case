@@ -3,7 +3,7 @@ namespace App.Web;
 import App.Store.Hidden; // expect: internal-access
 import App.Store.Kept;
 
-public class Reacher
+public class Outsider
 {
     public void run(Kept kept)
     {
