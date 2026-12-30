@@ -1008,10 +1008,33 @@ impl Text {
         Self::grown(bytes)
     }
 
+    /// A text of its own copy of `bytes`, which are one word or two at most and not none.
+    fn short(bytes: &[u8]) -> Self {
+        let length = bytes.len();
+        assert!((1..=UNKEPT).contains(&length), "a text of one word or two");
+        let write = |room: *mut u8| {
+            let room = room.cast::<[u8; WORD]>();
+            // SAFETY: the room has a whole word for the first bytes.
+            unsafe { room.write(word_bytes(word_of(bytes, 0))) };
+            if length > WORD {
+                // SAFETY: as above, and one for the bytes after them.
+                let last = unsafe { room.add(1) };
+                // SAFETY: as above.
+                unsafe { last.write(word_bytes(word_of(bytes, WORD))) };
+            }
+        };
+
+        // SAFETY: the words hold each of the bytes.
+        unsafe { Self::inline(length, write) }
+    }
+
     /// A text of its own copy of `bytes`.
     #[must_use]
     #[inline]
     pub fn copied(bytes: &[u8]) -> Self {
+        if (1..=UNKEPT).contains(&bytes.len()) {
+            return Self::short(bytes);
+        }
         let copy = |room: *mut u8| {
             if bytes.len() > 32 {
                 // SAFETY: the room takes the bytes.
