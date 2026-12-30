@@ -54,9 +54,26 @@ impl Checker<'_> {
                 if self.child(at, NodeKind::FunctionLikeParameterList).is_some() {
                     self.stated.insert(declared.clone(), at);
                 }
+                // A line on a method the class inherits is refused with the line to write, so no call is refused
+                // beside it.
+                if !declared.1.is_empty()
+                    && !declared.0.is_empty()
+                    && let Some(declaring) = self.declaring_class(&declared.0, &declared.1)
+                {
+                    self.lined.insert((declaring, declared.1.clone()));
+                }
                 self.lined.insert(declared);
             }
         }
+    }
+
+    /// The class of plain PHP that declares the method `member` of the class `full`, in lowercase.
+    fn declaring_class(&mut self, full: &[u8], member: &[u8]) -> Option<Vec<u8>> {
+        let called = self.tables.names.intern(full);
+        self.outside_class(called)?;
+        let declaring = self.prelude.get_declaring_method_class(word(full), word(member))?;
+
+        Some(declaring.as_bytes().to_ascii_lowercase())
     }
 
     /// Keeps the class and name a line declares the member `number` by, when it is plain PHP's: the standard library
