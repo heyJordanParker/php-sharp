@@ -3,7 +3,8 @@
 //! reads the table, and says the [`Shape`] of its entries each time, so the reads that are written into it know them.
 //!
 //! It keeps its entries in the order they were added, and chains them, as [`super::Keyed`] does. Each entry starts with
-//! the place of the next one in its chain and the low half of its key's hash, and then come its key and its value.
+//! the place of the next one in its chain and the low half of its key's hash, and then come its key and its value. The
+//! starts of the chains lie behind the last entry it has room for.
 
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one entry are safe for one reason")]
 
@@ -15,7 +16,6 @@ use std::ptr::null_mut;
 use super::Body;
 use super::GONE;
 use super::Header;
-use super::LEAST;
 use super::List;
 use super::Object;
 use super::Reference;
@@ -59,6 +59,9 @@ const END: u32 = u32::MAX;
 
 static NO_HEADS: [u32; 2] = [END; 2];
 
+/// The room of a table that gets its first entry.
+const FEW: usize = 2;
+
 /// The word an entry starts with, before its key.
 const HEAD: usize = 1;
 
@@ -69,11 +72,12 @@ struct Entries {
     start: NonNull<u64>,
     /// How many places are filled, the removed ones included.
     places: usize,
-    room: usize,
-    /// The place of the first entry of each chain. A hash's product shifted by `shift` is its chain.
-    heads: *const u32,
+    room: u32,
+    /// A hash's product shifted by this is its chain.
     shift: u32,
-    shape: Shape,
+    /// The place of the first entry of each chain, which lie behind the room for the entries.
+    heads: *const u32,
+    shape: &'static Shape,
 }
 
 /// A table whose entries lead to no object that can be in a cycle, and one whose entries may.
@@ -173,8 +177,13 @@ fn chain(hash: u64, shift: u32) -> usize {
     hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(shift) as usize
 }
 
+/// The words that hold as many entries and the heads of their chains.
+const fn words_for(room: usize, size: usize) -> usize {
+    room * size + heads_of(room).div_ceil(2)
+}
+
 impl Entries {
-    fn new(shape: Shape) -> Self {
+    fn new(shape: &'static Shape) -> Self {
         Self { length: 0, start: NonNull::dangling(), places: 0, room: 0, heads: NO_HEADS.as_ptr(), shift: 63, shape }
     }
 
@@ -242,15 +251,30 @@ impl Entries {
             return &mut [];
         }
         // SAFETY: a table with room has as many heads for it, which it alone holds.
-        unsafe { std::slice::from_raw_parts_mut(self.heads.cast_mut(), heads_of(self.room)) }
+        unsafe { std::slice::from_raw_parts_mut(self.heads.cast_mut(), heads_of(self.room as usize)) }
     }
 
-    /// The words of all the room, as the `Vec` they came from.
+    /// The words of all the room and of the heads, as the `Vec` they came from.
     fn words(&mut self) -> Vec<u64> {
         let size = self.shape.size();
+        let all = if self.room == 0 { 0 } else { words_for(self.room as usize, size) };
 
         // SAFETY: the parts are a `Vec`'s, which whoever takes it gives back or drops.
-        unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.places * size, self.room * size) }
+        unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.places * size, all) }
+    }
+
+    /// Holds the words, which have the room for so many entries and their heads, and chains the entries.
+    fn hold(&mut self, words: Vec<u64>, room: usize) {
+        let mut words = ManuallyDrop::new(words);
+        let heads = heads_of(room);
+        // SAFETY: a `Vec`'s pointer is never null, and the heads lie behind the room for the entries.
+        unsafe {
+            self.start = NonNull::new_unchecked(words.as_mut_ptr());
+            self.heads = words.as_mut_ptr().add(room * self.shape.size()).cast();
+        }
+        self.room = room as u32;
+        self.shift = 64 - heads.ilog2();
+        self.chain_all();
     }
 
     /// Takes the gaps out when they are more than one entry in 32, and else doubles the room.
@@ -269,24 +293,13 @@ impl Entries {
                 }
             }
             self.places = kept;
+            self.chain_all();
         } else {
-            let room = (self.room * 2).max(LEAST);
-            let mut words = ManuallyDrop::new(self.words());
-            let more = room * size - words.len();
-            words.reserve_exact(more);
-            // SAFETY: a `Vec`'s pointer is never null.
-            self.start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
-            let old = self.heads();
-            if !old.is_empty() {
-                // SAFETY: the heads were a boxed slice, and new ones take their place.
-                drop(unsafe { Box::from_raw(std::ptr::from_mut(old)) });
-            }
-            self.room = room;
-            let heads = heads_of(room);
-            self.shift = 64 - heads.ilog2();
-            self.heads = Box::leak(vec![END; heads].into_boxed_slice()).as_ptr();
+            let room = (self.room as usize * 2).max(FEW);
+            let mut words = self.words();
+            words.reserve_exact(words_for(room, size) - words.len());
+            self.hold(words, room);
         }
-        self.chain_all();
     }
 
     fn chain_all(&mut self) {
@@ -324,20 +337,15 @@ impl Entries {
         if self.length == 0 {
             return copy;
         }
-        let room = self.length.next_power_of_two().max(LEAST);
-        let mut words = ManuallyDrop::new(Vec::with_capacity(room * size));
+        let room = self.length.next_power_of_two().max(FEW);
+        let mut words = Vec::with_capacity(words_for(room, size));
         for entry in self.each() {
             self.shape.each(entry, hold);
             // SAFETY: the entry has as many words.
             words.extend_from_slice(unsafe { std::slice::from_raw_parts(entry, size) });
         }
-        // SAFETY: a `Vec`'s pointer is never null.
-        copy.start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
-        (copy.length, copy.places, copy.room) = (self.length, self.length, room);
-        let heads = heads_of(room);
-        copy.shift = 64 - heads.ilog2();
-        copy.heads = Box::leak(vec![END; heads].into_boxed_slice()).as_ptr();
-        copy.chain_all();
+        (copy.length, copy.places) = (self.length, self.length);
+        copy.hold(words, room);
 
         copy
     }
@@ -346,12 +354,7 @@ impl Entries {
 impl Drop for Entries {
     fn drop(&mut self) {
         self.let_go();
-        if self.room > 0 {
-            drop(self.words());
-            let heads = std::ptr::from_mut(self.heads());
-            // SAFETY: the heads were a boxed slice, which nothing reads after this.
-            drop(unsafe { Box::from_raw(heads) });
-        }
+        drop(self.words());
     }
 }
 
@@ -389,8 +392,8 @@ impl Packed {
 
 /// A `Map` or a `Set` with no entries, of which `leads` says whether one can lead to an object that is in a cycle.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_packed_new(shape: &Shape, leads: bool) -> Packed {
-    Packed::new(Entries::new(*shape), leads)
+pub extern "C" fn sharp_packed_new(shape: &'static Shape, leads: bool) -> Packed {
+    Packed::new(Entries::new(shape), leads)
 }
 
 /// The hash of a `string` that is a key, for the functions that take one. That of an `int` is the number.
@@ -449,7 +452,7 @@ pub extern "C" fn sharp_packed_own(mut table: Packed) -> Packed {
 pub extern "C" fn sharp_packed_add(table: ManuallyDrop<Packed>, hash: u64) -> *mut u64 {
     let mut table = table;
     let entries = table.own();
-    if entries.places == entries.room {
+    if entries.places == entries.room as usize {
         entries.make_room();
     }
     let place = entries.places;
