@@ -252,6 +252,7 @@ fn lower_reached(
     let mut classes = Vec::new();
     let mut names = Vec::new();
     let mut newlines = Vec::new();
+    let mut texts = Vec::new();
     let mut free = Vec::new();
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
@@ -285,6 +286,7 @@ fn lower_reached(
         constant::declared(Node::Program(program), &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
+        texts.push(source);
         place += 1;
         if place == sources.len() + 1 {
             read.extend(extended::sources(&classes, sources).into_iter().map(|source| (BUILT_IN, source)));
@@ -316,6 +318,7 @@ fn lower_reached(
         by_name: named::Named::default(),
         names,
         newlines,
+        texts,
         used: Vec::new(),
         called: Vec::new(),
         bound: 0,
@@ -719,6 +722,8 @@ struct Front<'program> {
     names: Vec<ResolvedNames<'program>>,
     /// Where each file's lines end.
     newlines: Vec<Vec<usize>>,
+    /// The text of each file.
+    texts: Vec<&'program [u8]>,
     used: Vec<Used<'program>>,
     /// The classes and methods the functions call, in the order their ids are taken.
     /// Each method written: the class that declares it, its name, and the class `static` names in it.
@@ -2944,6 +2949,34 @@ impl<'program> Front<'program> {
 
             self.uses_static(held, called, seen)
         })
+    }
+
+    /// `assert`, which throws an `AssertionError` that says what it was given, or the text of what it asserts.
+    fn asserted(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        arguments: &[&Expression<'_>],
+    ) -> Result<Value, Unsupported> {
+        let holds = self.truth(body, arguments[0])?;
+        let message = match arguments.get(1) {
+            Some(told) => self.text_of(body, told)?,
+            None => {
+                let unit = self.classes[self.text].unit;
+                let span = arguments[0].span();
+                let text = self
+                    .texts
+                    .get(unit)
+                    .and_then(|text| text.get(span.start.offset as usize..span.end.offset as usize));
+                mir::Expression::Text([b"assert(", text.unwrap_or_default(), b")"].concat())
+            }
+        };
+        let line = self.line_of(expression);
+        let error = self.error_made(b"AssertionError", line, message)?;
+        let failed = mir::Expression::Throw(Box::new(error), Type::Bool);
+        let held = mir::Expression::Bool(true);
+
+        Ok((mir::Expression::Conditional(Box::new(holds), Box::new(held), Box::new(failed)), Type::Bool))
     }
 
     /// An object of PHP's error class of the name, made on the line of this file, which a `catch` of a package takes.
@@ -5973,6 +6006,9 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given("sharp_is_type", Type::Bool, arguments), Type::Bool));
         }
         if name == b"assert" && matches!(arguments.len(), 1 | 2) {
+            if !self.script {
+                return self.asserted(body, expression, &arguments);
+            }
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
