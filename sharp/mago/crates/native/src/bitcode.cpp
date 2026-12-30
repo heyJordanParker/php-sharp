@@ -224,10 +224,9 @@ Error take(Module &module, const char *path, bool memory) {
     Function *defined = declared.isDeclaration() ? (*runtime)->getFunction(declared.getName()) : nullptr;
     if (!defined)
       continue;
-    // A call whose types differ from the function's is undefined, and LLVM would delete it.
-    if (defined->getFunctionType() != declared.getFunctionType())
-      return createStringError("the program and the runtime disagree on the types of " + declared.getName());
-    if (wanted(*defined))
+    // The program names some functions with types that only pass the same registers. A call of those stays a call of
+    // the runtime's object, because LLVM takes nothing in through a call of another type.
+    if (defined->getFunctionType() == declared.getFunctionType() && wanted(*defined))
       called.push_back(defined);
   }
   auto reached = [&](GlobalValue &value, IRMover::ValueAdder add) {
