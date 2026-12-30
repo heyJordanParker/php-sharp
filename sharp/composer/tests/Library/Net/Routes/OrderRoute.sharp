@@ -1,8 +1,0 @@
-namespace Sharp.Tests.Net.Routes;
-
-public struct OrderRoute
-{
-    public OrderRoute(
-        public int id { get; },
-    ) {}
-}
