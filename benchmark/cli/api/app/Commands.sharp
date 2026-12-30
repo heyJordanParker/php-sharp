@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string body(int id)
+    {
+        const role = id % 11 == 0 ? "owner" : id % 5 == 0 ? "admin" : id % 3 == 0 ? "guest" : "member";
+        const email = id % 4 == 0 ? "null" : `"user${id}@site.test"`;
+        const tags = id % 2 == 0 ? `["new", "t${id % 7}"]` : `["t${id % 7}"]`;
+
+        return `{"id": ${id}, "name": "User\\n${id}", "email": ${email}, "role": "${role}", "tags": ${tags}}`;
+    }
+
+    public ExitCode main()
+    {
+        const users = new Users();
+        let sent = 0;
+        let refused = 0;
+        for (let id = 1; id <= 40000; id++) {
+            const answer = users.create(this.body(id));
+            if (answer.startsWith("{\"error\"")) {
+                refused++;
+            } else {
+                sent += answer.length();
+            }
+        }
+        this.console.writeLine(`${sent} ${refused}`);
+        for (const role of [Role.Admin, Role.Member, Role.Guest]) {
+            for (let from = 0; from < 100; from += 20) {
+                sent += users.page(role, from, 20).length();
+            }
+        }
+        this.console.writeLine(`${sent}`);
+        this.console.writeLine(users.page(Role.Guest, 40, 2).substring(0, 180));
+
+        return ExitCode.success;
+    }
+}
