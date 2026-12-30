@@ -90,6 +90,7 @@ mod grouped;
 mod joined;
 mod keys;
 mod known;
+mod laid;
 mod lanes;
 mod last;
 mod lasting;
@@ -266,6 +267,11 @@ fn steady(expression: &Expression) -> bool {
     }
 }
 
+/// Whether a value is the numbers of an object, which only those are packed for.
+fn is_numbers(value: BasicValueEnum<'_>) -> bool {
+    matches!(value, BasicValueEnum::StructValue(held) if held.get_type().is_packed())
+}
+
 /// Whether a value is a PHP value of any type, the one struct of two words.
 fn is_mixed(value: BasicValueEnum<'_>) -> bool {
     let BasicValueEnum::StructValue(held) = value else {
@@ -315,12 +321,12 @@ struct Runtime<'context> {
     exception_class: FunctionValue<'context>,
     exception_class_value: FunctionValue<'context>,
     /// By [`Element`]: what builds a list, and what adds to one.
-    lists: [FunctionValue<'context>; 4],
-    adds: [FunctionValue<'context>; 4],
-    joins: [FunctionValue<'context>; 4],
-    sets: [FunctionValue<'context>; 4],
+    lists: [FunctionValue<'context>; Element::COUNT],
+    adds: [FunctionValue<'context>; Element::COUNT],
+    joins: [FunctionValue<'context>; Element::COUNT],
+    sets: [FunctionValue<'context>; Element::COUNT],
     /// What makes a slot the only holder of its list.
-    copies: [FunctionValue<'context>; 4],
+    copies: [FunctionValue<'context>; Element::COUNT],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
@@ -483,6 +489,7 @@ fn emit<'context>(
         |program| ready::with_ready(&program),
         |program| known::with_copies(&program),
         fused::with_fused,
+        laid::with_laid,
         scattered::with_scattered,
         flattened::with_flattened,
         lasting::with_lasting,
@@ -498,16 +505,34 @@ fn emit<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
     let text = [pointer.into(), integer.into()];
-    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references", "sharp_list_mixed"]
-        .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
-    let joins =
-        ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references", "sharp_list_join_mixed"]
-            .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
+    let lists = [
+        "sharp_list_words",
+        "sharp_list_bytes",
+        "sharp_list_references",
+        "sharp_list_mixed",
+        "sharp_list_twos",
+        "sharp_list_threes",
+        "sharp_list_fours",
+    ]
+    .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
+    let joins = [
+        "sharp_list_join_words",
+        "sharp_list_join_bytes",
+        "sharp_list_join_references",
+        "sharp_list_join_mixed",
+        "sharp_list_join_twos",
+        "sharp_list_join_threes",
+        "sharp_list_join_fours",
+    ]
+    .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
     let adds = [
         ("sharp_list_add_word", integer.into()),
         ("sharp_list_add_byte", context.bool_type().into()),
         ("sharp_list_add_reference", pointer.into()),
         ("sharp_list_add_mixed", pointer.into()),
+        ("sharp_list_add_two", pointer.into()),
+        ("sharp_list_add_three", pointer.into()),
+        ("sharp_list_add_four", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), value], false), None)
@@ -517,12 +542,23 @@ fn emit<'context>(
         ("sharp_list_set_byte", context.bool_type().into()),
         ("sharp_list_set_reference", pointer.into()),
         ("sharp_list_set_mixed", pointer.into()),
+        ("sharp_list_set_two", pointer.into()),
+        ("sharp_list_set_three", pointer.into()),
+        ("sharp_list_set_four", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
-    let copies = ["sharp_list_own_word", "sharp_list_own_byte", "sharp_list_own_reference", "sharp_list_own_mixed"]
-        .map(|name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None));
+    let copies = [
+        "sharp_list_own_word",
+        "sharp_list_own_byte",
+        "sharp_list_own_reference",
+        "sharp_list_own_mixed",
+        "sharp_list_own_two",
+        "sharp_list_own_three",
+        "sharp_list_own_four",
+    ]
+    .map(|name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None));
     // A web program counts what it holds against its heap-hard-limit.
     let counts = settings.is_some();
     let (malloc, zeroed, free) = if counts {
@@ -2002,7 +2038,7 @@ impl Memory {
             Element::Word => Self::Words,
             Element::Byte => Self::Bytes,
             Element::Counted => Self::Objects,
-            Element::Mixed => Self::Values,
+            Element::Mixed | Element::Two | Element::Three | Element::Four => Self::Values,
         }
     }
 
@@ -2873,11 +2909,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let values = self.values(values)?;
         self.kept.truncate(mark);
-        let slot = match element {
-            Element::Word => self.context.i64_type().into(),
-            Element::Byte => self.context.bool_type().into(),
-            Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
-            Element::Mixed => value_type(self.context, Type::Mixed),
+        let slot = match (element, values.first()) {
+            (Element::Two | Element::Three | Element::Four, Some(first)) => first.get_type(),
+            (Element::Byte, _) => self.context.bool_type().into(),
+            (Element::Counted, _) => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
+            (Element::Mixed, _) => value_type(self.context, Type::Mixed),
+            _ => self.context.i64_type().into(),
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
@@ -3341,7 +3378,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let kind = match held {
             Element::Word | Element::Byte => 0,
             Element::Counted => 1,
-            Element::Mixed => 2,
+            _ => 2,
         };
         let kind = self.context.i8_type().const_int(kind, false);
         // The table becomes the holder of each key and value.
@@ -3704,6 +3741,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(match value {
             // The runtime reads the two words where they stand.
             _ if is_mixed(value) => (Element::Mixed, self.array(value.get_type(), &[value])?.into()),
+            BasicValueEnum::StructValue(numbers) => {
+                let element = Element::of_numbers(numbers.get_type().count_fields() as usize);
+
+                (element.unwrap_or(Element::Word), self.array(value.get_type(), &[value])?.into())
+            }
             BasicValueEnum::PointerValue(_) => (Element::Counted, value),
             BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => (Element::Byte, value),
             BasicValueEnum::FloatValue(number) => {
@@ -3950,12 +3992,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(calls);
         let moved = self.give_slot(slot)?;
         let function = self.module.get_function(symbol).unwrap_or_else(|| {
-            let signature = held.fn_type(&[pointer.into(), integer.into()], false);
+            // The runtime writes a few numbers where it is told, as they are no one value to a caller.
+            let signature = if kind.element().is_wide() {
+                self.context.void_type().fn_type(&[pointer.into(), integer.into(), pointer.into()], false)
+            } else {
+                held.fn_type(&[pointer.into(), integer.into()], false)
+            };
             self.module.add_function(symbol, signature, None)
         });
-        let called = self.builder.build_call(function, &[moved.into(), index.into()], "")?;
-        self.take_slot(slot, moved)?;
-        let called = called.try_as_basic_value().unwrap_basic();
+        let called = if kind.element().is_wide() {
+            let taken = self.room(held)?;
+            self.builder.build_call(function, &[moved.into(), index.into(), taken.into()], "")?;
+            self.take_slot(slot, moved)?;
+
+            self.builder.build_load(held, taken, "")?
+        } else {
+            let called = self.builder.build_call(function, &[moved.into(), index.into()], "")?;
+            self.take_slot(slot, moved)?;
+
+            called.try_as_basic_value().unwrap_basic()
+        };
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         let phi = self.builder.build_phi(held, "")?;
@@ -5076,7 +5132,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // An `Any` is two words, which the runtime reads where they are.
                 let mut given = Vec::with_capacity(arguments.len());
                 for &argument in &arguments {
-                    given.push(if is_mixed(argument) {
+                    given.push(if is_mixed(argument) || is_numbers(argument) {
                         self.array(argument.get_type(), &[argument])?.into()
                     } else {
                         argument
@@ -5214,8 +5270,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     return Ok(Some(removed));
                 }
                 let moved = self.give_slot(slot)?;
-                let passed: Vec<BasicValueEnum<'context>> =
-                    std::iter::once(moved.into()).chain(arguments.iter().map(|(value, _)| *value)).collect();
+                let mut passed: Vec<BasicValueEnum<'context>> = vec![moved.into()];
+                for (value, _) in &arguments {
+                    let is_apart = is_numbers(*value);
+                    passed.push(if is_apart { self.array(value.get_type(), &[*value])?.into() } else { *value });
+                }
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         passed.iter().map(|argument| argument.get_type().into()).collect();
@@ -5334,10 +5393,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.element_at(list, true, index, *kind)?
                 }
             }
-            Expression::Held(_, address, _) => {
+            Expression::Held(_, address, kind) => {
                 let address = self.value(address)?.into_int_value();
-
-                self.builder.build_int_to_ptr(address, self.context.ptr_type(AddressSpace::default()), "")?.into()
+                let held =
+                    self.builder.build_int_to_ptr(address, self.context.ptr_type(AddressSpace::default()), "")?;
+                if !matches!(kind, Type::Numbers(_)) {
+                    return Ok(held.into());
+                }
+                // The numbers stand in the list itself.
+                let value = self.builder.build_load(value_type(self.context, *kind), held, "")?;
+                self.tag(value, Memory::of_element(kind.element()))?;
+                value
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);

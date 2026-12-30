@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9823,6 +9823,108 @@ T-G-T-?-?-T-C
 2.958251953125 16 0 1365 64
 OUTPUT
 echo "a loop reads a list from its end"
+}
+
+# A list of small objects of numbers holds the numbers, through functions, fields, tables and other lists.
+laid_objects() {
+cd "$project"
+"$sharp" new console laidobjects-app
+cd laidobjects-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private List<[int, int]> kept = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<[int, int]> made(int count)
+    {
+        List<[int, int]> pairs = [];
+        for (let i = 0; i < count; i++) {
+            pairs.add([i * 7 % 11, i]);
+        }
+
+        return pairs;
+    }
+
+    private void keep(List<[int, int]> pairs)
+    {
+        for (const pair of pairs) {
+            this.kept.add(pair);
+        }
+    }
+
+    public ExitCode main()
+    {
+        const pairs = Commands.made(9);
+        this.keep(pairs.sortedBy(pair => pair[0]));
+        const large = pairs.filter(pair => pair[0] > 3).reversed();
+        const best = pairs.maxBy(pair => pair[0] - pair[1]);
+        const with = pairs.sortedWith((a, b) => a[0] == b[0] ? a[1] - b[1] : b[0] - a[0]);
+        let heap = pairs.slice(2, 5);
+        heap.insert(1, [5, 5]);
+        heap[0] = [8, 8];
+        const [x, y] = heap.removeLast();
+        List<List<[int, int]>> graph = [];
+        for (let i = 0; i < 3; i++) {
+            graph.add([]);
+        }
+        let row = graph[1];
+        row.add([x, y]);
+        graph[1] = row;
+        let sum = 0;
+        for (const next of graph[1]) {
+            const [to, cost] = next;
+            sum += to * cost;
+        }
+        const groups = pairs.groupBy(pair => pair[0] % 3);
+        for (const [key, found] of groups) {
+            sum += key * found.count() + found[0][1];
+        }
+        this.console.writeLine(`${this.kept[0][1]} ${large.count()} ${best[0]} ${with[0][1]} ${heap.count()} ${x}${y} ${sum}`);
+        this.console.writeLine(`${pairs.last()[1]} ${pairs.contains([7, 1])} ${pairs.windowed(2).map(two => `${two[0][0] + two[1][1]}`).join(",")}`);
+
+        Map<int, List<[int, int]>> byNumber = [:];
+        byNumber[1] = pairs;
+        byNumber[2] = Commands.made(1);
+        let more = byNumber[2] ?? [];
+        more.add([6, 7]);
+        this.console.writeLine(`${more.count()} ${(byNumber[2] ?? []).count()} ${(byNumber[1] ?? [])[2][0]} ${byNumber.count()}`);
+        List<[int, float, int]> weighed = [[1, 0.5, 2], [3, 1.5, 4]];
+        weighed.insert(1, weighed[0]);
+        weighed[0] = weighed.removeFirst();
+        let total = 0.0;
+        for (const one of [...weighed, ...weighed.reversed()]) {
+            total += one[0] * one[1] + one[2];
+        }
+        this.console.writeLine(`${total} ${weighed.count()} ${weighed.map(one => `${one[1]}`).join("/")}`);
+        const first = pairs.firstOrNull(pair => pair[1] > 4);
+        const none = pairs.firstOrNull(pair => pair[1] > 40);
+        this.console.writeLine(`${first == null ? -1 : first[0]} ${none == null}`);
+        this.console.writeLine(`${pairs.chunked(4).map(some => `${some.count()}`).join(",")} ${pairs.minBy(pair => pair[1] % 5)[0]}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/laidobjects" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/laidobjects" > laidobjects.out
+diff - laidobjects.out <<'OUTPUT'
+0 5 10 3 3 64 37
+8 true 1,9,6,14,11,8,16,13
+2 1 3 2
+22 2 0.5/1.5
+2 true
+4,4,1 0
+OUTPUT
+echo "a list lays its objects one after the other"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

@@ -81,7 +81,7 @@ pub(super) fn with_used(mut program: Program) -> Program {
 }
 
 /// Whether some code finds a field by its name while the program runs, as PHP's does.
-fn finds_by_name(program: &Program) -> bool {
+pub(super) fn finds_by_name(program: &Program) -> bool {
     let mut found = false;
     for function in &program.functions {
         each_in(&function.body, &mut |node| {

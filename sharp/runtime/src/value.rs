@@ -3,6 +3,8 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+mod wide;
+
 use std::any::Any;
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -22,6 +24,8 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+pub use wide::Wide;
 
 use crate::any::boxed;
 use crate::cycles::Each;
@@ -1665,8 +1669,10 @@ pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, c
     drop(held);
 }
 
-/// The text with none of its bytes, for a loop that adds others to it: `text` itself, where only its local holds it,
-/// with room for as many as it had, and else `empty`. `text` is null before the first turn.
+/// The text with none of its bytes, for a loop that adds others to it.
+///
+/// It is `text` itself, where only its local holds it, with room for as many as it had, and else `empty`. `text` is null
+/// before the first turn.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_emptied(text: Option<ManuallyDrop<Text>>, empty: ManuallyDrop<Text>) -> Text {
     let Some(text) = text.filter(|text| text.holders() == 1 && (1..=MOST_KEPT).contains(&text.len())) else {
@@ -1763,6 +1769,9 @@ pub(crate) struct Elements<T> {
 /// code reads and writes it as well.
 const BEFORE: u32 = 40;
 const MOST_BEFORE: usize = (1 << (isize::BITS - 1 - BEFORE)) - 1;
+
+/// The memory of a list's object, and where the elements after its body start.
+type Room<T> = (NonNull<Object<Elements<T>>>, NonNull<T>);
 
 /// The most elements [`copy`] copies one by one.
 const FEW: usize = 16;
@@ -1999,6 +2008,7 @@ pub trait Element: 'static {
 }
 
 impl Element for i64 {}
+impl<const COUNT: usize> Element for Wide<COUNT> {}
 impl Element for f64 {}
 impl Element for bool {}
 impl Element for Text {}
@@ -2096,7 +2106,7 @@ impl<T: Element> List<T> {
     /// The memory of an object with `count` elements after its body, and where they start. None where they are too many
     /// or none.
     #[inline]
-    fn room_beside(count: usize) -> Option<(NonNull<Object<Elements<T>>>, NonNull<T>)> {
+    fn room_beside(count: usize) -> Option<Room<T>> {
         let size = count * size_of::<T>();
         if size == 0 || size > BESIDE || align_of::<T>() > align_of::<Header>() {
             return None;
@@ -2450,6 +2460,9 @@ rooms! {
     sharp_list_room_references sharp_list_most_references sharp_list_counted_references
         sharp_list_fit_references Reference;
     sharp_list_room_mixed sharp_list_most_mixed sharp_list_counted_mixed sharp_list_fit_mixed Held;
+    sharp_list_room_twos sharp_list_most_twos sharp_list_counted_twos sharp_list_fit_twos Wide<2>;
+    sharp_list_room_threes sharp_list_most_threes sharp_list_counted_threes sharp_list_fit_threes Wide<3>;
+    sharp_list_room_fours sharp_list_most_fours sharp_list_counted_fours sharp_list_fit_fours Wide<4>;
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.
@@ -4291,6 +4304,12 @@ groups! {
     sharp_table_group_text_byte ManuallyDrop<Text>, text_key, bool, bool::from;
     sharp_table_group_text_reference ManuallyDrop<Text>, text_key, ManuallyDrop<Reference>, |held: ManuallyDrop<Reference>| Reference::clone(&held);
     sharp_table_group_text_mixed ManuallyDrop<Text>, text_key, Passed, |held: Passed| Held::taking([held.0, held.1]);
+    sharp_table_group_word_two i64, word_key, &Wide<2>, |words: &Wide<2>| *words;
+    sharp_table_group_word_three i64, word_key, &Wide<3>, |words: &Wide<3>| *words;
+    sharp_table_group_word_four i64, word_key, &Wide<4>, |words: &Wide<4>| *words;
+    sharp_table_group_text_two ManuallyDrop<Text>, text_key, &Wide<2>, |words: &Wide<2>| *words;
+    sharp_table_group_text_three ManuallyDrop<Text>, text_key, &Wide<3>, |words: &Wide<3>| *words;
+    sharp_table_group_text_four ManuallyDrop<Text>, text_key, &Wide<4>, |words: &Wide<4>| *words;
 }
 
 /// What a table holds in place of a value that was taken out, until the code that took it puts one back.

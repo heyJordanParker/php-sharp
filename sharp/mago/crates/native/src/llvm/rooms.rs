@@ -89,7 +89,7 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
                 Element::Word => "sharp_list_counted_words",
                 Element::Byte => "sharp_list_counted_bytes",
                 Element::Counted => "sharp_list_counted_references",
-                Element::Mixed => "sharp_list_counted_mixed",
+                _ => "sharp_list_counted_mixed",
             };
             // What the source adds right after the loop, or to begin with, needs room as well.
             let after = statements[at + 1..].iter().map_while(|statement| match statement {

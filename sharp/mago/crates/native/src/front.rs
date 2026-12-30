@@ -415,7 +415,7 @@ fn clearing(element: Type) -> &'static str {
         mir::Element::Word => "sharp_list_clear_words",
         mir::Element::Byte => "sharp_list_clear_bytes",
         mir::Element::Counted => "sharp_list_clear_references",
-        mir::Element::Mixed => "sharp_list_clear_mixed",
+        _ => "sharp_list_clear_mixed",
     }
 }
 
@@ -424,7 +424,7 @@ fn removing(element: Type) -> &'static str {
         mir::Element::Word => "sharp_list_remove_at_words",
         mir::Element::Byte => "sharp_list_remove_at_bytes",
         mir::Element::Counted => "sharp_list_remove_at_references",
-        mir::Element::Mixed => "sharp_list_remove_at_mixed",
+        _ => "sharp_list_remove_at_mixed",
     }
 }
 
@@ -599,7 +599,7 @@ fn sorting(element: Type, key: Type) -> Option<&'static str> {
         mir::Element::Word => words,
         mir::Element::Byte => bytes,
         mir::Element::Counted => references,
-        mir::Element::Mixed => mixed,
+        _ => mixed,
     })
 }
 
@@ -2884,7 +2884,7 @@ impl Tables {
                 mir::Element::Word => "sharp_list_most_words",
                 mir::Element::Byte => "sharp_list_most_bytes",
                 mir::Element::Counted => "sharp_list_most_references",
-                mir::Element::Mixed => "sharp_list_most_mixed",
+                _ => "sharp_list_most_mixed",
             };
 
             mir::Expression::Runtime(symbol, Type::List(element.element()), vec![mir::Expression::Count(read(list))])
@@ -2894,7 +2894,7 @@ impl Tables {
                 mir::Element::Word => "sharp_list_fit_words",
                 mir::Element::Byte => "sharp_list_fit_bytes",
                 mir::Element::Counted => "sharp_list_fit_references",
-                mir::Element::Mixed => "sharp_list_fit_mixed",
+                _ => "sharp_list_fit_mixed",
             };
 
             mir::Statement::Evaluate(mir::Expression::Mutate(
@@ -2922,7 +2922,7 @@ impl Tables {
                         mir::Element::Word => "sharp_list_room_words",
                         mir::Element::Byte => "sharp_list_room_bytes",
                         mir::Element::Counted => "sharp_list_room_references",
-                        mir::Element::Mixed => "sharp_list_room_mixed",
+                        _ => "sharp_list_room_mixed",
                     },
                     Type::List(given.element()),
                     vec![mir::Expression::Count(read(list))],
@@ -3055,7 +3055,7 @@ impl Tables {
                     mir::Element::Word => "sharp_list_extend_words",
                     mir::Element::Byte => "sharp_list_extend_bytes",
                     mir::Element::Counted => "sharp_list_extend_references",
-                    mir::Element::Mixed => "sharp_list_extend_mixed",
+                    _ => "sharp_list_extend_mixed",
                 };
                 let place = Box::new(mir::Place::Local(result));
                 let extend = mir::Expression::Mutate(extending, place, vec![answer()], None);
@@ -3433,7 +3433,7 @@ impl Tables {
                 mir::Element::Word => "sharp_list_room_words",
                 mir::Element::Byte => "sharp_list_room_bytes",
                 mir::Element::Counted => "sharp_list_room_references",
-                mir::Element::Mixed => "sharp_list_room_mixed",
+                _ => "sharp_list_room_mixed",
             };
 
             mir::Expression::Runtime(symbol, Type::List(held.element()), vec![*read(count)])
@@ -3895,11 +3895,11 @@ impl Tables {
             (true, mir::Element::Word) => "sharp_table_group_text_word",
             (true, mir::Element::Byte) => "sharp_table_group_text_byte",
             (true, mir::Element::Counted) => "sharp_table_group_text_reference",
-            (true, mir::Element::Mixed) => "sharp_table_group_text_mixed",
+            (true, _) => "sharp_table_group_text_mixed",
             (false, mir::Element::Word) => "sharp_table_group_word_word",
             (false, mir::Element::Byte) => "sharp_table_group_word_byte",
             (false, mir::Element::Counted) => "sharp_table_group_word_reference",
-            (false, mir::Element::Mixed) => "sharp_table_group_word_mixed",
+            (false, _) => "sharp_table_group_word_mixed",
         };
         let [list, function, result, index, held, key] = [0, 1, 2, 3, 4, 5].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
@@ -4174,7 +4174,7 @@ fn cut_list(
         (Cutting::Windows, mir::Element::Word) => "sharp_list_next_window_words",
         (Cutting::Windows, mir::Element::Byte) => "sharp_list_next_window_bytes",
         (Cutting::Windows, mir::Element::Counted) => "sharp_list_next_window_references",
-        (_, mir::Element::Mixed) => return None,
+        (_, _) => return None,
     };
     let mut call = &mut called;
     while let mir::Expression::At(_, inner) = call {
@@ -13486,7 +13486,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         mir::Element::Word => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
                         mir::Element::Counted => "sharp_list_insert_references",
-                        mir::Element::Mixed => return self.refuse(expression, "`insert` of a `List` of `Any?`"),
+                        _ => return self.refuse(expression, "`insert` of a `List` of `Any?`"),
                     };
                     let inserted = mir::Expression::Mutate(
                         symbol,
@@ -13553,7 +13553,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         mir::Element::Word => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
                         mir::Element::Counted => "sharp_list_set_references",
-                        mir::Element::Mixed => "sharp_list_set_mixed",
+                        _ => "sharp_list_set_mixed",
                     };
                     let index = mir::Expression::Local(held);
                     let replaced = mir::Expression::Mutate(symbol, place, vec![index, value], Some(element));
@@ -14096,7 +14096,7 @@ impl<'program, 'check> Front<'program, 'check> {
             mir::Element::Word => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted => 2,
-            mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of `Any?`"),
+            _ => return self.refuse(expression, "This function over a `List` of `Any?`"),
         };
 
         Ok(Some(match (name, values.get(1), values.get(2)) {

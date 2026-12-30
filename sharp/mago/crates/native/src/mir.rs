@@ -351,8 +351,13 @@ impl Numbers {
     }
 
     #[must_use]
-    pub fn count(self) -> usize {
-        self.0.iter().flatten().count()
+    pub const fn count(self) -> usize {
+        let mut count = 0;
+        while count < self.0.len() && self.0[count].is_some() {
+            count += 1;
+        }
+
+        count
     }
 }
 
@@ -367,6 +372,32 @@ pub enum Element {
     Counted,
     /// A value of any type, in its two words.
     Mixed,
+    /// The numbers of a small object, each in 8 bytes, one after the other.
+    Two,
+    Three,
+    Four,
+}
+
+impl Element {
+    /// How many forms there are, each of which has its own functions of sharp/runtime.
+    pub const COUNT: usize = 7;
+
+    /// The one that holds this many numbers.
+    #[must_use]
+    pub const fn of_numbers(count: usize) -> Option<Self> {
+        match count {
+            2 => Some(Self::Two),
+            3 => Some(Self::Three),
+            4 => Some(Self::Four),
+            _ => None,
+        }
+    }
+
+    /// Whether it holds the numbers of a small object.
+    #[must_use]
+    pub const fn is_wide(self) -> bool {
+        matches!(self, Self::Two | Self::Three | Self::Four)
+    }
 }
 
 impl Type {
@@ -424,8 +455,12 @@ impl Type {
             | Type::Tuple(_)
             | Type::Async
             | Type::Array => Element::Counted,
-            // No `List` holds the numbers of an object as one element.
-            Type::Mixed | Type::Numbers(_) => Element::Mixed,
+            Type::Numbers(numbers) => match Element::of_numbers(numbers.count()) {
+                Some(element) => element,
+                // No `List` holds one number that way, and none holds no number.
+                None => Element::Word,
+            },
+            Type::Mixed => Element::Mixed,
         }
     }
 }

@@ -27,6 +27,7 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::Wide;
 use crate::value::are_same;
 
 /// The functions of one float that give one.
@@ -1783,6 +1784,9 @@ list_reversed! {
     sharp_list_reversed_bytes bool, false;
     sharp_list_reversed_references Reference, false;
     sharp_list_reversed_last_references Reference, true;
+    sharp_list_reversed_twos Wide<2>, false;
+    sharp_list_reversed_threes Wide<3>, false;
+    sharp_list_reversed_fours Wide<4>, false;
 }
 
 /// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.
@@ -2028,6 +2032,18 @@ list_sorted! {
     sharp_list_sorted_bytes_by_texts bool, Text, sorted_by_texts, false;
     sharp_list_sorted_references_by_texts Reference, Text, sorted_by_texts, false;
     sharp_list_sorted_last_references_by_texts Reference, Text, sorted_by_texts, true;
+    sharp_list_sorted_twos_by_ints Wide<2>, i64, sorted_by_ints, false;
+    sharp_list_sorted_twos_by_floats Wide<2>, f64, sorted_by_floats, false;
+    sharp_list_sorted_twos_by_texts Wide<2>, Text, sorted_by_texts, false;
+    sharp_list_sorted_twos_by_nullables Wide<2>, Held, sorted_by_nullables, false;
+    sharp_list_sorted_threes_by_ints Wide<3>, i64, sorted_by_ints, false;
+    sharp_list_sorted_threes_by_floats Wide<3>, f64, sorted_by_floats, false;
+    sharp_list_sorted_threes_by_texts Wide<3>, Text, sorted_by_texts, false;
+    sharp_list_sorted_threes_by_nullables Wide<3>, Held, sorted_by_nullables, false;
+    sharp_list_sorted_fours_by_ints Wide<4>, i64, sorted_by_ints, false;
+    sharp_list_sorted_fours_by_floats Wide<4>, f64, sorted_by_floats, false;
+    sharp_list_sorted_fours_by_texts Wide<4>, Text, sorted_by_texts, false;
+    sharp_list_sorted_fours_by_nullables Wide<4>, Held, sorted_by_nullables, false;
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.
@@ -2095,6 +2111,22 @@ list_runs! {
     Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
 }
 
+/// The functions that take a run of a `List` whose elements are the numbers of small objects.
+macro_rules! list_slices {
+    ($($element:ty: $slice:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
+            List::copy_of(&values[start..start + length])
+        }
+    )* };
+}
+
+list_slices! {
+    Wide<2>: sharp_list_slice_twos,
+    Wide<3>: sharp_list_slice_threes,
+    Wide<4>: sharp_list_slice_fours,
+}
+
 /// The functions that cut one run of a `List`'s values at a place, and move the place to the next run, or below 0 after
 /// the last one. The compiled code asks for a run only where there is one, and passes the run before it, or null.
 macro_rules! list_next_runs {
@@ -2132,6 +2164,9 @@ list_next_runs! {
     i64: sharp_list_next_chunk_words sharp_list_next_window_words,
     bool: sharp_list_next_chunk_bytes sharp_list_next_window_bytes,
     Reference: sharp_list_next_chunk_references sharp_list_next_window_references,
+    Wide<2>: sharp_list_next_chunk_twos sharp_list_next_window_twos,
+    Wide<3>: sharp_list_next_chunk_threes sharp_list_next_window_threes,
+    Wide<4>: sharp_list_next_chunk_fours sharp_list_next_window_fours,
 }
 
 /// The functions that copy a `List` of numbers over `last`, the copy of the turn before or null, where only its local
