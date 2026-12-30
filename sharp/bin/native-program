@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9910,6 +9910,9 @@ public class Commands
         this.console.writeLine(`${first == null ? -1 : first[0]} ${none == null}`);
         this.console.writeLine(`${pairs.chunked(4).map(some => `${some.count()}`).join(",")} ${pairs.minBy(pair => pair[1] % 5)[0]}`);
 
+        const heights = pairs.map(pair => pair[1]);
+        this.console.writeLine(`${heights.zip(heights.map(one => one % 4)).filter(pair => pair[0] == pair[1]).count()} ${pairs.map(pair => [pair[1], pair[0]]).count()}`);
+
         return ExitCode.success;
     }
 }
@@ -9923,8 +9926,111 @@ diff - laidobjects.out <<'OUTPUT'
 22 2 0.5/1.5
 2 true
 4,4,1 0
+4 9
 OUTPUT
 echo "a list lays its objects one after the other"
+}
+
+# A sort merges two runs from both of their ends, also with a comparison that contradicts itself or throws.
+both_ends() {
+cd "$project"
+"$sharp" new console bothends-app
+cd bothends-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static bool isRight(List<[int, int, string]> sorted, int count)
+    {
+        for (let i = 1; i < sorted.count(); i++) {
+            const one = sorted[i - 1];
+            const two = sorted[i];
+            if (one[0] > two[0] || one[0] == two[0] && one[1] >= two[1]) {
+                return false;
+            }
+        }
+
+        return sorted.count() == count;
+    }
+
+    private static int summed(List<int> numbers) => numbers.fold(0, (sum, one) => (sum * 31 + one) % 1000003);
+
+    public ExitCode main()
+    {
+        let x = 42;
+        let right = 0;
+        let all = 0;
+        for (let count = 0; count < 300; count++) {
+            for (const kinds of [2, 7, 1000]) {
+                List<[int, int, string]> items = [];
+                List<int> numbers = [];
+                List<float> floats = [];
+                List<int?> maybe = [];
+                List<string> names = [];
+                for (let i = 0; i < count; i++) {
+                    x = x * 48271 % 2147483647;
+                    items.add([x % kinds, i, `n${x % 10}`]);
+                    numbers.add(x % kinds);
+                    floats.add((x % kinds) * 0.5);
+                    maybe.add(x % 5 == 0 ? null : x % kinds);
+                    names.add(`n${x % kinds}`);
+                }
+                all++;
+                right += Commands.isRight(items.sortedWith((one, two) => one[0] - two[0]), count) ? 1 : 0;
+                const ordered = numbers.sortedWith((one, two) => one - two);
+                const down = floats.sortedWith((one, two) => one < two ? 1 : (one > two ? -1 : 0));
+                const nulls = maybe.map(one => one ?? -1).sortedWith((one, two) => one - two);
+                const texts = names.sortedWith((one, two) => one.compareTo(two));
+                const before = numbers.sortedBy(one => one);
+                let same = ordered.count() == count && down.count() == count && nulls.count() == count;
+                for (let i = 0; i < count; i++) {
+                    same = same && ordered[i] == before[i] && down[count - 1 - i] == before[i] * 0.5;
+                    if (i > 0) {
+                        const low = nulls[i - 1];
+                        const high = nulls[i];
+                        same = same && low <= high && texts[i - 1].compareTo(texts[i]) <= 0;
+                    }
+                }
+                right += same ? 1 : 0;
+                const odd = numbers.sortedWith((one, two) => (one * 7 + two * 13) % 5 - 2);
+                right += Commands.summed(odd.sortedBy(one => one)) == Commands.summed(before) ? 1 : 0;
+                const never = items.sortedWith((one, two) => 1);
+                right += Commands.isRight(never.sortedBy(one => one[1]).sortedWith((one, two) => one[0] - two[0]), count) ? 1 : 0;
+            }
+        }
+        this.console.writeLine(`${all} ${right}`);
+        try {
+            const failed = [3, 1, 2, 5, 4, 9, 8, 7, 6, 0, 11, 10].sortedWith((one, two) => {
+                if (one + two == 9) {
+                    throw new ArgumentException("met");
+                }
+
+                return one - two;
+            });
+            this.console.writeLine(`${failed.count()}`);
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/bothends" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/bothends" > bothends.out
+diff - bothends.out <<'OUTPUT'
+900 3600
+met
+OUTPUT
+echo "a sort keeps every value and the order of equal ones"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

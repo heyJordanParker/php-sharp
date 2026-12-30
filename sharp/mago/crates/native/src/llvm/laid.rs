@@ -1153,7 +1153,9 @@ impl Writes<'_, '_> {
     fn reads(&self, value: &Expression) -> Option<Shape> {
         match value {
             Expression::At(_, value) => self.reads(value),
-            Expression::Index(list, ..) | Expression::Held(list, ..) => self.shape(self.laid.form(list)),
+            Expression::Index(list, _, kind) | Expression::Held(list, _, kind) if is_followed(*kind) => {
+                self.shape(self.laid.form(list))
+            }
             Expression::Mutate(symbol, place, ..)
                 if symbol.strip_suffix(REFERENCES) == Some("sharp_list_remove_at") =>
             {

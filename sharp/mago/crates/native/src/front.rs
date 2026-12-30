@@ -3376,6 +3376,11 @@ impl Tables {
     /// then a value of the type `kind`, which `compare` can read. It sorts the addresses of counted values, and the places
     /// of those of any type, so none of them gets a holder or loses one on the way. A list that is in order already is
     /// the answer.
+    ///
+    /// Runs of at most eight values are sorted by insertion, and then two runs at a time merge from both of their ends to
+    /// the middle. Each end takes as many values as the shorter run has, so neither can leave the runs, and which of two
+    /// values it takes decides no branch. A comparison that contradicts itself can have the ends take a value twice, and
+    /// then the two runs merge once more, from the front alone.
     fn merged(
         &self,
         element: Type,
@@ -3384,50 +3389,144 @@ impl Tables {
     ) -> mir::FunctionId {
         let [list, sorted, count, width, low, middle, high, left, right, source, result] =
             [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(mir::Local);
+        let [other, last_left, last_right, to, last_to, ends, moved, takes] =
+            [12, 13, 14, 15, 16, 17, 18, 19].map(mir::Local);
         let by_place = element == Type::Mixed;
         let by_address = element.is_counted() && !by_place;
         let held = if element.is_counted() { Type::Int } else { element };
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let math = |operator, lhs, rhs| mir::Expression::Binary(operator, Type::Int, lhs, rhs);
-        let at = |index| mir::Expression::Index(read(source), read(index), held);
-        let value = |index| {
+        let more = |index, by| Box::new(math(mir::Binary::Add, read(index), int(by)));
+        let less = |index, by| Box::new(math(mir::Binary::Subtract, read(index), int(by)));
+        let step = |index, by| mir::Statement::Set(index, *more(index, by));
+        let below = |index, end| math(mir::Binary::Less, read(index), read(end));
+        let at = |index| mir::Expression::Index(read(source), index, held);
+        // The value that a place in `source`, or what stands there, is for.
+        let held_by = |place| {
             if by_place {
-                mir::Expression::Index(read(list), Box::new(at(index)), element)
+                mir::Expression::Index(read(list), Box::new(place), element)
             } else if by_address {
-                mir::Expression::Held(read(list), Box::new(at(index)), element)
+                mir::Expression::Held(read(list), Box::new(place), element)
             } else {
-                at(index)
+                place
             }
         };
+        let value = |index| held_by(at(index));
+        let put = |list, index, value| {
+            mir::Statement::Evaluate(mir::Expression::SetElement(
+                Box::new(mir::Place::Local(list)),
+                index,
+                Box::new(value),
+            ))
+        };
+        let turns = |condition, body, step| mir::Statement::Loop { condition, body, step, test_first: true };
+        let when = |condition, then, otherwise| mir::Statement::If { condition, then, otherwise };
+        let no_later = |one, two| math(mir::Binary::LessOrEqual, Box::new(compare(one, two)), int(0));
         let capped = |from| {
             let end = || Box::new(math(mir::Binary::Add, read(from), read(width)));
             let inside = Box::new(math(mir::Binary::Less, end(), read(count)));
 
             mir::Expression::Conditional(inside, end(), read(count))
         };
-        let taking = |index| {
+
+        // One run: each value goes before those that come after it.
+        let earlier = Box::new(math(mir::Binary::Less, read(low), read(right)));
+        let is_later =
+            math(mir::Binary::Greater, Box::new(compare(value(less(right, 1)), held_by(*read(moved)))), int(0));
+        let inserted = vec![
+            mir::Statement::Set(moved, at(read(left))),
+            mir::Statement::Set(right, *read(left)),
+            turns(
+                mir::Expression::And(earlier, Box::new(is_later)),
+                vec![put(source, read(right), at(less(right, 1)))],
+                vec![step(right, -1)],
+            ),
+            put(source, read(right), *read(moved)),
+        ];
+        let runs = turns(
+            below(low, count),
             vec![
-                mir::Statement::Append(mir::Place::Local(sorted), at(index)),
-                mir::Statement::Set(index, math(mir::Binary::Add, read(index), int(1))),
+                mir::Statement::Set(high, capped(low)),
+                mir::Statement::Set(left, *more(low, 1)),
+                turns(below(left, high), inserted, vec![step(left, 1)]),
+            ],
+            vec![mir::Statement::Set(low, *read(high))],
+        );
+
+        // Two runs, from both ends.
+        let one_of = |then, otherwise| Box::new(mir::Expression::Conditional(read(takes), then, otherwise));
+        let starts = || {
+            vec![
+                mir::Statement::Set(left, *read(low)),
+                mir::Statement::Set(right, *read(middle)),
+                mir::Statement::Set(to, *read(low)),
+                mir::Statement::Set(last_left, *less(middle, 1)),
+                mir::Statement::Set(last_right, *less(high, 1)),
             ]
         };
-        let compared = compare(value(left), value(right));
-        let no_later = math(mir::Binary::LessOrEqual, Box::new(compared), int(0));
-        let right_done = math(mir::Binary::GreaterOrEqual, read(right), read(high));
-        let from_left = mir::Expression::And(
-            Box::new(math(mir::Binary::Less, read(left), read(middle))),
-            Box::new(mir::Expression::Or(Box::new(right_done), Box::new(no_later))),
-        );
-        let merge = mir::Statement::Loop {
-            condition: mir::Expression::Or(
-                Box::new(math(mir::Binary::Less, read(left), read(middle))),
-                Box::new(math(mir::Binary::Less, read(right), read(high))),
-            ),
-            body: vec![mir::Statement::If { condition: from_left, then: taking(left), otherwise: taking(right) }],
-            step: Vec::new(),
-            test_first: true,
+        let shifts = |index, by, when_taken: bool| {
+            let (then, otherwise) = if when_taken { (by, 0) } else { (0, by) };
+
+            mir::Statement::Set(index, math(mir::Binary::Add, read(index), one_of(int(then), int(otherwise))))
         };
+        let from_ends = vec![
+            mir::Statement::Set(takes, no_later(value(read(left)), value(read(right)))),
+            put(sorted, read(to), *one_of(Box::new(at(read(left))), Box::new(at(read(right))))),
+            shifts(left, 1, true),
+            shifts(right, 1, false),
+            mir::Statement::Set(takes, no_later(value(read(last_left)), value(read(last_right)))),
+            put(sorted, read(last_to), *one_of(Box::new(at(read(last_right))), Box::new(at(read(last_left))))),
+            shifts(last_right, -1, true),
+            shifts(last_left, -1, false),
+        ];
+        let sizes = [(middle, low), (high, middle)]
+            .map(|(end, start)| Box::new(math(mir::Binary::Subtract, read(end), read(start))));
+        let [first, second] = sizes.clone();
+        let shorter = mir::Expression::Conditional(
+            Box::new(math(mir::Binary::Less, first, second)),
+            sizes[0].clone(),
+            sizes[1].clone(),
+        );
+        let crossed = |index, end| Box::new(math(mir::Binary::Less, more(end, 1), read(index)));
+
+        // What is left of the two, from the front.
+        let is_left = |index, end| Box::new(math(mir::Binary::LessOrEqual, read(index), read(end)));
+        let from_left = mir::Expression::And(
+            is_left(left, last_left),
+            Box::new(mir::Expression::Or(
+                Box::new(math(mir::Binary::Greater, read(right), read(last_right))),
+                Box::new(no_later(value(read(left)), value(read(right)))),
+            )),
+        );
+        let taking = |index| vec![put(sorted, read(to), at(read(index))), step(index, 1)];
+        let rest = turns(
+            mir::Expression::Or(is_left(left, last_left), is_left(right, last_right)),
+            vec![when(from_left, taking(left), taking(right))],
+            vec![step(to, 1)],
+        );
+        let mut merge = vec![mir::Statement::Set(middle, capped(low)), mir::Statement::Set(high, capped(middle))];
+        merge.extend(starts());
+        merge.extend([
+            mir::Statement::Set(last_to, *less(high, 1)),
+            mir::Statement::Set(ends, math(mir::Binary::Add, read(low), Box::new(shorter))),
+            turns(below(to, ends), from_ends, vec![step(to, 1), step(last_to, -1)]),
+            when(mir::Expression::Or(crossed(left, last_left), crossed(right, last_right)), starts(), Vec::new()),
+            rest,
+        ]);
+        let passes = turns(
+            below(width, count),
+            vec![
+                mir::Statement::Set(low, *int(0)),
+                turns(below(low, count), merge, vec![mir::Statement::Set(low, *read(high))]),
+                mir::Statement::Set(other, *read(source)),
+                mir::Statement::Set(source, *read(sorted)),
+                mir::Statement::Set(sorted, *read(other)),
+                mir::Statement::End(other),
+            ],
+            vec![mir::Statement::Set(width, math(mir::Binary::Multiply, read(width), int(2)))],
+        );
+
         let empty = |held: Type| {
             let symbol = match held.element() {
                 mir::Element::Word => "sharp_list_room_words",
@@ -3438,61 +3537,30 @@ impl Tables {
 
             mir::Expression::Runtime(symbol, Type::List(held.element()), vec![*read(count)])
         };
-        let pass = mir::Statement::Loop {
-            condition: math(mir::Binary::Less, read(low), read(count)),
-            body: vec![
-                mir::Statement::Set(middle, capped(low)),
-                mir::Statement::Set(high, capped(middle)),
-                mir::Statement::Set(left, *read(low)),
-                mir::Statement::Set(right, *read(middle)),
-                merge,
-            ],
-            step: vec![mir::Statement::Set(low, *read(high))],
-            test_first: true,
-        };
-        let passes = mir::Statement::Loop {
-            condition: math(mir::Binary::Less, read(width), read(count)),
-            body: vec![mir::Statement::Set(sorted, empty(held)), mir::Statement::Set(low, *int(0)), pass],
-            step: vec![
-                mir::Statement::Set(source, *read(sorted)),
-                mir::Statement::Set(width, math(mir::Binary::Multiply, read(width), int(2))),
-            ],
-            test_first: true,
-        };
         let whole = Type::List(element.element());
         let places = Type::List(held.element());
         let mut locals = vec![whole, kind, places];
         locals.extend([Type::Int; 7]);
-        locals.extend([places, whole]);
-        let each = |turn| {
-            let step = vec![mir::Statement::Set(left, math(mir::Binary::Add, read(left), int(1)))];
-            let condition = math(mir::Binary::Less, read(left), read(count));
-
-            [
-                mir::Statement::Set(left, *int(0)),
-                mir::Statement::Loop { condition, body: vec![turn], step, test_first: true },
-            ]
-        };
-        let held_at = |index| mir::Expression::Index(read(list), Box::new(index), element);
-        let before = math(mir::Binary::Subtract, read(left), int(1));
-        let follows = math(mir::Binary::LessOrEqual, Box::new(compare(held_at(before), held_at(*read(left)))), int(0));
+        locals.extend([places, whole, places]);
+        locals.extend([Type::Int; 5]);
+        locals.extend([held, Type::Bool]);
+        let each =
+            |turn| [mir::Statement::Set(left, *int(0)), turns(below(left, count), vec![turn], vec![step(left, 1)])];
+        let held_at = |index: Box<mir::Expression>| mir::Expression::Index(read(list), index, element);
+        let follows = no_later(held_at(less(left, 1)), held_at(read(left)));
         let mut body = vec![
             mir::Statement::Set(count, mir::Expression::Count(read(list))),
             mir::Statement::Set(left, *int(1)),
-            mir::Statement::Loop {
-                condition: mir::Expression::And(
-                    Box::new(math(mir::Binary::Less, read(left), read(count))),
-                    Box::new(follows),
-                ),
-                body: Vec::new(),
-                step: vec![mir::Statement::Set(left, math(mir::Binary::Add, read(left), int(1)))],
-                test_first: true,
-            },
-            mir::Statement::If {
-                condition: math(mir::Binary::GreaterOrEqual, read(left), read(count)),
-                then: vec![mir::Statement::Return(Some(*read(list)))],
-                otherwise: Vec::new(),
-            },
+            turns(
+                mir::Expression::And(Box::new(below(left, count)), Box::new(follows)),
+                Vec::new(),
+                vec![step(left, 1)],
+            ),
+            when(
+                math(mir::Binary::GreaterOrEqual, read(left), read(count)),
+                vec![mir::Statement::Return(Some(*read(list)))],
+                Vec::new(),
+            ),
         ];
         if by_place {
             body.push(mir::Statement::Set(source, empty(Type::Int)));
@@ -3503,10 +3571,19 @@ impl Tables {
         } else {
             body.push(mir::Statement::Set(source, *read(list)));
         }
-        body.extend([mir::Statement::Set(width, *int(1)), passes]);
+        // Halves of halves are as long as each other, so the ends of two runs meet.
+        let half = math(mir::Binary::Divide, more(width, 1), int(2));
+        body.extend([
+            mir::Statement::Set(width, *read(count)),
+            turns(math(mir::Binary::Greater, read(width), int(8)), vec![mir::Statement::Set(width, half)], Vec::new()),
+            mir::Statement::Set(low, *int(0)),
+            runs,
+            mir::Statement::Set(sorted, *read(source)),
+            passes,
+        ]);
         if element.is_counted() {
             body.push(mir::Statement::Set(result, empty(element)));
-            body.extend(each(mir::Statement::Append(mir::Place::Local(result), value(left))));
+            body.extend(each(mir::Statement::Append(mir::Place::Local(result), value(read(left)))));
         }
         body.push(mir::Statement::Return(Some(*read(if element.is_counted() { result } else { source }))));
 
