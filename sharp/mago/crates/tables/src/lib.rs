@@ -61,7 +61,10 @@ impl Names {
 }
 
 /// One node of a file, in pre-order: its children are the rows of its file from the next one up to `end`.
+///
+/// A project holds millions of rows, so a row takes no padding: a field is read by value.
 #[derive(Clone, Copy)]
+#[repr(Rust, packed(2))]
 pub struct Row {
     pub kind: NodeKind,
     /// The resolved name of an identifier, the text of a variable or a member's name, or 0.
