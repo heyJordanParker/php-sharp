@@ -7180,7 +7180,7 @@ impl<'program, 'check> Front<'program, 'check> {
             // An intersection of classes is the one object that is each of them.
             Hint::Intersection(_) if self.writes_classes(hint, scope) => {
                 let mut parts = Vec::new();
-                self.joined(hint, scope, &mut parts)?;
+                self.intersected(hint, scope, &mut parts)?;
 
                 Written::Both(parts)
             }
@@ -7294,13 +7294,13 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// The type each class or interface of the intersection `hint` writes.
-    fn joined(&self, hint: &Hint<'_>, scope: &[Vec<u8>], parts: &mut Vec<Written>) -> Result<(), Unsupported> {
+    fn intersected(&self, hint: &Hint<'_>, scope: &[Vec<u8>], parts: &mut Vec<Written>) -> Result<(), Unsupported> {
         match hint {
             Hint::Intersection(both) => {
-                self.joined(both.left, scope, parts)?;
-                self.joined(both.right, scope, parts)
+                self.intersected(both.left, scope, parts)?;
+                self.intersected(both.right, scope, parts)
             }
-            Hint::Parenthesized(inner) => self.joined(inner.hint, scope, parts),
+            Hint::Parenthesized(inner) => self.intersected(inner.hint, scope, parts),
             part => {
                 parts.push(self.written(part, scope)?);
                 Ok(())
