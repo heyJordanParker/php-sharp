@@ -1,0 +1,92 @@
+namespace Sharp.Internal;
+
+import Sharp.Internal;
+
+// The keys of a sorted collection, in the order of their comparison.
+public final class SortedKeys<T>
+{
+    public Function<int(T, T)> order { get; }
+
+    public Blocks<T> blocks { get; } = new Blocks<T>();
+
+    // No key of the block before is at or past its start, and no key of the block itself is before it.
+    private List<T> starts = [];
+
+    public SortedKeys(Function<int(T, T) uses none>? comparison)
+    {
+        this.order = comparison ?? ((T a, T b) => Internal.compare(a, b));
+    }
+
+    // The block and the place in it of the first key that is not before the key, and whether that is the key.
+    public [int block, int at, bool isHeld] find(T key)
+    {
+        const block = this.starts.partitionPoint((T start) => this.order(start, key) <= 0);
+        const keys = this.blocks.lists[block];
+        const at = keys.partitionPoint((T held) => this.order(held, key) < 0);
+
+        return [block, at, at < keys.count() && this.order(keys[at], key) == 0];
+    }
+
+    public bool holds(T key) => this.find(key).isHeld;
+
+    public void insert(int block, int at, T key)
+    {
+        if (this.blocks.insert(block, at, key)) {
+            this.starts.insert(block, this.blocks.lists[block + 1][0]);
+        }
+    }
+
+    public void removeAt(int block, int at)
+    {
+        if (this.blocks.removeAt(block, at) is int joined) {
+            this.starts.removeAt(joined);
+        }
+    }
+
+    public void add(T key)
+    {
+        const block = this.blocks.lists.count() - 1;
+        this.insert(block, this.blocks.lists[block].count(), key);
+    }
+
+    public T? floor(T key)
+    {
+        const [block, at, isHeld] = this.find(key);
+        const keys = this.blocks.lists[block];
+        if (isHeld) {
+            return keys[at];
+        }
+        if (at > 0) {
+            return keys[at - 1];
+        }
+        if (block == 0) {
+            return null;
+        }
+        const before = this.blocks.lists[block - 1];
+
+        return before[before.count() - 1];
+    }
+
+    public T? ceiling(T key)
+    {
+        const [block, at] = this.next(key);
+
+        return at < this.blocks.lists[block].count() ? this.blocks.lists[block][at] : null;
+    }
+
+    // The place of the first key that is not before the key, which the block after can hold.
+    public [int block, int at] next(T key)
+    {
+        const [block, at] = this.find(key);
+
+        return at == this.blocks.lists[block].count() && block + 1 < this.blocks.lists.count()
+            ? [block + 1, 0]
+            : [block, at];
+    }
+
+    public void clear()
+    {
+        this.blocks.clear();
+        this.starts.clear();
+    }
+}

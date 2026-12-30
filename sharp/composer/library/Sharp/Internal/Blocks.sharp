@@ -1,0 +1,106 @@
+namespace Sharp.Internal;
+
+// A long list as short lists one after another, so an insert or a removal moves a part of one short list. Two of them
+// that get the same inserts and removals keep the same places. No list is empty but the only one.
+public final class Blocks<T>
+{
+    private const int FULL = 256;
+
+    private const int FEW = 64;
+
+    public List<List<T>> lists { get; private set; } = [[]];
+
+    private int length = 0;
+
+    public int count() => this.length;
+
+    public T first() => this.lists[0][0];
+
+    public T last()
+    {
+        const list = this.lists[this.lists.count() - 1];
+
+        return list[list.count() - 1];
+    }
+
+    public List<T> toList()
+    {
+        if (this.lists.count() == 1) {
+            return this.lists[0];
+        }
+        List<T> all = [];
+        for (const list of this.lists) {
+            for (const element of list) {
+                all.add(element);
+            }
+        }
+
+        return all;
+    }
+
+    public void add(T element)
+    {
+        const block = this.lists.count() - 1;
+        this.insert(block, this.lists[block].count(), element);
+    }
+
+    public void set(int block, int at, T element)
+    {
+        this.lists[block][at] = element;
+    }
+
+    // Whether the elements after the block now start a list of their own.
+    public bool insert(int block, int at, T element)
+    {
+        this.length++;
+        const count = this.lists[block].count();
+        if (count < Blocks.FULL) {
+            this.lists[block].insert(at, element);
+
+            return false;
+        }
+        // Elements that come in order fill each list, and any other opens room for as many again.
+        const kept = at == count && block == this.lists.count() - 1 ? count : count / 2;
+        const list = this.lists[block];
+        let after = list.slice(kept);
+        if (at < kept || at == kept && kept < count) {
+            let before = list.slice(0, kept);
+            before.insert(at, element);
+            this.lists[block] = before;
+        } else {
+            after.insert(at - kept, element);
+            if (kept < count) {
+                this.lists[block] = list.slice(0, kept);
+            }
+        }
+        this.lists.insert(block + 1, after);
+
+        return true;
+    }
+
+    // The list that took in the elements of the one after it, where one did.
+    public int? removeAt(int block, int at)
+    {
+        this.length--;
+        this.lists[block].removeAt(at);
+        const count = this.lists[block].count();
+        if (count >= Blocks.FEW || this.lists.count() == 1) {
+            return null;
+        }
+        const first = block + 1 < this.lists.count() ? block : block - 1;
+        if (count > 0 && this.lists[first].count() + this.lists[first + 1].count() > Blocks.FULL - Blocks.FEW) {
+            return null;
+        }
+        for (const element of this.lists.removeAt(first + 1)) {
+            this.lists[first].add(element);
+        }
+
+        return first;
+    }
+
+    public void clear()
+    {
+        this.lists = [[]];
+        this.length = 0;
+    }
+}

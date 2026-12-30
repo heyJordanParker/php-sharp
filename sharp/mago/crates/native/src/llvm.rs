@@ -4034,8 +4034,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                 };
                 let removes = symbol.starts_with("sharp_list_remove_at_") && *symbol != "sharp_list_remove_at_mixed";
+                        let mark = self.kept.len();
                 let replaces = symbol.starts_with("sharp_list_set_") && *symbol != "sharp_list_set_mixed";
                 if removes || replaces || *symbol == flat::INSERT {
+                        self.kept.truncate(mark);
                     let missing = Failure::new("a change of a list takes too little");
                     let (Some(index), Some(kind)) = (arguments.first(), returns) else {
                         return Err(missing);
