@@ -1738,7 +1738,7 @@ macro_rules! list_changes {
         #[unsafe(no_mangle)]
         pub extern "C" fn $take_out(list: ManuallyDrop<List<$element>>, index: usize) {
             let mut list = list;
-            let _held = ManuallyDrop::new(list.change(|values| values.remove(index)));
+            let _held = ManuallyDrop::new(list.take(index));
         }
 
         #[unsafe(no_mangle)]

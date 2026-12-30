@@ -120,12 +120,13 @@ pub(super) fn known(bytes: &[u8]) -> u64 {
     }
 }
 
-/// A `List`: its elements, their number, and the number there is room for.
+/// A `List`: its elements, their number, the number there is room for, and the number of places before the first one.
 pub(super) fn list(context: &Context) -> StructType<'_> {
-    let integer = context.i64_type();
+    let (integer, half) = (context.i64_type(), context.i32_type());
     let pointer = context.ptr_type(AddressSpace::default());
+    let elements = [pointer.into(), integer.into(), half.into(), half.into()];
 
-    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()], false)
+    context.struct_type(&[&[integer.into(), pointer.into()], elements.as_slice()].concat(), false)
 }
 
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries, and the places that hold them.

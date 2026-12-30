@@ -179,7 +179,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for (part, value, memory) in [
             (START, BasicValueEnum::from(array), Memory::Start),
             (LENGTH, count.into(), Memory::Length),
-            (CAPACITY, count.into(), Memory::Capacity),
+            (CAPACITY, self.builder.build_int_truncate(count, self.context.i32_type(), "")?.into(), Memory::Capacity),
         ] {
             let slot = self.builder.build_struct_gep(layout, list, part, "")?;
             memory.tag(self.context, self.builder.build_store(slot, value)?)?;
@@ -487,7 +487,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         if room {
             let length = self.part(list, LENGTH, Memory::Length)?;
-            let capacity = self.part(list, CAPACITY, Memory::Capacity)?;
+            let half = self.context.i32_type();
+            let slot = self.builder.build_struct_gep(layouts::list(self.context), list, CAPACITY, "")?;
+            let capacity = self.builder.build_load(half, slot, "")?;
+            let capacity = Memory::Capacity.read(self.context, capacity)?.into_int_value();
+            // No list has room for more elements than a half counts.
+            let length = self.builder.build_int_truncate(length, half, "")?;
             fits.push(self.builder.build_int_compare(IntPredicate::NE, length, capacity, "")?);
         }
         let Some(fits) = fits.into_iter().reduce(|one, other| self.builder.build_and(one, other, "").unwrap_or(other))

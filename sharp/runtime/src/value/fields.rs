@@ -11,6 +11,8 @@ use super::Header;
 use super::List;
 use super::Object;
 use super::Reference;
+use super::places;
+use super::wanted;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 
@@ -19,7 +21,8 @@ use crate::cycles::Visit;
 struct Fields {
     start: NonNull<u64>,
     length: usize,
-    capacity: usize,
+    capacity: u32,
+    skipped: u32,
     shape: Shape,
 }
 
@@ -94,7 +97,30 @@ impl Fields {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
 
-        Self { start, length: words.len() / shape.size(), capacity: words.capacity() / shape.size(), shape }
+        let capacity = places(words.capacity() / shape.size());
+
+        Self { start, length: words.len() / shape.size(), capacity, skipped: 0, shape }
+    }
+
+    /// Where the room of the list starts, and how many words there is room for from there on.
+    fn room(&self) -> (*mut u64, usize) {
+        let (size, skipped) = (self.shape.size(), self.skipped as usize);
+
+        // SAFETY: the list has so many places before its start.
+        (unsafe { self.start.sub(skipped * size) }.as_ptr(), (self.capacity as usize + skipped) * size)
+    }
+
+    /// Takes the element at an index the list has out of it, whose words another holds.
+    fn take_out(&mut self, index: usize) {
+        let size = self.shape.size();
+        if index > 0 {
+            return self.change(|words| drop(words.drain(index * size..(index + 1) * size)));
+        }
+        // SAFETY: the next place is one of the list's, or its end.
+        self.start = unsafe { self.start.add(size) };
+        self.length -= 1;
+        self.capacity -= 1;
+        self.skipped += 1;
     }
 
     fn words(&self) -> &[u64] {
@@ -105,8 +131,13 @@ impl Fields {
     /// Changes the words as a `Vec`'s. `change` leaves room for whole elements alone, so the room says what it is.
     fn change<R>(&mut self, change: impl FnOnce(&mut Vec<u64>) -> R) -> R {
         let size = self.shape.size();
+        let (room, capacity) = self.room();
+        if self.skipped > 0 {
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe { std::ptr::copy(self.start.as_ptr(), room, self.length * size) };
+        }
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed.
-        let mut words = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length * size, self.capacity * size) };
+        let mut words = unsafe { Vec::from_raw_parts(room, self.length * size, capacity) };
         let given = change(&mut words);
         std::mem::forget(std::mem::replace(self, Self::new(words, self.shape)));
 
@@ -115,10 +146,12 @@ impl Fields {
 
     /// Makes room for `more` elements: just so much, or where the list `doubles`, at least twice what it had.
     fn reserve(&mut self, more: usize, doubles: bool) {
-        if self.capacity - self.length >= more {
+        let capacity = self.capacity as usize;
+        if capacity - self.length >= more {
             return;
         }
-        let least = if doubles { (self.capacity * 2).max(4) } else { 0 };
+        let more = wanted(self.length, self.skipped, more);
+        let least = if doubles { (capacity * 2).max(4) } else { 0 };
         let more = (self.length + more).max(least) - self.length;
         let size = self.shape.size();
         self.change(|words| words.reserve_exact(more * size));
@@ -128,9 +161,9 @@ impl Fields {
 impl Drop for Fields {
     fn drop(&mut self) {
         self.shape.let_go(self.words());
-        let size = self.shape.size();
+        let (room, capacity) = self.room();
         // SAFETY: the parts are those of a `Vec`, whose elements were let go.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), 0, self.capacity * size) });
+        drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
     }
 }
 
@@ -309,7 +342,7 @@ pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>
     let doubles = list.fields().capacity > 0;
     list.own().reserve(more, doubles);
 
-    list.fields().capacity - list.fields().length >= more
+    list.fields().capacity as usize - list.fields().length >= more
 }
 
 #[unsafe(no_mangle)]
@@ -344,9 +377,7 @@ pub extern "C" fn sharp_list_extend_fields(list: &mut FieldList, more: ManuallyD
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_take_out_fields(list: ManuallyDrop<FieldList>, index: usize) {
     let mut list = list;
-    let fields = list.own();
-    let size = fields.shape.size();
-    fields.change(|words| drop(words.drain(index * size..(index + 1) * size)));
+    list.own().take_out(index);
 }
 
 /// Puts the element at `value` at an index the list has, or just past its last. The list becomes its holder.
@@ -376,7 +407,12 @@ mod tests {
     #[test]
     fn a_list_of_fields_is_read_as_any_list() {
         let body = offset_of!(Object<Plain>, body);
-        let parts = [offset_of!(Fields, start), offset_of!(Fields, length), offset_of!(Fields, capacity)];
+        let parts = [
+            offset_of!(Fields, start),
+            offset_of!(Fields, length),
+            offset_of!(Fields, capacity),
+            offset_of!(Fields, skipped),
+        ];
 
         assert_eq!(parts.map(|part| body + part), LIST.offsets[2..]);
     }

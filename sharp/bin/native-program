@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6960,6 +6960,149 @@ no day 0
 1 kept
 OUTPUT
 echo "A native build keeps an entry whose change throws, and changes no other holder's."
+}
+
+first_elements() {
+# Lists that lose their first element and grow at the end, and those a function returns with more, in a native build.
+cd "$project"
+"$sharp" new console first-elements-app
+cd first-elements-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<string> waiting = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<int> joined(List<int> one, List<int> other)
+    {
+        List<int> joined = [];
+        for (const number of one) {
+            joined.add(number);
+        }
+
+        return [...joined, ...other, 9];
+    }
+
+    private List<int> twice(List<int> given)
+    {
+        let own = given;
+        own.add(0);
+
+        return [...own, ...own];
+    }
+
+    private List<int> kept(List<int> given)
+    {
+        let own = [1];
+        own.add(2);
+        try {
+            return [...own, ...given];
+        } finally {
+            this.console.writeLine(`${own.count()} kept`);
+        }
+    }
+
+    public void main()
+    {
+        List<int> queue = [];
+        let sum = 0;
+        for (let number = 0; number < 1000; number++) {
+            queue.add(number);
+            queue.add(number * 2);
+            sum = sum * 3 % 1000003 + queue.removeFirst();
+        }
+        const before = queue;
+        this.console.writeLine(`${sum} ${queue.count()} ${queue[0]} ${queue.last()}`);
+        while (queue.count() > 3) {
+            queue.removeFirst();
+        }
+        queue.insert(0, 7);
+        queue.insert(2, 8);
+        queue.removeAt(1);
+        this.console.writeLine(`${before.count()} ${before[0]}, ${queue.map((int one) => `${one}`).join(" ")}`);
+        for (let turn = 0; turn < 3; turn++) {
+            queue.removeFirst();
+        }
+        queue.removeFirst();
+        this.console.writeLine(`${queue.isEmpty()} ${before.count()}`);
+        queue.add(5);
+        this.console.writeLine(`${queue.count()} ${queue[0]}`);
+        for (let person = 0; person < 40; person++) {
+            this.waiting.add(`person ${person}`);
+            if (person % 3 == 0) {
+                this.console.writeLine(this.waiting.removeFirst());
+            }
+        }
+        const held = this.waiting;
+        this.waiting.removeFirst();
+        this.waiting.removeFirst();
+        this.waiting.add("late");
+        this.console.writeLine(`${held.count()} ${held[0]} ${this.waiting.count()} ${this.waiting[0]} ${this.waiting.last()}`);
+        List<[string, int]> pairs = [];
+        for (let pair = 0; pair < 50; pair++) {
+            pairs.add([`pair ${pair}`, pair]);
+            if (pair > 9) {
+                const [name, number] = pairs.removeFirst();
+                sum += number + name.length();
+            }
+        }
+        const sorted = pairs.sortedWith(([string, int] one, [string, int] other) => other[1] - one[1]);
+        this.console.writeLine(`${sum} ${pairs.count()} ${pairs[0][0]} ${sorted[0][0]}`);
+        List<bool> flags = [true, false, true];
+        const flag = flags.removeFirst();
+        flags.add(flag);
+        this.console.writeLine(flags.map((bool one) => one ? "yes" : "no").join(" "));
+        const joined = this.joined([1, 2], [3]);
+        this.console.writeLine([...joined, ...this.twice(joined), ...this.kept(joined)].map((int one) => `${one}`).join(" "));
+        const words = ["b", "ab", "abc", "abcdefgh", "abcdefghi", "abcdefg", "", "a", "abcd", "abce", "abcde", "é", "abcdefgz"];
+        this.console.writeLine(words.sortedWith((string one, string other) => one.compareTo(other)).join(" "));
+        this.console.writeLine(words.sortedBy((string one) => one).join(" "));
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/first-elements" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/first-elements" > first-elements.out
+diff - first-elements.out <<'OUTPUT'
+864785 1000 500 1998
+1000 500, 7 8 999 1998
+true 1000
+1 5
+person 0
+person 1
+person 2
+person 3
+person 4
+person 5
+person 6
+person 7
+person 8
+person 9
+person 10
+person 11
+person 12
+person 13
+26 person 14 25 person 16 late
+865835 10 pair 40 pair 49
+no yes yes
+2 kept
+1 2 3 9 1 2 3 9 0 1 2 3 9 0 1 2 1 2 3 9
+ a ab abc abcd abcde abcdefg abcdefgh abcdefghi abcdefgz abce b é
+ a ab abc abcd abcde abcdefg abcdefgh abcdefghi abcdefgz abce b é
+OUTPUT
+echo "A native build takes the first element of a list and keeps the others."
 }
 
 text_parse() {

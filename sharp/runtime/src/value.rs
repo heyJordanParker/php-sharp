@@ -624,12 +624,29 @@ impl Drop for Reference {
 
 /// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
 /// object holds, the values of an array that is a list, and the entries of a table.
+///
+/// The first element leaves with no other moving: the start goes on past it, and `skipped` counts the places before it.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
-    capacity: usize,
+    /// How many there is room for from the start on.
+    capacity: u32,
+    skipped: u32,
+}
+
+/// The number of places as a list holds it.
+pub(crate) fn places(count: usize) -> u32 {
+    let most = u32::MAX;
+
+    u32::try_from(count).unwrap_or_else(|_| panic!("a List has room for {most} elements, and {count} were asked for"))
+}
+
+/// The room for so many more that a list with `skipped` places before its elements asks for as it grows. Moving them
+/// there again and again would take longer than the elements that left.
+pub(crate) fn wanted(length: usize, skipped: u32, more: usize) -> usize {
+    if skipped > 0 && (skipped as usize) < length / 2 { more.max(length) } else { more }
 }
 
 pub const LIST: Layout = Layout {
@@ -640,6 +657,7 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
         offset_of!(Object<Elements<u64>>, body.capacity),
+        offset_of!(Object<Elements<u64>>, body.skipped),
     ],
     size: Some(size_of::<Object<Elements<u64>>>()),
 };
@@ -650,19 +668,50 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: elements.capacity() }
+        Self { start, length: elements.len(), capacity: places(elements.capacity()), skipped: 0 }
     }
 
     /// The elements there is room for.
     pub(crate) fn capacity(&self) -> usize {
-        self.capacity
+        self.capacity as usize
+    }
+
+    /// Takes the first element out, which the list has.
+    fn take_first(&mut self) -> T {
+        // SAFETY: the list has an element there, which it does not hold from here on.
+        let first = unsafe { self.start.read() };
+        // SAFETY: the next place is one of the list's, or its end.
+        self.start = unsafe { self.start.add(1) };
+        self.length -= 1;
+        self.capacity -= 1;
+        self.skipped += 1;
+
+        first
+    }
+
+    /// Takes the element at `index` out, which the list has.
+    pub(crate) fn take(&mut self, index: usize) -> T {
+        if index == 0 { self.take_first() } else { self.change(|held| held.remove(index)) }
+    }
+
+    /// Where the room of the list starts, and how many elements there is room for from there on.
+    fn room(&self) -> (*mut T, usize) {
+        let skipped = self.skipped as usize;
+
+        // SAFETY: the list has so many places before its start.
+        (unsafe { self.start.sub(skipped) }.as_ptr(), self.capacity() + skipped)
     }
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let (room, capacity) = self.room();
+        if self.skipped > 0 {
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe { std::ptr::copy(self.start.as_ptr(), room, self.length) };
+        }
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
-        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let mut held = unsafe { Vec::from_raw_parts(room, self.length, capacity) };
         let given = change(&mut held);
         std::mem::forget(std::mem::replace(self, Self::new(held)));
 
@@ -672,7 +721,7 @@ impl<T> Elements<T> {
     /// Adds `element` at the end.
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.length == self.capacity {
+        if self.length == self.capacity() {
             self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
@@ -686,7 +735,8 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        self.change(|held| held.reserve(1));
+        let more = wanted(self.length, self.skipped, 1);
+        self.change(|held| held.reserve(more));
     }
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
@@ -756,13 +806,16 @@ impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
         // A loop that takes each element out leaves null, which an `Option` of a reference is where it is none.
         if needs_drop::<T>() && size_of::<Option<T>>() == size_of::<T>() {
-            // SAFETY: as below, and an element that takes no more room as an `Option` is one that holds something.
-            drop(unsafe { Vec::from_raw_parts(self.start.cast::<Option<T>>().as_ptr(), self.length, self.capacity) });
-
-            return;
+            let elements = NonNull::slice_from_raw_parts(self.start.cast::<Option<T>>(), self.length);
+            // SAFETY: an element that takes no more room as an `Option` is one that holds something.
+            unsafe { elements.drop_in_place() };
+        } else if needs_drop::<T>() {
+            // SAFETY: the list holds each of its elements.
+            unsafe { NonNull::slice_from_raw_parts(self.start, self.length).drop_in_place() };
         }
-        // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+        let (room, capacity) = self.room();
+        // SAFETY: the parts are those `new` took from a `Vec`, whose elements were dropped.
+        drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
     }
 }
 
@@ -820,12 +873,20 @@ impl<T: 'static> List<T> {
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
-        if elements.capacity - elements.length < more {
+        if elements.capacity() - elements.length < more {
             // One that has elements may be added to again and again, so it at least doubles.
             elements.change(|held| if held.capacity() == 0 { held.reserve_exact(more) } else { held.reserve(more) });
         }
 
-        elements.capacity - elements.length >= more
+        elements.capacity() - elements.length >= more
+    }
+
+    /// Takes the element at `index` out, which the list has. A list with other holders becomes a copy first.
+    pub(crate) fn take(&mut self, index: usize) -> T
+    where
+        T: Clone,
+    {
+        self.own().take(index)
     }
 
     /// The list with one holder and room for one more element: a copy of one with other holders.
@@ -839,7 +900,7 @@ impl<T: 'static> List<T> {
 
             return Self::new(copy);
         }
-        self.change(|held| held.reserve(1));
+        self.own().grow();
 
         self
     }
@@ -1024,7 +1085,7 @@ pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyD
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.remove(index));
+    drop(list.take(index));
 
     true
 }
