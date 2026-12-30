@@ -103,19 +103,23 @@ impl Checker<'_> {
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
         self.parameters_of(at);
-        for part in self.parts(at) {
-            match self.kind(part) {
-                NodeKind::LocalIdentifier | NodeKind::FunctionLikeParameterList | NodeKind::Block => {}
-                NodeKind::WhenCondition => {
-                    for condition in self.parts(part) {
-                        self.value(condition, BOOL);
-                        self.assume(condition, true);
-                    }
-                }
-                _ => {
-                    self.value(part, BOOL);
-                }
-            }
+        let mut stated: Vec<At> = self
+            .parts(at)
+            .into_iter()
+            .filter(|&part| {
+                let kind = self.kind(part);
+
+                !matches!(kind, NodeKind::LocalIdentifier | NodeKind::FunctionLikeParameterList | NodeKind::Block)
+            })
+            .collect();
+        let Some(claim) = stated.pop() else {
+            return;
+        };
+        // What comes before the claim is the condition after `when`.
+        for condition in stated {
+            self.value(condition, BOOL);
+            self.assume(condition, true);
         }
+        self.value(claim, BOOL);
     }
 }
