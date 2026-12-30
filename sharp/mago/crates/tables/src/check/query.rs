@@ -259,14 +259,19 @@ impl Checker<'_> {
         let written: Vec<At> = arguments.map(|list| self.parts(list)).unwrap_or_default();
         if method == b"include" {
             self.include_chain(class, before, &written);
-        } else if let Some(&build) = written.get(1).and_then(|&second| self.parts(second).last()).as_ref() {
+        } else if let Some(&second) = written.get(1)
+            && let Some(&build) = self.parts(second).last()
+        {
             self.upsert_key(class, build);
         }
     }
 
     /// Whether the lambda the first of `arguments` writes reads a list of the row `class`.
     fn includes_list(&mut self, class: u32, arguments: &[At]) -> bool {
-        let Some(&value) = arguments.first().and_then(|&first| self.parts(first).last()).as_ref() else {
+        let Some(&first) = arguments.first() else {
+            return false;
+        };
+        let Some(&value) = self.parts(first).last() else {
             return false;
         };
         let Some((parameter, body)) = self.lambda_of(value) else {

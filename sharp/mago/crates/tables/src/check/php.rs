@@ -62,6 +62,7 @@ impl Checker<'_> {
         let parameters =
             found.template_types.keys().map(|one| (self.tables.names.intern(one.as_bytes()), None)).collect();
         self.declarations.classes.push(Class {
+            attributes: Vec::new(),
             name: called,
             at: OUTSIDE,
             kind: match found.kind {
@@ -144,6 +145,8 @@ impl Checker<'_> {
             };
             let number = self.declarations.members.len() as u32;
             self.declarations.members.push(Member {
+                attributes: Vec::new(),
+                field: false,
                 class,
                 name: called,
                 sort,
@@ -198,6 +201,8 @@ impl Checker<'_> {
             })
             .collect();
         self.declarations.members.push(Member {
+            attributes: Vec::new(),
+            field: false,
             class,
             name: 0,
             sort: Sort::Method,
