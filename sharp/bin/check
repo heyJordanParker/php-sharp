@@ -327,7 +327,7 @@ advisory_tool() {
     echo "sharp/bin/check advisories scans with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
     return 3
   fi
-  if ! "$advisory_deny" --log-level error fetch db >&2; then
+  if ! "$advisory_deny" --log-level error --manifest-path "$root/sharp/mago/Cargo.toml" fetch db >&2; then
     echo "cargo-deny couldn't fetch the RustSec advisory database." >&2
     return 3
   fi
