@@ -5002,11 +5002,7 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let directory = lawful_project(&files);
     let root = directory.path();
     compile_succeeds(root);
-    let generations = || {
-        let mut files = files_under(&root.join(".sharp"));
-        files.retain(|file| !file.starts_with("analysis-objects"));
-        files
-    };
+    let generations = || files_under(&root.join(".sharp"));
     let before = generations();
 
     write(root, "app/Shop/Item7.sharp", &item(7, 8));
@@ -5018,7 +5014,7 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let newest = newest_generation(root);
     let newest = newest.strip_prefix(root.join(".sharp")).unwrap();
     assert_eq!(deleted, [Path::new("generations/1")], "the compile deletes the previous generation's ref alone");
-    assert_eq!(added.len(), 3, "{added:?}");
+    assert_eq!(added.len(), 5, "the generation's pack and the analysis's, each with its index, and the ref: {added:?}");
     assert!(added.iter().any(|file| file.as_path() == newest), "{added:?}");
     for extension in ["pack", "idx"] {
         assert!(
@@ -7778,11 +7774,20 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            let store = root.join(".sharp/analysis-objects");
-            let objects = files_under(&store);
-            assert!(!objects.is_empty(), "the analysis is in {}", store.display());
-            for object in objects {
-                let path = store.join(object);
+            let sources = root.join(".sharp/sources");
+            let analysis = files_under(&sources).into_iter().find(|file| file.ends_with("analysis")).unwrap();
+            let tree = mago_objects::read_ref(&sources.join(analysis)).unwrap().to_string();
+            let tree: Vec<u8> = (0..32).map(|at| u8::from_str_radix(&tree[at * 2..at * 2 + 2], 16).unwrap()).collect();
+            let store = root.join(".sharp/objects/pack");
+            let index = files_under(&store)
+                .into_iter()
+                .map(|file| store.join(file))
+                .find(|path| {
+                    path.extension().is_some_and(|extension| extension == "idx")
+                        && std::fs::read(path).unwrap().windows(32).any(|window| window == tree)
+                })
+                .unwrap();
+            for path in [index.with_extension("pack"), index] {
                 let bytes = std::fs::read(&path).unwrap();
                 std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
             }

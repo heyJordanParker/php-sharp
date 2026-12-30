@@ -353,8 +353,9 @@ fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
     Some((kind, size, length))
 }
 
-/// The folder of a store that holds one file for each run that reads or writes the store now.
-const LIVE_FOLDER: &str = "live";
+/// The folder beside a store's folder that holds what its runs keep, and in it the folder that holds one file for each
+/// run that reads or writes the store now.
+const LIVE_FOLDER: &str = "runs/live";
 
 /// What a run that restores nothing writes in its live file, in place of a base.
 const NO_BASE: &str = "-\n";
@@ -471,7 +472,13 @@ impl Objects {
                 for entry in entries {
                     let path = entry.map_err(at(Operation::WalkFolder, &folder))?.path();
                     if path.extension().is_some_and(|extension| extension == "idx") {
-                        loaded.push(Pack::open(&path)?);
+                        match Pack::open(&path) {
+                            Ok(pack) => loaded.push(pack),
+                            // As Git does, a store reads on without a pack whose index is damaged, so what only that
+                            // pack held is missing and a run makes it again.
+                            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             }
@@ -580,6 +587,11 @@ impl Objects {
         self.folder.join(&hex[..2]).join(&hex[2..])
     }
 
+    /// The store's [`LIVE_FOLDER`].
+    fn live_folder(&self) -> PathBuf {
+        self.folder.with_file_name(LIVE_FOLDER)
+    }
+
     /// Starts a run, which holds what it returns until it has published what it writes. It starts before the run reads
     /// which trees it restores from.
     ///
@@ -587,8 +599,9 @@ impl Objects {
     ///
     /// Returns the error of creating, locking or renaming the run's file.
     pub fn live(&self) -> io::Result<Live> {
-        let folder = self.folder.join(LIVE_FOLDER);
+        let folder = self.live_folder();
         fs::create_dir_all(&folder).map_err(at(Operation::CreateFolder, &folder))?;
+        fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
         // Locked before a collection can find it, so none takes it for a run that ended.
         let (file, temporary) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
         file.lock_shared().map_err(at(Operation::WriteFile, &temporary))?;
@@ -602,7 +615,7 @@ impl Objects {
     /// that is earlier. None while one of them has not named its base. Deletes the file of each run that ended. It takes
     /// each lock with `try_lock`, so it never waits.
     fn live_runs(&self, mut before: SystemTime) -> io::Result<Option<(Vec<ObjectId>, SystemTime)>> {
-        let folder = self.folder.join(LIVE_FOLDER);
+        let folder = self.live_folder();
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some((Vec::new(), before))),
@@ -646,7 +659,8 @@ impl Objects {
     pub fn moment(&self) -> io::Result<SystemTime> {
         fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
         let (file, path) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
-        let moment = file.metadata().and_then(|metadata| metadata.modified()).map_err(at(Operation::ReadFile, &path))?;
+        let moment =
+            file.metadata().and_then(|metadata| metadata.modified()).map_err(at(Operation::ReadFile, &path))?;
         drop(file);
         remove_unless_gone(&path)?;
 
@@ -1366,7 +1380,7 @@ mod tests {
 
         assert_eq!(objects.read_blob(blob).unwrap(), b"of the base");
         drop(run);
-        assert_eq!(fs::read_dir(objects.folder().join(LIVE_FOLDER)).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(objects.live_folder()).unwrap().count(), 0);
     }
 
     #[test]
@@ -1384,13 +1398,34 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
         let root = old_store_over_gc_auto(&objects);
-        let left = objects.folder().join(LIVE_FOLDER).join("left");
-        fs::create_dir_all(objects.folder().join(LIVE_FOLDER)).unwrap();
+        let left = objects.live_folder().join("left");
+        fs::create_dir_all(objects.live_folder()).unwrap();
         fs::write(&left, b"").unwrap();
 
         objects.collect(&[root], after_every_write()).unwrap();
 
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_store_reads_on_without_a_pack_whose_index_is_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let kept = objects.write_blob(b"loose").unwrap();
+        let batch = objects.batch().unwrap();
+        let packed = batch.write_blob(b"packed").unwrap();
+        batch.finish().unwrap();
+        for file in fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "idx") {
+                fs::write(&path, b"damaged").unwrap();
+            }
+        }
+
+        let reopened = Objects::at(objects.folder());
+
+        assert_eq!(reopened.read_blob(kept).unwrap(), b"loose");
+        reopened.read_blob(packed).unwrap_err();
     }
 
     #[test]
