@@ -140,12 +140,16 @@ unsafe extern "C" fn set_value(_: *const c_void, arguments: *const Words, count:
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |held, values| {
         let mut values = values.into_iter();
-        let Some(Mixed::Object(object)) = values.next() else {
+        let target = values.next();
+        let Some(target @ Mixed::Object(object)) = &target else {
             return refuse("No object provided for setValue() on instance property", 0);
         };
+        if !names::is_a(target, &held.declared_by) {
+            return refuse("Given object is not an instance of the class this property was declared in", 0);
+        }
         let value = values.next().unwrap_or(Mixed::Null);
-        if let Some(value) = names::write_field(&object, &held.name, value, &held.declared_by) {
-            drop(names::set_field(&object, &held.name, value));
+        if let Some(value) = names::write_field(object, &held.name, value, &held.declared_by) {
+            drop(names::set_field(object, &held.name, value));
         }
 
         Words::default()

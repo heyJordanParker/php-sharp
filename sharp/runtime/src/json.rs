@@ -928,7 +928,16 @@ const UNREAD: [bool; 256] = {
 ///
 /// Returns the error where PHP returns null with `json_last_error` set.
 pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth, level: 0, maps: false }.document()
+    Decoder::<true> { json, at: 0, depth, level: 0, maps: false, objects: false }.document()
+}
+
+/// PHP's `json_decode` of `json` with each object a `stdClass`, nested no deeper than `depth`.
+///
+/// # Errors
+///
+/// As [`json_decode`].
+pub(crate) fn json_decode_objects(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
+    Decoder::<true> { json, at: 0, depth, level: 0, maps: false, objects: true }.document()
 }
 
 /// What `Json.parse` reads of `json`, spec section 22: as [`json_decode`] reads it, but an empty object is an empty
@@ -938,7 +947,7 @@ pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
 ///
 /// As [`json_decode`].
 pub(crate) fn json_read(json: &[u8]) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth: DEPTH, level: 0, maps: true }.document()
+    Decoder::<true> { json, at: 0, depth: DEPTH, level: 0, maps: true, objects: false }.document()
 }
 
 /// PHP's `json_validate` of `json`, nested no deeper than `depth`.
@@ -949,7 +958,7 @@ pub fn json_validate(json: &[u8], depth: usize) -> bool {
 
 /// The error `json_decode` of `json` would give, found with no value built.
 pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
-    Decoder::<false> { json, at: 0, depth, level: 0, maps: false }.document().map(drop)
+    Decoder::<false> { json, at: 0, depth, level: 0, maps: false, objects: false }.document().map(drop)
 }
 
 /// A decoder that keeps no value only checks the document, and answers null.
@@ -959,6 +968,7 @@ struct Decoder<'json, const KEEP: bool> {
     depth: usize,
     level: usize,
     maps: bool,
+    objects: bool,
 }
 
 impl<const KEEP: bool> Decoder<'_, KEEP> {
@@ -1100,7 +1110,13 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         self.level -= 1;
 
         Ok(array.map_or(Mixed::Null, |array| {
-            if self.maps && array.is_empty() { Mixed::Map(Keyed::of_mixed()) } else { Mixed::Array(array) }
+            if self.maps && array.is_empty() {
+                Mixed::Map(Keyed::of_mixed())
+            } else if self.objects {
+                std_class::to_object(&Mixed::Array(array))
+            } else {
+                Mixed::Array(array)
+            }
         }))
     }
 
