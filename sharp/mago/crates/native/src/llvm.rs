@@ -1940,11 +1940,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.store(self.locals[local.0], value)?;
                 }
             }
-            Statement::Evaluate(expression) if let Some((local, value)) = self.assigned(expression) => {
+            Statement::Evaluate(expression) if let Some((site, local, value)) = self.assigned(expression) => {
+                let outer = self.site;
+                self.site = site;
                 if !self.append_text(local, value)? {
                     let value = self.value(value)?;
                     self.store(self.locals[local.0], value)?;
                 }
+                self.site = outer;
             }
             Statement::Evaluate(expression) => {
                 if let Some(value) = self.expression(expression)? {
@@ -2381,16 +2384,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         literal_object(self.context, self.module, self.literal, text)
     }
 
-    /// The local, and what it is given, of an assignment whose value nothing reads, where the local holds its value.
-    fn assigned(&self, mut expression: &'body Expression) -> Option<(Local, &'body Expression)> {
-        while let Expression::At(_, inner) = expression {
+    /// Where the source writes an assignment whose value nothing reads, the local, which holds its value, and what it is
+    /// given.
+    fn assigned(
+        &self,
+        mut expression: &'body Expression,
+    ) -> Option<(Option<&'body Site>, Local, &'body Expression)> {
+        let mut site = self.site;
+        while let Expression::At(at, inner) = expression {
+            site = Some(at);
             expression = inner;
         }
         let Expression::Assign(local, value) = expression else {
             return None;
         };
 
-        (!self.lender.as_ref().is_some_and(|lender| lender.local(*local))).then_some((*local, value))
+        (!self.lender.as_ref().is_some_and(|lender| lender.local(*local))).then_some((site, *local, value))
     }
 
     /// Where the bytes of the `string` `object` start, as a number, and how many there are.
