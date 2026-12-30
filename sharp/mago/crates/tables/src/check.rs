@@ -346,6 +346,7 @@ impl Checker<'_> {
             Some(full) => [Some(called), Some(full), None, None],
             None => [Some(called), near.filter(|_| !resolved), Some(prelude), Some(short)],
         };
+        let mut hid = false;
         for one in order.into_iter().flatten() {
             if !self.renamed.is_empty() && !self.library(at.file) {
                 let written = self.tables.names.text(one).to_vec();
@@ -354,6 +355,7 @@ impl Checker<'_> {
                     return self.outside_class(root);
                 }
                 if self.hidden(&written) {
+                    hid = true;
                     continue;
                 }
             }
@@ -363,6 +365,10 @@ impl Checker<'_> {
             if let Some(class) = self.outside_class(one) {
                 return Some(class);
             }
+        }
+        // The name is a library's, which code reaches through the namespace its line gives.
+        if hid {
+            self.found_once("non-existent-class-like", at);
         }
 
         None

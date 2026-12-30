@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Bares
+{
+    public void main()
+    {
+        const made = Legacy.make(); // expect: non-existent-class-like
+    }
+}
