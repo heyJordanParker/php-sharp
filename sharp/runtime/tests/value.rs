@@ -13,22 +13,25 @@ use std::mem::ManuallyDrop;
 
 #[test]
 fn a_view_shares_the_buffer_and_keeps_it() {
-    let text = Text::new(b"one two".to_vec());
-    let two = text.view(4..7);
-    assert_eq!(two.as_ptr(), text[4..].as_ptr());
+    let bytes: Vec<u8> = (0..200).collect();
+    let text = Text::new(bytes.clone());
+    let late = text.view(4..200);
+    assert_eq!(late.as_ptr(), text[4..].as_ptr());
     assert_eq!(text.holders(), 2);
-    let w = two.view(1..2);
+    let later = late.view(1..180);
     assert_eq!(text.holders(), 3);
     drop(text);
-    assert_eq!((&*two, &*w), (&b"two"[..], &b"w"[..]));
+    assert_eq!((&*late, &*later), (&bytes[4..], &bytes[5..184]));
 }
 
 #[test]
 fn texts_join_into_one_of_their_own() {
     let parts = [Text::new(b"a".to_vec()), sharp_text_int(i64::MIN)];
-    // SAFETY: the array holds its two texts.
-    let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
-    assert_eq!(&*joined, b"a-9223372036854775808");
+    // SAFETY: a text is one word, and the array still holds both.
+    let [one, two]: [u64; 2] = unsafe { std::mem::transmute_copy(&parts) };
+    // SAFETY: the array holds two texts, and an int its bit names.
+    let joined = unsafe { sharp_text_join([one, two, (-7i64).cast_unsigned()].as_ptr(), 3, 0b100) };
+    assert_eq!(&*joined, b"a-9223372036854775808-7");
     assert_eq!((parts[0].holders(), joined.holders()), (1, 1));
     let same = Text::new(joined.to_vec());
     let [joined, same] = [joined, same].map(|text| ManuallyDrop::new(Some(text)));
