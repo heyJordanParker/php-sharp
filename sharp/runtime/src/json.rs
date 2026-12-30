@@ -53,6 +53,8 @@ pub enum JsonError {
     Utf16,
     /// A `Secret` that was not encrypted.
     Secret(Refusal),
+    /// What `Yaml.encode` or `Toml.encode` can't write, which says why.
+    Document(&'static str),
 }
 
 impl JsonError {
@@ -65,7 +67,7 @@ impl JsonError {
             JsonError::Syntax => 4,
             JsonError::Utf8 => 5,
             JsonError::InfOrNan => 7,
-            JsonError::UnsupportedType | JsonError::Secret(_) => 8,
+            JsonError::UnsupportedType | JsonError::Secret(_) | JsonError::Document(_) => 8,
             JsonError::Utf16 => 10,
             JsonError::Recursion => 6,
             JsonError::NonBackedEnum => 11,
@@ -77,6 +79,7 @@ impl JsonError {
     pub fn message(self) -> &'static str {
         match self {
             JsonError::Depth => "Maximum stack depth exceeded",
+            JsonError::Document(why) => why,
             JsonError::UnsupportedType | JsonError::Secret(_) => "Type is not supported",
             JsonError::Recursion => "Recursion detected",
             JsonError::NonBackedEnum => "Non-backed enums have no default serialization",

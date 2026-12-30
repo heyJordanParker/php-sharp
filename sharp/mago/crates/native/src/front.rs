@@ -358,13 +358,18 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
-/// What `called`, a call of `sharp_json_decode`, read. Text that is no JSON throws, as on the engine.
-fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+/// What `called`, a decode, read. Text it read none of throws what `error` says, where `failed` says so.
+fn decoded(
+    body: &mut Body<'_>,
+    called: mir::Expression,
+    failed: &'static str,
+    error: &'static str,
+) -> mir::Expression {
     let held = body.temporary(Type::Mixed);
-    let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
+    let why = mir::Expression::Runtime(error, Type::Text, Vec::new());
     let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
     let read = mir::Expression::Conditional(
-        Box::new(mir::Expression::Runtime("sharp_json_failed", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Runtime(failed, Type::Bool, Vec::new())),
         Box::new(mir::Expression::Throw(Box::new(thrown), Type::Mixed)),
         Box::new(mir::Expression::Local(held)),
     );
@@ -6101,6 +6106,8 @@ impl<'program, 'check> Front<'program, 'check> {
                                     b"sharp\\listmembers".as_slice(),
                                     b"sharp\\text\\stringmembers",
                                     b"sharp\\encoding\\json",
+                                    b"sharp\\encoding\\toml",
+                                    b"sharp\\encoding\\yaml",
                                     b"sharp\\int",
                                     b"sharp\\float",
                                     b"sharp\\classmembers",
@@ -12098,11 +12105,15 @@ impl<'program, 'check> Front<'program, 'check> {
                 None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
             };
 
-            if matches!(builtin.symbol, "sharp_json_encode" | "sharp_stored_value") {
-                return Ok(json_written(body, called, builtin.returns));
-            }
-            if builtin.symbol == "sharp_json_decode" {
-                return Ok(json_decoded(body, called));
+            match builtin.symbol {
+                "sharp_json_encode" | "sharp_stored_value" | "sharp_yaml_encode" | "sharp_toml_encode" => {
+                    return Ok(json_written(body, called, builtin.returns));
+                }
+                "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
+                "sharp_yaml_decode" | "sharp_toml_decode" => {
+                    return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
+                }
+                _ => {}
             }
 
             return Ok(if builtin.missing {

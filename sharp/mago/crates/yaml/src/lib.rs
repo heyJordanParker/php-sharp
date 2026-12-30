@@ -1,0 +1,306 @@
+//! Reads one YAML 1.2 document with its core schema, as a tree that knows where each node stands.
+
+use mago_hash::HashMap;
+use mago_hash::HashSet;
+use saphyr_parser::Event;
+use saphyr_parser::Marker;
+use saphyr_parser::Parser;
+use saphyr_parser::ScalarStyle;
+use saphyr_parser::Span;
+use saphyr_parser::Tag;
+use serde::Serialize;
+use serde::Serializer;
+
+/// How deep a document nests at most.
+const DEPTH: usize = 512;
+/// How many values a document holds at most, each alias counted as what it stands for.
+const VALUES: usize = 10_000_000;
+
+/// A value of a document, at the line and column its text starts on, both counted from 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub value: Value,
+    pub line: usize,
+    pub column: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    List(Vec<Node>),
+    /// Each key, which is an [`Value::Int`] or a [`Value::Text`], with its value, as written.
+    Map(Vec<(Node, Node)>),
+}
+
+/// Why a text is no document, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub line: usize,
+    pub column: usize,
+    pub problem: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}:{}: {}", self.line, self.column, self.problem)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl Serialize for Node {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match &self.value {
+            Value::Null => serializer.serialize_unit(),
+            Value::Bool(value) => serializer.serialize_bool(*value),
+            Value::Int(value) => serializer.serialize_i64(*value),
+            Value::Float(value) => serializer.serialize_f64(*value),
+            Value::Text(value) => serializer.serialize_str(value),
+            Value::List(values) => serializer.collect_seq(values),
+            Value::Map(entries) => serializer.collect_map(entries.iter().map(|(key, value)| (key, value))),
+        }
+    }
+}
+
+/// Reads the one document `text` holds. A text with no document holds null.
+///
+/// # Errors
+///
+/// When the text is no YAML 1.2, holds a second document, a tag outside the core schema, a key that is a list or a
+/// map, or a key twice.
+pub fn read(text: &str) -> Result<Node, Refusal> {
+    let mut reader = Reader { events: Parser::new_from_str(text), anchors: HashMap::default(), values: 0 };
+    let mut document = None;
+    loop {
+        match reader.next()? {
+            (Event::StreamEnd, _) => break,
+            (Event::DocumentStart(_), span) => {
+                if document.is_some() {
+                    return Err(at(span.start, "a second document starts here, and one is read"));
+                }
+                let first = reader.next()?;
+                document = Some(reader.node(first, 0)?);
+            }
+            _ => {}
+        }
+    }
+
+    Ok(document.unwrap_or(Node { value: Value::Null, line: 1, column: 1 }))
+}
+
+fn at(mark: Marker, problem: impl Into<String>) -> Refusal {
+    Refusal { line: mark.line(), column: mark.col() + 1, problem: problem.into() }
+}
+
+struct Reader<'text> {
+    events: Parser<'text, saphyr_parser::StrInput<'text>>,
+    /// Each anchored node, with how many values it holds.
+    anchors: HashMap<usize, (Node, usize)>,
+    values: usize,
+}
+
+impl<'text> Reader<'text> {
+    fn next(&mut self) -> Result<(Event<'text>, Span), Refusal> {
+        match self.events.next() {
+            Some(Ok(event)) => Ok(event),
+            Some(Err(error)) => Err(at(*error.marker(), error.info())),
+            None => Err(Refusal { line: 1, column: 1, problem: "the document ends early".to_owned() }),
+        }
+    }
+
+    fn counted(&mut self, values: usize, mark: Marker) -> Result<(), Refusal> {
+        self.values = self.values.saturating_add(values);
+        if self.values > VALUES {
+            return Err(at(mark, format!("the document holds more than {VALUES} values, its aliases included")));
+        }
+
+        Ok(())
+    }
+
+    /// The node that starts with `event`.
+    fn node(&mut self, (event, span): (Event<'text>, Span), depth: usize) -> Result<Node, Refusal> {
+        let mark = span.start;
+        if depth > DEPTH {
+            return Err(at(mark, format!("the document nests deeper than {DEPTH}")));
+        }
+        let before = self.values;
+        self.counted(1, mark)?;
+        let (value, anchor) = match event {
+            Event::Alias(anchor) => {
+                let Some((node, values)) = self.anchors.get(&anchor) else {
+                    return Err(at(mark, "an alias stands inside the value it names"));
+                };
+                let (node, values) = (node.clone(), *values);
+                self.counted(values - 1, mark)?;
+
+                return Ok(node);
+            }
+            Event::Scalar(text, style, anchor, tag) => (scalar(&text, style, tag.as_deref(), mark)?, anchor),
+            Event::SequenceStart(anchor, tag) => {
+                collection(tag.as_deref(), "seq", mark)?;
+                let mut values = Vec::new();
+                loop {
+                    let next = self.next()?;
+                    if matches!(next.0, Event::SequenceEnd) {
+                        break;
+                    }
+                    values.push(self.node(next, depth + 1)?);
+                }
+
+                (Value::List(values), anchor)
+            }
+            Event::MappingStart(anchor, tag) => {
+                collection(tag.as_deref(), "map", mark)?;
+                let mut entries = Vec::new();
+                let mut keys = HashSet::default();
+                loop {
+                    let next = self.next()?;
+                    if matches!(next.0, Event::MappingEnd) {
+                        break;
+                    }
+                    let raw = match &next.0 {
+                        Event::Scalar(text, ..) => Some(text.to_string()),
+                        _ => None,
+                    };
+                    let mut key = self.node(next, depth + 1)?;
+                    // A key is a whole number or text: any other scalar keeps the text written.
+                    key.value = match (key.value, raw) {
+                        (value @ (Value::Int(_) | Value::Text(_)), _) => value,
+                        (Value::List(_) | Value::Map(_), _) => {
+                            return Err(Refusal {
+                                line: key.line,
+                                column: key.column,
+                                problem: "a key that is a list or a map".to_owned(),
+                            });
+                        }
+                        (_, Some(raw)) => Value::Text(raw),
+                        (_, None) => Value::Text(String::new()),
+                    };
+                    let named = match &key.value {
+                        Value::Int(number) => number.to_string(),
+                        Value::Text(text) => text.clone(),
+                        _ => String::new(),
+                    };
+                    if !keys.insert(named.clone()) {
+                        return Err(Refusal {
+                            line: key.line,
+                            column: key.column,
+                            problem: format!("the key '{named}' is written twice"),
+                        });
+                    }
+                    let next = self.next()?;
+                    entries.push((key, self.node(next, depth + 1)?));
+                }
+
+                (Value::Map(entries), anchor)
+            }
+            _ => return Err(at(mark, "a value is missing")),
+        };
+        let node = Node { value, line: mark.line(), column: mark.col() + 1 };
+        // Anchor 0 is no anchor.
+        if anchor != 0 {
+            self.anchors.insert(anchor, (node.clone(), self.values - before));
+        }
+
+        Ok(node)
+    }
+}
+
+/// The name of a tag of the core schema, or `None` for the non-specific `!`.
+fn core(tag: &Tag, mark: Marker) -> Result<Option<&str>, Refusal> {
+    if tag.handle.is_empty() && tag.suffix == "!" {
+        return Ok(None);
+    }
+    let name = match tag.handle.as_str() {
+        "tag:yaml.org,2002:" => Some(tag.suffix.as_str()),
+        "" => tag.suffix.strip_prefix("tag:yaml.org,2002:"),
+        _ => None,
+    };
+    match name {
+        Some(name @ ("null" | "bool" | "int" | "float" | "str" | "seq" | "map")) => Ok(Some(name)),
+        _ => Err(at(mark, format!("the tag '{}{}' is outside YAML 1.2's core schema", tag.handle, tag.suffix))),
+    }
+}
+
+fn collection(tag: Option<&Tag>, kind: &str, mark: Marker) -> Result<(), Refusal> {
+    match tag.map(|tag| core(tag, mark)).transpose()?.flatten() {
+        Some(name) if name != kind => Err(at(mark, format!("a {kind} is tagged '!!{name}'"))),
+        _ => Ok(()),
+    }
+}
+
+/// What a scalar stands for: a plain one is read by the core schema, and a quoted or block one is text.
+fn scalar(text: &str, style: ScalarStyle, tag: Option<&Tag>, mark: Marker) -> Result<Value, Refusal> {
+    let Some(tag) = tag else {
+        return Ok(match style {
+            ScalarStyle::Plain => plain(text),
+            _ => Value::Text(text.to_owned()),
+        });
+    };
+    let Some(name) = core(tag, mark)? else {
+        return Ok(Value::Text(text.to_owned()));
+    };
+    let value = match (name, plain(text)) {
+        ("str", _) => Some(Value::Text(text.to_owned())),
+        ("null", value @ Value::Null) => Some(value),
+        ("bool", value @ Value::Bool(_)) => Some(value),
+        ("int", value @ Value::Int(_)) => Some(value),
+        ("float", value @ Value::Float(_)) => Some(value),
+        ("float", Value::Int(number)) => Some(Value::Float(number as f64)),
+        _ => None,
+    };
+
+    value.ok_or_else(|| at(mark, format!("'{text}' is no {name}")))
+}
+
+/// A plain scalar by YAML 1.2's core schema.
+fn plain(text: &str) -> Value {
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => Value::Null,
+        "true" | "True" | "TRUE" => Value::Bool(true),
+        "false" | "False" | "FALSE" => Value::Bool(false),
+        ".nan" | ".NaN" | ".NAN" => Value::Float(f64::NAN),
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => Value::Float(f64::INFINITY),
+        "-.inf" | "-.Inf" | "-.INF" => Value::Float(f64::NEG_INFINITY),
+        _ => number(text).unwrap_or_else(|| Value::Text(text.to_owned())),
+    }
+}
+
+/// A whole number in base 10, 8 or 16, or a float. A whole number past `int` reads as a float, as JSON's does.
+fn number(text: &str) -> Option<Value> {
+    let digits = |text: &str, radix| !text.is_empty() && text.chars().all(|digit| digit.is_digit(radix));
+    for (prefix, radix) in [("0o", 8), ("0x", 16)] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return digits(rest, radix).then(|| i64::from_str_radix(rest, radix).ok().map(Value::Int)).flatten();
+        }
+    }
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if digits(unsigned, 10) {
+        return text.parse().map(Value::Int).ok().or_else(|| text.parse().map(Value::Float).ok());
+    }
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let sound_mantissa = match (digits(whole, 10), fraction) {
+        (true, None) => true,
+        (true, Some(fraction)) => fraction.is_empty() || digits(fraction, 10),
+        (false, Some(fraction)) => whole.is_empty() && digits(fraction, 10),
+        (false, None) => false,
+    };
+    let sound_exponent =
+        exponent.is_none_or(|exponent| digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent), 10));
+
+    (sound_mantissa && sound_exponent).then(|| text.parse().ok().map(Value::Float)).flatten()
+}

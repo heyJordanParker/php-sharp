@@ -188,6 +188,7 @@ mago-bytes = { path = "crates/bytes" }
 mago-hash = { path = "crates/hash" }
 mago-linter = { path = "crates/linter" }
 mago-names = { path = "crates/names", features = ["serde"] }
+sharp-yaml = { path = "crates/yaml" }
 mago-reporting = { path = "crates/reporting", default-features = false }
 mago-span = { path = "crates/span" }
 mago-php-version = { path = "crates/php-version" }
@@ -225,7 +226,8 @@ tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 allocator-api2 = "0.2"
 blink-alloc = "0.3"
 hashbrown = "0.17.1"
-serde_norway = "0.9.42"
+saphyr-parser = "0.5.0"
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize"] }
 toml = "1.0.3"
 toml_edit = "0.23"
 md-5 = "0.10"
@@ -349,7 +351,6 @@ tar = { workspace = true }
 flate2 = { workspace = true }
 zip = { workspace = true }
 tracing = { workspace = true }
-serde_norway = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 diffy = { workspace = true }

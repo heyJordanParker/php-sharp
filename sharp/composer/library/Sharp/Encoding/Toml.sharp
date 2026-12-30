@@ -1,0 +1,33 @@
+namespace Sharp.Encoding;
+
+import Sharp.Internal;
+import Sharp.Internal.Encoded;
+import Sharp.Internal.EncodedTable;
+import Sharp.Internal.ParsesTypeArgument;
+
+extern Internal.tomlEncode uses none;
+extern Internal.tomlDecode uses none;
+extern Internal.tomlPlaced uses none;
+
+public static class Toml
+{
+    [ParsesTypeArgument]
+    public static Result<T, ParseError> parse<T>(string toml)
+    {
+        Any? value = null;
+        try {
+            value = Toml.read(toml);
+        } catch (FormatException failure) {
+            return Result.Err(new ParseError(["": failure.getMessage()]));
+        }
+        const Result<T, ParseError> parsed = Internal.parseAs(typeof(T), value, false);
+        return match (parsed) {
+            Result.Ok(T read) => parsed,
+            Result.Err(ParseError failure) => Result.Err(new ParseError(Internal.tomlPlaced(toml, failure.fields))),
+        };
+    }
+
+    public static string encode([Encoded] [EncodedTable] Any? value) => Internal.tomlEncode(value);
+
+    private static Any? read(string toml) => Internal.tomlDecode(toml);
+}

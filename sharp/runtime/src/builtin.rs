@@ -248,7 +248,7 @@ of_two_strings! {
 
 /// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
-mod text {
+pub(crate) mod text {
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::mem::ManuallyDrop;
@@ -323,6 +323,11 @@ mod text {
                 None
             }
         }
+    }
+
+    /// Records why a writer gave no text, which [`sharp_json_error`] then says.
+    pub(crate) fn json_failed(error: JsonError) {
+        JSON_FAILURE.set(Some(error));
     }
 
     /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.

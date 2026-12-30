@@ -1,0 +1,46 @@
+#![allow(clippy::expect_used)]
+
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+fn read(text: &str) -> serde_json::Value {
+    serde_json::to_value(sharp_yaml::read(text).expect("a document")).expect("a value")
+}
+
+fn refused(text: &str) -> String {
+    sharp_yaml::read(text).expect_err("a refusal").to_string()
+}
+
+#[test]
+fn a_plain_scalar_is_read_by_the_core_schema() {
+    let read = read("[no, on, yes, true, NULL, ~, 7, 0x1F, 0o7, 1.5, 1e3, '7', \"true\", 1_000, 2026-01-02]");
+
+    assert_eq!(
+        read,
+        json!(["no", "on", "yes", true, null, null, 7, 31, 7, 1.5, 1000.0, "7", "true", "1_000", "2026-01-02"])
+    );
+}
+
+#[test]
+fn an_alias_stands_for_its_anchors_value() {
+    assert_eq!(read("a: &a [1, 2]\nb: *a\n"), json!({"a": [1, 2], "b": [1, 2]}));
+}
+
+#[test]
+fn a_refusal_names_the_line_and_column() {
+    assert_eq!(refused("a: 1\n---\nb: 2\n"), "2:1: a second document starts here, and one is read");
+    assert_eq!(refused("? [a]\n: 1\n"), "1:3: a key that is a list or a map");
+    assert_eq!(refused("a: !!binary aGk=\n"), "1:4: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema");
+    assert_eq!(refused("a: 1\na: 2\n"), "2:1: the key 'a' is written twice");
+}
+
+#[test]
+fn aliases_that_grow_past_the_limit_are_refused() {
+    let mut text = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n".to_owned();
+    for level in 1..8 {
+        let held = vec![format!("*a{}", level - 1); 10].join(", ");
+        text.extend([format!("a{level}: &a{level} [{held}]\n")]);
+    }
+
+    assert!(refused(&text).ends_with("holds more than 10000000 values, its aliases included"));
+}

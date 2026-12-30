@@ -3,7 +3,7 @@
 The library every native PHP# executable links. No released sharp links one yet.
 
 ## Public API
-- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`.
+- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`. Beside them, `document` reads YAML and TOML into the tree `json` reads, with each value's line and column, and writes a stored form as either.
 - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
 - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object, and `shared` the value that variables hold together, as PHP's reference.
 - What compiled code and interpreted code find each other by: `names` declares a function, a class and its methods, and calls one by its name.
@@ -24,4 +24,7 @@ The library every native PHP# executable links. No released sharp links one yet.
 - tokio-postgres, which speaks PostgreSQL's protocol.
 - bionic's and StringZilla's memory functions on x86-64, and Arm Optimized Routines on arm64, which a program on musl links as `memcpy`, `memmove`, `memset` and `memcmp`.
 - unicode-normalization, the crate that answers `normalizer_normalize`.
+- `sharp-yaml`, PHP#'s YAML 1.2 reader on saphyr-parser, which `sharp.lock` shares.
+- serde-saphyr's serializer, which writes `Yaml.encode`.
+- toml, the crate `sharp` builds with, which reads and writes `Toml`.
 - libmbfl and php_unicode.c, the copies PHP's engine compiles in ext/mbstring.

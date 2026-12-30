@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -3930,6 +3930,148 @@ Syntax error
 2
 OUTPUT
 echo "The native program's JSON ran as expected."
+}
+
+documents() {
+# `Yaml` and `Toml` read into typed values, name the line of what they refuse, and write what they read back.
+mkdir -p "$project/documents/app"
+cd "$project/documents"
+printf '[workspace]\nname = "app/documents"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Toml;
+import Sharp.Encoding.Yaml;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const rules = Yaml.parse<RuleSet>(
+            "name: no\nrules:\n- &first {pattern: on, severity: error}\n- *first\nports: {80: web}\n",
+        ).unwrap();
+        this.console.writeLine(`${rules.name} ${rules.rules.count()} ${rules.rules[1].pattern}`);
+        this.console.writeLine(rules.ports[80] ?? "none");
+        this.yaml("name: a\nrules:\n  - pattern: x\n    severity: loud\nports: {}\n");
+        this.yaml("name: a\n");
+        this.yaml("name: a\n---\nname: b\n");
+        this.yaml("name: [a\n");
+        this.yaml("? [a]\n: 1\n");
+        this.yaml("name: !!binary aGk=\n");
+        const project = Toml.parse<Project>(
+            "title = \"shop\"\nborn = 2026-12-30T10:00:00+02:00\n[[rules]]\npattern = \"x\"\nseverity = \"warning\"\n[ports]\n80 = \"web\"\n",
+        ).unwrap();
+        this.console.writeLine(`${project.title} ${project.born} ${project.rules.count()} ${project.note == null}`);
+        this.toml("title = \"a\"\nborn = \"b\"\nrules = []\n[ports]\nhttp = \"web\"\n");
+        this.toml("title = \n");
+        const written = new RuleSet("123", [new Rule("yes", Severity.Warning)], [8080: "null"]);
+        const read = Yaml.parse<RuleSet>(Yaml.encode(written)).unwrap();
+        this.console.writeLine(`${read.name} ${read.rules[0] == written.rules[0]} ${read.ports[8080] ?? "none"}`);
+        const moment = new Project("a\nb", project.born, written.rules, written.ports, null);
+        const back = Toml.parse<Project>(Toml.encode(moment)).unwrap();
+        this.console.writeLine(`${back.title == moment.title} ${back.born} ${back.note == null}`);
+        this.console.writeLine(Yaml.encode(written));
+        this.console.writeLine(Toml.encode(written));
+    }
+
+    private void yaml(string text)
+    {
+        match (Yaml.parse<RuleSet>(text)) {
+            Result.Ok(RuleSet rules) => this.console.writeLine(rules.name),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+
+    private void toml(string text)
+    {
+        match (Toml.parse<Project>(text)) {
+            Result.Ok(Project project) => this.console.writeLine(project.title),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal enum Severity : string
+{
+    case Error = "error";
+    case Warning = "warning";
+}
+SHARP
+mv app/Rule.sharp app/Severity.sharp
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal struct Rule
+{
+    public Rule(internal string pattern { get; }, internal Severity severity { get; }) {}
+}
+SHARP
+cat > app/RuleSet.sharp <<'SHARP'
+namespace App;
+
+internal class RuleSet
+{
+    public RuleSet(
+        internal string name { get; },
+        internal List<Rule> rules { get; },
+        internal Map<int, string> ports { get; },
+    ) {}
+}
+SHARP
+cat > app/Project.sharp <<'SHARP'
+namespace App;
+
+internal class Project
+{
+    public Project(
+        internal string title { get; },
+        internal string born { get; },
+        internal List<Rule> rules { get; },
+        internal Map<int, string> ports { get; },
+        internal string? note { get; },
+    ) {}
+}
+SHARP
+"$sharp" --colors never debug native documents --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./documents > documents.out
+diff - documents.out <<'OUTPUT'
+no 2 on
+web
+4:15: rules[0].severity: expected error or warning, got string 'loud'
+1:1: rules: missing; 1:1: ports: missing
+2:1: a second document starts here, and one is read
+2:1: while parsing a flow sequence, expected ',' or ']'
+1:3: a key that is a list or a map
+1:7: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema
+shop 2026-12-30T10:00:00+02:00 1 true
+4:1: ports: expected Map<int, string>, got Map
+1:9: string values must be quoted, expected literal string
+123 true null
+true 2026-12-30T10:00:00+02:00 true
+name: "123"
+rules:
+- pattern: "yes"
+  severity: warning
+ports:
+  8080: "null"
+
+name = "123"
+
+[[rules]]
+pattern = "yes"
+severity = "warning"
+
+[ports]
+8080 = "null"
+
+OUTPUT
+echo "The native program's YAML and TOML ran as expected."
 }
 
 # A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.

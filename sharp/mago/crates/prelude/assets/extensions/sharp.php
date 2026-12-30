@@ -319,6 +319,48 @@ function jsonEncode(mixed $value, int $flags, int $indent): string {}
 function jsonDecode(string $json): mixed {}
 
 /**
+ * The value the YAML text `$yaml` holds, as `jsonDecode` gives JSON's. The standard library's `Yaml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function yamlDecode(string $yaml): mixed {}
+
+/**
+ * The YAML of the stored form of `$value`. The standard library's `Yaml.encode` writes by it.
+ */
+function yamlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the YAML text `$yaml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function yamlPlaced(string $yaml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
+ * The value the TOML text `$toml` holds, as `jsonDecode` gives JSON's. The standard library's `Toml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function tomlDecode(string $toml): mixed {}
+
+/**
+ * The TOML of the stored form of `$value`. The standard library's `Toml.encode` writes by it.
+ */
+function tomlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the TOML text `$toml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name
@@ -536,11 +578,18 @@ final class TakesResultType {}
 final class TakesKeyOrder {}
 
 /**
- * Marks the parameter of a standard library method that writes its argument as JSON text, as `Json.encode`'s, so the
- * checker refuses an argument holding a `Map` key with no JSON text.
+ * Marks the parameter of a standard library method that writes its argument's stored form as text, as `Json.encode`'s,
+ * so the checker refuses an argument holding a `Map` key with no text.
  */
 #[\Attribute(\Attribute::TARGET_PARAMETER)]
-final class EncodedAsJson {}
+final class Encoded {}
+
+/**
+ * Marks the parameter of a standard library method that writes its argument as a table, as `Toml.encode`'s, so the
+ * checker refuses an argument that is no class, struct or `Map`.
+ */
+#[\Attribute(\Attribute::TARGET_PARAMETER)]
+final class EncodedTable {}
 
 /**
  * Marks the standard library class that is the effect of `emit`, as `Events` is. `just regen-sharp-classes` reads the

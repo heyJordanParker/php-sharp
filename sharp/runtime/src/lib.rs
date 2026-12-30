@@ -30,6 +30,7 @@ pub mod database;
 pub mod date;
 pub mod defined;
 pub mod destructors;
+pub mod document;
 mod email;
 pub mod ending;
 pub mod file;

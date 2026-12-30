@@ -568,7 +568,7 @@ pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: Manua
 }
 
 /// Adds each problem of `found` whose path `at` gives one, at that path.
-fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+pub(crate) fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
     for (key, slot) in found.iter() {
         let Key::Text(own) = &*key else { continue };
         let Some(path) = at(own) else { continue };
