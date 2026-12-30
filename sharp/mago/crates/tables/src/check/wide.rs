@@ -205,7 +205,7 @@ impl Checker<'_> {
     }
 
     /// The rows of the member at `at` of kind `wanted`, which a property holds one level down, before its hooks end.
-    pub(super) fn member_rows(&self, at: At, wanted: NodeKind) -> impl Iterator<Item = At> + '_ {
+    fn member_rows(&self, at: At, wanted: NodeKind) -> impl Iterator<Item = At> + '_ {
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let hooks = (at.row + 1..end)
             .find(|&row| self.kind(At { file: at.file, row }) == NodeKind::PropertyHookList)

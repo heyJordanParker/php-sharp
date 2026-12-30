@@ -10,6 +10,8 @@ use mago_allocator::LocalArena;
 use mago_database::file::File;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
+use mago_php_version::PHPVersion;
+use mago_semantics::SemanticsChecker;
 use mago_span::HasSpan;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
@@ -126,6 +128,8 @@ pub struct Tables {
     /// Whether the project is a library, whose uses are in the projects that install it.
     pub library: bool,
     pub declarations: Vec<Declaration>,
+    /// What the syntax of a file alone refuses, by the file and the offset there.
+    pub refused: Vec<(u32, u32, &'static str)>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,
 }
@@ -135,11 +139,32 @@ impl Tables {
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
         let resolved = NameResolver::new(arena).resolve(program);
+        if program.dialect.is_sharp() {
+            self.refuse(file, program, &resolved);
+        }
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
         self.places.push(Place::of(&file.name));
         self.reading.clear();
+    }
+
+    /// Keeps what parsing and the semantic checks refuse in `file`, which its tree alone says.
+    fn refuse<'arena>(&mut self, file: &File, program: &Program<'arena>, names: &ResolvedNames<'arena>) {
+        let number = self.files.len() as u32;
+        for error in program.errors {
+            self.refused.push((number, error.span().start.offset, "parse"));
+        }
+        for issue in SemanticsChecker::new(PHPVersion::default()).check(file, program, names) {
+            let code = match issue.code.as_deref() {
+                Some("named-constructor-clash") => "named-constructor-clash",
+                Some("parameter-change") => "parameter-change",
+                _ => "semantics",
+            };
+            if let Some(span) = issue.primary_span() {
+                self.refused.push((number, span.start.offset, code));
+            }
+        }
     }
 }
 

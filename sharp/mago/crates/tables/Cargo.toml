@@ -21,6 +21,8 @@ mago-allocator = { workspace = true }
 mago-database = { workspace = true }
 mago-hash = { workspace = true }
 mago-names = { workspace = true }
+mago-semantics = { workspace = true }
+mago-reporting = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-codex = { workspace = true, features = ["serde"] }
 mago-composer = { workspace = true }

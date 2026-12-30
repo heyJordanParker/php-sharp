@@ -61,6 +61,8 @@ use crate::types::VOID;
 pub struct Found {
     pub file: u32,
     pub row: u32,
+    /// The offset in its file.
+    pub offset: u32,
     pub code: &'static str,
     /// The two types that did not fit, or the member that was called.
     pub note: Box<str>,
@@ -246,7 +248,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.extern_properties();
-    checker.public_fields();
     checker.written_type_arguments();
     checker.use_rules();
     checker.family_keys();
@@ -258,6 +259,14 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.unused_members();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();
+    let refused = checker.tables.refused.iter();
+    checker.report.found.extend(refused.map(|&(file, offset, code)| Found {
+        file,
+        row: 0,
+        offset,
+        code,
+        note: Box::default(),
+    }));
 
     checker.report
 }
@@ -322,7 +331,8 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
+        let offset = self.tables.files[at.file as usize][at.row as usize].at;
+        self.report.found.push(Found { file: at.file, row: at.row, offset, code, note: Box::default() });
     }
 
     fn parts(&self, at: At) -> Vec<At> {
