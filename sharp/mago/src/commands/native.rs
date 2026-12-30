@@ -194,6 +194,12 @@ impl NativeCommand {
                 .iter()
                 .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
                 .collect();
+            outside.interfaces = interfaces
+                .iter()
+                .map(|interface| {
+                    (interface.name.clone(), interface.methods.iter().map(|held| held.0.clone()).collect())
+                })
+                .collect();
             match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
                 Ok(linked) => mago_native::package::join(
                     program,
