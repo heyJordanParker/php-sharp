@@ -116,6 +116,24 @@ impl Number {
         Some(Self::many(product, scale))
     }
 
+    /// The quotient with `scale` decimals, and none of those after them, or none for a divisor of zero.
+    pub(crate) fn over(&self, divisor: &Self, scale: u32) -> Option<Self> {
+        let (one, other, _) = self.aligned(divisor);
+        let raised = if scale == 0 { one } else { one * BigInt::from(10).pow(scale) };
+
+        Some(Self::many(raised.checked_div(&other)?, scale))
+    }
+
+    /// What is left of the number after as many whole divisors as it holds, or none for a divisor of zero.
+    pub(crate) fn rest(&self, divisor: &Self) -> Option<Self> {
+        let (one, other, scale) = self.aligned(divisor);
+        if other.sign() == Sign::NoSign {
+            return None;
+        }
+
+        Some(Self::many(one % other, scale))
+    }
+
     pub(crate) fn order(&self, other: &Self) -> Ordering {
         let (one, other, _) = self.aligned(other);
 
@@ -304,6 +322,13 @@ impl Decimal {
         self.aligned(other).map(|(one, other, _)| one.cmp(&other))
     }
 
+    /// What is left of the number after as many whole divisors as it holds.
+    pub(crate) fn rest(self, divisor: Self) -> Option<Self> {
+        let (one, other, scale) = self.aligned(divisor)?;
+
+        Self::within(one.checked_rem(other)?, scale)
+    }
+
     /// The number with `scale` decimals.
     pub(crate) fn round(self, scale: u32, mode: RoundingMode) -> Option<Self> {
         if self.scale <= scale {
@@ -337,6 +362,7 @@ impl Decimal {
 #[cfg(test)]
 mod tests {
     use super::Decimal;
+    use super::Number;
     use super::is_canonical;
     use crate::bcmath;
     use crate::math::RoundingMode;
@@ -391,6 +417,10 @@ mod tests {
                         same(found, bcmath::bcdiv(first, second, i64::from(digits)));
                     }
                 }
+                let rest = read(one).rest(read(other));
+                if rest.is_some_and(|rest| rest.value != 0) {
+                    same(rest, bcmath::bcmod(first, second, most));
+                }
                 let order = read(one).order(read(other)).unwrap() as i64;
                 assert_eq!(order, bcmath::bccomp(first, second, most).unwrap(), "{one} {other}");
             }
@@ -403,6 +433,36 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_long_number_divides_as_bcmath_divides_it() {
+        const LONG: [&str; 6] = [
+            "170141183460469231731687303715884105727170141183460469231731687303715884105727",
+            "-99999999999999999999999999999999999999999999.125",
+            "170141183460469231731687303715884105727",
+            "-3.7",
+            "12",
+            "1000000000000000000000000000000000000000000000000000000000001",
+        ];
+        for one in LONG {
+            for other in LONG {
+                let (first, second) = (one.as_bytes(), other.as_bytes());
+                let [left, right] = [first, second].map(|text| Number::read(text).unwrap());
+                for digits in [0, 3] {
+                    let told = bcmath::bcdiv(first, second, i64::from(digits)).unwrap();
+                    if told.iter().any(|byte| matches!(byte, b'1'..=b'9')) {
+                        assert_eq!(&*left.over(&right, digits).unwrap().text(), &*told, "{one} {other}");
+                    }
+                }
+                let told = bcmath::bcmod(first, second, scale(one).max(scale(other))).unwrap();
+                if told.iter().any(|byte| matches!(byte, b'1'..=b'9')) {
+                    assert_eq!(&*left.rest(&right).unwrap().text(), &*told, "{one} {other}");
+                }
+            }
+            assert!(Number::read(one.as_bytes()).unwrap().over(&Number::of(0), 0).is_none());
+            assert!(Number::read(one.as_bytes()).unwrap().rest(&Number::of(0)).is_none());
         }
     }
 

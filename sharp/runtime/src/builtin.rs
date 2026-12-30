@@ -277,6 +277,9 @@ pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDr
     {
         return Some(Text::of_number(Number::Few(found)));
     }
+    if let Ok(scale) = u32::try_from(scale) {
+        return of_any(&first, &second, |one, other| one.over(other, scale).map(Text::of_number));
+    }
 
     number(bcmath::bcdiv(&first.digits(), &second.digits(), scale))
 }
@@ -284,7 +287,15 @@ pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDr
 /// Null on a divisor of zero. A `scale` below zero is one the call leaves out.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_mod(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
-    let scale = if scale < 0 { scale_of(&first).max(scale_of(&second)) } else { scale };
+    let most = scale_of(&first).max(scale_of(&second));
+    let scale = if scale < 0 { most } else { scale };
+    if scale == most {
+        if let Some(found) = of_few(&first, &second, Decimal::rest) {
+            return Some(Text::of_number(Number::Few(found)));
+        }
+
+        return of_any(&first, &second, |one, other| one.rest(other).map(Text::of_number));
+    }
 
     number(bcmath::bcmod(&first.digits(), &second.digits(), scale))
 }
