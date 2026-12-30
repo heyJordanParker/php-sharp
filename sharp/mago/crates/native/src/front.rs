@@ -3389,8 +3389,8 @@ impl Tables {
     ) -> mir::FunctionId {
         let [list, sorted, count, width, low, middle, high, left, right, source, result] =
             [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(mir::Local);
-        let [other, last_left, last_right, to, last_to, ends, moved, takes] =
-            [12, 13, 14, 15, 16, 17, 18, 19].map(mir::Local);
+        let [other, last_left, last_right, to, last_to, ends, first_width, span, begins, stops, moved, takes] =
+            [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23].map(mir::Local);
         let by_place = element == Type::Mixed;
         let by_address = element.is_counted() && !by_place;
         let held = if element.is_counted() { Type::Int } else { element };
@@ -3423,11 +3423,11 @@ impl Tables {
         let turns = |condition, body, step| mir::Statement::Loop { condition, body, step, test_first: true };
         let when = |condition, then, otherwise| mir::Statement::If { condition, then, otherwise };
         let no_later = |one, two| math(mir::Binary::LessOrEqual, Box::new(compare(one, two)), int(0));
-        let capped = |from| {
-            let end = || Box::new(math(mir::Binary::Add, read(from), read(width)));
-            let inside = Box::new(math(mir::Binary::Less, end(), read(count)));
+        let capped = |from, by, end| {
+            let next = || Box::new(math(mir::Binary::Add, read(from), read(by)));
+            let inside = Box::new(math(mir::Binary::Less, next(), read(end)));
 
-            mir::Expression::Conditional(inside, end(), read(count))
+            mir::Expression::Conditional(inside, next(), read(end))
         };
 
         // One run: each value goes before those that come after it.
@@ -3447,7 +3447,7 @@ impl Tables {
         let runs = turns(
             below(low, count),
             vec![
-                mir::Statement::Set(high, capped(low)),
+                mir::Statement::Set(high, capped(low, width, count)),
                 mir::Statement::Set(left, *more(low, 1)),
                 turns(below(left, high), inserted, vec![step(left, 1)]),
             ],
@@ -3505,7 +3505,10 @@ impl Tables {
             vec![when(from_left, taking(left), taking(right))],
             vec![step(to, 1)],
         );
-        let mut merge = vec![mir::Statement::Set(middle, capped(low)), mir::Statement::Set(high, capped(middle))];
+        let mut merge = vec![
+            mir::Statement::Set(middle, capped(low, width, stops)),
+            mir::Statement::Set(high, capped(middle, width, stops)),
+        ];
         merge.extend(starts());
         merge.extend([
             mir::Statement::Set(last_to, *less(high, 1)),
@@ -3515,16 +3518,45 @@ impl Tables {
             rest,
         ]);
         let passes = turns(
-            below(width, count),
+            below(width, span),
             vec![
-                mir::Statement::Set(low, *int(0)),
-                turns(below(low, count), merge, vec![mir::Statement::Set(low, *read(high))]),
+                mir::Statement::Set(low, *read(begins)),
+                turns(below(low, stops), merge, vec![mir::Statement::Set(low, *read(high))]),
                 mir::Statement::Set(other, *read(source)),
                 mir::Statement::Set(source, *read(sorted)),
                 mir::Statement::Set(sorted, *read(other)),
                 mir::Statement::End(other),
             ],
             vec![mir::Statement::Set(width, math(mir::Binary::Multiply, read(width), int(2)))],
+        );
+        // Many values are sorted a part at a time first, each of which stays in the processor's memory. The even number
+        // of passes leaves the two lists as they were for the next part.
+        let part = || Box::new(math(mir::Binary::Multiply, read(first_width), int(1 << 8)));
+        let is_first = Box::new(math(mir::Binary::Less, read(first_width), int(9)));
+        let is_many = Box::new(math(mir::Binary::Less, part(), read(count)));
+        let parts = turns(
+            below(first_width, count),
+            vec![
+                mir::Statement::Set(
+                    span,
+                    mir::Expression::Conditional(
+                        Box::new(mir::Expression::And(is_first, is_many)),
+                        part(),
+                        read(count),
+                    ),
+                ),
+                mir::Statement::Set(begins, *int(0)),
+                turns(
+                    below(begins, count),
+                    vec![
+                        mir::Statement::Set(stops, capped(begins, span, count)),
+                        mir::Statement::Set(width, *read(first_width)),
+                        passes,
+                    ],
+                    vec![mir::Statement::Set(begins, *read(stops))],
+                ),
+            ],
+            vec![mir::Statement::Set(first_width, *read(span))],
         );
 
         let empty = |held: Type| {
@@ -3542,7 +3574,7 @@ impl Tables {
         let mut locals = vec![whole, kind, places];
         locals.extend([Type::Int; 7]);
         locals.extend([places, whole, places]);
-        locals.extend([Type::Int; 5]);
+        locals.extend([Type::Int; 9]);
         locals.extend([held, Type::Bool]);
         let each =
             |turn| [mir::Statement::Set(left, *int(0)), turns(below(left, count), vec![turn], vec![step(left, 1)])];
@@ -3579,7 +3611,8 @@ impl Tables {
             mir::Statement::Set(low, *int(0)),
             runs,
             mir::Statement::Set(sorted, *read(source)),
-            passes,
+            mir::Statement::Set(first_width, *read(width)),
+            parts,
         ]);
         if element.is_counted() {
             body.push(mir::Statement::Set(result, empty(element)));

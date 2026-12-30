@@ -9968,7 +9968,8 @@ public class Commands
         let x = 42;
         let right = 0;
         let all = 0;
-        for (let count = 0; count < 300; count++) {
+        for (let turn = 0; turn < 309; turn++) {
+            const count = turn < 300 ? turn : [1279, 1280, 1281, 2047, 2048, 2049, 2560, 5000, 12000][turn - 300];
             for (const kinds of [2, 7, 1000]) {
                 List<[int, int, string]> items = [];
                 List<int> numbers = [];
@@ -10027,7 +10028,7 @@ SHARP
 "$sharp" debug native "$project/bothends" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/bothends" > bothends.out
 diff - bothends.out <<'OUTPUT'
-900 3600
+927 3708
 met
 OUTPUT
 echo "a sort keeps every value and the order of equal ones"
