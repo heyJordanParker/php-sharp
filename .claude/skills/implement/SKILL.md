@@ -40,7 +40,7 @@ IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
 Build it, and measure before and after on the thread's scenario in `sharp-perf`'s counts, as test-host.md says, the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
 
-When the after binary can't be built locally within 3 minutes, measure the one the land run built against the newest release, from the run's artifacts and the release's assets.
+When the after binary can't be built locally within 3 minutes, measure the one the push run built against the newest release, from the run's artifacts and the release's assets.
 
 A named measurement that can't be met is replaced by the nearest one that can, with its spread. The report names the master commit the before ran on, the land's base. An experiment record rides in the lane's next code change.
 Never: caching our own work, a skipped or reused check, a test off a platform, a swapped benchmark, a fallback attempt, or work moved to another machine.
@@ -54,7 +54,7 @@ Never: a sleep that waits for something to happen, or an assertion on how much w
 
 This section adds to /build's step 3. Before your first check, read [checks.md](references/checks.md): it names the checks you run and the ones CI runs for you.
 
-Never run the full suite or a whole test folder. CI runs it on the exact commit that merges into `master`, and the result of your land run is the full suite's Evidence.
+Never run the full suite or a whole test folder. CI runs it on the exact commit that merges into `master`, and the result of your push run is the full suite's Evidence.
 
 ## Commit and push
 
@@ -63,10 +63,10 @@ This section adds to /build's step 4. `master` takes a thread whole, once its pr
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as the thread is built: no builder waits for another.
+4. Push the branch, `git push origin <thread id>`, as a command of its own, which runs `sharp.yml` and `completes.yml` on that commit. Send as soon as the thread is built: no builder waits for another.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
 6. Once that run passed, check every Done when line on the `sharp` that run built. When a line fails, fix it on the thread's branch and repeat from step 1. When all pass, hand the thread over with /build's step 7.
-7. Once the orchestrator accepted the proof, run the merge call `sharp/bin/land` printed, then complete the thread. When GitHub answers that it conflicts, repeat from step 3. The rebase keeps the accept, and a new commit needs a new one.
+7. Once the orchestrator accepted the proof, run `git push origin <checked commit>:master` as a command of its own, then complete the thread. When master moved, repeat from step 3, push the branch again and wait for its new run: never push a commit to master that no run checked. The rebase keeps the accept, and a new commit needs a new one.
 
 Start your next thread on its own branch while CI runs and while the proof is read: a failed job's fix goes first. A fix is a new commit, never a force-push.
 

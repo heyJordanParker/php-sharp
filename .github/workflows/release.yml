@@ -1257,20 +1257,20 @@ jobs:
             sources=()
             for file in "$RUNNER_TEMP/digests/$kind"/*; do
               if [[ ! -f $file ]]; then
-                echo "::error::Land run $MASTER_RUN kept no $kind digest, so release v$VERSION stays a draft."
+                echo "::error::Run $MASTER_RUN kept no $kind digest, so release v$VERSION stays a draft."
                 exit 1
               fi
               digest=${file##*/}
               commit=$(< "$file")
               built=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
               if [[ $built != "$TREE" ]]; then
-                echo "::error::Land run $MASTER_RUN built $image@sha256:$digest from commit $commit, whose tree $built isn't the release's tree $TREE."
+                echo "::error::Run $MASTER_RUN built $image@sha256:$digest from commit $commit, whose tree $built isn't the release's tree $TREE."
                 exit 1
               fi
               sources+=("$image@sha256:$digest")
             done
             if [[ ${#sources[@]} != 2 ]]; then
-              echo "::error::Land run $MASTER_RUN pushed ${#sources[@]} $kind platform images, not linux/amd64's and linux/arm64's."
+              echo "::error::Run $MASTER_RUN pushed ${#sources[@]} $kind platform images, not linux/amd64's and linux/arm64's."
               exit 1
             fi
             echo "$kind=${sources[*]}" >> "$GITHUB_OUTPUT"

@@ -1,13 +1,13 @@
 name: Spec guard
-# Each job checks the pull request's merge commit, or a land branch's commit, out as data and runs only the base commit's
-# sharp/bin/spec on it, with a read-only token and no secrets. It runs on pull_request and on a push to land/**, as
+# Each job checks the pull request's merge commit, or a thread branch's commit, out as data and runs only the base commit's
+# sharp/bin/spec on it, with a read-only token and no secrets. It runs on pull_request and on a push to a thread's branch, as
 # sharp.yml runs, so the commit a builder pushes to master passed it. On pull_request it runs the pull request's own
 # workflow file, as every other required check does: it needs no secret, and GitHub's policy for public repositories blocks the trigger that runs the
 # base branch's copy, which failed every run of this file from 12-02 23:50 at startup (#1521).
 on:
   push:
     branches:
-      - land/**
+      - th_*
   pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
@@ -33,8 +33,8 @@ jobs:
           COMMITS: ${{ github.event.pull_request.commits }}
         run: |
           echo "depth=$((COMMITS + 2))" >> "$GITHUB_OUTPUT"
-      # A land push's commit sits on master's tip, which sharp/bin/land rebased it onto, and the event names no count of
-      # its commits, so its checkout fetches the whole history, origin/master and every land commit's parent among it.
+      # A push's event names no count of its commits, so its checkout fetches the whole history, every integration
+      # branch and every commit's parent among it.
       - &checkout
         name: git checkout
         id: checkout
@@ -54,16 +54,18 @@ jobs:
       # pull_request.base.sha can name an older tip: on pull request #747's push of 226d046d0f1 it named 86d06f4bba3,
       # while refs/pull/747/merge sat on 9a6e5a078e4, so the guard judged the commits master gained between them as the
       # pull request's own.
-      # A land commit's base is where it leaves master, which master's tip is when sharp/bin/land just rebased it.
+      # A thread's base is where its branch leaves the integration branch it builds on, which sharp/bin/push-base names.
       - &base
         name: The base is the commit the checked-out commit merges onto
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [[ $EVENT == pull_request ]]; then
             echo "BASE=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
           else
-            echo "BASE=$(git merge-base origin/master HEAD)" >> "$GITHUB_ENV"
+            echo "BASE=$(sharp/bin/push-base)" >> "$GITHUB_ENV"
           fi
       - name: The base branch's checker compares sharp/baseline/spec with the base
         run: |
@@ -102,7 +104,7 @@ jobs:
           sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD?per_page=100" \
             --jq '.commits[].commit.message' | php "$RUNNER_TEMP/spec" --completes
       # A feat, fix or perf commit names what users see in a ## Changelog section of its body, which the release's notes
-      # are made of, as sharp/bin/release-notes explains. A land push runs only a builder's own commits, so this runs the
+      # are made of, as sharp/bin/release-notes explains. A thread's push runs only a builder's own commits, so this runs the
       # checked-out commit's script. A pull request's body holds its changelog instead.
       - name: Every feat, fix or perf commit has a ## Changelog entry
         if: github.event_name == 'push'

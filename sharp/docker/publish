@@ -20,7 +20,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 registry=ghcr.io/heyjordanparker
 hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
 tools_tag="$registry/php-sharp-tools:$(git -C "$root" hash-object "$root/sharp/docker/tools/Dockerfile")"
-# sharp/docker/publish --names prints the tags this tree's run needs, which sharp/bin/land looks up in the registry.
+# sharp/docker/publish --names prints the tags this tree's run needs, which sharp/bin/check pre-land looks up in the registry.
 if [[ ${1:-} == --names ]]; then
   printf '%s\n' "${tools_tag#"$registry"/}" "php-sharp-linux:$hash" "php-sharp-linux-test:$hash"
   exit 0

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Prints the commit the changes of the run's push start at: the commit the push moved an integration branch from, and
+# for a thread's branch, where it leaves the integration branch it builds on, which is the one of them it is the fewest
+# commits ahead of. The counts sharp-perf compares a commit with are the ones of that commit, as rustc-perf compares a
+# commit with its parent. It needs GH_TOKEN, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA and BEFORE, the push event's
+# `before`, which is zeros when the push made the branch.
+#
+# The integration branches are master, and the native build's branch, which th_ika7yk3twbiz-native names. It needs no
+# BEFORE with --integration.
+
+cd "$(dirname "$0")/../.."
+integration=(master th_ika7yk3twbiz-native)
+branch=${GITHUB_REF#refs/heads/}
+
+is_integration=false
+for name in "${integration[@]}"; do
+  [[ $name == "$branch" ]] && is_integration=true
+done
+# With --integration, it only exits 0 when the run's branch is an integration branch, and 1 when it is a thread's.
+if [[ ${1:-} == --integration ]]; then
+  $is_integration
+  exit
+fi
+
+if $is_integration && [[ ! $BEFORE =~ ^0+$ ]]; then
+  status="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq .status)"
+  if [[ $status == ahead ]]; then
+    echo "$BEFORE"
+    exit 0
+  fi
+fi
+
+fewest=
+base=
+for name in "${integration[@]}"; do
+  [[ $name == "$branch" ]] && continue
+  read -r ahead merge_base <<< "$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$name...$GITHUB_SHA" \
+    --jq '[.ahead_by, .merge_base_commit.sha] | @tsv')"
+  if [[ -z $fewest ]] || ((ahead < fewest)); then
+    fewest=$ahead
+    base=$merge_base
+  fi
+done
+echo "$base"
