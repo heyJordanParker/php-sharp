@@ -398,10 +398,15 @@ struct DataRate {
 }
 
 impl DataRate {
+    /// How long a transfer of `bytes` may take before it falls below the rate.
+    fn allowed(&self, bytes: usize) -> Duration {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.grace.max(Duration::from_millis(bytes.saturating_mul(1000) / self.bytes_per_second))
+    }
+
     /// When a transfer of `bytes` that started at `start` falls below the rate.
     fn deadline(&self, start: tokio::time::Instant, bytes: usize) -> tokio::time::Instant {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        start + self.grace.max(Duration::from_millis(bytes.saturating_mul(1000) / self.bytes_per_second))
+        start + self.allowed(bytes)
     }
 }
 
@@ -793,8 +798,7 @@ struct Http2Stream {
     body: Option<SendStream<Bytes>>,
 }
 
-/// The response the worker's current request writes: where it goes, how its head frames it, and on HTTP/1.1 the bytes
-/// its socket hasn't taken yet, which the connection writes once the request ends.
+/// The response the worker's current request writes: where it goes, and how its head frames it.
 struct Writing {
     output: Output,
     /// An HTTP/1.0 request, whose response goes out with no chunks, as HTTP/1.0 has none.
@@ -807,8 +811,6 @@ struct Writing {
     head_sent: bool,
     /// The bytes the next write sends.
     out: Vec<u8>,
-    /// The bytes an earlier write left unsent, which every later write goes behind. A TLS session keeps its own.
-    queued: Vec<u8>,
     /// Whether a write found the client gone, after which nothing more is written and the connection ends.
     gone: bool,
 }
@@ -823,7 +825,6 @@ impl Writing {
             keep_alive,
             head_sent: false,
             out: Vec::new(),
-            queued: Vec::new(),
             gone: false,
         }
     }
@@ -990,43 +991,72 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
     }
 }
 
-/// Writes the queued bytes, then `writing.out`, then `extra`, to the connection's socket with non-blocking writes, as
-/// far as the socket takes them. What a full socket doesn't take stays queued, which the next send or the connection,
-/// once the request ends, writes. Over TLS, `out` and `extra` go into the session, which writes its records as far as
-/// the socket takes them and keeps the rest. A write that fails any other way finds the client gone: the rest is
-/// dropped, nothing more is written, and the connection ends after the request.
+/// Writes `writing.out`, then `extra`, to the connection's socket, and waits for a full socket to take what it hasn't
+/// yet, as Go's `net.Conn.Write` does, so a request goes on only once its bytes are out. The wait ends at the rate
+/// `min-response-data-rate` allows. Over TLS, `out` and `extra` go into the session, whose records go out the same way.
+/// A write that fails, or a wait that ends at the rate, finds the client gone: the rest is dropped, nothing more is
+/// written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
-    let Writing { output, out, queued, gone, keep_alive, .. } = writing;
+    let Writing { output, out, gone, keep_alive, .. } = writing;
     let Output::Http1(transport) = *output else { return };
     if !*gone {
         // SAFETY: respond points the output at its connection's transport, which outlives the request.
         let transport = unsafe { &*transport };
         // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
         let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(transport.stream.as_raw_fd()) });
+        let until = Instant::now() + settings().min_response_data_rate.allowed(out.len() + extra.len());
         if let Some(session) = &transport.tls {
             let mut session = lock(session);
             *gone = [&out[..], extra].into_iter().any(|bytes| session.writer().write_all(bytes).is_err())
-                || write_records(&mut session, &mut stream).is_none();
+                || !write_records_waiting(&mut session, &mut stream, until);
         } else {
-            let drained = write_some(&mut stream, queued);
-            *gone = drained.is_none();
-            queued.drain(..drained.unwrap_or(0));
-            for bytes in [&out[..], extra] {
-                if *gone {
-                    break;
-                }
-                match if queued.is_empty() { write_some(&mut stream, bytes) } else { Some(0) } {
-                    Some(written) => queued.extend_from_slice(&bytes[written..]),
-                    None => *gone = true,
-                }
-            }
+            *gone = ![&out[..], extra].into_iter().all(|bytes| write_waiting(&mut stream, bytes, until));
         }
     }
     if *gone {
         *keep_alive = false;
-        queued.clear();
     }
     out.clear();
+}
+
+/// Waits until `stream` takes a write or fails one, or `until` passes, and gives whether it did.
+fn wait_writable(stream: &std::net::TcpStream, until: Instant) -> bool {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let mut waiting = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        let milliseconds = c_int::try_from(left.as_millis().max(1)).unwrap_or(c_int::MAX);
+        // SAFETY: poll reads and writes the one descriptor of the array, which is open.
+        if unsafe { libc::poll(&raw mut waiting, 1, milliseconds) } > 0 {
+            return true;
+        }
+    }
+}
+
+/// Writes all of `bytes` to `stream`, waiting for a full socket to take more, and gives whether it did before `until`,
+/// and no write failed.
+fn write_waiting(stream: &mut std::net::TcpStream, mut bytes: &[u8], until: Instant) -> bool {
+    while !bytes.is_empty() {
+        let Some(written) = write_some(stream, bytes) else { return false };
+        bytes = &bytes[written..];
+        if !bytes.is_empty() && !wait_writable(stream, until) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Writes all the TLS records `session` holds to `stream`, waiting for a full socket to take more, and gives whether it
+/// did before `until`, and no write failed.
+fn write_records_waiting(session: &mut ServerConnection, stream: &mut std::net::TcpStream, until: Instant) -> bool {
+    while session.wants_write() {
+        if write_records(session, stream).is_none() || (session.wants_write() && !wait_writable(stream, until)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Writes `bytes` to `stream` until the socket is full, and gives how many it took, or `None` once a write fails any
@@ -1123,7 +1153,6 @@ pub fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
             if let Output::Http1(transport) = writing.output
                 && !without_body
                 && writing.old
-                && writing.queued.is_empty()
                 && !writing.gone
             {
                 // SAFETY: respond points the output at its connection's transport, which outlives the request.
@@ -1196,11 +1225,59 @@ fn http2_flush(writing: &mut Writing, status: StatusCode, headers: &[u8], body: 
     }
     if let Some(body_stream) = &mut stream.body
         && !body.is_empty()
-        && body_stream.send_data(Bytes::copy_from_slice(body), false).is_err()
+        && !send_waiting(body_stream, body, false)
     {
         writing.gone = true;
     }
     writing.gone
+}
+
+/// Runs `future` on this thread, which parks until the future wakes it or `until` passes, and gives its output, or
+/// `None` once `until` passed.
+fn block_until<T>(future: impl Future<Output = T>, until: Instant) -> Option<T> {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return Some(output);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
+/// Sends `data` on an HTTP/2 stream as its flow control takes it, waiting for the client's window to open, as hyper's
+/// `poll_write` does, and ends the stream after it with `end`. The wait ends at the rate `min-response-data-rate`
+/// allows, which resets the stream. Gives whether the stream took it all.
+fn send_waiting(stream: &mut SendStream<Bytes>, data: &[u8], end: bool) -> bool {
+    if data.is_empty() {
+        return !end || stream.send_data(Bytes::new(), true).is_ok();
+    }
+    let until = Instant::now() + settings().min_response_data_rate.allowed(data.len());
+    let mut rest = Bytes::copy_from_slice(data);
+    while !rest.is_empty() {
+        stream.reserve_capacity(rest.len());
+        let capacity = block_until(std::future::poll_fn(|context| stream.poll_capacity(context)), until);
+        let Some(Some(Ok(capacity))) = capacity else {
+            stream.send_reset(h2::Reason::CANCEL);
+            return false;
+        };
+        let part = rest.split_to(capacity.min(rest.len()));
+        if stream.send_data(part, end && rest.is_empty()).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// The end of a response on an HTTP/2 stream: after a flush, its last data frame with the stream's end, else the whole
@@ -1212,13 +1289,13 @@ fn http2_finish(writing: &mut Writing, status: StatusCode, headers: &[u8], rest:
     {
         if writing.head_sent {
             if let Some(body_stream) = &mut stream.body {
-                let _ = body_stream.send_data(Bytes::copy_from_slice(rest), true);
+                send_waiting(body_stream, rest, true);
             }
         } else {
             let length = (!bodiless(status)).then_some(rest.len());
             let sent = stream.response.send_response(http2_head(status, headers, length), without_body);
             if let (Ok(mut body_stream), false) = (sent, without_body) {
-                let _ = body_stream.send_data(Bytes::copy_from_slice(rest), true);
+                send_waiting(&mut body_stream, rest, true);
             }
         }
     }
@@ -1832,8 +1909,7 @@ async fn connection(
                 return http2(accepted, peer, generation).await;
             }
             let (stream, mut session) = accepted.into_inner();
-            // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
-            // connection writes them.
+            // A write of the worker goes whole into the session, which `send` then writes out.
             session.set_buffer_limit(None);
             Transport { stream, tls: Some(Mutex::new(session)) }
         }
@@ -2017,14 +2093,7 @@ async fn connection(
                         head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
                     respond(Output::Http1(&raw const transport), &incoming, peer, received);
                 }
-                let (queued, keep_alive) = WRITING.with(|writing| {
-                    let mut writing = writing.borrow_mut();
-                    (std::mem::take(&mut writing.queued), writing.keep_alive)
-                });
-                if !queued.is_empty() || transport.tls.is_some() {
-                    write_all(&transport, &queued).await?;
-                }
-                keep_alive
+                WRITING.with(|writing| writing.borrow().keep_alive)
             }
         };
         answered = true;
