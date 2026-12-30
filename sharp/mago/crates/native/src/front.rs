@@ -57,6 +57,7 @@ use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Extension;
+use mago_syntax::cst::For;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::ForOfTarget;
 use mago_syntax::cst::FunctionLikeParameter;
@@ -4302,12 +4303,66 @@ fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
         _ => None,
     });
 
+    let still = still_counters(checked);
+
     lambdas
         .iter()
-        .flat_map(|lambda| names.captures(lambda))
-        .filter(|(_, local)| names.is_written(local))
+        .flat_map(|lambda| names.captures(lambda).iter().map(|(_, local)| (*lambda, local)))
+        .filter(|(lambda, local)| {
+            let declared = local.declaration.start.offset;
+            let is_still = still.iter().any(|(counter, body)| {
+                *counter == declared && body.start.offset <= lambda.start.offset && lambda.end.offset <= body.end.offset
+            });
+
+            names.is_written_after(local, lambda.start.offset)
+                && (!is_still || names.lambda_that_assigns(local).is_some())
+        })
         .map(|(_, local)| local.declaration.start.offset)
         .collect()
+}
+
+/// Where each counter of a `for` is declared that the loop's body never writes, with that body. Each turn has a counter
+/// of its own, so what a lambda there captures never changes.
+fn still_counters(checked: &CheckedProgram<'_>) -> Vec<(u32, Span)> {
+    let names = checked.names();
+    let loops = Node::Program(checked.program()).filter_map(|node| match node {
+        Node::For(found) => match &found.declaration.as_ref()?.target {
+            LocalTarget::Name(name) => Some((name.span.start.offset, *found)),
+            _ => None,
+        },
+        _ => None,
+    });
+    let is_still = |(counter, found): &(u32, &For<'_>)| {
+        let names_it = |written: &Expression<'_>| {
+            !Node::Expression(written)
+                .filter_map(|node| match node {
+                    Node::ConstantAccess(name) => match names.binding(&name.name) {
+                        Some(Binding::Local(local)) if local.declaration.start.offset == *counter => Some(()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .is_empty()
+        };
+
+        found.body.statements().iter().all(|statement| {
+            Node::Statement(statement)
+                .filter_map(|node| {
+                    let written = match node {
+                        Node::Assignment(assignment) => assignment.lhs,
+                        Node::UnaryPrefix(unary) if unary.operator.is_increment_or_decrement() => unary.operand,
+                        Node::UnaryPostfix(unary) => unary.operand,
+                        Node::MethodCall(call) => call.object,
+                        _ => return None,
+                    };
+
+                    names_it(written).then_some(())
+                })
+                .is_empty()
+        })
+    };
+
+    loops.into_iter().filter(is_still).map(|(counter, found)| (counter, found.body.span())).collect()
 }
 
 /// The names of what the file calls a method of a `ref` extension on.
@@ -14127,7 +14182,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.refuse(expression, "A lambda that captures this local");
             };
             let cell = body.cells.get(&held).copied();
-            if self.checked.names().is_written(local) && cell.is_none() {
+            if self.changing.contains(&local.declaration.start.offset) && cell.is_none() {
                 return self.refuse(expression, "A lambda that captures this changing local");
             }
             captured.push((name, held, body.locals[held.0], cell));

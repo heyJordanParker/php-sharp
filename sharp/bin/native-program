@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6595,6 +6595,199 @@ Monday, Friday
 10 2
 OUTPUT
 echo "A native build lists an enum's cases, and tests a value that may be null for one."
+}
+
+matched_or_null() {
+# A match on an enum's case that may be null, in a native build.
+cd "$project"
+"$sharp" new console matched-or-null-app
+cd matched-or-null-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string day(Day? day) => match (day) {
+        Day.Monday => "first",
+        Day.Friday => "last",
+        null => "never",
+    };
+
+    private int size(int given) => match (Size.tryFrom(given)) {
+        null or Size.Small => 0,
+        Size.Large => 100,
+    };
+
+    private string problem(Problem? problem) => match (problem) {
+        null => "fine",
+        Problem.Missing(string field) => `no ${field}`,
+        Problem.TooLong(string field, int most) => `${field} over ${most}`,
+    };
+
+    private void told(Problem? problem)
+    {
+        match (problem) {
+            Problem.Missing(string field) => {
+                this.console.writeLine(field);
+            },
+            Problem.TooLong(string field, int most) => {
+                this.console.writeLine(`${field}: at most ${most}`);
+            },
+            null => {
+                this.console.writeLine("nothing to cut");
+            },
+        }
+    }
+
+    public void main()
+    {
+        List<Day?> days = [Day.Friday, null, Day.Monday];
+        this.console.writeLine(days.map((Day? day) => this.day(day)).join(", "));
+        this.console.writeLine(`${this.size(1)} ${this.size(9)} ${this.size(4)}`);
+        List<Problem?> problems = [Problem.Missing("name"), null, Problem.TooLong("note", 9)];
+        this.console.writeLine(problems.map((Problem? problem) => this.problem(problem)).join(", "));
+        for (const problem of problems) {
+            this.told(problem);
+        }
+    }
+}
+SHARP
+cat > app/Day.sharp <<'SHARP'
+namespace App;
+
+internal enum Day
+{
+    case Monday;
+    case Friday;
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Problem.sharp <<'SHARP'
+namespace App;
+
+internal enum Problem
+{
+    case Missing(string field);
+    case TooLong(string field, int most);
+
+    internal string text() => match (this) {
+        Problem.Missing(string field) => `${field} is missing`,
+        Problem.TooLong(string field, int most) => `${field} has more than ${most} letters`,
+    };
+}
+SHARP
+cat > app/Size.sharp <<'SHARP'
+namespace App;
+
+internal enum Size : int
+{
+    case Small = 1;
+    case Large = 9;
+}
+SHARP
+"$sharp" debug native "$project/matched-or-null" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/matched-or-null" > matched-or-null.out
+diff - matched-or-null.out <<'OUTPUT'
+last, never, first
+0 100 0
+no name, fine, note over 9
+name
+nothing to cut
+note: at most 9
+OUTPUT
+echo "A native build matches a case that may be null."
+}
+
+captured_counters() {
+# What a lambda reads of a counter and of a local that changes, in a native build.
+cd "$project"
+"$sharp" new console captured-counters-app
+cd captured-counters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int run(Function<int()> action) => action();
+
+    public void main()
+    {
+        List<Function<int()>> held = [];
+        const numbers = [3, 1, 2];
+        let found = "";
+        for (let index = 0; index < 4; index++) {
+            held.add(() => index * 10);
+            if (numbers.any((int number) => number == index)) {
+                found += `${index} `;
+            }
+        }
+        this.console.writeLine(`${found}${held.map((Function<int()> one) => one()).sumOf((int one) => one)}`);
+        held = [];
+        for (let index = 0; index < 6; index++) {
+            held.add(() => index);
+            index++;
+        }
+        this.console.writeLine(held.map((Function<int()> one) => `${one()}`).join(", "));
+        let total = 1;
+        total += 4;
+        const after = () => total;
+        this.console.writeLine(`${after()} ${this.run(() => total + 1)}`);
+        let later = 1;
+        const reads = () => later;
+        later = 7;
+        this.console.writeLine(`${reads()}`);
+        let count = 0;
+        const counts = () => {
+            count++;
+
+            return count;
+        };
+        counts();
+        this.console.writeLine(`${counts()} ${count}`);
+        let sum = 0;
+        List<Function<int()>> sums = [];
+        for (const number of numbers) {
+            sum += number;
+            sums.add(() => sum);
+        }
+        this.console.writeLine(sums.map((Function<int()> one) => `${one()}`).join(", "));
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/captured-counters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/captured-counters" > captured-counters.out
+diff - captured-counters.out <<'OUTPUT'
+1 2 3 60
+1, 3, 5
+5 6
+7
+2 2
+6, 6, 6
+OUTPUT
+echo "A native build gives each lambda the counter of its turn, and a local as it changes."
 }
 
 text_parse() {
