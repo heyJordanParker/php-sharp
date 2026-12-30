@@ -1,0 +1,20 @@
+namespace App;
+
+internal class Bus
+{
+    private Map<string, List<Function<void(int)>>> listeners = [:];
+
+    internal void on(string name, Function<void(int) uses none> listener)
+    {
+        let held = this.listeners.get(name) ?? [];
+        held.add(listener);
+        this.listeners[name] = held;
+    }
+
+    internal void emit(string name, int value)
+    {
+        for (const listener of this.listeners.get(name) ?? []) {
+            listener(value);
+        }
+    }
+}

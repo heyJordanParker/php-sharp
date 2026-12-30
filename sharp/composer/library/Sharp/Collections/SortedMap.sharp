@@ -37,14 +37,14 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 
     public bool isNotEmpty() => this.sortedKeys.isNotEmpty();
 
-    public TValue? get(TKey key) => this.has(key) ? this.sortedValues[this.position(key)] : null;
-
-    public bool has(TKey key)
+    public TValue? get(TKey key)
     {
         const at = this.position(key);
 
-        return at < this.sortedKeys.count() && this.order(this.sortedKeys[at], key) == 0;
+        return this.holds(at, key) ? this.sortedValues[at] : null;
     }
+
+    public bool has(TKey key) => this.holds(this.position(key), key);
 
     public List<TKey> keys() => this.sortedKeys;
 
@@ -101,7 +101,7 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
     public TKey? floor(TKey key)
     {
         const at = this.position(key);
-        if (at < this.sortedKeys.count() && this.order(this.sortedKeys[at], key) == 0) {
+        if (this.holds(at, key)) {
             return this.sortedKeys[at];
         }
 
@@ -129,10 +129,10 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 
     public bool remove(TKey key)
     {
-        if (!this.has(key)) {
+        const at = this.position(key);
+        if (!this.holds(at, key)) {
             return false;
         }
-        const at = this.position(key);
         this.sortedKeys.removeAt(at);
         this.sortedValues.removeAt(at);
 
@@ -142,7 +142,7 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
     public void set(TKey key, TValue value)
     {
         const at = this.position(key);
-        if (at < this.sortedKeys.count() && this.order(this.sortedKeys[at], key) == 0) {
+        if (this.holds(at, key)) {
             this.sortedValues[at] = value;
         } else {
             this.sortedKeys.insert(at, key);
@@ -152,14 +152,18 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 
     public TValue getOrPut(TKey key, Function<TValue()> defaultValue)
     {
-        if (this.has(key)) {
-            return this.sortedValues[this.position(key)];
+        const at = this.position(key);
+        if (this.holds(at, key)) {
+            return this.sortedValues[at];
         }
         const value = defaultValue();
         this.set(key, value);
 
         return value;
     }
+
+    private bool holds(int at, TKey key) =>
+        at < this.sortedKeys.count() && this.order(this.sortedKeys[at], key) == 0;
 
     private int position(TKey key) => this.sortedKeys.partitionPoint((TKey held) => this.order(held, key) < 0);
 }

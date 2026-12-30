@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const bus = new Bus();
+        const names = ["created", "updated", "deleted", "read"];
+        List<Counter> counters = [];
+        for (let i = 0; i < 12; i++) {
+            const counter = new Counter();
+            counters.add(counter);
+            bus.on(names[i % 4], value => counter.add(value + i % 4));
+        }
+        for (let i = 0; i < 1000000; i++) {
+            bus.emit(names[i % 4], i);
+        }
+        this.console.writeLine(`${counters.sumOf(counter => counter.count)}`);
+
+        return ExitCode.success;
+    }
+}

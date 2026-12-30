@@ -1,0 +1,34 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static void pay(Account account, int amount) => account.withdraw(amount);
+
+    public ExitCode main()
+    {
+        const account = new Account(1000);
+        let missing = 0;
+        let failed = 0;
+        let x = 1;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            try {
+                Commands.pay(account, x % 100);
+            } catch (Shortfall shortfall) {
+                failed++;
+                missing += shortfall.missing;
+                account.deposit(500);
+            }
+        }
+        this.console.writeLine(`${failed} ${missing} ${account.balance}`);
+
+        return ExitCode.success;
+    }
+}

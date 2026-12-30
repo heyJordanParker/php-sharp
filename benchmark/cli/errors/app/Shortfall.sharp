@@ -1,0 +1,8 @@
+namespace App;
+
+import Sharp.InvalidOperationException;
+
+internal class Shortfall : InvalidOperationException
+{
+    internal Shortfall(public int missing { get; }) : super(`${missing} are missing`) {}
+}

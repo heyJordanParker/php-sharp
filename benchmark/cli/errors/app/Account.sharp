@@ -1,0 +1,16 @@
+namespace App;
+
+internal class Account
+{
+    internal Account(public int balance { get; private set; }) {}
+
+    internal void withdraw(int amount)
+    {
+        if (amount > this.balance) {
+            throw new Shortfall(amount - this.balance);
+        }
+        this.balance -= amount;
+    }
+
+    internal void deposit(int amount) => this.balance += amount;
+}

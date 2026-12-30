@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        for (let i = 0; i < 100000; i++) {
+            const level = i % 10 == 0 ? "ERROR" : i % 3 == 0 ? "WARN" : "INFO";
+            lines.add(`  2026-12-${i % 28 + 1} [${level}] user=${i % 500} path=/api/items/${i % 77} took=${i % 900}ms  `);
+        }
+        let errors = 0;
+        let slow = 0;
+        let length = 0;
+        Set<string> paths = [];
+        for (const line of lines) {
+            const text = line.trim();
+            if (text.contains("[ERROR]")) {
+                errors++;
+            }
+            const from = text.indexOf("path=") ?? 0;
+            const until = text.indexOf(" ", from) ?? text.length();
+            const path = text.substring(from + 5, until);
+            if (path.startsWith("/api/") && !path.endsWith("/7")) {
+                paths.add(path.removePrefix("/api/"));
+            }
+            if (text.endsWith("99ms")) {
+                slow++;
+            }
+            length += text.replace("user=", "u:").length();
+        }
+        this.console.writeLine(`${errors} ${slow} ${length} ${paths.count()}`);
+
+        return ExitCode.success;
+    }
+}
