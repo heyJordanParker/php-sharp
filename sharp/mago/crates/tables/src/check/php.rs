@@ -264,6 +264,7 @@ impl Checker<'_> {
     /// # Panics
     ///
     /// Panics when the constants this binary embeds do not decode.
+    #[expect(clippy::expect_used, reason = "the constants are this binary's own bytes")]
     pub(super) fn outside_constant(&mut self, called: Name) -> Option<TypeId> {
         let constants = self.constants.get_or_insert_with(|| {
             let all: Vec<(Word, TUnion)> = mago_codex::metadata::decode_part(mago_prelude::ENCODED_CONSTANTS)
