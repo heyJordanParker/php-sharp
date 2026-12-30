@@ -1709,6 +1709,34 @@ impl IncrementalAnalysisService {
     /// Returns [`OrchestratorError`] when no analysis ran, when a vendor file the autoloader served has no path or no
     /// status to read it again by, when the state does not encode, or when an object can't be written.
     pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, OrchestratorError> {
+        let batch = objects.batch().map_err(not_stored)?;
+        let root = self.persist_into(key, marker, objects, &batch)?;
+        if let Err(error) = batch.finish() {
+            // Nothing of the batch is in the store, so the next store writes every part again.
+            self.stored.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            *self.stored_references.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *self.queries.lock().unwrap_or_else(PoisonError::into_inner) = None;
+
+            return Err(not_stored(error));
+        }
+
+        Ok(root)
+    }
+
+    /// Stores the state as [`Self::persist`] does, with every object it adds in `batch`, a batch of `objects`, which the
+    /// caller finishes before it names the tree in a ref, so what else it writes goes into the same pack. A service
+    /// whose caller drops the batch unfinished is dropped with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error [`Self::persist`] returns.
+    pub fn persist_into(
+        &self,
+        key: &[u8],
+        marker: i64,
+        objects: &Objects,
+        batch: &Batch<'_>,
+    ) -> Result<ObjectId, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General("no analysis ran".to_string()));
         }
@@ -1794,7 +1822,6 @@ impl IncrementalAnalysisService {
             named.retain(|(name, ..)| !kept_names.contains(name.as_slice()));
         }
         let previous = &*last;
-        let batch = objects.batch().map_err(not_stored)?;
         let mut stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
             .map(|(name, head, entries, hosted_entries, index, built)| {
@@ -1836,7 +1863,7 @@ impl IncrementalAnalysisService {
         let same_store = queries.as_ref().filter(|store| store.objects.folder() == objects.folder());
         let (summaries_tree, summaries_held) = store_summaries(
             summaries,
-            &batch,
+            batch,
             same_store.map(|store| &store.summaries),
             queries.as_ref().map(|store| &store.objects),
         )?;
@@ -1846,7 +1873,7 @@ impl IncrementalAnalysisService {
                 *name,
                 match same_store.and_then(|store| store.effects) {
                     Some((stored, blob)) if stored == *name => blob,
-                    _ => effects.write(&batch)?,
+                    _ => effects.write(batch)?,
                 },
             )),
             None => same_store
@@ -1876,7 +1903,7 @@ impl IncrementalAnalysisService {
             references,
             references_id,
             stored_answer(|store| store.reach),
-            &batch,
+            batch,
         )?;
         #[cfg(not(target_arch = "wasm32"))]
         let reached_files = self.stored_answer(
@@ -1886,10 +1913,10 @@ impl IncrementalAnalysisService {
             references,
             references_id,
             stored_answer(|store| store.reached_files),
-            &batch,
+            batch,
         )?;
         #[cfg(not(target_arch = "wasm32"))]
-        let checked_laws = self.checked_laws.store(&batch, objects)?;
+        let checked_laws = self.checked_laws.store(batch, objects)?;
         #[cfg(target_arch = "wasm32")]
         let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
         #[cfg(target_arch = "wasm32")]
@@ -1901,7 +1928,7 @@ impl IncrementalAnalysisService {
             references,
             references_id,
             stored_answer(|store| store.use_findings),
-            &batch,
+            batch,
         )?;
 
         let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
@@ -2016,7 +2043,6 @@ impl IncrementalAnalysisService {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
         let root = batch.write_tree(&tree).map_err(not_stored)?;
-        batch.finish().map_err(not_stored)?;
         self.count(|work| {
             work.encoded_parts = stored
                 .iter()
