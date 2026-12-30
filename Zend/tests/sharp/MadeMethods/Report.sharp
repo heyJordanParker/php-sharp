@@ -26,12 +26,14 @@ public class Report
     }
 
     internal static Any? forwarded(Order order) =>
-        Lineage.method(typeof(Repository), "forward")
+        Lineage
+            .method(typeof(Repository), "forward")
             .makeGenericMethod([typeof(Order)])
             .createInvoker<Function<Any?(List<Any?>)>>()([order]);
 
     internal static Any? delegated(Order order) =>
-        Lineage.method(typeof(Repository), "forward")
+        Lineage
+            .method(typeof(Repository), "forward")
             .makeGenericMethod([typeof(Order)])
             .createDelegate<Function<Any?(Order)>>()(order);
 
@@ -68,7 +70,8 @@ public class Report
     public static string thrown()
     {
         try {
-            Lineage.method(typeof(Repository), "record")
+            Lineage
+                .method(typeof(Repository), "record")
                 .makeGenericMethod([typeof(Order)])
                 .createInvoker<Function<Any?(List<Any?>)>>()([1, "logged"]);
         } catch (IOException error) {
@@ -78,7 +81,8 @@ public class Report
     }
 
     internal static Any? repeated(Order order) =>
-        Lineage.method(typeof(Import), "repeat")
+        Lineage
+            .method(typeof(Import), "repeat")
             .makeGenericMethod([typeof(Order)])
             .createInvoker<Function<Any?(List<Any?>)>>()([order]);
 }
