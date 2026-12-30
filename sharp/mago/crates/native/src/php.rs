@@ -5395,7 +5395,7 @@ impl<'program> Front<'program> {
             };
             body.unset.retain(|index| !settled.contains(index));
         }
-        let arguments = receiver.into_iter().chain(arguments).collect();
+        let arguments: Vec<mir::Expression> = receiver.into_iter().chain(arguments).collect();
         if by_object && reference && method.ampersand.is_some() {
             return self.refuse(expression, "A reference returned through an interface or an override");
         }
