@@ -161,7 +161,9 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
     let level = OptimizationLevel::Default;
     let machine = target
-        .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
+    // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
+    let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
+        .create_target_machine(&triple, processor, "", level, RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
     Ok((triple, machine))

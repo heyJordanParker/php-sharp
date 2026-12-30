@@ -30,6 +30,7 @@
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 using namespace llvm;
 
@@ -77,6 +78,27 @@ bool taken(const Function &function) {
 bool taken(const GlobalVariable &variable) {
   return variable.isConstant() && variable.hasDefinitiveInitializer() && !variable.isThreadLocal() &&
          variable.getDataLayout().getTypeAllocSize(variable.getValueType()) <= 256;
+}
+
+// Whether the function goes on after what a call of it throws.
+bool catches(const Function &function) {
+  for (const BasicBlock &block : function)
+    if (const LandingPadInst *lands = block.getLandingPadInst())
+      for (unsigned at = 0; at < lands->getNumClauses(); at++)
+        if (lands->isCatch(at))
+          return true;
+  return false;
+}
+
+// Leaves out what a function does when a call in it panics. No panic leaves the runtime: it ends the program, and has
+// said so before it unwinds, so a program's copy of the function has nothing to clean up.
+void endAtPanics(Function &function) {
+  for (BasicBlock &block : make_early_inc_range(function))
+    if (auto *invoke = dyn_cast<InvokeInst>(block.getTerminator()))
+      changeToCall(invoke);
+  removeUnreachableBlocks(function);
+  function.setPersonalityFn(nullptr);
+  function.setDoesNotThrow();
 }
 
 std::error_code writeModule(const Module &module, const char *path) {
@@ -141,7 +163,10 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   for (Function &function : module) {
     if (function.isDeclaration())
       continue;
-    if (taken(function))
+    bool goesOn = catches(function);
+    if (!goesOn)
+      endAtPanics(function);
+    if (!goesOn && taken(function))
       function.setLinkage(GlobalValue::AvailableExternallyLinkage);
     else
       function.deleteBody();
