@@ -119,6 +119,8 @@ pub(super) struct Effects {
     allowed: HashMap<u32, Vec<Vec<u32>>>,
     /// The effects each called member is declared with.
     declared: HashMap<u32, Vec<u32>>,
+    /// Whether each class asked about is an effect.
+    effect_classes: HashMap<u32, bool>,
     /// The number of the body being walked, when it may have no effect, with what holds it to that.
     pub(super) pure: Option<(u32, Held)>,
     /// Whether the body being walked builds an object, which its writes of `this` are part of.
@@ -189,6 +191,13 @@ impl Checker<'_> {
     /// Holds the method `called` of `class` to what each declaration it overrides allows: the effects its `uses`
     /// lists, and the abstract effect it is written in, spec section 29.
     pub(super) fn hold_to_declarations(&mut self, class: u32, called: Name) {
+        // Reading a class's hints again here checks no expression again.
+        let counted = (self.report.unknown, self.report.why.clone());
+        self.hold_above(class, called);
+        (self.report.unknown, self.report.why) = counted;
+    }
+
+    fn hold_above(&mut self, class: u32, called: Name) {
         let mut allowed = Vec::new();
         let mut walked = HashSet::default();
         let mut next =
@@ -239,6 +248,18 @@ impl Checker<'_> {
 
     /// Whether `class` is written `effect`, or extends or implements a class that is.
     fn is_effect_class(&mut self, class: u32) -> bool {
+        if let Some(&known) = self.effects.effect_classes.get(&class) {
+            return known;
+        }
+        // A class above itself stops here.
+        self.effects.effect_classes.insert(class, false);
+        let found = self.written_effect(class);
+        self.effects.effect_classes.insert(class, found);
+
+        found
+    }
+
+    fn written_effect(&mut self, class: u32) -> bool {
         let at = self.declarations.classes[class as usize].at;
         if at.file as usize >= self.tables.files.len() {
             return false;
@@ -572,6 +593,12 @@ impl Checker<'_> {
     /// routes: the matched route's handler runs once `main` returns, so the call would run before the handler it is
     /// written after.
     pub(super) fn refuse_effects(&mut self) {
+        let counted = (self.report.unknown, self.report.why.clone());
+        self.judge_effects();
+        (self.report.unknown, self.report.why) = counted;
+    }
+
+    fn judge_effects(&mut self) {
         let after = std::mem::take(&mut self.effects.after);
         let held = std::mem::take(&mut self.effects.held);
         if after.is_empty() && held.is_empty() && self.sites.is_empty() {
