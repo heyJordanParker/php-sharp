@@ -43,7 +43,7 @@ final class Expectation
         return $this;
     }
 
-    public function with(EqualTo ...$with): self
+    public function with(mixed ...$with): self
     {
         $this->with = $with;
 
