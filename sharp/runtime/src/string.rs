@@ -411,6 +411,31 @@ pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]
     text.into_owned()
 }
 
+/// Whether a short text holds the byte nowhere, looked for 8 bytes at a time. Nothing is said of a longer one.
+#[inline]
+pub(crate) fn lacks(byte: u8, text: &[u8]) -> bool {
+    const SHORT: usize = 64;
+    // Every byte is compared, so the compiler compares all 8 at once.
+    let has = |bytes: &[u8; 8]| bytes.iter().fold(u8::MAX, |least, held| least.min(held ^ byte)) == 0;
+    if text.len() > SHORT {
+        return false;
+    }
+    // The last 8 bytes overlap those before them.
+    let Some(last) = text.last_chunk::<8>() else {
+        return !text.contains(&byte);
+    };
+
+    !has(last) && !text.as_chunks::<8>().0.iter().any(has)
+}
+
+/// Where the text holds the needle, of which one starts past the end of the one before. An empty one stands nowhere.
+pub(crate) fn places<'text>(needle: &'text [u8], text: &'text [u8]) -> impl Iterator<Item = usize> + 'text {
+    let one = if let [byte] = needle { Some(memchr_iter(*byte, text)) } else { None };
+    let many = if needle.len() > 1 { Some(memmem::find_iter(text, needle)) } else { None };
+
+    one.into_iter().flatten().chain(many.into_iter().flatten())
+}
+
 /// [`str_replace`], which adds to `count` each text it gave way.
 #[must_use]
 pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {

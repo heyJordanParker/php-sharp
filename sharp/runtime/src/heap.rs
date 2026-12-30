@@ -2,8 +2,8 @@
 //!
 //! Whoever frees memory says its size, so a small piece has no header, and freeing one looks nothing up. Each thread
 //! keeps the free pieces of a size in a list of its own, as tcmalloc's thread caches do. A list that grows long goes to
-//! the other threads as a whole. Large memory is mapped by itself, so growing it moves no bytes, and mimalloc holds what
-//! is between.
+//! the other threads as a whole. Large memory is mapped by itself, so growing it moves no bytes, and what is between
+//! takes whole [`pages`].
 
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one piece are safe for one reason")]
 
@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use mimalloc::MiMalloc;
+mod pages;
 
 /// The largest piece the lists hold.
 const LARGEST: usize = 16 * 1024;
@@ -93,6 +93,7 @@ impl Drop for Leaves {
                 hand_on(bin, index);
             }
         });
+        pages::leave();
     }
 }
 
@@ -374,7 +375,7 @@ fn widen(mapped: *mut u8, size: usize) {
 }
 
 /// The bytes a mapping for `size` takes.
-fn mapping(size: usize) -> usize {
+const fn mapping(size: usize) -> usize {
     size.next_multiple_of(16 * 1024)
 }
 
@@ -453,105 +454,115 @@ fn signed(size: usize) -> isize {
 /// What Rust allocates with.
 pub(crate) struct Heap;
 
-/// Whether the lists hold what the layout asks for. A piece for a size that is a multiple of 16 starts at one.
-#[inline(always)]
-const fn is_small(layout: Layout) -> bool {
-    layout.size() <= LARGEST && layout.align() <= 16
+/// Where the memory for a layout comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// A list of pieces, of so many bytes.
+    Piece(usize),
+    /// So many whole pages.
+    Pages(usize),
+    /// A mapping of its own, of so many bytes.
+    Mapping(usize),
+    /// More of one of these, of which the part that starts at a multiple the others don't is given.
+    Within,
 }
 
-/// The bytes of the piece for a small layout.
 #[inline(always)]
-const fn room(layout: Layout) -> usize {
-    if layout.align() > 8 { layout.size().next_multiple_of(16) } else { layout.size() }
+const fn source(layout: Layout) -> Source {
+    let (size, align) = (layout.size(), layout.align());
+    if size <= LARGEST && align <= 16 {
+        // A piece for a size that is a multiple of 16 starts at one.
+        return Source::Piece(if align > 8 { size.next_multiple_of(16) } else { size });
+    }
+    if align > pages::PAGE || align > 16 && size + align <= LARGEST {
+        return Source::Within;
+    }
+
+    if size < MAPPED { Source::Pages(pages::pages_for(size)) } else { Source::Mapping(mapping(size)) }
 }
 
-#[inline(always)]
-const fn is_mapped(layout: Layout) -> bool {
-    layout.size() >= MAPPED && layout.align() <= 4096
+/// The layout around one that is given [`Source::Within`] it. The 8 bytes before that say where the whole starts.
+const fn around(layout: Layout) -> Layout {
+    // SAFETY: an alignment is a power of two, and no layout is as large as half of all memory.
+    unsafe { Layout::from_size_align_unchecked(layout.size() + layout.align(), 16) }
 }
 
 // SAFETY: each piece is one no other holder has, at least as large and as aligned as its layout asks for: a run starts
-// at a multiple of 16, and so does each of its pieces whose size is one. `is_small` and `is_mapped` say the same of one
-// layout each time, so a piece goes back to where it came from.
+// at a multiple of 16, and so does each of its pieces whose size is one. `source` says the same of one layout each time,
+// so a piece goes back to where it came from.
 unsafe impl GlobalAlloc for Heap {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if is_small(layout) {
-            return take(room(layout));
-        }
-        count(signed(layout.size()));
-        if is_mapped(layout) {
-            return mapped(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
+        if let Source::Piece(size) = source(layout) {
+            return take(size);
         }
 
-        // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc(layout) }
+        larger(layout)
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if is_small(layout) {
-            let piece = take(room(layout));
-            // SAFETY: the piece has room for the layout.
-            unsafe { piece.write_bytes(0, layout.size()) };
+        let (memory, zeros) = match source(layout) {
+            Source::Piece(size) => (take(size), false),
+            Source::Pages(pages) => {
+                count(signed(layout.size()));
 
-            return piece;
+                pages::take(pages)
+            }
+            Source::Mapping(size) => {
+                count(signed(layout.size()));
+                give_spare();
+
+                (map(size).map_or(null_mut(), NonNull::as_ptr), true)
+            }
+            Source::Within => (larger(layout), false),
+        };
+        if !zeros && !memory.is_null() {
+            // SAFETY: the memory has room for the layout.
+            unsafe { memory.write_bytes(0, layout.size()) };
         }
-        count(signed(layout.size()));
-        if is_mapped(layout) {
-            give_spare();
 
-            return map(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
-        }
-
-        // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc_zeroed(layout) }
+        memory
     }
 
     #[inline]
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
-        if is_small(layout) {
+        if let Source::Piece(size) = source(layout) {
             // SAFETY: the caller's contract.
-            return unsafe { give(memory, room(layout)) };
+            return unsafe { give(memory, size) };
         }
-        count(-signed(layout.size()));
-        if is_mapped(layout) {
-            return give_back(memory as usize, mapping(layout.size()));
-        }
-
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.dealloc(memory, layout) }
+        unsafe { give_larger(memory, layout) };
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: the caller's contract: the size is one the alignment takes.
         let wanted = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
-        if is_small(layout) && is_small(wanted) && bin_of(room(layout)) == bin_of(room(wanted)) {
-            return memory;
-        }
-        let between = |layout: Layout| !is_small(layout) && !is_mapped(layout);
-        if between(layout) && between(wanted) {
-            count(signed(size) - signed(layout.size()));
+        match (source(layout), source(wanted)) {
+            (Source::Piece(old), Source::Piece(new)) if bin_of(old) == bin_of(new) => return memory,
+            (Source::Pages(old), Source::Pages(new)) => {
+                count(signed(size) - signed(layout.size()));
 
-            // SAFETY: the caller's contract.
-            return unsafe { MiMalloc.realloc(memory, layout, size) };
-        }
-        #[cfg(target_os = "linux")]
-        if is_mapped(layout) && is_mapped(wanted) {
-            count(signed(size) - signed(layout.size()));
-            let (old, new) = (mapping(layout.size()), mapping(size));
-            if new > old {
-                give_spare();
+                // SAFETY: the caller's contract.
+                return unsafe { pages::resize(memory, old, new) };
             }
-            // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
-            let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
+            #[cfg(target_os = "linux")]
+            (Source::Mapping(old), Source::Mapping(new)) => {
+                count(signed(size) - signed(layout.size()));
+                if new > old {
+                    give_spare();
+                }
+                // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
+                let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
 
-            if std::ptr::eq(moved, libc::MAP_FAILED) {
-                return null_mut();
+                if std::ptr::eq(moved, libc::MAP_FAILED) {
+                    return null_mut();
+                }
+                widen(moved.cast(), new);
+
+                return moved.cast();
             }
-            widen(moved.cast(), new);
-
-            return moved.cast();
+            _ => {}
         }
         // SAFETY: the caller's contract.
         let moved = unsafe { self.alloc(wanted) };
@@ -563,6 +574,64 @@ unsafe impl GlobalAlloc for Heap {
         }
 
         moved
+    }
+}
+
+/// Memory for a layout no piece holds.
+#[inline(never)]
+#[expect(clippy::cast_ptr_alignment, reason = "what is given within more starts at a multiple of 16")]
+fn larger(layout: Layout) -> *mut u8 {
+    match source(layout) {
+        Source::Piece(size) => take(size),
+        Source::Pages(pages) => {
+            count(signed(layout.size()));
+
+            pages::take(pages).0
+        }
+        Source::Mapping(size) => {
+            count(signed(layout.size()));
+
+            mapped(size).map_or(null_mut(), NonNull::as_ptr)
+        }
+        Source::Within => {
+            // SAFETY: the layout around is of some bytes.
+            let whole = unsafe { Heap.alloc(around(layout)) };
+            if whole.is_null() {
+                return whole;
+            }
+            let given = whole.wrapping_add(layout.align() - whole.addr() % layout.align());
+            // SAFETY: what is given starts 16 bytes or more into the whole, at a multiple of 16.
+            unsafe { given.cast::<*mut u8>().sub(1).write(whole) };
+
+            given
+        }
+    }
+}
+
+/// Takes back what [`larger`] gave for the layout.
+///
+/// # Safety
+///
+/// Nothing reads or writes the memory after this.
+#[inline(never)]
+#[expect(clippy::cast_ptr_alignment, reason = "what is given within more starts at a multiple of 16")]
+unsafe fn give_larger(memory: *mut u8, layout: Layout) {
+    match source(layout) {
+        // SAFETY: the caller's contract above.
+        Source::Piece(size) => unsafe { give(memory, size) },
+        Source::Pages(pages) => {
+            count(-signed(layout.size()));
+            // SAFETY: the caller's contract above.
+            unsafe { pages::give(memory, pages) };
+        }
+        Source::Mapping(size) => {
+            count(-signed(layout.size()));
+            give_back(memory as usize, size);
+        }
+        Source::Within => {
+            // SAFETY: `larger` wrote where the whole starts before what it gave.
+            unsafe { Heap.dealloc(memory.cast::<*mut u8>().sub(1).read(), around(layout)) };
+        }
     }
 }
 

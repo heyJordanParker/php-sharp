@@ -44,7 +44,6 @@ itoa = { workspace = true }
 libc = { workspace = true }
 md-5 = { workspace = true }
 memchr = { workspace = true }
-mimalloc = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }
 sha2 = { workspace = true }

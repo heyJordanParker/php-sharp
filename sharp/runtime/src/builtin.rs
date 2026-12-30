@@ -967,7 +967,45 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_replace(search: Taken, replace: Taken, subject: Taken) -> Text {
-        Text::new(string::str_replace(&[&search], &[&replace], &subject))
+        /// The places that are kept from the look for them, so most texts are looked through once.
+        const NEAR: usize = 32;
+        if search.first().is_none_or(|first| string::lacks(*first, &subject)) {
+            return Text::clone(&subject);
+        }
+        let mut near = [0; NEAR];
+        let mut count = 0;
+        for at in string::places(&search, &subject) {
+            if let Some(place) = near.get_mut(count) {
+                *place = at;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Text::clone(&subject);
+        }
+        let pieces = |places: &mut dyn Iterator<Item = usize>, start: *mut u8| {
+            let (mut to, mut from) = (start, 0);
+            let mut put = |piece: &[u8]| {
+                // SAFETY: the pieces are as long together as the text that is made.
+                unsafe { std::ptr::copy_nonoverlapping(piece.as_ptr(), to, piece.len()) };
+                // SAFETY: as above.
+                to = unsafe { to.add(piece.len()) };
+            };
+            for at in places {
+                put(&subject[from..at]);
+                put(&replace);
+                from = at + search.len();
+            }
+            put(&subject[from..]);
+        };
+        let length = subject.len() - count * search.len() + count * replace.len();
+        // SAFETY: the pieces between the places and what stands at each fill the text.
+        unsafe {
+            Text::written(length, |start| match near.get(..count) {
+                Some(near) => pieces(&mut near.iter().copied(), start),
+                None => pieces(&mut string::places(&search, &subject), start),
+            })
+        }
     }
 
     /// The text from the first of `characters` on, or null where PHP gives `false`.
