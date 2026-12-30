@@ -1,1 +1,0 @@
-- 11-24 law proving: build a match's equations once (#703, cdbcf5c744c): no theorem raises a panic that costs more than its proof; kept
