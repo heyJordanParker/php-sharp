@@ -87,11 +87,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          grep '^error ' "$RUNNER_TEMP/advisories.txt" | while read -r _ lock id crate version title; do
+          grep '^error ' "$RUNNER_TEMP/advisories.txt" | while read -r _ lock id crate version text; do
             title="$id: $crate ${version%:}"
-            body=$(printf '`sharp/bin/check advisories` found %s in the lockfile of `%s`, on master, in run %s/%s/actions/runs/%s.\n\n%s %s %s' \
-              "$id" "$lock" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$crate" "${version%:}" "$title")
-            number=$(sharp/bin/network gh issue list --state open --search "\"$id\" in:title" --json number --jq '.[0].number // empty')
+            run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            body="sharp/bin/check advisories found $id in the lockfile of $lock on master: $text. Run: $run"
+            number=$(sharp/bin/network gh issue list --state open --search "$id in:title" --json number --jq '.[0].number // empty')
             if [[ -n $number ]]; then
               sharp/bin/network gh issue edit "$number" --body "$body"
             else
