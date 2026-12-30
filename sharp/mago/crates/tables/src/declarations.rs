@@ -1,0 +1,303 @@
+//! The classes and members the rows declare. A type hint stays a row until something asks for its type.
+
+use std::collections::HashMap;
+
+use mago_syntax::cst::NodeKind;
+
+use crate::Name;
+use crate::Tables;
+use crate::types::TypeId;
+
+/// A row of one file.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct At {
+    pub file: u32,
+    pub row: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Method,
+    Property,
+    Constant,
+    Case,
+}
+
+pub struct Class {
+    pub name: Name,
+    pub at: At,
+    pub kind: NodeKind,
+    pub parameters: Vec<(Name, Option<At>)>,
+    /// The hints of the classes and interfaces above it.
+    pub above: Vec<At>,
+    pub members: HashMap<Name, u32>,
+}
+
+pub struct Parameter {
+    pub name: Name,
+    pub hint: Option<At>,
+    pub default: bool,
+}
+
+pub struct Member {
+    pub class: u32,
+    pub name: Name,
+    pub sort: Sort,
+    pub at: At,
+    pub is_static: bool,
+    pub private: bool,
+    pub parameters: Vec<Parameter>,
+    pub type_parameters: Vec<(Name, Option<At>)>,
+    /// The hint of its value: what a method returns, or what a property, a constant or an extension's receiver is.
+    pub hint: Option<At>,
+    /// The receiver of an extension's method.
+    pub extends: Option<At>,
+    pub value: Option<TypeId>,
+    pub taken: Vec<Option<TypeId>>,
+}
+
+#[derive(Default)]
+pub struct Declarations {
+    pub classes: Vec<Class>,
+    pub members: Vec<Member>,
+    pub by_name: HashMap<Name, u32>,
+    /// The methods of extensions, by their name.
+    pub extensions: HashMap<Name, Vec<u32>>,
+}
+
+/// The children of the row `of` in its file.
+pub fn children(tables: &Tables, of: At) -> impl Iterator<Item = At> + '_ {
+    let rows = &tables.files[of.file as usize];
+    let end = rows[of.row as usize].end;
+    let mut next = of.row + 1;
+
+    std::iter::from_fn(move || {
+        (next < end).then(|| {
+            let row = next;
+            next = rows[row as usize].end;
+
+            At { file: of.file, row }
+        })
+    })
+}
+
+pub fn kind(tables: &Tables, at: At) -> NodeKind {
+    tables.files[at.file as usize][at.row as usize].kind
+}
+
+pub fn name(tables: &Tables, at: At) -> Name {
+    tables.files[at.file as usize][at.row as usize].name
+}
+
+pub fn child(tables: &Tables, of: At, wanted: NodeKind) -> Option<At> {
+    children(tables, of).find(|&one| kind(tables, one) == wanted)
+}
+
+impl Declarations {
+    pub fn collect(tables: &mut Tables) -> Declarations {
+        let mut declarations = Declarations::default();
+        for file in 0..tables.files.len() as u32 {
+            declarations.walk(tables, At { file, row: 0 }, 0);
+        }
+
+        declarations
+    }
+
+    fn walk(&mut self, tables: &mut Tables, at: At, namespace: Name) {
+        let mut namespace = namespace;
+        let found: Vec<At> = children(tables, at).collect();
+        for one in found {
+            match kind(tables, one) {
+                NodeKind::Identifier => namespace = name(tables, one),
+                NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum | NodeKind::Extension => {
+                    self.class(tables, one, namespace)
+                }
+                NodeKind::Namespace | NodeKind::NamespaceBody | NodeKind::NamespaceImplicitBody => {
+                    self.walk(tables, one, namespace);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn class(&mut self, tables: &mut Tables, at: At, namespace: Name) {
+        let number = self.classes.len() as u32;
+        let what = kind(tables, at);
+        let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
+        let full = [tables.names.text(namespace), b"\\", tables.names.text(short)].concat();
+        let full = tables.names.intern(&full);
+        let mut class =
+            Class { name: full, at, kind: what, parameters: Vec::new(), above: Vec::new(), members: HashMap::new() };
+        let mut receiver = None;
+        let parts: Vec<At> = children(tables, at).collect();
+        for part in parts {
+            match kind(tables, part) {
+                NodeKind::TypeParameterList => class.parameters = type_parameters(tables, part),
+                NodeKind::Inheritance => class.above = children(tables, part).collect(),
+                NodeKind::FunctionLikeParameterList => {
+                    receiver = child(tables, part, NodeKind::FunctionLikeParameter)
+                        .and_then(|one| child(tables, one, NodeKind::Hint));
+                }
+                NodeKind::Method | NodeKind::Operator => {
+                    let member = self.method(tables, part, number);
+                    let called = self.members[member as usize].name;
+                    if what == NodeKind::Extension {
+                        self.members[member as usize].extends = receiver;
+                        self.extensions.entry(called).or_default().push(member);
+                    } else {
+                        class.members.insert(called, member);
+                    }
+                    let promoted: Vec<u32> = self.promoted(tables, part, number);
+                    for property in promoted {
+                        class.members.insert(self.members[property as usize].name, property);
+                    }
+                }
+                NodeKind::Property | NodeKind::ClassLikeConstant | NodeKind::EnumCase | NodeKind::Indexer => {
+                    for member in self.values(tables, part, number) {
+                        class.members.insert(self.members[member as usize].name, member);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.by_name.insert(full, number);
+        if what != NodeKind::Extension {
+            self.by_name.entry(short).or_insert(number);
+        }
+        self.classes.push(class);
+    }
+
+    fn add(&mut self, member: Member) -> u32 {
+        self.members.push(member);
+
+        self.members.len() as u32 - 1
+    }
+
+    fn blank(class: u32, name: Name, sort: Sort, at: At) -> Member {
+        Member {
+            class,
+            name,
+            sort,
+            at,
+            is_static: false,
+            private: false,
+            parameters: Vec::new(),
+            type_parameters: Vec::new(),
+            hint: None,
+            extends: None,
+            value: None,
+            taken: Vec::new(),
+        }
+    }
+
+    fn method(&mut self, tables: &mut Tables, at: At, class: u32) -> u32 {
+        let mut member = Self::blank(class, 0, Sort::Method, at);
+        for part in children(tables, at) {
+            match kind(tables, part) {
+                NodeKind::Modifier => modifier(tables, part, &mut member),
+                NodeKind::LocalIdentifier | NodeKind::BinaryOperator => member.name = name(tables, part),
+                NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part),
+                NodeKind::FunctionLikeReturnTypeHint => member.hint = child(tables, part, NodeKind::Hint),
+                NodeKind::FunctionLikeParameterList => {
+                    for one in children(tables, part) {
+                        member.parameters.push(Parameter {
+                            name: child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v)),
+                            hint: child(tables, one, NodeKind::Hint),
+                            default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        member.taken = vec![None; member.parameters.len()];
+
+        self.add(member)
+    }
+
+    /// The properties a constructor's parameters declare.
+    fn promoted(&mut self, tables: &mut Tables, at: At, class: u32) -> Vec<u32> {
+        let mut found = Vec::new();
+        let Some(list) = child(tables, at, NodeKind::FunctionLikeParameterList) else {
+            return found;
+        };
+        for one in children(tables, list) {
+            if child(tables, one, NodeKind::Modifier).is_none() {
+                continue;
+            }
+            let called = child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v));
+            let mut member = Self::blank(class, called, Sort::Property, one);
+            member.hint = child(tables, one, NodeKind::Hint);
+            for part in children(tables, one) {
+                if kind(tables, part) == NodeKind::Modifier {
+                    modifier(tables, part, &mut member);
+                }
+            }
+            found.push(member);
+        }
+
+        found.into_iter().map(|member| self.add(member)).collect()
+    }
+
+    /// The members a property, a constant, a case or an indexer declares.
+    fn values(&mut self, tables: &mut Tables, at: At, class: u32) -> Vec<u32> {
+        let what = kind(tables, at);
+        let sort = match what {
+            NodeKind::ClassLikeConstant => Sort::Constant,
+            NodeKind::EnumCase => Sort::Case,
+            _ => Sort::Property,
+        };
+        let mut shared = Self::blank(class, 0, sort, at);
+        let mut named = Vec::new();
+        let end = tables.files[at.file as usize][at.row as usize].end;
+        for row in at.row + 1..end {
+            let one = At { file: at.file, row };
+            match kind(tables, one) {
+                NodeKind::Modifier => modifier(tables, one, &mut shared),
+                NodeKind::Hint if shared.hint.is_none() => shared.hint = Some(one),
+                NodeKind::DirectVariable if what == NodeKind::Property => named.push(name(tables, one)),
+                NodeKind::LocalIdentifier if named.is_empty() && what != NodeKind::Property => {
+                    named.push(name(tables, one));
+                }
+                NodeKind::PropertyHookList
+                | NodeKind::PropertyHookConcreteExpressionBody
+                | NodeKind::FunctionLikeParameterList => break,
+                _ => {}
+            }
+        }
+        if what == NodeKind::Indexer {
+            named.push(tables.names.intern(b"this"));
+        }
+
+        named
+            .into_iter()
+            .map(|called| {
+                let mut member = Self::blank(class, called, sort, at);
+                member.hint = shared.hint;
+                member.private = shared.private;
+                member.is_static = shared.is_static || sort != Sort::Property;
+                self.add(member)
+            })
+            .collect()
+    }
+}
+
+fn modifier(tables: &Tables, at: At, member: &mut Member) {
+    match tables.names.text(name(tables, at)) {
+        b"static" => member.is_static = true,
+        b"private" => member.private = true,
+        _ => {}
+    }
+}
+
+fn type_parameters(tables: &Tables, list: At) -> Vec<(Name, Option<At>)> {
+    children(tables, list)
+        .map(|one| {
+            let called = child(tables, one, NodeKind::LocalIdentifier).map_or(0, |v| name(tables, v));
+            let bound = child(tables, one, NodeKind::TypeParameterBound).and_then(|b| child(tables, b, NodeKind::Hint));
+
+            (called, bound)
+        })
+        .collect()
+}

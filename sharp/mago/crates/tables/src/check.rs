@@ -1,0 +1,1723 @@
+//! The one walk over a body's rows. It types every expression, follows the branches, and asks every rule of a node
+//! when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+
+use mago_syntax::cst::NodeKind;
+
+use crate::Name;
+use crate::Tables;
+use crate::declarations::At;
+use crate::declarations::Declarations;
+use crate::declarations::Member;
+use crate::declarations::Sort;
+use crate::declarations::child;
+use crate::declarations::children;
+use crate::declarations::kind;
+use crate::declarations::name;
+use crate::types::ANY;
+use crate::types::BOOL;
+use crate::types::FLOAT;
+use crate::types::INT;
+use crate::types::NEVER;
+use crate::types::NULL;
+use crate::types::OBJECT;
+use crate::types::Shape;
+use crate::types::TEXT;
+use crate::types::TypeId;
+use crate::types::Types;
+use crate::types::VOID;
+
+pub struct Found {
+    pub file: u32,
+    pub row: u32,
+    pub code: &'static str,
+}
+
+pub struct Report {
+    pub bodies: usize,
+    pub expressions: usize,
+    pub unknown: usize,
+    pub types: usize,
+    pub found: Vec<Found>,
+    pub why: BTreeMap<&'static str, usize>,
+}
+
+/// What one condition says about one local, or that it says it of no other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Atom {
+    local: u32,
+    test: u64,
+    holds: bool,
+}
+
+#[derive(Clone)]
+struct Locals {
+    types: Vec<TypeId>,
+    dead: bool,
+}
+
+struct Local {
+    name: Name,
+    declared: TypeId,
+}
+
+/// The substitution of the type parameters of one call.
+type Given = Vec<(TypeId, TypeId)>;
+
+struct Checker<'tables> {
+    tables: &'tables mut Tables,
+    declarations: Declarations,
+    types: Types,
+    fits: HashMap<(TypeId, TypeId), bool>,
+    short: HashMap<Name, Name>,
+    locals: Vec<Local>,
+    now: Locals,
+    /// What every condition above the current row is known to say.
+    known: Vec<Atom>,
+    breaks: Vec<Option<Locals>>,
+    class: u32,
+    member: u32,
+    this: TypeId,
+    returns: TypeId,
+    lambda: Option<TypeId>,
+    report: Report,
+}
+
+/// Checks every body of the program.
+pub fn check(tables: &mut Tables) -> Report {
+    let declarations = Declarations::collect(tables);
+    let mut checker = Checker {
+        tables,
+        declarations,
+        types: Types::default(),
+        fits: HashMap::new(),
+        short: HashMap::new(),
+        locals: Vec::new(),
+        now: Locals { types: Vec::new(), dead: false },
+        known: Vec::new(),
+        breaks: Vec::new(),
+        class: 0,
+        member: 0,
+        this: ANY,
+        returns: VOID,
+        lambda: None,
+        report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
+    };
+    for class in 0..checker.declarations.classes.len() as u32 {
+        checker.class(class);
+    }
+    checker.report.types = checker.types.all.len();
+
+    checker.report
+}
+
+/// What the native runtime declares of PHP's functions, as `mago-native`'s builtins do: what each takes and returns.
+fn native(called: &[u8]) -> Option<(&'static [TypeId], TypeId)> {
+    const F: &[TypeId] = &[FLOAT];
+    const T: &[TypeId] = &[TEXT];
+    const TT: &[TypeId] = &[TEXT, TEXT];
+
+    Some(match called {
+        b"abs" | b"acos" | b"asin" | b"atan" | b"ceil" | b"cos" | b"exp" | b"floor" | b"log" | b"log10" | b"sin"
+        | b"sqrt" | b"tan" => (F, FLOAT),
+        b"atan2" => (&[FLOAT, FLOAT], FLOAT),
+        b"is_finite" | b"is_nan" => (F, BOOL),
+        b"round" => (&[FLOAT, INT], FLOAT),
+        b"spl_object_id" => (&[OBJECT], INT),
+        b"base64_encode" | b"bin2hex" | b"rawurldecode" | b"rawurlencode" | b"strtolower" | b"strtoupper"
+        | b"ucfirst" => (T, TEXT),
+        b"crc32" | b"intval" | b"ord" | b"strlen" => (T, INT),
+        b"is_numeric" => (T, BOOL),
+        b"str_contains" | b"str_ends_with" | b"str_starts_with" => (TT, BOOL),
+        b"mb_strlen" => (TT, INT),
+        b"mb_substr" => (&[TEXT, INT, INT, TEXT], TEXT),
+        b"mb_strpos" | b"mb_strrpos" => (&[TEXT, TEXT, INT, TEXT], INT),
+        b"mb_convert_case" => (&[TEXT, INT, TEXT], TEXT),
+        b"mb_trim" | b"mb_ltrim" | b"mb_rtrim" | b"mb_strtolower" | b"mb_strtoupper" | b"mb_ucfirst"
+        | b"mb_lcfirst" => (TT, TEXT),
+        b"mb_str_pad" => (&[TEXT, INT, TEXT, INT, TEXT], TEXT),
+        b"mb_ord" => (TT, INT),
+        b"mb_chr" => (&[INT, TEXT], TEXT),
+        b"str_repeat" => (&[TEXT, INT], TEXT),
+        b"str_replace" => (&[TEXT, TEXT, TEXT], TEXT),
+        b"strpbrk" => (TT, TEXT),
+        b"substr" => (&[TEXT, INT], TEXT),
+        _ => return None,
+    })
+}
+
+impl Checker<'_> {
+    fn text(&self, name: Name) -> &[u8] {
+        self.tables.names.text(name)
+    }
+
+    /// The last part of a resolved name, which is what the source writes of a local or a function.
+    fn short_name(&mut self, full: Name) -> Name {
+        if let Some(&short) = self.short.get(&full) {
+            return short;
+        }
+        let text = self.tables.names.text(full);
+        let short = match text.iter().rposition(|&byte| byte == b'\\') {
+            Some(at) => {
+                let part = text[at + 1..].to_vec();
+                self.tables.names.intern(&part)
+            }
+            None => full,
+        };
+        self.short.insert(full, short);
+
+        short
+    }
+
+    fn unknown(&mut self, why: &'static str) -> TypeId {
+        self.report.unknown += 1;
+        *self.report.why.entry(why).or_insert(0) += 1;
+
+        ANY
+    }
+
+    fn found(&mut self, code: &'static str, at: At) {
+        self.report.found.push(Found { file: at.file, row: at.row, code });
+    }
+
+    fn parts(&self, at: At) -> Vec<At> {
+        children(self.tables, at).collect()
+    }
+
+    fn kind(&self, at: At) -> NodeKind {
+        kind(self.tables, at)
+    }
+
+    fn name(&self, at: At) -> Name {
+        name(self.tables, at)
+    }
+
+    fn child(&self, at: At, wanted: NodeKind) -> Option<At> {
+        child(self.tables, at, wanted)
+    }
+
+    fn class_named(&mut self, called: Name) -> Option<u32> {
+        if let Some(&class) = self.declarations.by_name.get(&called) {
+            return Some(class);
+        }
+        let short = self.short_name(called);
+
+        self.declarations.by_name.get(&short).copied()
+    }
+
+    /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
+    fn hint(&mut self, at: At, class: u32, member: u32) -> TypeId {
+        match self.kind(at) {
+            NodeKind::Hint | NodeKind::ParenthesizedHint | NodeKind::TupleElementHint => match self.parts(at).first() {
+                Some(&inner) => self.hint(inner, class, member),
+                None => ANY,
+            },
+            NodeKind::NullableHint => {
+                let inner = self.parts(at).first().map_or(ANY, |&inner| self.hint(inner, class, member));
+
+                self.types.unite(inner, NULL)
+            }
+            NodeKind::UnionHint => {
+                let mut all = NEVER;
+                for one in self.parts(at) {
+                    let one = self.hint(one, class, member);
+                    all = self.types.unite(all, one);
+                }
+
+                all
+            }
+            NodeKind::TupleHint => {
+                let all: Vec<TypeId> = self.parts(at).iter().map(|&one| self.hint(one, class, member)).collect();
+
+                self.types.make(Shape::Tuple, 0, &all)
+            }
+            NodeKind::FunctionHint => {
+                let mut taken: Vec<TypeId> = self
+                    .parts(at)
+                    .iter()
+                    .filter(|&&one| self.kind(one) == NodeKind::Hint)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(|&one| self.hint(one, class, member))
+                    .collect();
+                if let Some(returned) = taken.pop() {
+                    taken.insert(0, returned);
+                }
+
+                self.types.make(Shape::Function, 0, &taken)
+            }
+            NodeKind::GenericHint => {
+                let parts = self.parts(at);
+                let called = parts.first().map_or(0, |&one| self.name(one));
+                let given: Vec<TypeId> = parts
+                    .get(1)
+                    .map(|&list| self.parts(list))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&one| self.hint(one, class, member))
+                    .collect();
+                self.named(called, &given, class, member)
+            }
+            NodeKind::LocalIdentifier | NodeKind::Identifier => {
+                let called = self.name(at);
+                self.named(called, &[], class, member)
+            }
+            _ => ANY,
+        }
+    }
+
+    fn named(&mut self, called: Name, given: &[TypeId], class: u32, member: u32) -> TypeId {
+        let short = self.short_name(called);
+        match self.text(short) {
+            b"int" => return INT,
+            b"string" => return TEXT,
+            b"bool" => return BOOL,
+            b"float" => return FLOAT,
+            b"void" => return VOID,
+            b"never" => return NEVER,
+            b"null" => return NULL,
+            b"Any" => return ANY,
+            b"Object" => return OBJECT,
+            b"Self" => return self.instance(class),
+            b"List" => return self.types.make(Shape::List, 0, given),
+            b"Map" => return self.types.make(Shape::Map, 0, given),
+            b"Set" => return self.types.make(Shape::Set, 0, given),
+            b"Iterable" => return self.types.make(Shape::Iterable, 0, given),
+            _ => {}
+        }
+        let parameter = self.declarations.members.get(member as usize).and_then(|owner| {
+            owner.type_parameters.iter().position(|one| one.0 == short).map(|at| (member, at as u32))
+        });
+        if let Some((owner, at)) = parameter {
+            return self.types.make(Shape::Parameter, (owner << 8) | at, &[]);
+        }
+        if let Some(at) = self.declarations.classes[class as usize].parameters.iter().position(|one| one.0 == short) {
+            return self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | at as u32, &[]);
+        }
+        match self.class_named(called) {
+            Some(found) => self.types.make(Shape::Class, found, given),
+            None => self.unknown("a class the sources do not declare"),
+        }
+    }
+
+    /// `class` as its own members see it.
+    fn instance(&mut self, class: u32) -> TypeId {
+        let count = self.declarations.classes[class as usize].parameters.len() as u32;
+        let own: Vec<TypeId> =
+            (0..count).map(|at| self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | at, &[])).collect();
+
+        self.types.make(Shape::Class, class, &own)
+    }
+
+    fn value_of(&mut self, member: u32) -> TypeId {
+        if let Some(value) = self.declarations.members[member as usize].value {
+            return value;
+        }
+        let Member { hint, class, sort, .. } = self.declarations.members[member as usize];
+        let value = match (hint, sort) {
+            (Some(hint), _) => self.hint(hint, class, member),
+            (None, Sort::Method) => VOID,
+            (None, Sort::Case) => self.instance(class),
+            (None, _) => ANY,
+        };
+        self.declarations.members[member as usize].value = Some(value);
+
+        value
+    }
+
+    fn parameter_of(&mut self, member: u32, at: usize) -> TypeId {
+        if let Some(taken) = self.declarations.members[member as usize].taken[at] {
+            return taken;
+        }
+        let owner = &self.declarations.members[member as usize];
+        let (hint, class) = (owner.parameters[at].hint, owner.class);
+        let taken = hint.map_or(ANY, |hint| self.hint(hint, class, member));
+        self.declarations.members[member as usize].taken[at] = Some(taken);
+
+        taken
+    }
+
+    /// The type `one` of the hints above `of`'s class is, with `of`'s own type arguments.
+    fn above(&mut self, of: TypeId) -> Vec<TypeId> {
+        let class = self.types.all[of as usize].key;
+        let mut given = Given::new();
+        self.own(of, &mut given);
+        let hints = self.declarations.classes[class as usize].above.clone();
+
+        hints
+            .into_iter()
+            .map(|hint| {
+                let above = self.hint(hint, class, u32::MAX);
+                self.apply(above, &given)
+            })
+            .collect()
+    }
+
+    fn own(&mut self, of: TypeId, given: &mut Given) {
+        if self.types.shape(of) != Shape::Class {
+            return;
+        }
+        let class = self.types.all[of as usize].key;
+        let arguments = self.types.all[of as usize].arguments.clone();
+        for (at, &argument) in arguments.iter().enumerate() {
+            let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | at as u32, &[]);
+            given.push((parameter, argument));
+        }
+    }
+
+    fn apply(&mut self, of: TypeId, given: &Given) -> TypeId {
+        if given.is_empty() {
+            return of;
+        }
+        let shape = self.types.shape(of);
+        if shape == Shape::Parameter {
+            return given.iter().find(|one| one.0 == of).map_or(of, |one| one.1);
+        }
+        let arguments = self.types.all[of as usize].arguments.clone();
+        if arguments.is_empty() {
+            return of;
+        }
+        let applied: Vec<TypeId> = arguments.iter().map(|&one| self.apply(one, given)).collect();
+        if applied[..] == arguments[..] {
+            return of;
+        }
+        if shape == Shape::Union {
+            return applied.into_iter().fold(NEVER, |all, one| self.types.unite(all, one));
+        }
+        let key = self.types.all[of as usize].key;
+
+        self.types.make(shape, key, &applied)
+    }
+
+    /// Whether a value of `value` goes where `wanted` is taken.
+    fn fits(&mut self, value: TypeId, wanted: TypeId) -> bool {
+        if value == wanted || value == NEVER || value == ANY || wanted == ANY {
+            return true;
+        }
+        if let Some(&answer) = self.fits.get(&(value, wanted)) {
+            return answer;
+        }
+        self.fits.insert((value, wanted), true);
+        let answer = self.fits_now(value, wanted);
+        self.fits.insert((value, wanted), answer);
+
+        answer
+    }
+
+    fn fits_now(&mut self, value: TypeId, wanted: TypeId) -> bool {
+        let (from, to) = (self.types.shape(value), self.types.shape(wanted));
+        let taken = self.types.all[value as usize].arguments.clone();
+        let asked = self.types.all[wanted as usize].arguments.clone();
+        if from == Shape::Union {
+            return taken.iter().all(|&one| self.fits(one, wanted));
+        }
+        if to == Shape::Union {
+            return asked.iter().any(|&one| self.fits(value, one));
+        }
+        if from == Shape::Parameter || to == Shape::Parameter {
+            return true;
+        }
+        match (from, to) {
+            (Shape::Int, Shape::Float) => true,
+            (Shape::Class, Shape::Object) => true,
+            (Shape::Class, Shape::Class | Shape::Iterable) => {
+                if from == to && self.types.all[value as usize].key == self.types.all[wanted as usize].key {
+                    return taken.iter().zip(asked.iter()).all(|(&one, &other)| self.fits(one, other));
+                }
+                let above = self.above(value);
+
+                above.iter().any(|&one| self.fits(one, wanted))
+            }
+            (Shape::List | Shape::Set, Shape::Iterable) => {
+                let one = self.types.argument(value, 0);
+                let other = self.types.argument(wanted, 0);
+
+                self.fits(one, other)
+            }
+            (Shape::Map, Shape::Iterable) => true,
+            (Shape::Function, Shape::Function) => taken.len() <= asked.len(),
+            _ => {
+                from == to && taken.len() == asked.len() && {
+                    taken.iter().zip(asked.iter()).all(|(&one, &other)| self.fits(one, other))
+                }
+            }
+        }
+    }
+
+    /// Learns the type arguments of a call from one value.
+    fn learn(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
+        if self.types.shape(wanted) == Shape::Parameter {
+            match given.iter().position(|one| one.0 == wanted) {
+                Some(at) => given[at].1 = self.types.unite(given[at].1, value),
+                None => given.push((wanted, value)),
+            }
+
+            return;
+        }
+        let asked = self.types.all[wanted as usize].arguments.clone();
+        if asked.is_empty() {
+            return;
+        }
+        if self.types.shape(wanted) == Shape::Union {
+            let rest = self.types.without(value, NULL);
+            for &one in &asked {
+                if one != NULL {
+                    self.learn(one, rest, given);
+                }
+            }
+
+            return;
+        }
+        let taken = self.types.all[value as usize].arguments.clone();
+        if self.types.shape(value) == self.types.shape(wanted) || self.types.shape(wanted) == Shape::Iterable {
+            for (&one, &other) in asked.iter().zip(taken.iter()) {
+                self.learn(one, other, given);
+            }
+        }
+    }
+
+    fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
+        if self.fits(value, wanted) {
+            return;
+        }
+        let rest = self.types.without(value, NULL);
+        if value != NULL && self.types.holds(value, NULL) && self.fits(rest, wanted) {
+            self.found(nullable, at);
+        } else {
+            self.found(code, at);
+        }
+    }
+
+    // ---- classes and bodies
+
+    fn class(&mut self, class: u32) {
+        let at = self.declarations.classes[class as usize].at;
+        for part in self.parts(at) {
+            match self.kind(part) {
+                NodeKind::Method | NodeKind::Operator => self.method(class, part),
+                NodeKind::Property | NodeKind::ClassLikeConstant | NodeKind::Indexer => self.initial(class, part),
+                _ => {}
+            }
+        }
+    }
+
+    fn start(&mut self, class: u32, member: u32) {
+        self.class = class;
+        self.member = member;
+        self.locals.clear();
+        self.now.types.clear();
+        self.now.dead = false;
+        self.known.clear();
+        self.breaks.clear();
+        self.lambda = None;
+        self.this = self.instance(class);
+    }
+
+    /// A property's default and the bodies of its hooks.
+    fn initial(&mut self, class: u32, at: At) {
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let mut row = at.row + 1;
+        while row < end {
+            let one = At { file: at.file, row };
+            match self.kind(one) {
+                NodeKind::PropertyHookConcreteExpressionBody => {
+                    self.start(class, u32::MAX);
+                    self.report.bodies += 1;
+                    for part in self.parts(one) {
+                        self.value(part, ANY);
+                    }
+                }
+                NodeKind::Block => {
+                    self.start(class, u32::MAX);
+                    self.report.bodies += 1;
+                    self.statement(one);
+                }
+                _ => {
+                    row += 1;
+                    continue;
+                }
+            }
+            row = self.tables.files[at.file as usize][row as usize].end;
+        }
+    }
+
+    fn method(&mut self, class: u32, at: At) {
+        let Some(body) = self.child(at, NodeKind::MethodBody) else {
+            return;
+        };
+        let Some(&inner) = self.parts(body).first() else {
+            return;
+        };
+        if self.kind(inner) == NodeKind::MethodAbstractBody {
+            return;
+        }
+        let member = self.declarations.members.iter().position(|one| one.at == at).map_or(u32::MAX, |at| at as u32);
+        if member == u32::MAX {
+            return;
+        }
+        self.start(class, member);
+        self.report.bodies += 1;
+        if let Some(receiver) = self.declarations.members[member as usize].extends {
+            self.this = self.hint(receiver, class, member);
+        }
+        for number in 0..self.declarations.members[member as usize].parameters.len() {
+            let called = self.declarations.members[member as usize].parameters[number].name;
+            let taken = self.parameter_of(member, number);
+            self.declare(called, taken, taken);
+        }
+        let returns = self.value_of(member);
+        self.returns = returns;
+        match self.kind(inner) {
+            NodeKind::MethodExpressionBody => {
+                for part in self.parts(inner) {
+                    let value = self.value(part, self.returns);
+                    if self.returns != VOID {
+                        self.take(value, self.returns, part, "invalid-return-statement", "nullable-return-statement");
+                    }
+                }
+            }
+            _ => {
+                self.statement(inner);
+                if !self.now.dead && self.returns != VOID {
+                    self.found("missing-return-statement", at);
+                }
+            }
+        }
+    }
+
+    // ---- locals
+
+    fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
+        self.locals.push(Local { name: called, declared });
+        self.now.types.push(now);
+    }
+
+    fn local(&self, called: Name) -> Option<usize> {
+        self.locals.iter().rposition(|one| one.name == called)
+    }
+
+    /// Drops the locals declared since there were `count`.
+    fn leave(&mut self, count: usize) {
+        self.locals.truncate(count);
+        self.now.types.truncate(count);
+    }
+
+    fn merge(&mut self, other: &Locals) {
+        if other.dead {
+            return;
+        }
+        if self.now.dead {
+            let count = self.now.types.len();
+            self.now.types.clone_from(&other.types);
+            self.now.types.resize(count, ANY);
+            self.now.dead = false;
+
+            return;
+        }
+        for (mine, &theirs) in self.now.types.iter_mut().zip(&other.types) {
+            if *mine != theirs {
+                *mine = self.types.unite(*mine, theirs);
+            }
+        }
+    }
+
+    fn restore(&mut self, from: &Locals) {
+        let count = self.locals.len();
+        self.now.types.clone_from(&from.types);
+        self.now.types.resize(count, ANY);
+        self.now.dead = from.dead;
+    }
+
+    // ---- conditions
+
+    /// The local a row reads by its name.
+    fn read(&mut self, at: At) -> Option<usize> {
+        if self.kind(at) != NodeKind::ConstantAccess {
+            return None;
+        }
+        let full = self.parts(at).first().map_or(0, |&one| self.name(one));
+        let short = self.short_name(full);
+
+        self.local(short)
+    }
+
+    /// What `condition` says of single locals when it is `yes`.
+    fn atoms(&mut self, condition: At, yes: bool, out: &mut Vec<Atom>) {
+        let parts = self.parts(condition);
+        match self.kind(condition) {
+            NodeKind::Parenthesized => {
+                if let Some(&inner) = parts.first() {
+                    self.atoms(inner, yes, out);
+                }
+            }
+            NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"!" => {
+                self.atoms(parts[1], !yes, out);
+            }
+            NodeKind::Binary if parts.len() == 3 => {
+                let operator = self.text(self.name(parts[1])).to_vec();
+                match operator.as_slice() {
+                    b"&&" | b"||" => {
+                        if (operator == b"&&") == yes {
+                            self.atoms(parts[0], yes, out);
+                            self.atoms(parts[2], yes, out);
+                        }
+                    }
+                    b"==" | b"!=" => {
+                        let same = (operator == b"==") == yes;
+                        if let Some(local) = self.read(parts[0]) {
+                            if self.kind(parts[2]) == NodeKind::Literal {
+                                let test = u64::from(self.name(parts[2]));
+                                out.push(Atom { local: local as u32, test, holds: same });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            NodeKind::Is if parts.len() == 2 => {
+                if let Some(local) = self.read(parts[0]) {
+                    let mut pattern = parts[1];
+                    let mut holds = yes;
+                    while let Some(&inner) = self.parts(pattern).first() {
+                        match self.kind(inner) {
+                            NodeKind::NotPattern => holds = !holds,
+                            NodeKind::Pattern => {}
+                            _ => break,
+                        }
+                        pattern = inner;
+                    }
+                    if let Some(&tested) = self.parts(pattern).first() {
+                        let test = match self.kind(tested) {
+                            NodeKind::TypePattern => {
+                                let hint = self.child(tested, NodeKind::Hint);
+                                let wanted = hint.map_or(ANY, |hint| self.hint(hint, self.class, self.member));
+                                (1 << 32) | u64::from(wanted)
+                            }
+                            NodeKind::Literal => u64::from(self.name(tested)),
+                            _ => return,
+                        };
+                        out.push(Atom { local: local as u32, test, holds });
+                    }
+                }
+            }
+            NodeKind::ConstantAccess => {
+                if let Some(local) = self.read(condition) {
+                    out.push(Atom { local: local as u32, test: u64::MAX, holds: yes });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Says when `condition` contradicts, or only repeats, what the conditions above it say.
+    fn paradox(&mut self, condition: At) {
+        let mut atoms = Vec::new();
+        self.atoms(condition, true, &mut atoms);
+        for atom in &atoms {
+            for known in &self.known {
+                if known.local == atom.local && known.test == atom.test {
+                    let code = if known.holds == atom.holds { "redundant-condition" } else { "impossible-condition" };
+                    self.report.found.push(Found { file: condition.file, row: condition.row, code });
+
+                    return;
+                }
+            }
+        }
+    }
+
+    fn assume(&mut self, condition: At, yes: bool) {
+        let mut atoms = Vec::new();
+        self.atoms(condition, yes, &mut atoms);
+        for atom in &atoms {
+            let local = atom.local as usize;
+            let current = self.now.types[local];
+            if atom.test >> 32 == 1 {
+                let wanted = atom.test as u32;
+                self.now.types[local] = if atom.holds { wanted } else { self.types.without(current, wanted) };
+            } else if atom.test != u64::MAX && self.text(atom.test as u32) == b"null" {
+                self.now.types[local] = if atom.holds { NULL } else { self.types.without(current, NULL) };
+            }
+        }
+        self.known.extend(atoms);
+    }
+
+    /// Forgets what was known of a local once it is assigned.
+    fn assigned(&mut self, local: usize) {
+        self.known.retain(|atom| atom.local as usize != local);
+    }
+
+    fn condition(&mut self, at: At) {
+        let value = self.value(at, BOOL);
+        if value != BOOL && value != ANY && value != NEVER {
+            self.found("condition-type", at);
+        }
+        self.paradox(at);
+    }
+
+    // ---- statements
+
+    fn statement(&mut self, at: At) {
+        let parts = self.parts(at);
+        match self.kind(at) {
+            NodeKind::Block => {
+                let count = self.locals.len();
+                let known = self.known.len();
+                for one in parts {
+                    if self.now.dead {
+                        break;
+                    }
+                    self.statement(one);
+                }
+                self.leave(count);
+                self.known.truncate(known);
+            }
+            NodeKind::ExpressionStatement => {
+                for one in parts {
+                    self.value(one, ANY);
+                }
+            }
+            NodeKind::LocalDeclaration => self.declaration(&parts),
+            NodeKind::Return => {
+                match parts.first() {
+                    Some(&returned) => {
+                        let value = self.value(returned, self.returns);
+                        if let Some(all) = self.lambda {
+                            self.lambda = Some(self.types.unite(all, value));
+                        } else if self.returns == VOID && value != VOID {
+                            self.found("invalid-return-statement", at);
+                        } else {
+                            let returns = self.returns;
+                            self.take(value, returns, at, "invalid-return-statement", "nullable-return-statement");
+                        }
+                    }
+                    None if self.returns != VOID && self.lambda.is_none() => {
+                        self.found("invalid-return-statement", at);
+                    }
+                    None => {}
+                }
+                self.now.dead = true;
+            }
+            NodeKind::If => self.branch(&parts),
+            NodeKind::While | NodeKind::DoWhile | NodeKind::For | NodeKind::ForOf => self.repeat(at, &parts),
+            NodeKind::Try => {
+                let before = self.now.clone();
+                for &one in &parts {
+                    match self.kind(one) {
+                        NodeKind::Block => self.statement(one),
+                        _ => {
+                            let after = self.now.clone();
+                            self.restore(&before);
+                            self.merge(&after);
+                            let count = self.locals.len();
+                            let caught = self.child(one, NodeKind::DirectVariable);
+                            let hint = self.child(one, NodeKind::Hint);
+                            if let Some(caught) = caught {
+                                let wanted = hint.map_or(ANY, |hint| self.hint(hint, self.class, self.member));
+                                let called = self.name(caught);
+                                self.declare(called, wanted, wanted);
+                            }
+                            if let Some(block) = self.child(one, NodeKind::Block) {
+                                self.statement(block);
+                            }
+                            self.leave(count);
+                            self.merge(&after);
+                        }
+                    }
+                }
+            }
+            NodeKind::Break => {
+                if let Some(taken) = self.breaks.last_mut() {
+                    match taken {
+                        Some(taken) => {
+                            for (mine, &theirs) in taken.types.iter_mut().zip(&self.now.types) {
+                                *mine = self.types.unite(*mine, theirs);
+                            }
+                        }
+                        None => *taken = Some(self.now.clone()),
+                    }
+                }
+                self.now.dead = true;
+            }
+            NodeKind::Continue => self.now.dead = true,
+            NodeKind::Yield => {
+                for one in parts {
+                    for inner in self.parts(one) {
+                        self.value(inner, ANY);
+                    }
+                }
+            }
+            _ => {
+                self.value(at, ANY);
+            }
+        }
+    }
+
+    fn declaration(&mut self, parts: &[At]) {
+        let mut wanted = None;
+        let mut target = None;
+        let mut value = None;
+        for &part in parts {
+            match self.kind(part) {
+                NodeKind::Hint => wanted = Some(self.hint(part, self.class, self.member)),
+                NodeKind::LocalTarget => target = Some(part),
+                NodeKind::Modifier => {}
+                _ => value = Some(part),
+            }
+        }
+        let got = value.map(|value| (value, self.value(value, wanted.unwrap_or(ANY))));
+        if let (Some(wanted), Some((value, got))) = (wanted, got) {
+            self.take(got, wanted, value, "assignment-type", "assignment-type");
+        }
+        let got = got.map_or(NEVER, |one| one.1);
+        let declared = wanted.unwrap_or(got);
+        let Some(target) = target else {
+            return;
+        };
+        let Some(&named) = self.parts(target).first() else {
+            return;
+        };
+        if self.kind(named) == NodeKind::LocalUnpack {
+            for (number, one) in self.parts(named).into_iter().enumerate() {
+                let element = self.types.argument(declared, number);
+                let called = self.name(one);
+                self.declare(called, element, element);
+            }
+        } else {
+            let called = self.name(named);
+            self.declare(called, declared, if value.is_some() { got } else { declared });
+        }
+    }
+
+    fn branch(&mut self, parts: &[At]) {
+        let Some(&condition) = parts.first() else {
+            return;
+        };
+        let count = self.locals.len();
+        self.condition(condition);
+        let before = self.now.clone();
+        let known = self.known.len();
+        self.assume(condition, true);
+        let mut otherwise = None;
+        if let Some(body) = parts.get(1).and_then(|&body| self.parts(body).first().copied()) {
+            for part in self.parts(body) {
+                match self.kind(part) {
+                    NodeKind::IfStatementBodyElseClause => otherwise = Some(part),
+                    _ => self.statement(part),
+                }
+            }
+        }
+        let then = self.now.clone();
+        self.restore(&before);
+        self.known.truncate(known);
+        self.assume(condition, false);
+        if let Some(otherwise) = otherwise {
+            for part in self.parts(otherwise) {
+                self.statement(part);
+            }
+        }
+        self.merge(&then);
+        // What the condition says holds no further once both branches reach here.
+        if !then.dead {
+            self.known.truncate(known);
+        }
+        self.leave(count);
+    }
+
+    /// A loop of any kind: its condition, its own locals, its body.
+    fn repeat(&mut self, at: At, parts: &[At]) {
+        let count = self.locals.len();
+        let known = self.known.len();
+        // A local the loop assigns reads as declared from the loop's start.
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        for row in at.row + 1..end {
+            let one = At { file: at.file, row };
+            if matches!(self.kind(one), NodeKind::Assignment | NodeKind::UnaryPostfix) {
+                if let Some(local) = self.parts(one).first().and_then(|&target| self.read(target)) {
+                    self.now.types[local] = self.locals[local].declared;
+                    self.assigned(local);
+                }
+            }
+        }
+        let mut condition = None;
+        let mut body = None;
+        let mut steps = Vec::new();
+        for &part in parts {
+            match self.kind(part) {
+                NodeKind::LocalDeclaration => self.statement(part),
+                NodeKind::ForOfTarget => {}
+                NodeKind::ForBody | NodeKind::WhileBody | NodeKind::Block => body = Some(part),
+                _ if self.kind(at) == NodeKind::ForOf => {
+                    let over = self.value(part, ANY);
+                    if self.types.holds(over, NULL) {
+                        self.found("possible-null-access", part);
+                    }
+                    let over = self.types.without(over, NULL);
+                    let element = self.element(over, part);
+                    if let Some(target) = self.child(at, NodeKind::ForOfTarget) {
+                        self.targets(target, element);
+                    }
+                }
+                NodeKind::Assignment | NodeKind::UnaryPostfix => steps.push(part),
+                _ => condition = Some(part),
+            }
+        }
+        if let Some(condition) = condition {
+            self.condition(condition);
+        }
+        let before = self.now.clone();
+        if let Some(condition) = condition {
+            self.assume(condition, true);
+        }
+        self.breaks.push(None);
+        if let Some(body) = body {
+            if self.kind(body) == NodeKind::Block {
+                self.statement(body);
+            } else {
+                for part in self.parts(body) {
+                    self.statement(part);
+                }
+            }
+        }
+        for step in steps {
+            self.value(step, ANY);
+        }
+        let broken = self.breaks.pop().flatten();
+        self.restore(&before);
+        self.known.truncate(known);
+        if let Some(broken) = broken {
+            self.merge(&broken);
+        }
+        self.leave(count);
+    }
+
+    fn element(&mut self, over: TypeId, at: At) -> TypeId {
+        match self.types.shape(over) {
+            Shape::List | Shape::Set | Shape::Iterable => self.types.argument(over, 0),
+            Shape::Map => {
+                let both = [self.types.argument(over, 0), self.types.argument(over, 1)];
+
+                self.types.make(Shape::Tuple, 0, &both)
+            }
+            Shape::Class => {
+                for above in self.above(over) {
+                    if matches!(self.types.shape(above), Shape::Iterable | Shape::Class) {
+                        return self.element(above, at);
+                    }
+                }
+
+                self.unknown("an element of a class")
+            }
+            Shape::Int | Shape::Float | Shape::Bool | Shape::Null => {
+                self.found("not-iterable", at);
+
+                ANY
+            }
+            _ => self.unknown("an element of another type"),
+        }
+    }
+
+    fn targets(&mut self, target: At, element: TypeId) {
+        let Some(&written) = self.parts(target).first() else {
+            return;
+        };
+        if self.kind(written) == NodeKind::ForOfUnpackTarget {
+            for (number, one) in self.parts(written).into_iter().enumerate() {
+                let part = self.types.argument(element, number);
+                if let Some(named) = self.child(one, NodeKind::LocalIdentifier) {
+                    let called = self.name(named);
+                    self.declare(called, part, part);
+                }
+            }
+        } else if let Some(named) = self.child(written, NodeKind::LocalIdentifier) {
+            let called = self.name(named);
+            self.declare(called, element, element);
+        }
+    }
+
+    // ---- expressions
+
+    fn value(&mut self, at: At, wanted: TypeId) -> TypeId {
+        self.report.expressions += 1;
+        let parts = self.parts(at);
+        match self.kind(at) {
+            NodeKind::Literal => match self.text(self.name(at)) {
+                b"true" | b"false" => BOOL,
+                b"null" => NULL,
+                _ => ANY,
+            },
+            NodeKind::LiteralInteger => INT,
+            NodeKind::LiteralFloat => FLOAT,
+            NodeKind::LiteralString => TEXT,
+            NodeKind::CompositeString => {
+                let end = self.tables.files[at.file as usize][at.row as usize].end;
+                let mut row = at.row + 1;
+                while row < end {
+                    let one = At { file: at.file, row };
+                    if self.kind(one) == NodeKind::BracedExpressionStringPart {
+                        for inner in self.parts(one) {
+                            self.value(inner, ANY);
+                        }
+                        row = self.tables.files[at.file as usize][row as usize].end;
+                    } else {
+                        row += 1;
+                    }
+                }
+
+                TEXT
+            }
+            NodeKind::ConstantAccess => {
+                let full = parts.first().map_or(0, |&one| self.name(one));
+                let short = self.short_name(full);
+                if let Some(local) = self.local(short) {
+                    return self.now.types[local];
+                }
+                if self.text(short) == b"this" {
+                    return self.this;
+                }
+                if self.class_named(full).is_some() {
+                    return self.unknown("a class as a value");
+                }
+                self.found("undefined-variable", at);
+
+                ANY
+            }
+            NodeKind::Parenthesized => parts.first().map_or(ANY, |&one| self.value(one, wanted)),
+            NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess => self.property(at, &parts),
+            NodeKind::MethodCall | NodeKind::NullSafeMethodCall => self.call(at, &parts, wanted),
+            NodeKind::FunctionCall => self.function(at, &parts),
+            NodeKind::Instantiation => self.instantiation(at, &parts, wanted),
+            NodeKind::ArrayAccess if parts.len() == 2 => {
+                let mut of = self.value(parts[0], ANY);
+                if self.types.holds(of, NULL) {
+                    self.found("possible-null-access", at);
+                    of = self.types.without(of, NULL);
+                }
+                match self.types.shape(of) {
+                    Shape::List => {
+                        let index = self.value(parts[1], INT);
+                        self.take(index, INT, parts[1], "invalid-index", "invalid-index");
+
+                        self.types.argument(of, 0)
+                    }
+                    Shape::Map => {
+                        let key = self.types.argument(of, 0);
+                        let index = self.value(parts[1], key);
+                        self.take(index, key, parts[1], "invalid-index", "invalid-index");
+                        let held = self.types.argument(of, 1);
+
+                        self.types.unite(held, NULL)
+                    }
+                    _ => {
+                        self.value(parts[1], ANY);
+
+                        self.unknown("an index of another type")
+                    }
+                }
+            }
+            NodeKind::Array => self.array(&parts, wanted),
+            NodeKind::Binary => self.binary(at, &parts, wanted),
+            NodeKind::UnaryPrefix if parts.len() == 2 => {
+                let operator = self.text(self.name(parts[0])).to_vec();
+                let value = self.value(parts[1], ANY);
+                match operator.as_slice() {
+                    b"!" => {
+                        if value != BOOL && value != ANY {
+                            self.found("condition-type", parts[1]);
+                        }
+
+                        BOOL
+                    }
+                    b"-" | b"++" | b"--" => {
+                        if !matches!(value, INT | FLOAT | ANY) {
+                            self.found("invalid-operand", at);
+                        }
+
+                        value
+                    }
+                    _ => value,
+                }
+            }
+            NodeKind::UnaryPostfix => {
+                let value = parts.first().map_or(ANY, |&one| self.value(one, ANY));
+                if !matches!(value, INT | FLOAT | ANY) {
+                    self.found("invalid-operand", at);
+                }
+
+                value
+            }
+            NodeKind::Conditional if parts.len() == 3 => {
+                self.condition(parts[0]);
+                let before = self.now.clone();
+                let known = self.known.len();
+                self.assume(parts[0], true);
+                let then = self.value(parts[1], wanted);
+                let after = self.now.clone();
+                self.restore(&before);
+                self.known.truncate(known);
+                self.assume(parts[0], false);
+                let otherwise = self.value(parts[2], wanted);
+                self.known.truncate(known);
+                self.merge(&after);
+
+                self.types.unite(then, otherwise)
+            }
+            NodeKind::Is if parts.len() == 2 => {
+                self.value(parts[0], ANY);
+                let pattern = parts[1];
+                let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
+                for row in pattern.row + 1..end {
+                    let one = At { file: pattern.file, row };
+                    if self.kind(one) == NodeKind::TypePattern {
+                        if let (Some(hint), Some(bound)) =
+                            (self.child(one, NodeKind::Hint), self.child(one, NodeKind::LocalIdentifier))
+                        {
+                            let wanted = self.hint(hint, self.class, self.member);
+                            let called = self.name(bound);
+                            self.declare(called, wanted, wanted);
+                        }
+                    }
+                }
+
+                BOOL
+            }
+            NodeKind::As if parts.len() == 2 => {
+                self.value(parts[0], ANY);
+                let tested = self.hint(parts[1], self.class, self.member);
+
+                self.types.unite(tested, NULL)
+            }
+            NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
+            NodeKind::Throw => {
+                for one in parts {
+                    self.value(one, ANY);
+                }
+                self.now.dead = true;
+
+                NEVER
+            }
+            NodeKind::ArrowFunction | NodeKind::Closure => self.lambda(&parts, wanted),
+            NodeKind::PatternMatch => {
+                let Some((&matched, arms)) = parts.split_first() else {
+                    return ANY;
+                };
+                self.value(matched, ANY);
+                let before = self.now.clone();
+                let mut all = NEVER;
+                for &arm in arms {
+                    for inner in self.parts(arm) {
+                        self.restore(&before);
+                        for part in self.parts(inner) {
+                            if self.kind(part) == NodeKind::PatternMatchArmBody {
+                                for body in self.parts(part) {
+                                    let value = self.value(body, wanted);
+                                    all = self.types.unite(all, value);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.restore(&before);
+
+                all
+            }
+            NodeKind::TypeOf => self.unknown("a type as a value"),
+            _ => {
+                for one in parts {
+                    self.value(one, ANY);
+                }
+
+                self.unknown("another node")
+            }
+        }
+    }
+
+    fn assignment(&mut self, parts: &[At]) -> TypeId {
+        let (target, value) = (parts[0], parts[2]);
+        let operator = self.text(self.name(parts[1])).to_vec();
+        let (wanted, local) = match self.read(target) {
+            Some(local) => (self.locals[local].declared, Some(local)),
+            None => (self.value(target, ANY), None),
+        };
+        let got = self.value(value, wanted);
+        let code = if self.kind(target) == NodeKind::PropertyAccess {
+            "invalid-property-assignment-value"
+        } else {
+            "assignment-type"
+        };
+        match operator.as_slice() {
+            b"=" | b"??=" => self.take(got, wanted, value, code, code),
+            _ => {
+                let current = local.map_or(wanted, |local| self.now.types[local]);
+                if self.types.holds(current, NULL) || self.types.holds(got, NULL) {
+                    self.found("invalid-operand", value);
+                }
+            }
+        }
+        if let Some(local) = local {
+            if operator == b"=" {
+                self.now.types[local] = if self.fits(got, wanted) { got } else { wanted };
+            }
+            self.assigned(local);
+        }
+
+        got
+    }
+
+    fn binary(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
+        if parts.len() != 3 {
+            return ANY;
+        }
+        let operator = self.text(self.name(parts[1])).to_vec();
+        match operator.as_slice() {
+            b"&&" | b"||" => {
+                self.condition(parts[0]);
+                let before = self.now.clone();
+                let known = self.known.len();
+                self.assume(parts[0], operator == b"&&");
+                self.condition(parts[2]);
+                self.restore(&before);
+                self.known.truncate(known);
+
+                BOOL
+            }
+            b"==" | b"!=" => {
+                self.value(parts[0], ANY);
+                self.value(parts[2], ANY);
+
+                BOOL
+            }
+            b"??" => {
+                let left = self.value(parts[0], wanted);
+                let left = self.types.without(left, NULL);
+                let right = self.value(parts[2], if wanted == ANY { left } else { wanted });
+
+                self.types.unite(left, right)
+            }
+            _ => {
+                let left = self.value(parts[0], ANY);
+                let right = self.value(parts[2], ANY);
+                if self.types.holds(left, NULL) || self.types.holds(right, NULL) {
+                    self.found("invalid-operand", at);
+
+                    return ANY;
+                }
+                if matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=") {
+                    return BOOL;
+                }
+                if operator == b"<=>" {
+                    return INT;
+                }
+                match (left, right) {
+                    (INT, INT) => INT,
+                    (INT | FLOAT, INT | FLOAT) => FLOAT,
+                    (TEXT, TEXT) if operator == b"+" => TEXT,
+                    (ANY, _) | (_, ANY) => ANY,
+                    _ if self.types.shape(left) == Shape::Class => self.unknown("a class's operator"),
+                    _ => {
+                        self.found("invalid-operand", at);
+
+                        ANY
+                    }
+                }
+            }
+        }
+    }
+
+    fn array(&mut self, parts: &[At], wanted: TypeId) -> TypeId {
+        let wanted = self.types.without(wanted, NULL);
+        let shape = self.types.shape(wanted);
+        if shape == Shape::Tuple {
+            let all: Vec<TypeId> = parts
+                .iter()
+                .enumerate()
+                .map(|(number, &one)| {
+                    let asked = self.types.argument(wanted, number);
+                    self.parts(one)
+                        .first()
+                        .copied()
+                        .and_then(|element| self.parts(element).first().copied())
+                        .map_or(ANY, |value| self.value(value, asked))
+                })
+                .collect();
+
+            return self.types.make(Shape::Tuple, 0, &all);
+        }
+        let (mut keys, mut values) = (NEVER, NEVER);
+        let asked_key = if shape == Shape::Map { self.types.argument(wanted, 0) } else { ANY };
+        let asked_value = match shape {
+            Shape::Map => self.types.argument(wanted, 1),
+            Shape::List | Shape::Set | Shape::Iterable => self.types.argument(wanted, 0),
+            _ => ANY,
+        };
+        let mut keyed = false;
+        for &one in parts {
+            let Some(&element) = self.parts(one).first() else {
+                continue;
+            };
+            let inner = self.parts(element);
+            match (self.kind(element), inner.as_slice()) {
+                (NodeKind::KeyValueArrayElement, &[key, value]) => {
+                    keyed = true;
+                    let key = self.value(key, asked_key);
+                    let value = self.value(value, asked_value);
+                    keys = self.types.unite(keys, key);
+                    values = self.types.unite(values, value);
+                }
+                (NodeKind::VariadicArrayElement, &[spread]) => {
+                    let spread = self.value(spread, wanted);
+                    let held = if self.types.shape(spread) == Shape::Map {
+                        keyed = true;
+                        let key = self.types.argument(spread, 0);
+                        keys = self.types.unite(keys, key);
+                        self.types.argument(spread, 1)
+                    } else {
+                        self.types.argument(spread, 0)
+                    };
+                    values = self.types.unite(values, held);
+                }
+                (_, &[value]) => {
+                    let value = self.value(value, asked_value);
+                    values = self.types.unite(values, value);
+                }
+                _ => {}
+            }
+        }
+        if asked_value != ANY && self.fits(values, asked_value) {
+            values = asked_value;
+        }
+        if keyed || shape == Shape::Map {
+            if asked_key != ANY && self.fits(keys, asked_key) {
+                keys = asked_key;
+            }
+
+            return self.types.make(Shape::Map, 0, &[keys, values]);
+        }
+
+        self.types.make(if shape == Shape::Set { Shape::Set } else { Shape::List }, 0, &[values])
+    }
+
+    /// The class the row before a `.` names, when it names one rather than a value.
+    fn static_target(&mut self, at: At) -> Option<TypeId> {
+        if self.kind(at) != NodeKind::ConstantAccess {
+            return None;
+        }
+        let full = self.parts(at).first().map_or(0, |&one| self.name(one));
+        let short = self.short_name(full);
+        if self.local(short).is_some() || self.text(short) == b"this" {
+            return None;
+        }
+        match self.text(short) {
+            b"string" => return Some(TEXT),
+            b"int" => return Some(INT),
+            b"float" => return Some(FLOAT),
+            _ => {}
+        }
+        let class = self.class_named(full)?;
+
+        Some(self.instance(class))
+    }
+
+    /// The member `called` of `of`, with the type arguments `of` gives it.
+    fn find(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
+        if self.types.shape(of) != Shape::Class {
+            return None;
+        }
+        let class = self.types.all[of as usize].key;
+        if let Some(&member) = self.declarations.classes[class as usize].members.get(&called) {
+            let mut given = Given::new();
+            self.own(of, &mut given);
+
+            return Some((member, given));
+        }
+
+        self.above(of).into_iter().find_map(|above| self.find(above, called))
+    }
+
+    fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
+        let candidates = self.declarations.extensions.get(&called)?.clone();
+        for member in candidates {
+            let owner = &self.declarations.members[member as usize];
+            let (receiver, class) = (owner.extends, owner.class);
+            let Some(receiver) = receiver else {
+                continue;
+            };
+            let receiver = self.hint(receiver, class, member);
+            let mut given = Given::new();
+            self.learn(receiver, of, &mut given);
+            let taken = self.apply(receiver, &given);
+            if self.fits(of, taken) {
+                return Some((member, given));
+            }
+        }
+
+        None
+    }
+
+    /// What stands before a member's name: its type, whether a class was named, and whether `?.` guards it.
+    fn receiver(&mut self, at: At, before: At, guarded: bool) -> (TypeId, bool, bool) {
+        if let Some(named) = self.static_target(before) {
+            return (named, true, false);
+        }
+        let mut of = self.value(before, ANY);
+        let nullable = self.types.holds(of, NULL);
+        if nullable {
+            if !guarded {
+                self.found("possible-null-access", at);
+            }
+            of = self.types.without(of, NULL);
+        }
+
+        (of, false, nullable && guarded)
+    }
+
+    fn property(&mut self, at: At, parts: &[At]) -> TypeId {
+        if parts.len() != 2 {
+            return ANY;
+        }
+        let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
+        let (of, named, optional) = self.receiver(at, parts[0], guarded);
+        let called = self.name(parts[1]);
+        let Some((member, given)) = self.find(of, called) else {
+            if self.types.shape(of) == Shape::Class {
+                self.found(if named { "non-existent-constant" } else { "non-existent-property" }, at);
+
+                return ANY;
+            }
+
+            return self.unknown("a property of another type");
+        };
+        if self.declarations.members[member as usize].private
+            && self.declarations.members[member as usize].class != self.class
+        {
+            self.found("private-member", at);
+        }
+        let value = self.value_of(member);
+        let value = self.apply(value, &given);
+
+        if optional { self.types.unite(value, NULL) } else { value }
+    }
+
+    /// The arguments of a call of `member`, checked against its parameters.
+    fn given(&mut self, member: u32, arguments: Option<At>, given: &mut Given, at: At) {
+        let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
+        let count = self.declarations.members[member as usize].parameters.len();
+        let mut had = vec![false; count];
+        let mut position = 0;
+        for argument in written {
+            let inner = self.parts(argument);
+            let (slot, value) = match (self.kind(argument), inner.as_slice()) {
+                (NodeKind::NamedArgument, &[named, value]) => {
+                    let called = self.name(named);
+                    let slot =
+                        self.declarations.members[member as usize].parameters.iter().position(|one| one.name == called);
+                    if slot.is_none() {
+                        self.found("invalid-named-argument", argument);
+                    }
+                    (slot, value)
+                }
+                (_, &[value]) => {
+                    let slot = (position < count).then_some(position);
+                    if position == count {
+                        self.found("too-many-arguments", at);
+                    }
+                    position += 1;
+                    (slot, value)
+                }
+                _ => continue,
+            };
+            let Some(slot) = slot else {
+                self.value(value, ANY);
+                continue;
+            };
+            had[slot] = true;
+            let parameter = self.parameter_of(member, slot);
+            let wanted = self.apply(parameter, given);
+            let got = self.value(value, wanted);
+            self.learn(parameter, got, given);
+            let wanted = self.apply(parameter, given);
+            self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
+        }
+        let missing = self.declarations.members[member as usize]
+            .parameters
+            .iter()
+            .zip(&had)
+            .any(|(parameter, &had)| !had && !parameter.default);
+        if missing {
+            self.found("too-few-arguments", at);
+        }
+    }
+
+    /// Types the arguments of a call whose parameters nothing names.
+    fn loose(&mut self, arguments: Option<At>) {
+        for argument in arguments.map(|list| self.parts(list)).unwrap_or_default() {
+            if let Some(&value) = self.parts(argument).last() {
+                self.value(value, ANY);
+            }
+        }
+    }
+
+    fn call(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
+        if parts.len() < 2 {
+            return ANY;
+        }
+        let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
+        let (of, named, optional) = self.receiver(at, parts[0], guarded);
+        let called = self.name(parts[1]);
+        let arguments = self.child(at, NodeKind::ArgumentList);
+        let Some((member, mut given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
+            self.loose(arguments);
+            if self.types.shape(of) == Shape::Class {
+                self.found("non-existent-method", at);
+
+                return ANY;
+            }
+
+            return self.unknown("a method of another type");
+        };
+        let owner = &self.declarations.members[member as usize];
+        let (private, class, sort) = (owner.private, owner.class, owner.sort);
+        if private && class != self.class {
+            self.found("private-member", at);
+        }
+        if sort != Sort::Method && sort != Sort::Case {
+            let value = self.value_of(member);
+            let value = self.apply(value, &given);
+            self.loose(arguments);
+
+            return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
+        }
+        if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
+            for (number, hint) in self.parts(list).into_iter().enumerate() {
+                let argument = self.hint(hint, self.class, self.member);
+                let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
+                given.push((parameter, argument));
+            }
+        }
+        let returned = self.value_of(member);
+        if wanted != ANY && named {
+            self.learn(returned, wanted, &mut given);
+        }
+        self.given(member, arguments, &mut given, at);
+        let value = self.apply(returned, &given);
+        if value == NEVER {
+            self.now.dead = true;
+        }
+
+        if optional && value != VOID { self.types.unite(value, NULL) } else { value }
+    }
+
+    fn function(&mut self, at: At, parts: &[At]) -> TypeId {
+        let Some(&named) = parts.first() else {
+            return ANY;
+        };
+        let arguments = self.child(at, NodeKind::ArgumentList);
+        let full = self.name(named);
+        let short = self.short_name(full);
+        if let Some(local) = self.local(short) {
+            let value = self.now.types[local];
+            self.loose(arguments);
+
+            return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
+        }
+        let Some((taken, returned)) = native(self.text(short)) else {
+            self.loose(arguments);
+
+            return self.unknown("a function whose types nothing declares");
+        };
+        for (number, argument) in arguments.map(|list| self.parts(list)).unwrap_or_default().into_iter().enumerate() {
+            if let Some(&value) = self.parts(argument).last() {
+                let asked = taken.get(number).copied().unwrap_or(ANY);
+                let got = self.value(value, asked);
+                self.take(got, asked, value, "invalid-argument", "possibly-null-argument");
+            }
+        }
+
+        returned
+    }
+
+    fn instantiation(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
+        let arguments = self.child(at, NodeKind::ArgumentList);
+        let written = parts
+            .first()
+            .copied()
+            .filter(|&one| matches!(self.kind(one), NodeKind::Identifier | NodeKind::ConstantAccess));
+        let class = match written {
+            Some(named) => {
+                let full = self.name(named);
+                self.class_named(full)
+            }
+            None => {
+                let wanted = self.types.without(wanted, NULL);
+                (self.types.shape(wanted) == Shape::Class).then(|| self.types.all[wanted as usize].key)
+            }
+        };
+        let Some(class) = class else {
+            self.loose(arguments);
+
+            return self.unknown("a construction of an undeclared class");
+        };
+        let mut given = Given::new();
+        if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
+            for (number, hint) in self.parts(list).into_iter().enumerate() {
+                let argument = self.hint(hint, self.class, self.member);
+                let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | number as u32, &[]);
+                given.push((parameter, argument));
+            }
+        }
+        let instance = self.instance(class);
+        let called = self.declarations.classes[class as usize].name;
+        let short = self.short_name(called);
+        match self.find(instance, short) {
+            Some((constructor, _)) => self.given(constructor, arguments, &mut given, at),
+            None => self.loose(arguments),
+        }
+
+        self.apply(instance, &given)
+    }
+
+    fn lambda(&mut self, parts: &[At], wanted: TypeId) -> TypeId {
+        let count = self.locals.len();
+        let before = self.now.clone();
+        let wanted = self.types.without(wanted, NULL);
+        let typed = self.types.shape(wanted) == Shape::Function;
+        let mut taken = vec![ANY];
+        let mut body = None;
+        for &part in parts {
+            if self.kind(part) == NodeKind::FunctionLikeParameterList {
+                for (number, parameter) in self.parts(part).into_iter().enumerate() {
+                    let written = self.child(parameter, NodeKind::Hint);
+                    let type_of = match written {
+                        Some(hint) => self.hint(hint, self.class, self.member),
+                        None if typed => self.types.argument(wanted, number + 1),
+                        None => self.unknown("a lambda's parameter nothing types"),
+                    };
+                    if let Some(named) = self.child(parameter, NodeKind::DirectVariable) {
+                        let called = self.name(named);
+                        self.declare(called, type_of, type_of);
+                    }
+                    taken.push(type_of);
+                }
+            } else {
+                body = Some(part);
+            }
+        }
+        let returns = if typed { self.types.argument(wanted, 0) } else { ANY };
+        if let Some(body) = body {
+            if self.kind(body) == NodeKind::Block {
+                let outer = self.lambda.replace(NEVER);
+                self.statement(body);
+                taken[0] = self.lambda.take().unwrap_or(VOID);
+                self.lambda = outer;
+            } else {
+                taken[0] = self.value(body, returns);
+            }
+        }
+        self.leave(count);
+        self.restore(&before);
+
+        self.types.make(Shape::Function, 0, &taken)
+    }
+}

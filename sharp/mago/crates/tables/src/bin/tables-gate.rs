@@ -30,15 +30,16 @@ fn main() -> std::io::Result<()> {
     }
 
     if std::env::var_os("TABLES_DUMP").is_some() {
-        let mut texts = vec![String::new(); tables.names.len() + 1];
-        for (text, name) in tables.names.iter() {
-            texts[name as usize] = String::from_utf8_lossy(text).into_owned();
-        }
         for rows in &tables.files {
             let mut ends: Vec<u32> = Vec::new();
             for (number, row) in rows.iter().enumerate() {
                 ends.retain(|&end| end > number as u32);
-                println!("{}{:?} {}", " ".repeat(ends.len()), row.kind, texts[row.name as usize]);
+                println!(
+                    "{}{:?} {}",
+                    " ".repeat(ends.len()),
+                    row.kind,
+                    String::from_utf8_lossy(tables.names.text(row.name))
+                );
                 ends.push(row.end);
             }
         }
@@ -51,6 +52,24 @@ fn main() -> std::io::Result<()> {
         tables.declarations.len(),
         tables.names.len()
     );
+
+    let report = mago_tables::check::check(&mut tables);
+    println!(
+        "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
+        report.bodies,
+        report.expressions,
+        report.unknown,
+        report.types,
+        report.found.len()
+    );
+    let mut codes = std::collections::BTreeMap::new();
+    for found in &report.found {
+        *codes.entry(found.code).or_insert(0usize) += 1;
+    }
+    println!("{codes:?}");
+    if std::env::var_os("TABLES_UNKNOWN").is_some() {
+        println!("{:?}", report.why);
+    }
 
     Ok(())
 }

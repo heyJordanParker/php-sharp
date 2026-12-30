@@ -1,0 +1,146 @@
+//! Types as numbers: equal types are equal numbers, and each question about two of them is answered once.
+
+use std::collections::HashMap;
+
+pub type TypeId = u32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Shape {
+    Never,
+    Null,
+    Void,
+    Bool,
+    Int,
+    Float,
+    Text,
+    Any,
+    Object,
+    /// Its key is the class's number.
+    Class,
+    List,
+    Map,
+    Set,
+    Iterable,
+    Tuple,
+    /// Its first argument is what it returns, and the rest what it takes.
+    Function,
+    Union,
+    /// Its key is the type parameter's number.
+    Parameter,
+}
+
+pub const NEVER: TypeId = 0;
+pub const NULL: TypeId = 1;
+pub const VOID: TypeId = 2;
+pub const BOOL: TypeId = 3;
+pub const INT: TypeId = 4;
+pub const FLOAT: TypeId = 5;
+pub const TEXT: TypeId = 6;
+pub const ANY: TypeId = 7;
+pub const OBJECT: TypeId = 8;
+
+#[derive(Clone)]
+pub struct Type {
+    pub shape: Shape,
+    pub key: u32,
+    pub arguments: Box<[TypeId]>,
+}
+
+pub struct Types {
+    pub all: Vec<Type>,
+    numbers: HashMap<(Shape, u32, Box<[TypeId]>), TypeId>,
+}
+
+impl Default for Types {
+    fn default() -> Self {
+        let mut types = Types { all: Vec::new(), numbers: HashMap::new() };
+        for shape in [
+            Shape::Never,
+            Shape::Null,
+            Shape::Void,
+            Shape::Bool,
+            Shape::Int,
+            Shape::Float,
+            Shape::Text,
+            Shape::Any,
+            Shape::Object,
+        ] {
+            types.make(shape, 0, &[]);
+        }
+
+        types
+    }
+}
+
+impl Types {
+    pub fn make(&mut self, shape: Shape, key: u32, arguments: &[TypeId]) -> TypeId {
+        let wanted = (shape, key, Box::from(arguments));
+        if let Some(&number) = self.numbers.get(&wanted) {
+            return number;
+        }
+
+        let number = self.all.len() as TypeId;
+        self.all.push(Type { shape, key, arguments: wanted.2.clone() });
+        self.numbers.insert(wanted, number);
+
+        number
+    }
+
+    pub fn shape(&self, of: TypeId) -> Shape {
+        self.all[of as usize].shape
+    }
+
+    pub fn argument(&self, of: TypeId, at: usize) -> TypeId {
+        self.all[of as usize].arguments.get(at).copied().unwrap_or(ANY)
+    }
+
+    pub fn unite(&mut self, left: TypeId, right: TypeId) -> TypeId {
+        if left == right || right == NEVER {
+            return left;
+        }
+        if left == NEVER {
+            return right;
+        }
+
+        let mut members = Vec::new();
+        for side in [left, right] {
+            match self.shape(side) {
+                Shape::Union => members.extend_from_slice(&self.all[side as usize].arguments),
+                _ => members.push(side),
+            }
+        }
+        members.sort_unstable();
+        members.dedup();
+        if members.contains(&ANY) {
+            if !members.contains(&NULL) {
+                return ANY;
+            }
+            members = vec![NULL, ANY];
+        }
+
+        match members.as_slice() {
+            [one] => *one,
+            _ => self.make(Shape::Union, 0, &members),
+        }
+    }
+
+    pub fn holds(&self, of: TypeId, member: TypeId) -> bool {
+        of == member || (self.shape(of) == Shape::Union && self.all[of as usize].arguments.contains(&member))
+    }
+
+    pub fn without(&mut self, of: TypeId, member: TypeId) -> TypeId {
+        if of == member {
+            return NEVER;
+        }
+        if self.shape(of) != Shape::Union || !self.holds(of, member) {
+            return of;
+        }
+
+        let rest: Vec<TypeId> = self.all[of as usize].arguments.iter().copied().filter(|&one| one != member).collect();
+
+        match rest.as_slice() {
+            [one] => *one,
+            _ => self.make(Shape::Union, 0, &rest),
+        }
+    }
+}

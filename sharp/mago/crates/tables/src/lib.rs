@@ -1,5 +1,9 @@
 //! A project as rows of numbers. One pass over each file's nodes fills the rows, and every name is held once.
 
+pub mod check;
+pub mod declarations;
+pub mod types;
+
 use std::collections::HashMap;
 
 use mago_allocator::LocalArena;
@@ -7,6 +11,7 @@ use mago_database::file::File;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Program;
@@ -19,6 +24,7 @@ pub type Name = u32;
 #[derive(Default)]
 pub struct Names {
     numbers: HashMap<Box<[u8]>, Name>,
+    texts: Vec<Box<[u8]>>,
 }
 
 impl Names {
@@ -29,13 +35,18 @@ impl Names {
 
         let name = self.numbers.len() as Name + 1;
         self.numbers.insert(text.into(), name);
+        self.texts.push(text.into());
 
         name
     }
 
-    /// Each name with its number, in no order.
-    pub fn iter(&self) -> impl Iterator<Item = (&[u8], Name)> {
-        self.numbers.iter().map(|(text, &name)| (&**text, name))
+    /// The text of `name`, empty for no name.
+    #[must_use]
+    pub fn text(&self, name: Name) -> &[u8] {
+        match name {
+            0 => b"",
+            _ => &self.texts[name as usize - 1],
+        }
     }
 
     #[must_use]
@@ -113,8 +124,15 @@ impl<'arena> Reader<'_, 'arena> {
             | NodeKind::Argument
             | NodeKind::Call
             | NodeKind::ClassLikeMember
-            | NodeKind::ClassLikeMemberSelector
-            | NodeKind::Literal => {
+            | NodeKind::ClassLikeMemberSelector => {
+                node.visit_children(&mut |child| self.node(child));
+
+                return;
+            }
+            // `true`, `false` and `null` are keywords, which have no row, so their literal stays and says which.
+            NodeKind::Literal
+                if !matches!(node, Node::Literal(Literal::True(_) | Literal::False(_) | Literal::Null(_))) =>
+            {
                 node.visit_children(&mut |child| self.node(child));
 
                 return;
@@ -132,6 +150,7 @@ impl<'arena> Reader<'_, 'arena> {
             Node::DirectVariable(variable) => self.source(variable),
             // What these say is in their text alone, since their keyword rows are left out.
             Node::Modifier(modifier) => self.source(modifier),
+            Node::Literal(literal) => self.source(literal),
             Node::BinaryOperator(operator) => self.source(operator),
             Node::UnaryPrefixOperator(operator) => self.source(operator),
             Node::UnaryPostfixOperator(operator) => self.source(operator),
