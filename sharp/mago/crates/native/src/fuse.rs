@@ -8,12 +8,15 @@
 //! A function of the chain can throw. Then the chain is run again as it is written, so the throw is the one that comes
 //! first there.
 
+mod pieces;
+
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use crate::mir::Binary;
 use crate::mir::Catch;
 use crate::mir::Class;
+use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::FunctionId;
@@ -53,6 +56,8 @@ pub(crate) fn fuse(program: &mut Program) {
         classes: std::mem::take(&mut program.classes),
         functions: std::mem::take(&mut program.functions),
         loops: HashMap::default(),
+        texts: [None; 2],
+        pieces: HashMap::default(),
     };
     let changing = fields_written(&chains.functions);
     for index in 0..chains.functions.len() {
@@ -82,6 +87,8 @@ pub(crate) fn plain_keys(program: &mut Program) -> Vec<bool> {
         classes: std::mem::take(&mut program.classes),
         functions: std::mem::take(&mut program.functions),
         loops: HashMap::default(),
+        texts: [None; 2],
+        pieces: HashMap::default(),
     };
     let mut plain = Vec::with_capacity(chains.classes.len());
     for class in 0..chains.classes.len() {
@@ -101,6 +108,10 @@ struct Chains {
     effects: HashMap<usize, Effect>,
     /// The one loop of each function that runs it, and the chain as it is written where that throws.
     loops: HashMap<usize, usize>,
+    /// The walks that join the texts of a list, with nothing between them and with a text.
+    texts: [Option<FunctionId>; 2],
+    /// The loops that cut a text into pieces, as the function they stand for does.
+    pieces: HashMap<(usize, pieces::End), usize>,
 }
 
 impl Chains {
@@ -114,7 +125,15 @@ impl Chains {
         match child {
             Child::Expression(expression) => {
                 children(expression, &mut |child| self.child(child));
-                self.chain(expression);
+                let Some(walked) = self.joins(expression) else {
+                    return self.chain(expression);
+                };
+                // A list that no loop makes is joined faster by the runtime, which measures it first.
+                let mut chained = walked.clone();
+                self.chain(&mut chained);
+                if chained != walked {
+                    *expression = chained;
+                }
             }
             Child::Place(Place::Field(object, ..)) => self.child(Child::Expression(object)),
             Child::Place(Place::Element(outer, index)) => {
@@ -144,6 +163,50 @@ impl Chains {
         }
     }
 
+    /// The loop that cuts a text as the called function does.
+    fn cuts(&mut self, called: FunctionId, arguments: &[Expression]) -> Option<usize> {
+        let end = pieces::cut(&self.functions[called.0], arguments)?;
+        if let Some(found) = self.pieces.get(&(called.0, end.clone())) {
+            return Some(*found);
+        }
+        let cuts = pieces::cuts(&end, &self.functions[called.0]);
+        let added = self.add(cuts).0;
+        self.pieces.insert((called.0, end), added);
+
+        Some(added)
+    }
+
+    /// The call of `join` on the list another call makes, as a walk over that list.
+    fn joins(&mut self, expression: &Expression) -> Option<Expression> {
+        let Expression::Call(called, arguments) = expression else {
+            return None;
+        };
+        let [Statement::Return(Some(Expression::Runtime("sharp_implode", _, joined)))] =
+            self.functions[called.0].body.as_slice()
+        else {
+            return None;
+        };
+        let (mut list, [_, separator]) = (arguments.first()?, arguments.as_slice()) else {
+            return None;
+        };
+        while let Expression::At(_, inner) = list {
+            list = inner;
+        }
+        if joined.as_slice() != [Expression::Local(Local(1)), Expression::Local(LIST)]
+            || !matches!(list, Expression::Call(..))
+        {
+            return None;
+        }
+        let separates = !matches!(separator, Expression::Text(text) if text.is_empty());
+        let walk = match self.texts[usize::from(separates)] {
+            Some(walk) => walk,
+            None => self.add(text_walk(separates)),
+        };
+        self.texts[usize::from(separates)] = Some(walk);
+
+        Some(Expression::Call(walk, arguments.clone()))
+    }
+
     /// Runs the call and the one that gives its list as one, where it is such a call.
     fn chain(&mut self, expression: &mut Expression) {
         self.direct(expression);
@@ -159,7 +222,8 @@ impl Chains {
             return;
         };
         let (gives, taken) = (*gives, taken.clone());
-        let from = self.loops.get(&gives.0).copied().unwrap_or(gives.0);
+        let cuts = self.cuts(gives, &taken);
+        let from = cuts.or_else(|| self.loops.get(&gives.0).copied()).unwrap_or(gives.0);
         if taken.is_empty() || !taken[1..].iter().all(is_still) {
             return;
         }
@@ -178,7 +242,9 @@ impl Chains {
         };
         let other = self.effect_with(reads.0, arguments);
         let leaves = leaves_early(&self.functions[reads.0].body);
-        if !others.iter().all(is_still) || one.max(other) == Effect::Other || one == Effect::Throws && leaves {
+        // Nothing a function writes changes the pieces of a text.
+        let is_apart = cuts.is_some() || one.max(other) < Effect::Other;
+        if !others.iter().all(is_still) || !is_apart || one == Effect::Throws && leaves {
             return;
         }
         let fused = self.add(fused);
@@ -451,8 +517,7 @@ impl Chains {
                     }
                     Expression::Field(_, class, _) if self.classes[class.0].late.is_empty() => Effect::None,
                     Expression::Runtime(symbol, ..)
-                        if symbol.starts_with("sharp_text_")
-                            || symbol.starts_with("sharp_hash_") && *symbol != "sharp_hash_any" =>
+                        if only_reads(symbol) || symbol.starts_with("sharp_hash_") && *symbol != "sharp_hash_any" =>
                     {
                         Effect::None
                     }
@@ -505,6 +570,28 @@ impl Chains {
 
         found
     }
+}
+
+/// Whether the runtime's function works its result out from texts and numbers alone, and throws nothing.
+fn only_reads(symbol: &str) -> bool {
+    const READS: [&str; 14] = [
+        "sharp_abs_float",
+        "sharp_ceil",
+        "sharp_floor",
+        "sharp_greater_int",
+        "sharp_intval",
+        "sharp_is_numeric",
+        "sharp_lesser_int",
+        "sharp_round",
+        "sharp_sqrt",
+        "sharp_strlen",
+        "sharp_strtolower",
+        "sharp_strtoupper",
+        "sharp_trim_characters",
+        "sharp_trim_text",
+    ];
+
+    ["sharp_text_", "sharp_mb_", "sharp_str_"].iter().any(|start| symbol.starts_with(start)) || READS.contains(&symbol)
 }
 
 /// The fields that code changes once their object is made.
@@ -713,6 +800,63 @@ fn next(index: Local) -> Expression {
     Expression::Binary(Binary::Add, Type::Int, Box::new(Expression::Local(index)), Box::new(Expression::Int(1)))
 }
 
+/// The function that joins the texts of its list, with its second parameter between them where it `separates` them.
+fn text_walk(separates: bool) -> Function {
+    let [separator, text, index, held] = [1, 2, 3, 4].map(Local);
+    let longer = |parts: &[Local]| {
+        let parts = parts.iter().map(|part| Expression::Local(*part)).collect();
+
+        vec![Statement::Set(text, Expression::Join(parts))]
+    };
+    let mut body = vec![Statement::Set(
+        held,
+        Expression::Index(Box::new(Expression::Local(LIST)), Box::new(Expression::Local(index)), Type::Text),
+    )];
+    if separates {
+        let zero = Box::new(Expression::Int(0));
+        body.push(Statement::If {
+            condition: Expression::Binary(Binary::Greater, Type::Int, Box::new(Expression::Local(index)), zero),
+            then: longer(&[text, separator, held]),
+            otherwise: longer(&[text, held]),
+        });
+    } else {
+        body.extend(longer(&[text, held]));
+    }
+    let count = Expression::Count(Box::new(Expression::Local(LIST)));
+    let turns = Statement::Loop {
+        condition: Expression::Binary(Binary::Less, Type::Int, Box::new(Expression::Local(index)), Box::new(count)),
+        body,
+        step: vec![Statement::Set(index, next(index))],
+        test_first: true,
+    };
+
+    Function {
+        name: b"join".to_vec(),
+        parameters: 2,
+        locals: vec![Type::List(Element::Counted), Type::Text, Type::Text, Type::Int, Type::Text],
+        returns: Some(Type::Text),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::Set(text, Expression::Text(Vec::new())),
+            Statement::Set(index, Expression::Int(0)),
+            turns,
+            Statement::Return(Some(Expression::Local(text))),
+        ],
+    }
+}
+
+/// Where the one loop of a function stands in it.
+fn one_loop(function: &Function) -> Option<usize> {
+    if function.asynchronous || function.yields.is_some() {
+        return None;
+    }
+    let mut loops = (0..function.body.len()).filter(|&at| matches!(function.body[at], Statement::Loop { .. }));
+    let at = loops.next()?;
+
+    (loops.next().is_none() && function.body.iter().all(is_plain)).then_some(at)
+}
+
 /// Where the loop of a function that goes over its first parameter once stands in it, with the local that counts the
 /// turns and the one that holds the element.
 fn walks(function: &Function) -> Option<(usize, Local, Local)> {
@@ -795,7 +939,7 @@ fn sets(statement: &Statement, local: Local) -> bool {
 
 /// The function that counts what the one that makes a list adds to it.
 fn counts(gives: &Function) -> Option<Function> {
-    let (at, ..) = walks(gives)?;
+    let at = one_loop(gives)?;
     let made = made(gives, at)?;
     let mut counts = gives.clone();
     counts.name.extend(b".count");
@@ -838,7 +982,7 @@ fn instead_of_adding(body: &mut Vec<Statement>, made: Local, turn: &mut dyn FnMu
 /// The function that runs both in one loop, or none where the first does not make a list the second goes over. It takes
 /// what the first does, then what the second takes after its list.
 fn joined(gives: &Function, reads: &Function) -> Option<Function> {
-    let (at, ..) = walks(gives)?;
+    let at = one_loop(gives)?;
     let made = made(gives, at)?;
     let (turns, index, held) = walks(reads)?;
     let others = reads.parameters - 1;
