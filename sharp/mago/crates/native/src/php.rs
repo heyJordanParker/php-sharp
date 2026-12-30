@@ -191,6 +191,9 @@ pub struct Linked {
     pub classes: Vec<mir::Class>,
     pub functions: Vec<mir::Function>,
     pub slots: Vec<(Vec<u8>, Vec<u8>, usize)>,
+    /// The lowercase full name of each class no file declares that the files make by its name, which the program's own
+    /// class of that name stands for.
+    pub made_by_name: Vec<Vec<u8>>,
 }
 
 /// The package's classes a program of PHP# makes, and the methods of each it calls.
@@ -359,6 +362,7 @@ fn lower_reached(
         never,
         reached: reached.clone(),
         asked: Vec::new(),
+        made_by_name: Vec::new(),
         stubs: link.is_some(),
         outside: outside.clone(),
     };
@@ -421,7 +425,9 @@ fn lower_reached(
         })
         .collect();
 
-    lowered.map(|(classes, functions)| Linked { classes, functions, slots })
+    let made_by_name = std::mem::take(&mut front.made_by_name);
+
+    lowered.map(|(classes, functions)| Linked { classes, functions, slots, made_by_name })
 }
 
 /// A class or an interface of the files.
@@ -799,6 +805,8 @@ struct Front<'program> {
     reached: HashSet<(usize, u32)>,
     /// The anonymous classes a `new` asked for that the program does not hold.
     asked: Vec<(usize, u32)>,
+    /// The classes no file declares that a `new` names, by their lowercase full names.
+    made_by_name: Vec<Vec<u8>>,
     /// Whether a method that is not compiled yet is written as one that throws where it runs, which a program of PHP#
     /// that calls the package by name needs, since no call may stop the build of the others.
     stubs: bool,
@@ -5516,6 +5524,25 @@ impl<'program> Front<'program> {
         }
         if let Some(thrown) = self.missing(new.class)? {
             return Ok((thrown, Type::Mixed));
+        }
+        if self.stubs
+            && let Expression::Identifier(class) = new.class
+            && self.class_at(class).is_none()
+            && let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))
+        {
+            // The program's own class of that name is found by it while the program runs.
+            let named = full_name(unit, class);
+            let named = named.strip_prefix(b"\\").unwrap_or(named);
+            self.made_by_name.push(named.to_ascii_lowercase());
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let mut passed = vec![boxed(Type::Text, mir::Expression::Text(named.to_vec()))];
+            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                passed.push(self.value_of(body, argument.value(), Type::Mixed)?);
+            }
+            let made = mir::Expression::Runtime("sharp_new_of", Type::Mixed, passed);
+            let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
+
+            return Ok((mir::Expression::At(site, Box::new(made)), Type::Mixed));
         }
         let class = self.class_of_name(new.class)?;
         if self.stub_of(class).is_some() {

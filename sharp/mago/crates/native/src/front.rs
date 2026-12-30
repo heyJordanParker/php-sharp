@@ -149,7 +149,7 @@ mod parse;
 mod plain;
 pub use plain::plain_outside;
 pub use plain::stub_name;
-pub use plain::{PlainChild, PlainInterface, PlainMember};
+pub use plain::{PlainChild, PlainInterface, PlainMade, PlainMember};
 mod reflect;
 mod request;
 mod tasks;

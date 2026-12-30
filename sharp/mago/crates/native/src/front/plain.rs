@@ -373,6 +373,16 @@ pub fn stub_name(class: &[u8]) -> Vec<u8> {
     class.iter().map(|byte| if *byte == b'.' { b'\\' } else { byte.to_ascii_lowercase() }).collect()
 }
 
+/// A class of the program that plain PHP may make by its name.
+#[derive(Debug)]
+pub struct PlainMade {
+    /// The name plain PHP writes it by, as [`stub_name`] writes it.
+    pub name: Vec<u8>,
+    pub class: mir::ClassId,
+    /// The constructor of the class, which `new` of its name runs, with what a call by name may leave out of it.
+    pub construct: Option<(mir::FunctionId, Vec<mir::Taken>)>,
+}
+
 /// What a class of the program that extends a class of plain PHP declares again, as that class's code reaches it.
 #[derive(Debug)]
 pub struct PlainChild {
@@ -522,6 +532,28 @@ impl Tables {
         found.sort_by(|left, right| left.name.cmp(&right.name));
 
         found
+    }
+
+    /// Each class of the program that plain PHP can make by its name.
+    #[must_use]
+    pub fn plain_made(&self) -> Vec<PlainMade> {
+        let mut made = Vec::new();
+        for (instance, info) in &self.classes {
+            let Some(template) = self.templates.get(&instance.class) else {
+                continue;
+            };
+            if !instance.arguments.is_empty() || template.is_abstract || self.plain_base(&instance.class).is_some() {
+                continue;
+            }
+            made.push(PlainMade {
+                name: stub_name(&instance.class),
+                class: info.id,
+                construct: self.constructor_taken(instance, template),
+            });
+        }
+        made.sort_by_key(|held| held.class.0);
+
+        made
     }
 
     /// Each class of the program that extends a class of plain PHP, with the functions the plain PHP's code runs for

@@ -4,7 +4,7 @@
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
-use crate::front::{PlainChild, PlainInterface, PlainMember};
+use crate::front::{PlainChild, PlainInterface, PlainMade, PlainMember};
 use crate::mir::Catch;
 use crate::mir::Class;
 use crate::mir::ClassCheck;
@@ -541,6 +541,7 @@ pub fn join(
     slots: &[(Vec<u8>, Vec<u8>, usize)],
     children: &[PlainChild],
     interfaces: &[PlainInterface],
+    made: &[PlainMade],
 ) -> Program {
     let base = Offsets {
         classes: program.classes.len(),
@@ -583,12 +584,48 @@ pub fn join(
         extend(&mut program, base, slots, child);
     }
     implement(&mut program, base, interfaces);
+    for held in made {
+        make(&mut program, held);
+    }
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or(0);
     for class in &mut program.classes {
         class.methods.resize(width, None);
     }
 
     program
+}
+
+/// What makes an object of the class of the program, where plain PHP makes one by the class's name: a function that runs
+/// its constructor, as the wrapper of a class of the packages does.
+fn make(program: &mut Program, held: &PlainMade) {
+    let (parameters, locals, body) = match &held.construct {
+        Some((construct, _)) => {
+            let taken = &program.functions[construct.0];
+            let parameters = taken.parameters;
+            let locals = taken.locals[..parameters].to_vec();
+            let call = Expression::Call(*construct, (0..parameters).map(|at| Expression::Local(Local(at))).collect());
+
+            (parameters, locals, vec![Statement::Evaluate(call)])
+        }
+        None => (1, vec![Type::Object], Vec::new()),
+    };
+    let name = [program.classes[held.class.0].name.clone(), b"::new object".to_vec()].concat();
+    if program.functions.iter().any(|function| function.name == name) {
+        return;
+    }
+    let made = FunctionId(program.functions.len());
+    if let Some((_, signature)) = &held.construct {
+        program.classes[held.class.0].signatures.push((made, signature.clone()));
+    }
+    program.functions.push(Function {
+        name,
+        parameters,
+        locals,
+        returns: None,
+        asynchronous: false,
+        yields: None,
+        body,
+    });
 }
 
 /// Each class of the packages that implements an interface of the program runs the method of the same name for the

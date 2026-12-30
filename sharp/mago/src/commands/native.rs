@@ -138,7 +138,7 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let (program, plain, children, interfaces) = loop {
+        let (program, plain, children, interfaces, made) = loop {
             let tables = match front::Tables::new(
                 declared.clone(),
                 &used,
@@ -170,7 +170,8 @@ impl NativeCommand {
             if found == used {
                 let children = tables.plain_children();
                 let interfaces = tables.plain_interfaces();
-                break (tables.program(functions), plain, children, interfaces);
+                let made = tables.plain_made();
+                break (tables.program(functions), plain, children, interfaces, made);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -201,14 +202,19 @@ impl NativeCommand {
                 })
                 .collect();
             match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
-                Ok(linked) => mago_native::package::join(
-                    program,
-                    linked.classes,
-                    linked.functions,
-                    &linked.slots,
-                    &children,
-                    &interfaces,
-                ),
+                Ok(linked) => {
+                    let made: Vec<_> =
+                        made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
+                    mago_native::package::join(
+                        program,
+                        linked.classes,
+                        linked.functions,
+                        &linked.slots,
+                        &children,
+                        &interfaces,
+                        &made,
+                    )
+                }
                 Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
             }
         };
