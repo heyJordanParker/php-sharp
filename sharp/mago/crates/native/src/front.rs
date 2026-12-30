@@ -1924,7 +1924,7 @@ impl Tables {
                 properties,
                 inherited: Vec::new(),
                 parent: Vec::new(),
-                above: Vec::new(),
+                above: above(&templates, &instance),
                 interface: false,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
@@ -15486,6 +15486,16 @@ fn enum_of(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Optio
     let owner = templates.get(&instance.class[..end]).filter(|owner| owner.kind == Kind::Union)?;
 
     Some(Instance { class: owner.key.clone(), arguments: instance.arguments.clone() })
+}
+
+/// The names of the classes `instance` extends, and of the enum with data it is a case of. Its objects hold what theirs
+/// do in the same place, which code that knows only the class above reads and writes.
+fn above(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Vec<Vec<u8>> {
+    let extended = |held: &&Declared| held.base.as_ref().and_then(|base| templates.get(base));
+    let extended = std::iter::successors(templates.get(&instance.class), extended).skip(1);
+    let owner = enum_of(templates, instance).and_then(|owner| templates.get(&owner.class));
+
+    extended.chain(owner).map(|held| held.name.clone()).collect()
 }
 
 /// Each case of the enum with data `instance`, with the tag its objects hold, in the order of the tags.

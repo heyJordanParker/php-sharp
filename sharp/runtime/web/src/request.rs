@@ -100,19 +100,20 @@ fn read<T: Default>(read: impl FnOnce(&Request<'_>) -> T) -> T {
     REQUEST.get().map(|request| read(unsafe { request.as_ref() })).unwrap_or_default()
 }
 
-fn text(bytes: impl FnOnce(&Request<'_>) -> Vec<u8>) -> Text {
-    Text::new(read(bytes))
+/// A text of the parts of the request one after another, or an empty one outside a request.
+fn text<const PARTS: usize>(parts: impl for<'held> FnOnce(&'held Request<'held>) -> [&'held [u8]; PARTS]) -> Text {
+    read(|request| Some(Text::of_parts(parts(request).into_iter()))).unwrap_or_else(|| Text::copied(b""))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_method() -> Text {
-    text(|request| request.method.to_bytes().to_vec())
+    text(|request| [request.method.to_bytes()])
 }
 
 /// `<scheme>://<host><path and query>`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_url() -> Text {
-    text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri].concat())
+    text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri])
 }
 
 /// The value of each header under its name in lower case, as compiled code holds a `Map<string, string>`. The fields of
@@ -151,12 +152,12 @@ pub extern "C" fn sharp_request_headers() -> Keyed {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_body() -> Text {
-    text(|request| request.body.to_vec())
+    text(|request| [request.body])
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_remote_address() -> Text {
-    text(|request| request.remote_addr.to_bytes().to_vec())
+    text(|request| [request.remote_addr.to_bytes()])
 }
 
 /// The host the client named without its port: an IPv6 literal keeps its brackets.
@@ -170,7 +171,7 @@ pub extern "C" fn sharp_request_host() -> Text {
             host.iter().position(|&byte| byte == b':')
         };
 
-        host[..end.unwrap_or(host.len())].to_vec()
+        [&host[..end.unwrap_or(host.len())]]
     })
 }
 
@@ -191,7 +192,7 @@ pub unsafe extern "C" fn sharp_response_header(
     value: std::mem::ManuallyDrop<Text>,
 ) {
     HEAD.with_borrow_mut(|head| {
-        if name.eq_ignore_ascii_case(b"content-type") {
+        if name.eq_ignore_ascii_case(b"content-type") && !head.headers.is_empty() {
             let mut kept = Vec::new();
             for line in head.headers.split_inclusive(|&byte| byte == b'\n') {
                 if !names(line, b"content-type") {
@@ -202,6 +203,10 @@ pub unsafe extern "C" fn sharp_response_header(
         }
         if name.eq_ignore_ascii_case(b"location") && head.status != 201 && !(300..400).contains(&head.status) {
             head.status = 302;
+        }
+        // Most responses have a few short headers.
+        if head.headers.capacity() == 0 {
+            head.headers.reserve(64);
         }
         for part in [&name[..], b": ", &value[..], b"\n"] {
             head.headers.extend_from_slice(part);

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7523,6 +7523,274 @@ YHRvQ2hhcmFjdGVyYCBuZWVkcyBhIFVuaWNvZGUgc2NhbGFyIHZhbHVlLCBmcm9tIDAgdG8gMHgxMEZG
 `repeat` takes a count of 0 or more, and it is negative.
 OUTPUT
 echo "The native program's letters came as expected."
+}
+
+# Code that knows a class and code that knows the one it extends see each other's writes.
+fields_of_bases() {
+cd "$project"
+"$sharp" new console fieldsofbases-app
+cd fieldsofbases-app
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Base
+{
+    protected int count = 0;
+
+    protected Base? next = null;
+
+    internal void bump()
+    {
+        this.count++;
+    }
+
+    internal abstract int twice();
+}
+SHARP
+cat > app/Child.sharp <<'SHARP'
+namespace App;
+
+internal class Child : Base
+{
+    internal override int twice()
+    {
+        const before = this.count;
+        this.bump();
+        const after = this.count;
+        this.count += 10;
+        this.bump();
+
+        return before * 1000 + after * 100 + this.count;
+    }
+
+    internal int linked()
+    {
+        this.next = new Child();
+        const held = this.next;
+        this.swap();
+
+        return (held?.twice() ?? 0) + (this.next == null ? 1 : 0);
+    }
+
+    private void swap()
+    {
+        this.next = null;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const child = new Child();
+        let sum = 0;
+        for (let i = 0; i < 3; i++) {
+            const Base base = child;
+            base.bump();
+            sum += base.twice();
+        }
+        this.console.writeLine(`${sum} ${child.linked()} ${child.twice()}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/fieldsofbases" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/fieldsofbases" > fieldsofbases.out
+diff - fieldsofbases.out <<'OUTPUT'
+46578 113 43051
+OUTPUT
+echo "The native program's inherited fields came as expected."
+}
+
+# A value only a field nothing reads would hold is worked out where that does something, and JSON, a comparison and an interface read theirs.
+unread_fields() {
+cd "$project"
+"$sharp" new console unreadfields-app
+cd unreadfields-app
+cat > app/Unread.sharp <<'SHARP'
+namespace App;
+
+internal class Unread
+{
+    internal Unread(
+        internal string text { get; },
+        internal int shown { get; },
+        internal int hidden { get; },
+    ) {}
+}
+SHARP
+cat > app/Extra.sharp <<'SHARP'
+namespace App;
+
+internal struct Extra
+{
+    internal Extra(
+        internal string text { get; },
+        internal int size { get; },
+    ) {}
+}
+SHARP
+cat > app/Part.sharp <<'SHARP'
+namespace App;
+
+internal struct Part
+{
+    internal Part(
+        internal int id { get; },
+        internal string name { get; },
+        internal List<string> tags { get; },
+        internal Extra extra { get; },
+    ) {}
+}
+SHARP
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    internal Spot(
+        internal int x { get; },
+        internal int y { get; },
+    ) {}
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal interface Shape
+{
+    int area();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square : Shape
+{
+    internal Square(
+        internal string name { get; },
+        private int side,
+        internal string color { get; },
+    ) {}
+
+    public int area() => this.side * this.side;
+}
+SHARP
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    internal Log(
+        internal List<string> lines { get; },
+        internal string name { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int made = 0;
+
+    private string noted(string text)
+    {
+        this.made++;
+        this.console.writeLine(`made ${text}`);
+
+        return text;
+    }
+
+    private static int half(int value) =>
+        value % 2 == 0 ? value / 2 : throw new InvalidOperationException(`${value} is odd`);
+
+    private static Part part(int at) => new Part(at, `part ${at}`, ["a", "b"], new Extra("deep", at));
+
+    public ExitCode main()
+    {
+        // A value nothing reads, and what working it out does.
+        const kept = new Unread(this.noted("one"), 5, Commands.half(4));
+        this.console.writeLine(`${kept.shown} ${this.made}`);
+        try {
+            const never = new Unread("two", 6, Commands.half(3));
+            this.console.writeLine(`${never.shown}`);
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        // Fields that only JSON reads, also of an object in a list, in a closure and behind an interface.
+        List<Part> parts = [];
+        for (let i = 0; i < 3; i++) {
+            parts.add(Commands.part(i));
+        }
+        this.console.writeLine(Json.encode(parts));
+        const written = () => Json.encode(new Extra("closed", 9));
+        this.console.writeLine(written());
+        const found = Json.parse<Part>("{\"id\":4,\"name\":\"read\",\"tags\":[\"x\"],\"extra\":{\"text\":\"y\",\"size\":2}}").unwrap();
+        this.console.writeLine(`${found.id}`);
+        // Fields that only a comparison reads.
+        Set<Spot> places = [];
+        places.add(new Spot(1, 2));
+        places.add(new Spot(1, 3));
+        places.add(new Spot(1, 2));
+        this.console.writeLine(`${places.count()} ${new Spot(4, 5) == new Spot(4, 5) ? "same" : "other"}`);
+        // A field that a class below reads, and one an interface does.
+        const Shape shape = new Square("square", 4, "red");
+        this.console.writeLine(`${shape.area()}`);
+        // A list only a dropped field holds, which code goes on to fill.
+        List<string> lines = [];
+        for (let i = 0; i < 3; i++) {
+            lines.add(`line ${i}`);
+        }
+        const log = new Log(lines, "log");
+        this.console.writeLine(log.name);
+        this.console.writeLine(`${lines.count()}`);
+        // A value that is given again and again.
+        let last = new Unread("first", 1, 2);
+        for (let i = 0; i < 3; i++) {
+            last = new Unread(`again ${i}`, i, i);
+        }
+        this.console.writeLine(`${last.shown}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/unreadfields" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unreadfields" > unreadfields.out
+diff - unreadfields.out <<'OUTPUT'
+made one
+5 1
+3 is odd
+[{"id":0,"name":"part 0","tags":["a","b"],"extra":{"text":"deep","size":0}},{"id":1,"name":"part 1","tags":["a","b"],"extra":{"text":"deep","size":1}},{"id":2,"name":"part 2","tags":["a","b"],"extra":{"text":"deep","size":2}}]
+{"text":"closed","size":9}
+4
+2 same
+16
+log
+3
+2
+OUTPUT
+echo "The native program's fields came as expected."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.

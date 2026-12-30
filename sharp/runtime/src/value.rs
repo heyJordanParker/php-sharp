@@ -1022,7 +1022,8 @@ impl Text {
     }
 
     /// A text of the parts, one after another.
-    pub(crate) fn of_parts<'part>(parts: impl Iterator<Item = &'part [u8]> + Clone) -> Self {
+    #[must_use]
+    pub fn of_parts<'part>(parts: impl Iterator<Item = &'part [u8]> + Clone) -> Self {
         let length = parts.clone().map(<[u8]>::len).sum();
         let write = |mut room: *mut u8| {
             for part in parts {

@@ -472,7 +472,8 @@ fn extend(program: &mut Program, base: Offsets<'_>, slots: &[(Vec<u8>, Vec<u8>, 
     class.signatures.extend(own);
     class.numbered = above.numbered;
     class.parent.clone_from(&above.name);
-    class.above = [vec![above.name.clone()], above.above.clone()].concat();
+    class.above.push(above.name.clone());
+    class.above.extend(above.above.iter().cloned());
     class.inherited = inherited;
     let table = stub.as_ref().map_or(&above.methods, |stub| &stub.methods);
     if class.methods.len() < table.len() {
