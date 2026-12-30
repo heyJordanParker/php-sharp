@@ -241,20 +241,27 @@ const PACK_SIGNATURE: &[u8; 4] = b"PACK";
 /// The bytes that start a pack's index, as they start Git's version 2 index.
 const INDEX_SIGNATURE: &[u8; 4] = b"\xfftOc";
 
+/// Where a pack's index holds its first ID, after its signature, its version and its fan-out table.
+const INDEX_IDS: usize = 8 + 256 * 4;
+
 /// The version of a pack and of its index, as Git's.
 const PACK_VERSION: u32 = 2;
 
 /// A pack of a store, as Git's packfile holds a store's objects in one file, with an index of where each one starts.
 ///
 /// It is Git's format without its compression and its deltas, with 32-byte BLAKE3 IDs, 64-bit offsets, and its numbers
-/// little-endian, as the compiled files' headers keep theirs. The pack's file is mapped once it opens, as Git maps its
-/// packs, so a read copies an object's content from the mapping with no call to the system.
+/// little-endian, as the compiled files' headers keep theirs. The pack's file and its index's are mapped once it opens,
+/// as Git maps both, so opening a pack costs the same however many objects it holds, and a read copies an object's content
+/// from the mapping with no call to the system.
 #[derive(Debug)]
 struct Pack {
     /// The pack's file, mapped.
     map: Mmap,
-    /// The ID of each object the pack holds, in ID order, with the offset of its entry in the pack.
-    entries: Vec<(ObjectId, u64)>,
+    /// The pack's index, mapped: after its header and fan-out table, the ID of each object the pack holds, in ID order,
+    /// then the offset of each one's entry in the pack, in the same order.
+    index: Mmap,
+    /// How many objects the pack holds.
+    count: usize,
     /// The pack's file and its index's file.
     paths: [PathBuf; 2],
     /// The [`freshening`] that last marked the pack's file as found, zero while none has.
@@ -270,25 +277,33 @@ impl Pack {
     /// The pack whose index is the file at `index`, whose errors name no path but a pack file's.
     fn read_index(index: &Path) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("{} is no index", index.display()));
-        let bytes = fs::read(index)?;
+        // SAFETY: a pack's index, as its pack, is never written or truncated once it is in the store's pack folder.
+        let bytes = unsafe { Mmap::map(&fs::File::open(index)?)? };
         let version = PACK_VERSION.to_le_bytes();
         if bytes.get(..4) != Some(INDEX_SIGNATURE.as_slice()) || bytes.get(4..8) != Some(version.as_slice()) {
             return Err(invalid());
         }
         let count = usize::try_from(read_u32(&bytes, 8 + 255 * 4).ok_or_else(invalid)?).map_err(|_| invalid())?;
-        let ids = 8 + 256 * 4;
-        let offsets = ids + count * 32;
-        let (ids, _) = bytes.get(ids..offsets).ok_or_else(invalid)?.as_chunks::<32>();
-        let (offsets, _) = bytes.get(offsets..offsets + count * 8).ok_or_else(invalid)?.as_chunks::<8>();
-        let entries =
-            ids.iter().zip(offsets).map(|(id, offset)| (ObjectId(*id), u64::from_le_bytes(*offset))).collect();
+        if bytes.len() < INDEX_IDS + count * (32 + 8) {
+            return Err(invalid());
+        }
         let pack = index.with_extension("pack");
         let file = fs::File::open(&pack).map_err(at(Operation::ReadFile, &pack))?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
         let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
 
-        Ok(Self { map, entries, paths: [pack, index.to_path_buf()], freshened: AtomicU64::new(0) })
+        Ok(Self { map, index: bytes, count, paths: [pack, index.to_path_buf()], freshened: AtomicU64::new(0) })
+    }
+
+    /// The ID of each object the pack holds, in ID order.
+    fn ids(&self) -> &[[u8; 32]] {
+        self.index[INDEX_IDS..INDEX_IDS + self.count * 32].as_chunks().0
+    }
+
+    /// The place of the object `id` among [`Self::ids`], when the pack holds it.
+    fn find(&self, id: ObjectId) -> Option<usize> {
+        self.ids().binary_search(&id.0).ok()
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
@@ -297,11 +312,12 @@ impl Pack {
     }
 
     fn read_entry(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
-        let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
+        let Some(found) = self.find(id) else {
             return Ok(None);
         };
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of a pack is damaged"));
-        let offset = usize::try_from(self.entries[found].1).map_err(|_| invalid())?;
+        let offsets = self.index[INDEX_IDS + self.count * 32..].as_chunks::<8>().0;
+        let offset = usize::try_from(u64::from_le_bytes(offsets[found])).map_err(|_| invalid())?;
         let entry = self.map.get(offset..).ok_or_else(invalid)?;
         let (kind, size, header_length) = parse_entry_header(entry).ok_or_else(invalid)?;
         let size = usize::try_from(size).map_err(|_| invalid())?;
@@ -496,7 +512,7 @@ impl Objects {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(at(Operation::OpenFolder, &folder)(error)),
         }
-        loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.entries.len()), pack.paths[1].clone()));
+        loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.count), pack.paths[1].clone()));
         let loaded: Arc<[Pack]> = loaded.into();
         *packs = Some(Arc::clone(&loaded));
 
@@ -528,7 +544,7 @@ impl Objects {
     /// marked is marked already, as Git marks each pack once.
     fn holds(&self, id: ObjectId, freshening: u64) -> io::Result<bool> {
         for pack in self.packs()?.iter() {
-            if pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok() {
+            if pack.find(id).is_some() {
                 if pack.freshened.load(Ordering::Relaxed) == freshening {
                     return Ok(true);
                 }
@@ -1565,7 +1581,7 @@ mod tests {
 
         let packs = Objects::at(objects.folder()).packs().unwrap();
         let packed: Vec<Vec<ObjectId>> =
-            packs.iter().map(|pack| pack.entries.iter().map(|(id, _)| *id).collect()).collect();
+            packs.iter().map(|pack| pack.ids().iter().map(|id| ObjectId(*id)).collect()).collect();
         assert_eq!(packed, [vec![new]]);
         assert_eq!(objects.read_blob(held).unwrap(), b"held");
         assert_eq!(objects.read_blob(new).unwrap(), b"new");
@@ -1589,7 +1605,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "idx"))
-            .map(|path| (Pack::open(&path).unwrap().entries.len(), path))
+            .map(|path| (Pack::open(&path).unwrap().count, path))
             .collect();
 
         for newest_is_largest in [false, true] {
@@ -1601,7 +1617,7 @@ mod tests {
 
             let listed = Objects::at(objects.folder()).packs().unwrap();
 
-            let sizes: Vec<usize> = listed.iter().map(|pack| pack.entries.len()).collect();
+            let sizes: Vec<usize> = listed.iter().map(|pack| pack.count).collect();
             assert_eq!(sizes, [4, 3, 2, 1]);
         }
     }
