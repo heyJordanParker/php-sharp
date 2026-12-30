@@ -3,13 +3,15 @@
 //!
 //! The last write that closes a cycle gives an object one that already leads back to it. A constructor's own writes come
 //! before anything holds its object, so a cycle takes a field that is written later, or a constructor that hands `this`
-//! out. A tree whose nodes take their children as they are made is counted alone.
+//! out. A tree whose nodes take their children as they are made is counted alone, and so is one whose nodes are given new
+//! ones later, as [`super::fresh`] finds.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use super::Concrete;
 use super::Instance;
+use super::fresh::Harmless;
 use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
@@ -187,6 +189,8 @@ fn from_one(edges: &[Vec<(usize, bool)>], from: usize) -> Vec<bool> {
 /// The fields code writes once something else can hold their object.
 pub(super) struct Changed {
     fields: BTreeSet<(usize, usize)>,
+    /// Those of them a write can close a cycle at.
+    closing: BTreeSet<(usize, usize)>,
     /// The classes a constructor hands `this` of out.
     classes: BTreeSet<usize>,
 }
@@ -229,28 +233,34 @@ impl Changed {
             }
             leaks.extend(more);
         }
-        let mut fields = BTreeSet::new();
+        let harmless = Harmless::of(classes, functions, &leaks);
+        let (mut fields, mut closing) = (BTreeSet::new(), BTreeSet::new());
         for (id, function) in functions.iter().enumerate() {
             let constructs = constructors.contains(&id);
             each_in(&function.body, &mut |node| {
                 let own = |object: &Expression| constructs && *object == THIS;
+                let mut written = Vec::new();
                 match node {
                     Node::Expression(Expression::SetField(object, class, field, _)) if !own(object) => {
-                        fields.insert((class.0, *field));
+                        written.push((class.0, *field));
                     }
                     Node::Expression(Expression::Initialize(object, class, values))
                         if !own(object) && !is_new(object) =>
                     {
-                        fields.extend(values.iter().map(|(field, _)| (class.0, *field)));
+                        written.extend(values.iter().map(|(field, _)| (class.0, *field)));
                     }
                     _ => {
                         if let Some((object, class, field)) = place_of(node)
                             && !own(object)
                         {
-                            fields.insert((class, field));
+                            written.push((class, field));
                         }
                     }
                 }
+                if !harmless.has(node) && !takes_out(node) {
+                    closing.extend(&written);
+                }
+                fields.extend(written);
             });
         }
         // Code names a field by the class it knows its object as.
@@ -258,24 +268,25 @@ impl Changed {
             let (one, other) = (&classes[one], &classes[other]);
             one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
         };
-        let fields = fields
-            .iter()
-            .flat_map(|&(class, field)| {
+        let [fields, closing] = [fields, closing].map(|written| {
+            let named = |&(class, field): &(usize, usize)| {
                 (0..classes.len()).filter(move |&other| related(class, other)).map(move |other| (other, field))
-            })
-            .collect();
+            };
+
+            written.iter().flat_map(named).collect()
+        });
         let classes = made.into_iter().filter(|(_, constructor)| leaks.contains(constructor)).map(|(class, _)| class);
 
-        Self { fields, classes: classes.collect() }
+        Self { fields, closing, classes: classes.collect() }
     }
 
     fn field(&self, class: usize, field: usize) -> bool {
-        self.classes.contains(&class) || self.fields.contains(&(class, field))
+        self.classes.contains(&class) || self.closing.contains(&(class, field))
     }
 }
 
 /// The object a constructor makes.
-const THIS: Expression = Expression::Local(Local(0));
+pub(super) const THIS: Expression = Expression::Local(Local(0));
 
 /// How the name of each constructor's function ends.
 const CONSTRUCTOR: &[u8] = b"::__construct";
@@ -287,6 +298,14 @@ fn is_new(object: &Expression) -> bool {
         Expression::Initialize(object, ..) | Expression::Then(_, object) | Expression::At(_, object) => is_new(object),
         _ => false,
     }
+}
+
+/// Whether the node only takes a value out of where it is held.
+const fn takes_out(node: Node<'_>) -> bool {
+    matches!(
+        node,
+        Node::Expression(Expression::Remove(..) | Expression::Take(..)) | Node::Statement(Statement::Clear(..))
+    )
 }
 
 /// The object, the class and the index of the field whose value the node changes where it is held.
