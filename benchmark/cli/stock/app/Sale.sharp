@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Sale : Movement
+{
+    public Sale(string item, int amount) : super(item, amount) {}
+
+    internal override void apply(Warehouse warehouse)
+    {
+        warehouse.take(this.item, this.amount);
+    }
+
+    internal override int worth(int price) => -super.worth(price);
+}

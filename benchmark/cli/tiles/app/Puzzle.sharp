@@ -1,0 +1,75 @@
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+
+internal class Puzzle
+{
+    internal int seen { get; private set; } = 0;
+
+    private List<[int, int]> ways = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
+    public Puzzle(
+        private string goal,
+    ) {}
+
+    private int distance(string tiles)
+    {
+        let distance = 0;
+        for (const [place, tile] of tiles.characters().entries()) {
+            const wanted = this.goal.indexOf(tile) ?? 0;
+            if (wanted != 8) {
+                distance += (place / 3 - wanted / 3).abs() + (place % 3 - wanted % 3).abs();
+            }
+        }
+
+        return distance;
+    }
+
+    private string swapped(string tiles, int one, int other)
+    {
+        const first = one < other ? one : other;
+        const last = one < other ? other : one;
+
+        return tiles.substring(0, first)
+            + tiles.substring(last, last + 1)
+            + tiles.substring(first + 1, last)
+            + tiles.substring(first, first + 1)
+            + tiles.substring(last + 1);
+    }
+
+    internal int? solve(string start)
+    {
+        const queue = new PriorityQueue<Position, int>();
+        Map<string, int> best = [:];
+        best[start] = 0;
+        let made = 0;
+        queue.enqueue(new Position(start, start.indexOf("0") ?? 0, 0), this.distance(start) * 1000000);
+        while (queue.count() > 0) {
+            const position = queue.dequeue();
+            if (position.tiles == this.goal) {
+                return position.steps;
+            }
+            if ((best[position.tiles] ?? 0) < position.steps) {
+                continue;
+            }
+            this.seen++;
+            for (const [down, right] of this.ways) {
+                const row = position.empty / 3 + down;
+                const column = position.empty % 3 + right;
+                if (row < 0 || row > 2 || column < 0 || column > 2) {
+                    continue;
+                }
+                const place = row * 3 + column;
+                const tiles = this.swapped(position.tiles, position.empty, place);
+                const steps = position.steps + 1;
+                if (steps < (best[tiles] ?? 1000)) {
+                    best[tiles] = steps;
+                    made++;
+                    queue.enqueue(new Position(tiles, place, steps), (steps + this.distance(tiles)) * 1000000 + made);
+                }
+            }
+        }
+
+        return null;
+    }
+}
