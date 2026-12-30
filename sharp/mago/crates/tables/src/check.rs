@@ -2125,7 +2125,9 @@ impl Checker<'_> {
             return ANY;
         };
         if self.global(before) {
-            return self.unknown("a global constant");
+            let called = self.name(after);
+
+            return self.outside_constant(called).unwrap_or_else(|| self.unknown("a constant nothing declares"));
         }
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);

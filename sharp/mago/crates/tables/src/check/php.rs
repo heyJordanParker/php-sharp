@@ -259,6 +259,15 @@ impl Checker<'_> {
         number
     }
 
+    /// The type of the constant `called` that no class holds, as the prelude declares it.
+    pub(super) fn outside_constant(&mut self, called: Name) -> Option<TypeId> {
+        let prelude = self.prelude;
+        let found = prelude.get_constant(word(self.tables.names.text(called)))?;
+        let value = found.type_metadata.as_ref().map(|one| &one.type_union).or(found.inferred_type.as_ref())?;
+
+        Some(self.union(value, Scope { class: 0, member: u32::MAX }))
+    }
+
     fn union(&mut self, of: &TUnion, scope: Scope) -> TypeId {
         of.types.iter().fold(NEVER, |all, one| {
             let one = self.atom(one, scope);
