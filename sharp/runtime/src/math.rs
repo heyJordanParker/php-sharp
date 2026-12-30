@@ -169,6 +169,23 @@ pub enum RoundingMode {
     PositiveInfinity,
 }
 
+impl RoundingMode {
+    /// The case of the number, in the order above.
+    #[must_use]
+    pub const fn of(number: i64) -> Self {
+        match number {
+            0 => Self::HalfAwayFromZero,
+            1 => Self::HalfTowardsZero,
+            2 => Self::HalfEven,
+            3 => Self::HalfOdd,
+            4 => Self::TowardsZero,
+            5 => Self::AwayFromZero,
+            6 => Self::NegativeInfinity,
+            _ => Self::PositiveInfinity,
+        }
+    }
+}
+
 /// PHP's `round` of a float.
 #[must_use]
 #[inline]

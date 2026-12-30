@@ -1,6 +1,7 @@
 namespace App;
 
 import Sharp.BigInteger;
+import Sharp.Decimal;
 import Sharp.Float;
 import Sharp.Int;
 import Sharp.Math;
@@ -97,6 +98,18 @@ internal class Numbers
         }
 
         return (int) sum;
+    }
+
+    internal int decimals()
+    {
+        let total = Decimal.of(0);
+        const rate = Decimal.parse("1.19").unwrap();
+        for (let index = 1; index <= 100000; index++) {
+            const price = Decimal.of(index % 1000) + Decimal.parse("0.99").unwrap();
+            total = total + (price * rate).round(2);
+        }
+
+        return total.toString().length() + (total > rate ? 1 : 0);
     }
 
     internal int bigIntegers()

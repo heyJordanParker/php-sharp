@@ -7611,6 +7611,41 @@ impl<'program, 'check> Front<'program, 'check> {
                 ))]
             }
         };
+        // A number that is written as bcmath writes it is its own text. The method's own body reads any other.
+        if matches!(owner, b"Decimal" | b"BigInteger")
+            && method.name == b"numberOf"
+            && self.checked.file().is_standard_library
+        {
+            let found = body.temporary(Type::Text);
+            let local = || mir::Expression::Local(found);
+            let text = mir::Expression::Local(mir::Local(0));
+            let is_none = Box::new(mir::Expression::IsNull(Box::new(local())));
+            let ahead = [
+                mir::Statement::Set(found, mir::Expression::Runtime("sharp_number_of", Type::Text, vec![text])),
+                mir::Statement::If {
+                    condition: mir::Expression::Unary(mir::Unary::Not, is_none),
+                    then: vec![mir::Statement::Return(Some(local()))],
+                    otherwise: Vec::new(),
+                },
+            ];
+            statements.splice(..0, ahead);
+        }
+        if matches!(owner, b"Decimal" | b"BigInteger")
+            && method.name == b"isWritten"
+            && self.checked.file().is_standard_library
+        {
+            let text = mir::Expression::Local(mir::Local(0));
+            let ahead = mir::Statement::If {
+                condition: mir::Expression::Runtime(
+                    "sharp_number_is",
+                    Type::Bool,
+                    vec![text, mir::Expression::Bool(owner == b"BigInteger")],
+                ),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Bool(true)))],
+                otherwise: Vec::new(),
+            };
+            statements.insert(0, ahead);
+        }
         if let Some(kinds) = kinds {
             let found = body.temporary(Type::Int);
             let number = |value| Box::new(mir::Expression::Int(value));

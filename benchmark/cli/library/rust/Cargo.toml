@@ -11,6 +11,7 @@ csv = "1"
 hex = "0.4"
 num-bigint = "0.4"
 regex = "1"
+rust_decimal = "1"
 sha2 = "0.10"
 
 [workspace]

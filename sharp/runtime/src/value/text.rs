@@ -393,6 +393,31 @@ impl Text {
         }
     }
 
+    /// `whole` in decimal, and where `scale` is not 0 a point and `rest` in as many digits.
+    pub(crate) fn of_decimal(is_negative: bool, whole: u64, rest: u64, scale: usize) -> Self {
+        let digits = whole.checked_ilog10().map_or(1, |log| log as usize + 1);
+        let start = usize::from(is_negative);
+        let length = start + digits + if scale > 0 { scale + 1 } else { 0 };
+
+        // SAFETY: the parts written are as long as this counted.
+        unsafe {
+            Self::written(length, |to| {
+                if is_negative {
+                    to.write(b'-');
+                }
+                write_digits(whole, to.add(start + digits));
+                if scale > 0 {
+                    let point = to.add(start + digits);
+                    point.write_bytes(b'0', scale + 1);
+                    if rest > 0 {
+                        write_digits(rest, to.add(length));
+                    }
+                    point.write(b'.');
+                }
+            })
+        }
+    }
+
     /// The text with the byte `missing` times before it, or after it.
     pub(crate) fn padded(&self, byte: u8, missing: usize, is_before: bool) -> Self {
         let (padding, text) = if is_before { (0, missing) } else { (self.len(), 0) };

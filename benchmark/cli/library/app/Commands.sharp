@@ -36,6 +36,7 @@ public class Commands
         this.measured("int-hex", () => numbers.hexInts());
         this.measured("math", () => numbers.math());
         this.measured("big-integer", () => numbers.bigIntegers());
+        this.measured("decimal", () => numbers.decimals());
         const texts = new Texts();
         this.measured("regex-match", () => texts.regexMatches());
         this.measured("regex-all", () => texts.regexAll());

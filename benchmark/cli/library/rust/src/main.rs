@@ -15,6 +15,8 @@ use chrono::TimeDelta;
 use chrono::Utc;
 use num_bigint::BigInt;
 use regex::Regex;
+use rust_decimal::Decimal;
+use rust_decimal::RoundingStrategy;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -102,6 +104,16 @@ fn math() -> i64 {
         sum += x.sqrt() + x.sin() * x.cos() + x.ln() + x.powf(0.3);
     }
     sum as i64
+}
+
+fn decimal() -> i64 {
+    let mut total = Decimal::from(0);
+    let rate: Decimal = "1.19".parse().unwrap();
+    for index in 1..=100000 {
+        let price = Decimal::from(index % 1000) + black_box("0.99").parse::<Decimal>().unwrap();
+        total += (price * rate).round_dp_with_strategy(2, RoundingStrategy::MidpointNearestEven);
+    }
+    length(&total.to_string()) + i64::from(total > rate)
 }
 
 fn big_integer() -> i64 {
@@ -488,7 +500,7 @@ fn interface() -> i64 {
 }
 
 fn main() {
-    let all: [(&str, fn() -> i64); 43] = [
+    let all: [(&str, fn() -> i64); 44] = [
         ("int-parse", int_parse),
         ("float-parse", float_parse),
         ("int-text", int_text),
@@ -497,6 +509,7 @@ fn main() {
         ("int-hex", int_hex),
         ("math", math),
         ("big-integer", big_integer),
+        ("decimal", decimal),
         ("regex-match", regex_match),
         ("regex-all", regex_all),
         ("regex-replace", regex_replace),

@@ -48,7 +48,15 @@ public struct Date : string
 
     public int lengthOfMonth => Date.daysInMonth(this.year, this.month);
 
-    public Date plusDays(int days) => Date.ofEpochDay(this.epochDay + days);
+    public Date plusDays(int days)
+    {
+        // Most moves stay inside the month.
+        const day = days > -31 && days < 31 ? this.day + days : 0;
+
+        return day >= 1 && day <= this.lengthOfMonth
+            ? new Date(this.year, this.month, day)
+            : Date.ofEpochDay(this.epochDay + days);
+    }
 
     public Date plusMonths(int months)
     {

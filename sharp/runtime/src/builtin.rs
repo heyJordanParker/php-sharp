@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 use crate::base64;
 use crate::bcmath;
+use crate::decimal;
+use crate::decimal::Decimal;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
@@ -146,8 +148,20 @@ pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
     first.max(second)
 }
 
+/// What `few` gives for two numbers of few digits, where both are and it answers.
+#[inline]
+fn of_few<T>(first: &Text, second: &Text, few: impl Fn(Decimal, Decimal) -> Option<T>) -> Option<T> {
+    few(Decimal::read(first)?, Decimal::read(second)?)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> i64 {
+    if scale >= scale_of(&first).max(scale_of(&second))
+        && let Some(order) = of_few(&first, &second, Decimal::order)
+    {
+        return order as i64;
+    }
+
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
 }
 
@@ -159,7 +173,23 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
+    if decimal::is_canonical(&text) {
+        return Some(Text::clone(&text));
+    }
+
     number(bcmath::number(&text))
+}
+
+/// The number of a text that is written as bcmath writes one, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_of(text: ManuallyDrop<Text>) -> Option<Text> {
+    decimal::is_canonical(&text).then(|| Text::clone(&text))
+}
+
+/// Whether the text is written as bcmath writes a number, and an integer where only one will do.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_is(text: ManuallyDrop<Text>, whole: bool) -> bool {
+    decimal::is_canonical(&text) && !(whole && text.contains(&b'.'))
 }
 
 #[unsafe(no_mangle)]
@@ -169,22 +199,40 @@ pub extern "C" fn sharp_number_scale(value: ManuallyDrop<Text>) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_add(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::plus) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_sub(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::minus) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_mul(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::times) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second))))
 }
 
 /// Null on a divisor of zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
+    if let Ok(scale) = u32::try_from(scale)
+        && let Some(found) = of_few(&first, &second, |first, second| first.over(second, scale))
+    {
+        return Some(found.text());
+    }
+
     number(bcmath::bcdiv(&first, &second, scale))
 }
 
@@ -207,24 +255,21 @@ pub extern "C" fn sharp_number_pow(base: ManuallyDrop<Text>, exponent: i64, scal
 /// `mode` is the case of PHP's `RoundingMode` in the order [`math::RoundingMode`] lists them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_round(value: ManuallyDrop<Text>, precision: i64, mode: i64) -> Option<Text> {
-    use math::RoundingMode;
-
-    let mode = match mode {
-        0 => RoundingMode::HalfAwayFromZero,
-        1 => RoundingMode::HalfTowardsZero,
-        2 => RoundingMode::HalfEven,
-        3 => RoundingMode::HalfOdd,
-        4 => RoundingMode::TowardsZero,
-        5 => RoundingMode::AwayFromZero,
-        6 => RoundingMode::NegativeInfinity,
-        _ => RoundingMode::PositiveInfinity,
-    };
+    let mode = math::RoundingMode::of(mode);
+    if let Ok(scale) = u32::try_from(precision)
+        && let Some(found) = Decimal::read(&value).and_then(|value| value.round(scale, mode))
+    {
+        return Some(found.text());
+    }
 
     number(bcmath::bcround_by(&value, precision, mode))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    if let Some(order) = of_few(&first, &second, Decimal::order) {
+        return order as i64;
+    }
     let scale = scale_of(&first).max(scale_of(&second));
 
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
@@ -232,7 +277,7 @@ pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: Manual
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_numeric(text: ManuallyDrop<Text>) -> bool {
-    number::is_numeric(&text)
+    decimal::is_canonical(&text) || number::is_numeric(&text)
 }
 
 /// The questions one `string` answers of another.
