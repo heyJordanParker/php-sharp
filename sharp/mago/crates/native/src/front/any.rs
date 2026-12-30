@@ -349,11 +349,12 @@ impl<'program> Front<'program, '_> {
             Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
             // A function's type is the text its closure's class holds.
             Some(found @ Concrete::Function(..)) => {
-                let Some(text) = type_text(&body.tables.templates, &body.tables.interfaces, &found) else {
+                let Some(written) = type_text(&body.tables.templates, &body.tables.interfaces, &found) else {
                     return self.refuse(hint, "A type test of an `Any` for this type");
                 };
-                let wanted = mir::Expression::Text(text);
-                let test = mir::Expression::Runtime("sharp_function_is", Type::Bool, vec![(*value).clone(), wanted]);
+                let wanted = mir::Expression::Text(written);
+                let asked = vec![(*value).clone(), wanted];
+                let test = mir::Expression::Runtime("sharp_function_is", Type::Bool, asked);
 
                 return Ok((test, mir::Expression::Unboxed(Type::Object, value), found.kind()));
             }
