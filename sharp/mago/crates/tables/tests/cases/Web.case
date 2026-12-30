@@ -255,7 +255,7 @@ public class Spread
     }
 }
 
-public class Clicked
+public class Tallied
 {
     public int count { get; set; } = 0;
 }
@@ -269,7 +269,7 @@ public class Owned
 {
     private List<int> seen = [];
 
-    public List<int> run(List<Clicked> all, List<Point> points)
+    public List<int> run(List<Tallied> all, List<Point> points)
     {
         all.parallel().map(one => { // expect: parallel-shared-write
             const b = one;
@@ -277,13 +277,13 @@ public class Owned
             return 1;
         });
         all.parallel().map(one => { // expect: parallel-shared-write
-            let b = new Clicked();
+            let b = new Tallied();
             b = one;
             b.count = 1;
             return b.count;
         });
         all.parallel().map(one => {
-            const b = new Clicked();
+            const b = new Tallied();
             const c = b;
             c.count = 1;
             let list = [1];
@@ -306,12 +306,12 @@ public class Owned
 
     public static int made()
     {
-        const b = new Clicked();
+        const b = new Tallied();
         b.count = 1;
         return b.count;
     }
 
-    public static int touch(Clicked given)
+    public static int touch(Tallied given)
     {
         const b = given;
         b.count = 1;
@@ -319,7 +319,7 @@ public class Owned
     }
 
     law own() => Owned.made() == 1;
-    law outside(Clicked given) => Owned.touch(given) == 1; // expect: impure-law
+    law outside(Tallied given) => Owned.touch(given) == 1; // expect: impure-law
 }
 
 public class Guarded
