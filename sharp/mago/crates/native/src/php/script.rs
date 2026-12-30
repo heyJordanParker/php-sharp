@@ -1257,13 +1257,19 @@ impl<'program> Front<'program> {
         else {
             return Ok(None);
         };
-        if !self.script || self.class_at(class).is_some() || self.written_above(call.class).is_some() {
+        // Plain package code calls a static method of the program's own class by its name, as it makes one by it.
+        let stub = self.stubs && !self.script && self.class_at(class).is_none();
+        if !(self.script || stub) || self.class_at(class).is_some() || self.written_above(call.class).is_some() {
             return Ok(None);
         }
         let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
             return Ok(None);
         };
         let class = full_name(unit, class);
+        if stub {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            self.made_by_name.push(class.strip_prefix(b"\\").unwrap_or(class).to_ascii_lowercase());
+        }
         let arguments: Vec<_> = call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
         let (called, kind) = self.named_call(body, "sharp_call_static", &[class, method.value], &arguments)?;
 
