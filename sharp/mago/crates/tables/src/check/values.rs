@@ -130,6 +130,16 @@ impl Checker<'_> {
         }
     }
 
+    /// How many function values are left to judge.
+    pub(super) fn values_held(&self) -> usize {
+        self.values.held.len()
+    }
+
+    /// Judges none of the function values noted since there were `held`.
+    pub(super) fn drop_values(&mut self, held: usize) {
+        self.values.held.truncate(held);
+    }
+
     /// Whether any function value is left to judge.
     pub(super) fn holds_any(&self) -> bool {
         !self.values.held.is_empty()

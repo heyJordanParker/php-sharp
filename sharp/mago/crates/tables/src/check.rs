@@ -2175,7 +2175,9 @@ impl Checker<'_> {
         }
         // A type parameter no argument has given yet takes what the literal holds.
         let open = self.types.shape(asked_value) == Shape::Parameter && values != NEVER;
-        if asked_value != ANY && !open && self.fits(values, asked_value) {
+        // A function type keeps what its values run, which judges them where the literal goes.
+        let function = self.types.shape(asked_value) == Shape::Function;
+        if asked_value != ANY && !open && !function && self.fits(values, asked_value) {
             values = asked_value;
         }
         if keyed || shape == Shape::Map {
@@ -2628,8 +2630,11 @@ impl Checker<'_> {
         let receiver_kind = self.receiver_kind((!named).then_some(before));
         self.parallel_call((!named).then_some(before), member);
         let parallel = self.parallel_start(member, of, arguments);
+        let held = self.values_held();
         self.given(member, arguments, &mut given, at);
         if parallel {
+            // `parallel()` refuses its function's effects itself, with what to write instead.
+            self.drop_values(held);
             let mapped = self.text(called) == b"map";
             let result = self.apply(returned, &given);
             let item = (mapped && self.types.shape(result) == Shape::List).then(|| self.types.argument(result, 0));
