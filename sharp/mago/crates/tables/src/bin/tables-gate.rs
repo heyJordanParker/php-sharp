@@ -90,6 +90,17 @@ fn main() -> std::io::Result<()> {
         *codes.entry(found.code).or_insert(0usize) += 1;
     }
     println!("{codes:?}");
+    // Every error as `path:line code`, to set beside today's check.
+    if std::env::var_os("TABLES_LINES").is_some() {
+        for found in &report.found {
+            let path = &paths[found.file as usize];
+            let at = tables.files[found.file as usize][found.row as usize].at as usize;
+            let contents = std::fs::read(path)?;
+            let line = contents[..at.min(contents.len())].iter().filter(|&&byte| byte == b'\n').count() + 1;
+            println!("@{}:{line} {}", path.display(), found.code);
+        }
+    }
+
     // The first errors of the named code, with the line each one stands on.
     if let Some(wanted) = std::env::var_os("TABLES_SHOW") {
         for found in report.found.iter().filter(|found| *found.code == *wanted).take(8) {
