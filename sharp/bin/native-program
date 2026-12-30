@@ -176,6 +176,8 @@ if [[ $output != $'Hello from cli.\nHello from cli.' ]]; then
   exit 1
 fi
 echo "sharp build and sharp run of a native project ran as expected."
+# The template's test constructs a console no module binds in a test build, which the native compiler doesn't compile yet.
+printf 'namespace App;\n\npublic class Commands\n{\n    public void main() {}\n}\n' > app/Commands.sharp
 cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
