@@ -8708,7 +8708,7 @@ fn a_method_on_an_index_read_after_a_check_that_throws_compiles() {
 #[test]
 fn a_view_s_parameter_an_async_lambda_reaches_is_one_the_developer_writes_by_hand() {
     let card = "<p>@this.name</p>\n\n@code {\n    [Parameter] public string name { get; init; }\n\n    internal int count(Function<bool(int)> check) => check(1) ? 1 : 0;\n\n    internal int forwarded(Function<bool(int)> given) => Checks.counted(given);\n}\n";
-    let checks = "namespace App;\n\ninternal class Checks\n{\n    internal async int awaited(Card card) => card.count(async (int id) => await this.valid(id));\n\n    internal static async int counted(Function<Async<bool>(int)> check) => (await check(1)) ? 1 : 0;\n\n    private async bool valid(int id) => id > 0;\n}\n";
+    let checks = "namespace App;\n\ninternal class Checks\n{\n    internal async int awaited(Card card) => card.count(async (int id) => await this.valid(id));\n\n    internal static async int counted(Function<Async<bool>(int)> check) => (await check(1)) ? 2 : 0;\n\n    private async bool valid(int id) => id > 0;\n}\n";
     let directory = lawful_project(&[("app/Card.sharphtml", card), ("app/Checks.sharp", checks)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
