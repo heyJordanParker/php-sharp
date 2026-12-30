@@ -162,7 +162,8 @@ impl Checker<'_> {
                 || name == own
                 || self.member_modified(at, b"protected")
                 || self.member_modified(at, b"extern")
-                || above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name))
+                || sort != Sort::Constant
+                    && above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name))
                 || self.called_by_the_library(class, name)
                 || self.marked(&attributes)
                 || self.text(name) == b"main"

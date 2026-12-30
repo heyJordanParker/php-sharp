@@ -1,7 +1,14 @@
 //! What a class takes from the classes and interfaces above it, spec sections 6.1 and 22.
 
-use super::*;
+use mago_syntax::cst::NodeKind;
+
+use super::Checker;
+use super::Given;
+use crate::Name;
 use crate::declarations::Access;
+use crate::declarations::Sort;
+use crate::types::Shape;
+use crate::types::TypeId;
 
 impl Checker<'_> {
     pub(super) fn inheritance(&mut self) {
@@ -130,11 +137,10 @@ impl Checker<'_> {
         }
         let (replaced, mut given) = above.swap_remove(first);
         let closed = self.closed(replaced);
-        if sort != Sort::Constant
-            && !overrides
-            && !(self.of_interface(replaced) && self.bodiless(replaced))
-            && !(sort == Sort::Method && closed)
-        {
+        let implements = self.of_interface(replaced) && self.bodiless(replaced);
+        // A closed method's replacement is refused already, which `override` can't fix.
+        let unfixable = sort == Sort::Method && closed;
+        if sort != Sort::Constant && !overrides && !implements && !unfixable {
             self.found("missing-override-attribute", at);
         }
         match sort {

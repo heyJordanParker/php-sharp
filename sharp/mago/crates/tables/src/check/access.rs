@@ -125,17 +125,23 @@ impl Checker<'_> {
                 continue;
             }
             let table = self.table_of(class).is_some();
+            let above = self.ancestors(class);
             let mut members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
             members.sort_unstable();
             for member in members {
                 let found = &self.declarations.members[member as usize];
                 let (private, sort, field, is_static, file) =
                     (found.private, found.sort, found.field, found.is_static, found.at.file);
+                let name = found.name;
+                // A replacement of a parent's member is refused as one, and not as unused.
+                let replaces =
+                    above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name));
                 let column = table && sort == Sort::Property && !field && !is_static;
                 if private
                     && matches!(sort, Sort::Method | Sort::Property)
                     && (file as usize) < self.tables.files.len()
                     && !column
+                    && !replaces
                     && !self.reached_unseen(member)
                 {
                     checked.push(member);
