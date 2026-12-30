@@ -3,6 +3,7 @@
 //! can't throw.
 
 use inkwell::IntPredicate;
+use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
 
@@ -37,7 +38,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let not = self.builder.build_not(holds, "")?;
         let second = self.in_case(Case { holds: not, whole: whole(condition, Binary::NotEqual) }, otherwise)?;
 
-        Ok(Some(self.builder.build_select(holds, first, second, "")?))
+        Ok(Some(self.select(holds, first, second)?))
     }
 
     /// Writes an `if` that gives one local a value on each side, or on its first side alone, and says whether it did.
@@ -78,10 +79,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             None => self.load(local.0)?,
         };
-        let value = self.builder.build_select(holds, first, second, "")?;
+        let value = self.select(holds, first, second)?;
         self.store(self.locals[local.0], value)?;
 
         Ok(true)
+    }
+
+    /// The first value where `holds` is true, and else the second, which stays with no jump: LLVM puts one back in a loop
+    /// where nothing says that it can't be told ahead.
+    fn select(
+        &self,
+        holds: IntValue<'context>,
+        first: BasicValueEnum<'context>,
+        second: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let value = self.builder.build_select(holds, first, second, "")?;
+        if let Some(select) = value.as_instruction_value() {
+            let kind = self.context.get_kind_id("unpredictable");
+            let none = self.context.metadata_node(&[]);
+            select.set_metadata(none, kind).map_err(|_| Failure::new("LLVM refuses a select's metadata"))?;
+        }
+
+        Ok(value)
     }
 
     /// The value of the expression, which throws only where the case holds.
