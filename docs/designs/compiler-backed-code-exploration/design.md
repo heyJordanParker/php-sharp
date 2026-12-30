@@ -33,7 +33,7 @@ Turn count drives total input tokens. Standalone single-symbol lookups and fragm
 
 Add three parallel, multi-target commands under `sharp/compiler/explore/` backed by `.sharp/` tables:
 
-1. **`sharp graph <symbol...> [--depth N] [--no-entry] [--no-tests]`:** Prints a compact (~800-token) compiler-resolved map of incoming routes/callers, downstream imports/DI/calls with their file paths (`--depth` defaults to `1`), Event->Listener/Job edges, and related test files, followed by the complete entry file(s) inline by default.
+1. **`sharp graph <symbol...> [--depth N] [--no-entry] [--no-tests]`:** Prints a compact (~800-token) compiler-resolved map of incoming routes/callers, downstream imports/DI/calls with their file paths (`--depth` defaults to `1`), Event->Listener/Job edges, direct related tests (only tests referencing the entry symbol or its events/listeners, never transitive ubiquitous types), and `Nearest test:` (the closest existing test in the same module/folder so the agent can copy its `module` declaration and test conventions in one read), followed by the complete entry file(s) inline by default.
 2. **`sharp read <target...> [--paths]`:** Resolves N class names, FQNs, or file paths in parallel and prints complete, line-numbered, untruncated files (deduplicated, never sliced). With `--paths`, prints only the deduplicated resolved relative file paths (one per line) so an agent whose editor requires a native `Read` before `Edit` can open all targets in one parallel `Read` turn without reading any file twice. Ambiguous short names list all matching FQNs.
 3. **`sharp search <pattern...> [--read] [--files-only] [--include-tests]`:** Runs N regex/literal patterns concurrently (respecting `.gitignore`, skipping `vendor/`). With `--read`, appends deduplicated complete enclosing `.sharp` files below the hit list.
 
@@ -56,6 +56,7 @@ Incoming: <- app/Platform/Controllers/PlatformRoutes.sharp
 Downstream: StripeSignature (app/Shared/Services/StripeSignature.sharp), GatewayAccount (app/Shared/Integrations/GatewayAccount.sharp), EventService (app/Shared/Events/EventService.sharp), GatewayEventReceivedEvent (app/Shared/Events/GatewayEventReceivedEvent.sharp), SettleGatewayEvent (app/Tenant/Store/Events/Listeners/SettleGatewayEvent.sharp)
 Events: GatewayEventReceivedEvent -> SettleGatewayEvent.handle
 Related tests: tests/Store/ConnectWebhookTest.sharp
+Nearest test: tests/Platform/TenantTest.sharp
 === app/Platform/Controllers/ConnectWebhookController.sharp (66 lines) ===
 ...
 ```
@@ -215,15 +216,16 @@ Owned by `sharp/compiler/explore/` and wired into the CLI dispatcher.
 ## Verification
 
 1. Failing-first CLI tests for `sharp graph` (routes, DI, calls, Event->Listener, `--depth`, `--no-entry`, `--no-tests`), `sharp read` (parallel class/FQN/path, dedup, ambiguity, full files), and `sharp search --read` (parallel patterns, `.gitignore`, dedup enclosing files).
-2. Controlled Sonnet verification on >= 2 multi-file edit tasks where every patch builds and passes all tests, confirming >= 20% total input reduction vs Control.
+2. Controlled Sonnet verification on multi-file edit tasks where every patch builds and passes all tests: run each arm 5 times on the same project copy and compare medians, confirming >= 20% median total input reduction vs Control.
 
 ## Done when
 
 1. `sharp graph`, `sharp read`, and `sharp search` pass all CLI/integration tests on Mac and Linux CI.
-2. Built-and-tested multi-file Sonnet verification shows >= 20% total input reduction vs Control.
+2. Built-and-tested multi-file Sonnet verification (5 runs per arm, comparing medians) shows >= 20% median total input reduction vs Control.
 
 ## Revisions
 
 - 1: First revision.
 - 2: Drop the implicit `<= 10` auto-read threshold on `sharp search`; enclosing `.sharp` files are appended only when `--read` is passed.
 - 3: Default `sharp graph --depth` to `1`, print each downstream symbol's relative file path alongside its name, and add `sharp read --paths` so agents whose editor requires native `Read` before `Edit` resolve paths in Turn 1 and read each edited file exactly once.
+- 4: Scope `Related tests:` to direct uses of the entry symbol (and its events/listeners) instead of all transitive downstream types, add `Nearest test:` naming the closest existing test in the same module/folder for test conventions, and require median-of-5 runs per arm in verification.
