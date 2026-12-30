@@ -408,6 +408,25 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
     Ok(unsafe { boxed(at, field.shape.get()) })
 }
 
+/// Whether the value at `at` is null.
+///
+/// # Safety
+///
+/// `at` points at a value of the shape.
+unsafe fn is_null(at: *const u8, shape: &[u8]) -> bool {
+    match shape {
+        // SAFETY: the flag of a `T?` that is not counted follows its value.
+        [b'?', b'i' | b'f'] => unsafe { at.add(8).read() == 0 },
+        // SAFETY: as above.
+        [b'?', b'b'] => unsafe { at.add(1).read() == 0 },
+        // SAFETY: a value of any type is its two words.
+        [b'a'] | [b'?', b'a'] => matches!(Mixed::of_slot(unsafe { &*at.cast::<Slot>() }), Mixed::Null),
+        // SAFETY: a counted `T?` is the pointer a `T` is, null for none.
+        [b'?', ..] => unsafe { at.cast::<usize>().read() == 0 },
+        _ => false,
+    }
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -616,16 +635,30 @@ impl Encoder {
             self.string(class.tag.get())?;
         }
         for field in fields {
-            let value = field_of(object, field)?;
-            if field.omits_null != 0 && matches!(value, Mixed::Null) {
-                continue;
+            // What a function gives is a value of any type, and what the object holds is written where it is.
+            let given = field.read.map(|read| run(read, object)).transpose()?;
+            // SAFETY: the offset is of a slot the object has.
+            let at = unsafe { object.object().cast::<u8>().add(field.offset) };
+            if field.omits_null != 0 {
+                let null = match &given {
+                    Some(value) => matches!(value, Mixed::Null),
+                    // SAFETY: the slot holds a value of the field's shape.
+                    None => unsafe { is_null(at, field.shape.get()) },
+                };
+                if null {
+                    continue;
+                }
             }
             self.key(&mut written, field.key.get())?;
             let outer = self.seal;
             if !field.path.get().is_empty() {
                 self.seal = Some(field.path.get());
             }
-            let done = self.value(&value);
+            let done = match &given {
+                Some(value) => self.value(value),
+                // SAFETY: the slot holds a value of the field's shape.
+                None => unsafe { self.shaped(at, field.shape.get()) },
+            };
             self.seal = outer;
             done?;
         }
@@ -636,6 +669,63 @@ impl Encoder {
         self.out.push(b'}');
 
         Ok(())
+    }
+
+    /// Writes the value at `at` where it is, as [`Self::value`] writes it as one of any type.
+    ///
+    /// # Safety
+    ///
+    /// `at` points at a value of the shape.
+    unsafe fn shaped(&mut self, at: *const u8, shape: &[u8]) -> Result<(), JsonError> {
+        match shape {
+            // SAFETY: the caller's contract above.
+            [b'?', ..] if unsafe { is_null(at, shape) } => {
+                self.out.extend_from_slice(b"null");
+
+                Ok(())
+            }
+            // SAFETY: a `T?` that holds a value starts with it.
+            [b'?', held @ ..] => unsafe { self.shaped(at, held) },
+            // SAFETY: an `int` is an `i64`.
+            [b'i'] => self.value(&Mixed::Int(unsafe { at.cast::<i64>().read() })),
+            // SAFETY: a `float` is an `f64`.
+            [b'f'] => self.float(unsafe { at.cast::<f64>().read() }),
+            // SAFETY: a `bool` is one byte.
+            [b'b'] => self.value(&Mixed::Bool(unsafe { at.read() } != 0)),
+            // SAFETY: a `string` is a `Text`, which the slot goes on holding.
+            [b's'] => self.string(unsafe { &*at.cast::<Text>() }),
+            // SAFETY: an object is a `Reference`, which the slot goes on holding.
+            [b'o'] if unsafe { &*at.cast::<Reference>() }.described().is_some() => {
+                // SAFETY: as above.
+                self.object_of(unsafe { &*at.cast::<Reference>() })
+            }
+            [b'L', element @ ..] if self.flags & FORCE_OBJECT == 0 && !element.is_empty() => {
+                // SAFETY: a `List` holds each element as its shape says.
+                let (start, count, size) = unsafe { crate::record::elements(at, element) };
+                if self.level >= self.depth {
+                    return Err(JsonError::Depth);
+                }
+                self.out.push(b'[');
+                if count > 0 {
+                    self.level += 1;
+                    for index in 0..count {
+                        if index > 0 {
+                            self.out.push(b',');
+                        }
+                        self.line();
+                        // SAFETY: the index is one the list has.
+                        unsafe { self.shaped(start.add(index * size), element) }?;
+                    }
+                    self.level -= 1;
+                    self.line();
+                }
+                self.out.push(b']');
+
+                Ok(())
+            }
+            // SAFETY: the caller's contract above.
+            _ => self.value(&unsafe { boxed(at, shape) }),
+        }
     }
 
     /// Writes `{"encrypted": …}` for a `Secret` of `value`, encrypted for the field being written.
@@ -947,6 +1037,22 @@ pub fn json_validate(json: &[u8], depth: usize) -> bool {
 /// The error `json_decode` of `json` would give, found with no value built.
 pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
     Decoder::<false> { json, at: 0, depth, level: 0, maps: false }.document().map(drop)
+}
+
+/// Where the value at `at` ends, which is read for no more than its syntax, or none where it has a fault.
+pub(crate) fn skipped(json: &[u8], at: usize, depth: usize) -> Option<usize> {
+    let mut decoder = Decoder::<false> { json, at, depth, level: 0, maps: false };
+    decoder.value().ok()?;
+
+    Some(decoder.at)
+}
+
+/// The bytes of the string whose quote is at `at`, and where it ends.
+pub(crate) fn unescaped(json: &[u8], at: usize) -> Option<(Vec<u8>, usize)> {
+    let mut decoder = Decoder::<true> { json, at, depth: 1, level: 0, maps: false };
+    let held = decoder.string().ok()?;
+
+    Some((held, decoder.at))
 }
 
 /// A decoder that keeps no value only checks the document, and answers null.

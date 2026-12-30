@@ -324,6 +324,18 @@ fn allocator<'context>(
     function
 }
 
+/// The word of a table that says whether its objects hold a number, and whether one can lead back to itself, as
+/// sharp/runtime's `NUMBERED` and `LEADS` do.
+fn kind_word<'context>(
+    context: &'context Context,
+    numbered: bool,
+    visit: PointerValue<'context>,
+) -> PointerValue<'context> {
+    let word = u64::from(numbered) | if visit.is_null() { 0 } else { 2 };
+
+    context.i64_type().const_int(word, false).const_to_pointer(context.ptr_type(AddressSpace::default()))
+}
+
 /// The number of the family each class is in. Classes of one name, and those above and below a class, are one family.
 fn families(classes: &[Class]) -> Vec<usize> {
     let mut named: HashMap<&[u8], usize> = HashMap::default();
@@ -520,7 +532,7 @@ fn emit<'context>(
             .value
             .as_ref()
             .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
-        let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
+        let numbered = kind_word(context, class.numbered, layout.visit);
         let drop_entry = layout.drop.as_global_value().as_pointer_value();
         // The table is written once the copy is, and takes the place of this one.
         layout.table = module.add_global(pointer, None, "table").as_pointer_value();
@@ -573,6 +585,7 @@ fn emit<'context>(
         classes: &classes,
         families: &families,
         declared: &program.classes,
+        program: &program.functions,
         objects: Vec::new(),
         locals: Vec::new(),
         kinds: Vec::new(),
@@ -1088,7 +1101,7 @@ impl<'context> ExceptionLayout<'context> {
         let [drop, shared_drop] = [counting, atomic].map(|counting| Self::drop(context, module, object, counting));
         let (drop, shared_drop) = (drop?, shared_drop?.as_global_value().as_pointer_value());
         let visit = counting.visit("exception", object, Self::PREVIOUS, &[Type::Object])?;
-        let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
+        let word = kind_word(context, numbered, visit);
         let drop_entry = drop.as_global_value().as_pointer_value();
         let none = pointer.const_null();
         let entries = pointer.const_array(&[drop_entry, visit, word, none, none, none, shared_drop]);
@@ -1802,6 +1815,9 @@ enum Memory {
     Start,
     Length,
     Room,
+    /// The table of an object, and what the table says of its objects.
+    Table,
+    TableWord,
     /// A list's elements of 8 bytes that are no object, of one byte, that are objects, and of any type.
     Words,
     Bytes,
@@ -1828,6 +1844,8 @@ impl Memory {
             Self::Start => "start",
             Self::Length => "length",
             Self::Room => "room",
+            Self::Table => "table",
+            Self::TableWord => "table word",
             Self::Words => "words",
             Self::Bytes => "bytes",
             Self::Objects => "objects",
@@ -1857,6 +1875,7 @@ struct Writer<'context, 'program, 'body> {
     /// The number of the family each class is in: the classes above and below it.
     families: &'program [usize],
     declared: &'program [Class],
+    program: &'program [Function],
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
@@ -3264,6 +3283,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.retain(value)?;
         }
         let (element, held) = self.element(value)?;
+        self.lead(list, value)?;
         // A list no other holder reads is written where it is. The runtime copies any other first.
         if matches!(place, Place::Local(local) if self.alone.contains(local)) {
             // SAFETY: the index is one the list has.
@@ -3306,6 +3326,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // A list no other holder reads that has room takes it where it is. The runtime copies or grows any other.
         let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        self.lead(list, value)?;
         let (start, length) = self.elements(list)?;
         let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
         let room = self.builder.build_load(integer, room, "")?;
@@ -3334,6 +3355,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.release(object)?;
         }
+
+        Ok(())
+    }
+
+    /// Tells the collector of the list, once it is about to hold the value, where the value is the first in it that can
+    /// lead to other objects. A list that is copied first is looked at as well, which costs a look and nothing more.
+    fn lead(&self, list: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let BasicValueEnum::PointerValue(value) = value else {
+            return Ok(());
+        };
+        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
+        let word = |object: PointerValue<'context>, place: u64| -> Result<_, Failure> {
+            let layout = self.context.struct_type(&[integer.into(), pointer.into()], false);
+            let table = self.builder.build_struct_gep(layout, object, 1, "")?;
+            let table = self.builder.build_load(pointer, table, "")?;
+            self.tag(table, Memory::Table)?;
+            // SAFETY: a table holds more words than that.
+            let slot = unsafe {
+                let place = integer.const_int(place, false);
+                self.builder.build_in_bounds_gep(integer, table.into_pointer_value(), &[place], "")?
+            };
+            let word = self.builder.build_load(integer, slot, "")?;
+            self.tag(word, Memory::TableWord)?;
+
+            Ok(word.into_int_value())
+        };
+        let leads = self.builder.build_and(word(value, 2)?, integer.const_int(2, false), "")?;
+        let leads = self.builder.build_int_compare(IntPredicate::NE, leads, integer.const_zero(), "")?;
+        let (looks, tells, goes_on) = (self.block("looks"), self.block("tells"), self.block("goes_on"));
+        self.builder.build_conditional_branch(leads, looks, goes_on)?;
+        self.builder.position_at_end(looks);
+        let known = self.builder.build_int_compare(IntPredicate::NE, word(list, 1)?, integer.const_zero(), "")?;
+        self.expect(known, goes_on, tells)?;
+        self.builder.position_at_end(tells);
+        self.call_runtime("sharp_list_lead", &[list.into()])?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
 
         Ok(())
     }
@@ -3825,6 +3883,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_extract_value(value, 0, "")?
             }
             Expression::Collected(shape, value) => self.collected(shape, value)?,
+            Expression::TypedJson(text, plan, read) => self.typed_json(text, plan, *read)?.into(),
             Expression::Parsed(shape, value, read, problems) => self.parsed(shape, value, *read, *problems)?.into(),
             Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
             Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),

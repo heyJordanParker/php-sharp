@@ -93,6 +93,7 @@ pub mod tests;
 pub mod throw;
 pub mod trace;
 pub mod tty;
+pub mod typed_json;
 pub mod upload;
 pub mod url;
 pub mod value;

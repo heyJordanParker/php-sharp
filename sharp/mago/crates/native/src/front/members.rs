@@ -152,6 +152,7 @@ impl<'program> Front<'program, '_> {
                 loops: Vec::new(),
                 cells: HashMap::default(),
                 captured: Vec::new(),
+                at_once: None,
                 returns: Some(Type::Mixed),
                 yields: None,
                 any_items: false,

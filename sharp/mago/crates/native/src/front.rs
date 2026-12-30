@@ -195,6 +195,7 @@ mod reflect;
 mod request;
 mod tasks;
 mod type_of;
+mod typed;
 mod values;
 
 /// The class that matches a request's route.
@@ -4512,6 +4513,8 @@ struct Body<'tables> {
     field: Option<(Vec<u8>, Option<Instance>)>,
     /// The operands of the check being lowered, each already held by a local.
     captured: Vec<(Span, mir::Local)>,
+    /// What the function runs before all else, which its body found as it was lowered.
+    at_once: Option<mir::Statement>,
 }
 
 impl Body<'_> {
@@ -7352,6 +7355,7 @@ impl<'program, 'check> Front<'program, 'check> {
             loops: Vec::new(),
             cells: HashMap::default(),
             captured: Vec::new(),
+            at_once: None,
             returns: Some(Type::Object),
             yields: None,
             any_items: false,
@@ -7440,6 +7444,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 loops: Vec::new(),
                 cells: HashMap::default(),
                 captured: Vec::new(),
+                at_once: None,
                 returns: None,
                 yields: None,
                 any_items: false,
@@ -7555,6 +7560,7 @@ impl<'program, 'check> Front<'program, 'check> {
             loops: Vec::new(),
             cells: HashMap::default(),
             captured: Vec::new(),
+            at_once: None,
             // A body with `yield` gives its values as it goes, and returns none.
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
             yields: signature.yields,
@@ -7773,6 +7779,9 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
 
+        if let Some(first) = body.at_once.take() {
+            shared.insert(0, first);
+        }
         let locals = body.locals;
 
         Ok((signature.id, mir::Function { name, parameters, locals, returns, asynchronous, yields, body: shared }))
@@ -13704,6 +13713,7 @@ impl<'program, 'check> Front<'program, 'check> {
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
             captured: Vec::new(),
+            at_once: None,
             returns: Some(Type::Object),
             yields: None,
             any_items: false,
@@ -13937,6 +13947,7 @@ impl<'program, 'check> Front<'program, 'check> {
             loops: Vec::new(),
             cells: HashMap::default(),
             captured: Vec::new(),
+            at_once: None,
             returns,
             yields: None,
             any_items: false,

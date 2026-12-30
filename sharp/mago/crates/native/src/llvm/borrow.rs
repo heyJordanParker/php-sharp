@@ -141,6 +141,7 @@ impl<'program> Lender<'program> {
             Node::Expression(Expression::Assign(local, value)) if set(local, value) => owned.push(*local),
             Node::Expression(Expression::Replace(local, _) | Expression::Address(local)) => owned.push(*local),
             Node::Expression(Expression::Parsed(_, _, read, problems)) => owned.extend([*read, *problems]),
+            Node::Expression(Expression::TypedJson(_, _, read)) => owned.push(*read),
             Node::Expression(Expression::Mutate(_, place, ..)) => owned.extend(local_of(place)),
             Node::Expression(Expression::Put(place, ..) | Expression::Remove(place, ..)) => {
                 owned.extend(local_of(place));
@@ -286,6 +287,7 @@ pub(super) fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
         | Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
             found(*local);
         }
+        Node::Expression(Expression::TypedJson(_, _, read)) => found(*read),
         Node::Expression(Expression::Parsed(_, _, read, problems)) => {
             found(*read);
             found(*problems);
@@ -896,6 +898,7 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::IsNull(value)
         | Expression::Collected(_, value)
         | Expression::Parsed(_, value, ..)
+        | Expression::TypedJson(value, ..)
         | Expression::IsKind(_, value)
         | Expression::IsOf(_, value)
         | Expression::ThrownIs(_, value)

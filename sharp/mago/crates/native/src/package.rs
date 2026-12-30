@@ -16,6 +16,7 @@ use crate::mir::FunctionId;
 use crate::mir::Item;
 use crate::mir::Json;
 use crate::mir::JsonRead;
+use crate::mir::Missing;
 use crate::mir::Local;
 use crate::mir::Part;
 use crate::mir::Place;
@@ -364,6 +365,22 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
                 offsets.tag(tag);
             }
             expression(value, offsets);
+        }
+        Expression::TypedJson(value, plan, _) => {
+            expression(value, offsets);
+            for planned in &mut plan.classes {
+                offsets.class(&mut planned.class);
+                offsets.function(&mut planned.constructor);
+                let fields = planned.fields.iter_mut().map(|(_, field)| field);
+                for field in planned.arguments.iter_mut().chain(fields) {
+                    if let Missing::Value(value) = &mut field.missing {
+                        expression(value, offsets);
+                    }
+                }
+            }
+            for (class, _) in &mut plan.enums {
+                offsets.class(class);
+            }
         }
         Expression::IntToText(value)
         | Expression::Assign(_, value)

@@ -104,7 +104,8 @@ pub(crate) struct Table {
     pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
     /// None for an object that takes part in no cycle.
     pub(crate) visit: Option<Visit>,
-    /// 1 where each object holds its `Number` after its header, and 0 where none has one.
+    /// [`NUMBERED`] where each object holds its `Number` after its header, and [`LEADS`] where one can lead to others
+    /// that lead back to it, now or once it holds more.
     pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
@@ -116,6 +117,10 @@ pub(crate) struct Table {
     /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
     pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
 }
+
+/// The bits of [`Table::numbered`].
+const NUMBERED: usize = 1;
+const LEADS: usize = 2;
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
@@ -165,7 +170,7 @@ impl Tables {
             green: Table {
                 free: Object::<T>::drop_box,
                 visit: None,
-                numbered: 0,
+                numbered: LEADS,
                 json: None,
                 keyed: None,
                 value: 0,
@@ -265,6 +270,17 @@ impl<T: Body> Object<T> {
         // SAFETY: the caller's contract, which is this function's.
         unsafe { Self::drop_box(object) };
     }
+
+    /// The table of an object that leads to nothing yet, and stands on the other one once it does.
+    const GREEN: &'static Table = &Table {
+        free: Self::drop_box,
+        visit: None,
+        numbered: LEADS,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::drop_box,
+    };
 
     unsafe extern "C" fn drop_box(object: NonNull<Header>) {
         // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
@@ -435,7 +451,7 @@ impl Reference {
 
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
-        (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
+        (self.header().table.get().numbered & NUMBERED != 0).then(|| unsafe { self.body::<Number>() })
     }
 
     /// What an object `built_in` made with the table holds, or none for any other object.
@@ -1141,6 +1157,11 @@ impl<T: Clone> Clone for Elements<T> {
 pub trait Element: 'static {
     /// Whether one can lead back to an object that holds it, so the collector looks at a list of them.
     const COUNTS: bool = false;
+
+    /// Whether this one can, now or later.
+    fn leads(&self) -> bool {
+        Self::COUNTS
+    }
 }
 
 impl Element for i64 {}
@@ -1150,6 +1171,13 @@ impl Element for Text {}
 
 impl Element for Reference {
     const COUNTS: bool = true;
+
+    #[inline]
+    fn leads(&self) -> bool {
+        let table = self.header().table.get();
+
+        table.numbered & LEADS != 0 || table.visit.is_some()
+    }
 }
 
 impl Element for Held {
@@ -1212,7 +1240,24 @@ pub struct List<T>(Reference, PhantomData<T>);
 impl<T: Element> List<T> {
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
-        Self(Reference::new(Elements::new(elements)), PhantomData)
+        let green = T::COUNTS && !elements.iter().any(T::leads);
+        let list = Reference::new(Elements::new(elements));
+        if green {
+            list.header().table.set(Object::<Elements<T>>::GREEN);
+        }
+
+        Self(list, PhantomData)
+    }
+
+    /// Has the collector look at the list from now on, as it holds what leads to others.
+    #[cold]
+    fn lead(&self) {
+        self.0.header().table.set(Object::<Elements<T>>::TABLE);
+    }
+
+    /// Whether the list holds nothing that leads to others, and the collector has yet to be told of one that does.
+    fn is_green(&self) -> bool {
+        T::COUNTS && self.0.header().table.get().visit.is_none()
     }
 
     /// How many hold the list.
@@ -1230,7 +1275,11 @@ impl<T: Element> List<T> {
     where
         T: Clone,
     {
+        let leads = T::COUNTS && element.leads();
         self.own()[index] = element;
+        if leads && self.is_green() {
+            self.lead();
+        }
     }
 
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
@@ -1250,7 +1299,11 @@ impl<T: Element> List<T> {
     where
         T: Clone,
     {
-        self.change(|held| held.push(element));
+        let leads = T::COUNTS && element.leads();
+        self.own().push(element);
+        if leads && self.is_green() {
+            self.lead();
+        }
     }
 
     /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
@@ -1258,7 +1311,12 @@ impl<T: Element> List<T> {
     where
         T: Clone,
     {
-        self.own().change(change)
+        let given = self.own().change(change);
+        if self.is_green() && self.iter().any(T::leads) {
+            self.lead();
+        }
+
+        given
     }
 }
 
@@ -1483,6 +1541,12 @@ pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: usize, value
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: usize, value: Reference) {
     list.set(index, value);
+}
+
+/// Has the collector look at a list of objects that compiled code is about to give one that leads to others.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_lead(list: ManuallyDrop<List<Reference>>) {
+    list.lead();
 }
 
 /// Makes the slot the only holder of the list in it, which becomes a copy where it has another.
@@ -2331,7 +2395,7 @@ impl Reference {
 
     /// PHP's number of an object of a numbered table that has taken one.
     pub(crate) fn handle(&self) -> Option<u32> {
-        if self.header().table.get().numbered == 0 {
+        if self.header().table.get().numbered & NUMBERED == 0 {
             return None;
         }
         // SAFETY: a numbered object holds its `Number` right after its header.

@@ -291,8 +291,28 @@ impl Front<'_, '_> {
         };
         let class = self.expression(body, class.value)?;
         let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
+        let parsed = self.parse_of(body, expression, Some(class), value, from_text)?;
+        if !from_text {
+            body.at_once = self.parse_at_once(body, expression);
+        }
 
-        self.parse_of(body, expression, Some(class), value, from_text)
+        Ok(parsed)
+    }
+
+    /// The start of `Json.parse`: a text that holds what the type says is read into it at once.
+    fn parse_at_once(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Option<mir::Statement> {
+        let json = body.local(b"json").filter(|json| body.locals[json.0] == Type::Text)?;
+        let read = self.class_of(body, expression)?.arguments.into_iter().next()?;
+        if self.classes_below(body.tables, &read).is_some() {
+            return None;
+        }
+        let plan = self.plan(body.tables, &read)?;
+        let (ok, _) = self.data_case(body, expression, b"sharp\\result", b"Ok")?;
+        let made = self.method_of(body.tables, &case_of(b"ok", &ok.arguments), CONSTRUCTOR, Vec::new())?;
+        let out = body.temporary(read.kind());
+        let reads = mir::Expression::TypedJson(Box::new(local(json)), Box::new(plan), out);
+
+        Some(when(reads, vec![give(mir::Expression::New(ok.id, made.id, vec![local(out)]))]))
     }
 
     /// The `Result` the call gives for `value`: its type's, or the type's of the class value `class` when the class
@@ -931,7 +951,7 @@ impl Front<'_, '_> {
                         *argument = Some(local(held));
                     }
                 }
-                None => writes.push((name, has, held)),
+                None => writes.push((name, has, held, template.initialized.contains(name))),
             }
         }
         let failed = mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(before)), Box::new(count()));
@@ -939,10 +959,22 @@ impl Front<'_, '_> {
         let arguments =
             arguments.into_iter().collect::<Option<Vec<_>>>().ok_or("A `parse` of a class that takes a service")?;
         let built = written.local(Type::Object);
-        written.body.push(mir::Statement::Set(built, mir::Expression::New(class, signature.id, arguments)));
         let info = self.info(tables, instance).ok_or(UNREAD)?;
-        for (name, has, held) in writes {
+        // What every read object gets is a part of making it, so its fields count as written once.
+        let mut always = Vec::new();
+        let mut sometimes = Vec::new();
+        for (name, has, held, initialized) in writes {
             let slot = info.fields.get(name.as_slice()).ok_or(UNREAD)?.0;
+            if initialized {
+                sometimes.push((slot, has, held));
+            } else {
+                always.push((slot, local(held)));
+            }
+        }
+        let made = mir::Expression::New(class, signature.id, arguments);
+        let made = mir::Expression::Initialize(Box::new(made), class, always);
+        written.body.push(mir::Statement::Set(built, made));
+        for (slot, has, held) in sometimes {
             let set = mir::Expression::SetField(Box::new(local(built)), class, slot, Box::new(local(held)));
             written.body.push(when(local(has), vec![mir::Statement::Evaluate(set)]));
         }
@@ -1245,7 +1277,7 @@ impl Front<'_, '_> {
 }
 
 /// The union the field of the class holds, which a class it extends may declare.
-fn union_of<'tables>(tables: &'tables Tables, template: &'tables Declared, field: &[u8]) -> Option<&'tables Union> {
+pub(super) fn union_of<'tables>(tables: &'tables Tables, template: &'tables Declared, field: &[u8]) -> Option<&'tables Union> {
     template.unions.iter().find(|union| union.field == field).or_else(|| {
         let base = tables.templates.get(template.base.as_ref()?)?;
 

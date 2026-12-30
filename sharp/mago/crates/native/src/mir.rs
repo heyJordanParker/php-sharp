@@ -110,6 +110,43 @@ impl<F> Json<F> {
     }
 }
 
+/// How `Json.parse` builds a value from a text at once, as sharp/runtime's `sharp_json_typed` reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub shape: Vec<u8>,
+    pub classes: Vec<PlannedClass>,
+    /// Each enum, with the value and the place of each of its cases.
+    pub enums: Vec<(ClassId, Vec<(CaseValue, usize)>)>,
+}
+
+/// A class whose objects a [`Plan`] builds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedClass {
+    pub class: ClassId,
+    pub constructor: FunctionId,
+    /// What the constructor takes, in the order of its parameters.
+    pub arguments: Vec<PlannedField>,
+    /// The fields written once the constructor ran, each with its slot.
+    pub fields: Vec<(usize, PlannedField)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedField {
+    pub key: Vec<u8>,
+    pub shape: Vec<u8>,
+    pub missing: Missing,
+}
+
+/// What a field holds that the text leaves out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Missing {
+    /// Nothing: the text has a problem.
+    Refused,
+    /// What the constructor gave it.
+    Kept,
+    Value(Expression),
+}
+
 /// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
 /// run, unset while its flag is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -692,6 +729,8 @@ pub enum Expression {
     /// Reads a value of any type into the collection of the shape, as sharp/runtime's `sharp_parse` does, and gives
     /// whether every part fit. The first local then holds the collection, and the second else the problems of each part.
     Parsed(Vec<u8>, Box<Expression>, Local, Local),
+    /// Builds what the plan says from a `string` of JSON, and gives whether it could. The local then holds the value.
+    TypedJson(Box<Expression>, Box<Plan>, Local),
     /// Whether a value of any type is a value of the type: a `bool`, an `int`, a `float` or a `string`.
     IsKind(Type, Box<Expression>),
     /// Whether a value of any type is an object of one of the classes.
