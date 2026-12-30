@@ -204,7 +204,7 @@ impl Checker<'_> {
     fn extern_target(&mut self, line: &Line) {
         // The standard library alone names a built-in function of PHP's root namespace, through `global`.
         if let Some(function) = line.written.strip_prefix(b"global.") {
-            if self.plain_function(function).is_none() {
+            if !self.plain_function(function) {
                 self.found("non-existent-function", line.at);
             }
             return;
@@ -221,10 +221,11 @@ impl Checker<'_> {
             return;
         }
         let function = [line.full.as_slice(), b"\\", &line.member].concat();
-        if !line.member.is_empty()
-            && let Some(written) = self.plain_function(&function)
-        {
-            if let Some(native) = self.prelude.get_function(written).cloned() {
+        if !line.member.is_empty() && self.plain_function(&function) {
+            // Reading a declaration decodes it, which only a stated signature needs.
+            if self.child(line.at, NodeKind::FunctionLikeParameterList).is_some()
+                && let Some(native) = self.prelude.get_function(word(&function)).cloned()
+            {
                 self.extern_signature(line.at, &native, 0);
             }
             return;
@@ -255,6 +256,9 @@ impl Checker<'_> {
         let declaring = self.prelude.get_declaring_method_class(full, word(&line.member));
         if declaring.is_none_or(|declaring| !declaring.as_bytes().eq_ignore_ascii_case(own.as_bytes())) {
             self.found("non-existent-method", line.at);
+            return;
+        }
+        if self.child(line.at, NodeKind::FunctionLikeParameterList).is_none() {
             return;
         }
         let native = self.prelude.get_declaring_method(full, word(&line.member)).cloned();
@@ -384,14 +388,14 @@ impl Checker<'_> {
             || bytes
     }
 
-    /// The plain PHP function `full`, taking in Composer's files of functions when the built-ins lack it.
-    fn plain_function(&mut self, full: &[u8]) -> Option<mago_word::Word> {
+    /// Whether there is a plain PHP function `full`, taking in Composer's files of functions when the built-ins lack it.
+    fn plain_function(&mut self, full: &[u8]) -> bool {
         let written = word(full);
-        if self.prelude.get_function(written).is_none() {
+        if !self.prelude.function_exists(written) {
             self.load_functions();
         }
 
-        self.prelude.get_function(written).map(|_| written)
+        self.prelude.function_exists(written)
     }
 
     fn namespace_holds(&mut self, namespace: &[u8]) -> bool {
@@ -429,8 +433,8 @@ impl Checker<'_> {
         if self.prelude.get_class_like(written).is_none() {
             self.load(name);
         }
-        if self.prelude.get_class_like(written).is_none() {
-            self.plain_function(name);
+        if self.prelude.get_class_like(written).is_none() && !self.plain_function(name) {
+            return None;
         }
         let span = match self.prelude.get_class_like(written) {
             Some(class) => class.span,
