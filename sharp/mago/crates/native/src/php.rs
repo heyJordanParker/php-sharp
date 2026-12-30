@@ -2898,6 +2898,9 @@ impl<'program> Front<'program> {
         if name.starts_with(set_hook::SET_HOOK) {
             return self.set_hook_function(class, name);
         }
+        if name.starts_with(set_hook::GET_HOOK) {
+            return self.get_hook_function(class, name);
+        }
         if name.starts_with(classes::FOUND_CASE) || name == classes::SOUGHT_CASE {
             return self.case_of_value(class, name);
         }
