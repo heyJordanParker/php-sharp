@@ -67,6 +67,7 @@ use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Indexer;
 use mago_syntax::cst::IndexerAccessor;
 use mago_syntax::cst::Inheritance;
+use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Label;
 use mago_syntax::cst::Leave;
@@ -80,6 +81,7 @@ use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::ModifierSequenceExt;
+use mago_syntax::cst::NamedConstructor;
 use mago_syntax::cst::NamedValue;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Operator;
@@ -4910,6 +4912,43 @@ impl<'program, 'check> Front<'program, 'check> {
         })
     }
 
+    /// A named constructor, which a class declares as a static method that gives an object of the class.
+    fn declared_named_constructor(
+        &self,
+        class: Item<'_>,
+        constructor: &NamedConstructor<'_>,
+        scope: &[Vec<u8>],
+    ) -> Result<DeclaredMethod, Unsupported> {
+        let parameters = constructor
+            .parameter_list
+            .parameters
+            .iter()
+            .map(|parameter| self.parameter(parameter, scope))
+            .collect::<Result<Vec<_>, _>>()?;
+        let own = scope.iter().map(|name| Written::Parameter(name.clone())).collect();
+
+        Ok(DeclaredMethod {
+            is_virtual: false,
+            is_abstract: false,
+            name: constructor.name.value.to_vec(),
+            type_parameters: Vec::new(),
+            bounds: self.bounds_of(None, scope),
+            parameters,
+            returns: Some(Written::Class(self.key(class), own)),
+            is_static: true,
+            computed: false,
+            is_async: false,
+            yields: false,
+            variadic: constructor.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
+            optional: self.optional_of(&constructor.parameter_list)?,
+            takes_console: false,
+            when_used: false,
+            receives: false,
+            by_ref: false,
+            test: None,
+        })
+    }
+
     /// The runs of a method `[Test]` marks: one, or one for each of its `arguments`.
     fn test_runs(&self, method: &Method<'_>) -> Result<Option<Vec<Option<Fallback>>>, Unsupported> {
         let mut attributes = method.attribute_lists.iter().flat_map(|list| list.attributes.iter());
@@ -6135,6 +6174,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 ClassLikeMember::Indexer(indexer) => {
                     methods.extend(self.declared_indexer(indexer, &type_parameters)?);
                 }
+                ClassLikeMember::NamedConstructor(constructor) => {
+                    methods.push(self.declared_named_constructor(class, constructor, &type_parameters)?);
+                }
                 _ => return self.refuse(member, "A member that is not a field, a case, a method or an operator"),
             }
         }
@@ -6676,8 +6718,13 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// The value of each parameter of `method` that has one.
     fn optional(&self, method: &Method<'_>) -> Result<Vec<Fallback>, Unsupported> {
+        self.optional_of(&method.parameter_list)
+    }
+
+    /// The default value of each parameter of the list that has one.
+    fn optional_of(&self, list: &FunctionLikeParameterList<'_>) -> Result<Vec<Fallback>, Unsupported> {
         let mut optional = Vec::new();
-        for parameter in &method.parameter_list.parameters {
+        for parameter in &list.parameters {
             let Some(default) = &parameter.default_value else {
                 if !optional.is_empty() && parameter.ellipsis.is_none() {
                     return self.refuse(parameter, "A parameter with no default value after one with one");
@@ -7477,7 +7524,7 @@ impl<'program, 'check> Front<'program, 'check> {
             method.field.map(|gets| (storage(method.name, gets), signature.is_static.then(|| instance.clone())));
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
-        if matches!(method.body, Code::Body(_)) {
+        if matches!(method.body, Code::Body(_) | Code::Named(_)) {
             let parameters = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
             let checks = self.condition_checks(
                 tables,
@@ -7546,6 +7593,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     _ => return self.refuse(code, "A method with no body"),
                 },
             },
+            Code::Named(named) => self.named_constructor_body(&mut body, instance, named)?,
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             Code::Value(value) => {
                 self.any_items.set(body.any_items);
@@ -7623,6 +7671,98 @@ impl<'program, 'check> Front<'program, 'check> {
         let locals = body.locals;
 
         Ok((signature.id, mir::Function { name, parameters, locals, returns, asynchronous, yields, body: shared }))
+    }
+
+    /// What a named constructor runs: it makes the object with the main constructor, runs its body on it, and gives it.
+    fn named_constructor_body(
+        &self,
+        body: &mut Body<'_>,
+        instance: &Instance,
+        named: &NamedConstructor<'_>,
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        let tables = body.tables;
+        let (Some(info), Some(constructor), Some(initializer)) = (
+            self.info(tables, instance),
+            self.method_of(tables, instance, CONSTRUCTOR, Vec::new()),
+            named.initializer.as_ref(),
+        ) else {
+            return self.refuse(named, "This named constructor");
+        };
+        let MethodBody::Concrete(block) = &named.body else {
+            return self.refuse(named, "A named constructor with no body");
+        };
+        if initializer.is_super() || constructor.takes_console || constructor.variadic.is_some() {
+            return self.refuse(named, "A named constructor that does not call the main constructor with `this(…)`");
+        }
+        if !Node::Block(block).filter_map(|node| matches!(node, Node::Return(_)).then_some(())).is_empty() {
+            return self.refuse(named, "A `return` in a named constructor");
+        }
+        let mut values = Vec::new();
+        for (argument, kind) in initializer.argument_list.arguments.iter().zip(&constructor.parameters) {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(named, "A named argument");
+            };
+            values.push(self.expression_as(body, argument.value, Some(*kind))?);
+        }
+        let required = constructor.parameters.len().saturating_sub(constructor.optional.len());
+        for index in values.len()..constructor.parameters.len() {
+            let fallback = index.checked_sub(required).and_then(|at| constructor.optional.get(at));
+            let Some(value) =
+                fallback.and_then(|fallback| self.filled_default(tables, fallback, constructor.parameters[index]))
+            else {
+                return self.refuse(named, "A call that leaves arguments out");
+            };
+            values.push(value);
+        }
+        let this = body.temporary(Type::Object);
+        body.this = Some((this, instance.clone()));
+        let made = mir::Expression::New(info.id, constructor.id, values);
+        let mut statements = vec![mir::Statement::Evaluate(mir::Expression::Assign(this, Box::new(made)))];
+        statements.append(&mut self.statements(body, block.statements.as_slice())?);
+        if let Some((index, _)) = info.fields.get(BUILT) {
+            statements.push(mir::Statement::Evaluate(mir::Expression::SetField(
+                Box::new(mir::Expression::Local(this)),
+                info.id,
+                *index,
+                Box::new(mir::Expression::Bool(true)),
+            )));
+        }
+        statements.push(mir::Statement::Return(Some(mir::Expression::Local(this))));
+
+        Ok(statements)
+    }
+
+    /// A `new` of a named constructor, which calls the static method it is.
+    fn new_named(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        instantiation: &Instantiation<'_>,
+        name: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        if instantiation.initializer.is_some() {
+            return self.refuse(expression, "A named constructor with an object initializer");
+        }
+        let found = self
+            .class_of(body, expression)
+            .and_then(|instance| self.method_of(body.tables, &instance, name, Vec::new()));
+        let Some(constructor) = found.filter(|constructor| constructor.is_static) else {
+            return self.refuse(expression, "A `new` of a named constructor of other than a class of the program");
+        };
+        let values = match &instantiation.argument_list {
+            Some(arguments) => self.arguments(
+                body,
+                expression,
+                arguments,
+                &constructor.parameters,
+                constructor.variadic,
+                &constructor.optional,
+            )?,
+            None if constructor.parameters.is_empty() => Vec::new(),
+            None => return self.refuse(expression, "A call that leaves arguments out"),
+        };
+
+        Ok(mir::Expression::Call(constructor.id, values))
     }
 
     fn field_of_this(
@@ -9981,8 +10121,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
             }
             Expression::Instantiation(instantiation) => {
-                if instantiation.constructor.is_some() {
-                    return self.refuse(expression, "A `new` with a name");
+                if let Some(named) = &instantiation.constructor {
+                    return self.new_named(body, expression, instantiation, named.name.value);
                 }
                 if self.holds_number(expression) {
                     return self.new_number(body, expression, instantiation.argument_list.as_ref());
@@ -14448,6 +14588,8 @@ impl Runs<'_> {
 #[derive(Clone, Copy)]
 enum Code<'program> {
     Body(&'program MethodBody<'program>),
+    /// A named constructor, which makes the object its body runs on.
+    Named(&'program NamedConstructor<'program>),
     Value(&'program Expression<'program>),
     Block(&'program Block<'program>),
     /// The expression of a `set => …`, run for what it does.
@@ -14809,6 +14951,19 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             suffix: b"",
             watched: false,
             name_span: method.name.span,
+            observer: None,
+        }),
+        ClassLikeMember::NamedConstructor(constructor) => Some(Runs {
+            name: constructor.name.value,
+            receiver: None,
+            parameters: Some(&constructor.parameter_list),
+            body: Code::Named(constructor),
+            condition: constructor.condition,
+            assigned: None,
+            field: None,
+            suffix: b"",
+            watched: false,
+            name_span: constructor.name.span,
             observer: None,
         }),
         ClassLikeMember::Operator(operator) => Some(Runs {
