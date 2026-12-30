@@ -282,6 +282,7 @@ none
 - Two runs at once, with no lock: on the test host, two copies of a 1,500-class project each change one method and run `sharp build` at the same moment, 12 rounds. Each prints the same issues as the same build alone, `strace -f -e flock` shows no lock wait, and a third build of each copy finds its entry and compiles nothing.
 - The same save twice at once: the watch and `sharp test --no-run` start on one save. Both print the same errors, and the processor seconds of the pair are printed beside the 1.98 of the two in turn.
 - Collection under a writer: the test in how-runs-share.md, 12 rounds.
+- Three compiles of one tree at once, 12 rounds: none fails to read its generation, since each holds the lock of the ref it starts from, as a process reading it does.
 - A program keeps its generation: `sharp run` of a web page stays up while three builds of changed code publish and collect. It answers every request from the files it started with.
 
 ## Done when
