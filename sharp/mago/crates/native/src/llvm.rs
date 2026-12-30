@@ -1012,7 +1012,7 @@ fn emit<'context>(
     keep_arguments(context, module, &builder, main)?;
     layouts::place_tables(context, module, &builder)?;
     if let Some(declare) = names_declared {
-        builder.build_call(declare, &[], "")?;
+        names_by(context, module, &builder, declare)?;
     }
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
@@ -1056,6 +1056,20 @@ fn emit<'context>(
     traces.finish();
 
     Ok(traces)
+}
+
+/// Gives the runtime what declares the program's names, which it calls once something asks for one.
+fn names_by<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+    declare: FunctionValue<'context>,
+) -> Result<(), Failure> {
+    let takes = context.void_type().fn_type(&[context.ptr_type(AddressSpace::default()).into()], false);
+    let by = module.add_function("sharp_names_by", takes, None);
+    builder.build_call(by, &[declare.as_global_value().as_pointer_value().into()], "")?;
+
+    Ok(())
 }
 
 /// Hands `main`'s arguments to the runtime.

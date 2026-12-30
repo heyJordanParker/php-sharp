@@ -146,7 +146,7 @@ pub(super) fn main<'context>(
     super::keep_arguments(context, module, &builder, main)?;
     layouts::place_tables(context, module, &builder)?;
     if let Some(declare) = names {
-        builder.build_call(declare, &[], "")?;
+        super::names_by(context, module, &builder, declare)?;
     }
     let arguments = [
         main.get_nth_param(0).ok_or(Failure::new("main takes no count"))?.into(),

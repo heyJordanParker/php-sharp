@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+mod order;
+
 unsafe extern "C" {
     fn sharp_lld(arguments: *const *const c_char, count: usize) -> c_int;
 }
@@ -95,6 +97,11 @@ pub fn link(
         tables.insert(0, "--whole-archive".to_owned());
         tables.push("--no-whole-archive".to_owned());
     }
+    let ordered = executable.with_extension("order");
+    if let System::Musl { libraries: musl } = system {
+        let names = order::of(&[runtime, &musl.join("libc.a")])?;
+        std::fs::write(&ordered, names).map_err(|why| format!("{} can't be written: {why}.", ordered.display()))?;
+    }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
             let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
@@ -111,6 +118,8 @@ pub fn link(
             .into_iter()
             .map(str::to_owned)
             .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
+            // A function the program runs without is in the order too.
+            .chain(["--no-warn-symbol-ordering".to_owned(), format!("--symbol-ordering-file={}", text(&ordered))])
             .chain([text(object)])
             .chain(tables)
             .chain([text(runtime), "--start-group".to_owned()])
@@ -127,5 +136,8 @@ pub fn link(
     let _linking = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
     let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
+    if matches!(system, System::Musl { .. }) {
+        let _ = std::fs::remove_file(&ordered);
+    }
     if code == 0 { Ok(()) } else { Err(format!("lld could not link {}.", executable.display())) }
 }
