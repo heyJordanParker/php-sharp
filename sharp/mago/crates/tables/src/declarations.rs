@@ -247,7 +247,9 @@ impl Declarations {
         };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
-            .and_then(|one| child(tables, one, NodeKind::Hint));
+            .and_then(|one| child(tables, one, NodeKind::Hint))
+            // An extension that adds only static members names its type alone.
+            .or_else(|| child(tables, at, NodeKind::Hint).filter(|_| what == NodeKind::Extension));
         class.receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
             .and_then(|one| child(tables, one, NodeKind::DirectVariable))
