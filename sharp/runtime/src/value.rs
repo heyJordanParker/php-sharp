@@ -1054,7 +1054,7 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || left.same(right),
             (Key::Object(left), Key::Object(right)) => left.same_key(right),
             _ => false,
         }
@@ -1208,7 +1208,7 @@ impl Entry {
             Key::Text(text) => {
                 self.mark == ((hash as u32) | TEXT_KEY)
                     && (self.word == text.0.0.as_ptr() as u64
-                        || matches!(&*self.key(), Key::Text(held) if **held == **text))
+                        || matches!(&*self.key(), Key::Text(held) if held.same(text)))
             }
             Key::Object(object) => {
                 self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
@@ -2299,7 +2299,7 @@ pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: Manuall
     let mut place = entries.heads.get(entries.chain(u64::from(mark))).copied().unwrap_or(END);
     while let Some(entry) = entries.listed.get(place as usize) {
         if entry.mark == mark
-            && (entry.word == key.0.0.as_ptr() as u64 || matches!(&*entry.key(), Key::Text(held) if **held == **key))
+            && (entry.word == key.0.0.as_ptr() as u64 || matches!(&*entry.key(), Key::Text(held) if held.same(&key)))
         {
             return &raw const entry.value;
         }

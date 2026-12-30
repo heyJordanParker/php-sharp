@@ -17,6 +17,8 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use memchr::memmem;
+
 use super::Body;
 use super::Header;
 use super::Object;
@@ -27,7 +29,12 @@ use crate::heap::sharp_free;
 use crate::layout::Layout;
 
 /// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
+    let hasher = foldhash::fast::RandomState::default();
+    let seeds = [1_u64, 2, 3].map(|seed| hasher.hash_one(seed) | 1);
+
+    (hasher, seeds)
+});
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
@@ -73,7 +80,8 @@ impl Chars for Text {
             UTF8_INVALID => None,
             _ => {
                 let checked = std::str::from_utf8(self).ok();
-                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
+                let known = kept.load(Ordering::Relaxed);
+                kept.store(known | if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
 
                 checked
             }
@@ -155,6 +163,37 @@ unsafe extern "C" fn free_whole(object: NonNull<Header>) {
 /// The most bytes a text has that ends in them. A longer one is seldom one of many, and may grow.
 const WHOLE_MOST: usize = 1024 - size_of::<Object<Bytes>>();
 
+/// The most bytes that are copied and compared word by word, with no call.
+const SHORT: usize = 64;
+
+/// The bytes, eight at most, as one word with zeros after them.
+#[inline(always)]
+fn padded(bytes: &[u8]) -> u64 {
+    match *bytes {
+        [] => 0,
+        [_, _, _, _, ..] => {
+            let end = bytes.len() - 4;
+            let half = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default()));
+
+            half(0) | half(end) << (end * 8)
+        }
+        [first, .., last] => {
+            let middle = bytes.len() / 2;
+
+            u64::from(first) | u64::from(bytes[middle]) << (middle * 8) | u64::from(last) << ((bytes.len() - 1) * 8)
+        }
+        [only] => u64::from(only),
+    }
+}
+
+/// The two halves of the product, one over the other, which every bit of both numbers changes.
+#[inline(always)]
+const fn folded(one: u64, other: u64) -> u64 {
+    let product = one as u128 * other as u128;
+
+    product as u64 ^ (product >> 64) as u64
+}
+
 /// The shortest text that takes room for more when something is added to it.
 const GROWS: usize = 64;
 
@@ -188,7 +227,20 @@ impl Text {
         // SAFETY: `write` fills the room, which is as long as the bytes and apart from them.
         unsafe {
             Self::written(bytes.len(), |room| {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, bytes.len());
+                if bytes.len() > SHORT {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, bytes.len());
+                    return;
+                }
+                // Whole words, since a processor waits to read a word it just wrote in parts, as the hash reads it.
+                let mut words = bytes.chunks_exact(8);
+                let mut to = room.cast::<[u8; 8]>();
+                for word in words.by_ref() {
+                    to.write(*word.as_ptr().cast());
+                    to = to.add(1);
+                }
+                if !words.remainder().is_empty() {
+                    to.write(padded(words.remainder()).to_le_bytes());
+                }
             })
         }
     }
@@ -197,7 +249,8 @@ impl Text {
     ///
     /// # Safety
     ///
-    /// `write` writes each of the `length` bytes from the place it is given.
+    /// `write` writes each of the `length` bytes from the place it is given, and may write zeros up to the end of the
+    /// last word.
     #[inline]
     #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
     pub(crate) unsafe fn written(length: usize, write: impl FnOnce(*mut u8)) -> Self {
@@ -213,6 +266,10 @@ impl Text {
         // SAFETY: the object has room for its header and `length` bytes after it.
         unsafe {
             let start = object.add(1).cast::<u8>();
+            // Memory comes in words, and what is left of the last one is zeros.
+            if !length.is_multiple_of(8) {
+                start.add(length & !7).cast::<u64>().write(0);
+            }
             write(start);
             let header = Header { holders: Cell::new(1), table: Cell::new(&WHOLE) };
             let body = Bytes { start: NonNull::new_unchecked(start), length, hash: AtomicU64::new(0) };
@@ -267,14 +324,59 @@ impl Text {
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
-        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
-        if hash != 0 {
-            return hash;
+        let known = kept.load(Ordering::Relaxed);
+        if known & !UTF8_CHECKED != 0 {
+            return known & !UTF8_CHECKED;
         }
-        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
-        kept.fetch_or(hash, Ordering::Relaxed);
+        let hash = self.hashed() & !UTF8_CHECKED;
+        // What another thread finds out meanwhile may be lost, and is then found out again. A locked `or` would wait for
+        // every write before it.
+        kept.store(known | hash, Ordering::Relaxed);
 
         hash
+    }
+
+    #[inline]
+    fn hashed(&self) -> u64 {
+        let bytes: &[u8] = self;
+        let (hasher, [first, second, third]) = &*TEXT_HASHER;
+        if bytes.len() > 16 {
+            return hasher.hash_one(bytes);
+        }
+        let [low, high] = if self.is_whole() {
+            // SAFETY: a text that ends in its bytes has zeros up to the end of the last word.
+            let word = |at: usize| unsafe { bytes.as_ptr().add(at).cast::<[u8; 8]>().read() };
+            [
+                if bytes.is_empty() { 0 } else { u64::from_le_bytes(word(0)) },
+                if bytes.len() > 8 { u64::from_le_bytes(word(8)) } else { 0 },
+            ]
+        } else {
+            let (low, high) = bytes.split_at(bytes.len().min(8));
+            [padded(low), padded(high)]
+        };
+
+        folded(folded(low ^ first, high ^ second) ^ bytes.len() as u64, *third)
+    }
+
+    /// Whether the object ends in its bytes.
+    #[inline(always)]
+    fn is_whole(&self) -> bool {
+        self.as_ptr().addr() == self.0.0.as_ptr().addr() + size_of::<Object<Bytes>>()
+    }
+
+    /// Whether both hold the same bytes.
+    #[inline]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
+            return **self == **other;
+        }
+        let (one, other) = (self.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
+
+        // SAFETY: each has as many words, the last filled up with zeros.
+        (0..self.len().div_ceil(8)).all(|at| unsafe { *one.add(at) == *other.add(at) })
     }
 
     /// How many hold the text.
@@ -480,7 +582,10 @@ pub extern "C" fn sharp_text_int(value: i64) -> Text {
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
-    left.as_deref() == right.as_deref()
+    match (&*left, &*right) {
+        (Some(left), Some(right)) => left.same(right),
+        (left, right) => left.is_none() && right.is_none(),
+    }
 }
 
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
@@ -489,4 +594,71 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
     let (left, right): (&[u8], &[u8]) = (&left, &right);
 
     left.cmp(right) as i64
+}
+
+/// Where the first `byte` stands from `from` on, or how many bytes there are.
+#[inline(always)]
+fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let mut at = from;
+    while let Some(eight) = bytes.get(at..at + 8) {
+        let same = u64::from_le_bytes(eight.try_into().unwrap_or_default()) ^ (LOW * u64::from(byte));
+        let found = same.wrapping_sub(LOW) & !same & (LOW << 7);
+        if found != 0 {
+            return at + found.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    while bytes.get(at).is_some_and(|&held| held != byte) {
+        at += 1;
+    }
+
+    at
+}
+
+/// Where the part of `text` that starts at `start` ends: at the next `delimiter`, or at the end of the text.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_until(text: ManuallyDrop<Text>, delimiter: ManuallyDrop<Text>, start: i64) -> i64 {
+    let start = start as usize;
+    let end = match &**delimiter {
+        &[byte] => find_byte(&text, start, byte),
+        delimiter => text.get(start..).and_then(|rest| memmem::find(rest, delimiter)).map_or(text.len(), |at| start + at),
+    };
+
+    end as i64
+}
+
+/// Where the next part starts after one that ends at `end`, before a delimiter of `length` bytes, or -1 after the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_after(text: ManuallyDrop<Text>, end: i64, length: i64) -> i64 {
+    if end as usize >= text.len() { -1 } else { end + length }
+}
+
+/// Where the line of `text` that starts at `start` ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_line_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
+    let end = find_byte(&text, start as usize, b'\n');
+
+    // Few texts end a line with a `\r`, which is looked for in the line alone.
+    find_byte(&text[..end], start as usize, b'\r') as i64
+}
+
+/// As [`sharp_text_after`] for a line, which ends in `\r\n`, `\n` or `\r`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_line_after(text: ManuallyDrop<Text>, end: i64) -> i64 {
+    match text.get(end as usize..) {
+        None | Some([]) => -1,
+        Some([b'\r', b'\n', ..]) => end + 2,
+        Some(_) => end + 1,
+    }
+}
+
+/// The bytes of `text` from `start` to `end`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_part(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
+    // A copy of a few bytes takes no more memory than a view, and lets go of the whole text.
+    const FEW: usize = 64;
+    let part = start as usize..end as usize;
+
+    if part.len() <= FEW { Text::of(&text[part]) } else { text.view(part) }
 }

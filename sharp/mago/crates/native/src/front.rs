@@ -147,6 +147,7 @@ mod methods;
 mod number;
 mod ordering;
 mod parse;
+mod parts;
 mod plain;
 pub use plain::PlainChild;
 pub use plain::plain_outside;
@@ -8491,6 +8492,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     _ => self.expression(body, each.expression)?,
                 };
+                if element == Type::Text
+                    && let Some(cut) = self.cut_of(body, &list)
+                {
+                    return self.each_part(body, each, cut, written);
+                }
 
                 vec![(element, list)]
             }
