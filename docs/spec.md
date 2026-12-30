@@ -887,6 +887,29 @@ $order->title();                     // "Order A-12"
 (new App\Order())->title();          // throws: "App.Order.number is read before its first write."
 ```
 
+<!-- example late-nullable-members -->
+```csharp
+// app/Note.sharp
+namespace App;
+
+public class Note
+{
+    public late string? text { get; set; }
+
+    public string shown() => this.text ?? "none";
+}
+```
+
+**A `late` member of a nullable type has a flag for whether it was written,** since a written `null` is a value too. A read before the first write throws, as one of a non-nullable type does:
+
+<!-- example late-nullable-members: statements -->
+```php
+$note = new App\Note();
+$note->text = 'ready';
+$note->shown();                      // "ready"
+(new App\Note())->shown();           // throws: "App.Note.text is read before its first write."
+```
+
 <!-- example late-test-fields -->
 ```csharp
 // tests/CartTest.sharp
