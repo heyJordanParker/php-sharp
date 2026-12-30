@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6439,6 +6439,162 @@ true
 true
 OUTPUT
 echo "A native build cuts texts into letters, hashes, and reads files and the clock."
+}
+
+cases_or_null() {
+# Every case of an enum, a case of what may be null, and what an error holds, in a native build.
+cd "$project"
+"$sharp" new console cases-or-null-app
+cd cases-or-null-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string shown(Problem? problem)
+    {
+        if (problem is Problem.TooLong(string field, 5)) {
+            return `${field} 5`;
+        }
+
+        return problem == null ? "none" : "missing";
+    }
+
+    private bool isOther(Problem? problem) => !(problem is Problem.Missing(string field));
+
+    private int held(List<Problem?> problems)
+    {
+        let held = 0;
+        for (const problem of problems) {
+            if (problem != null) {
+                held += problem.text().length();
+            }
+        }
+
+        return held;
+    }
+
+    public void main()
+    {
+        let letters = 0;
+        for (let index = 0; index < 100; index++) {
+            match (new Form(index).signup()) {
+                Result.Ok(string name) => {
+                    letters += name.length();
+                },
+                Result.Err(Refused refused) => {
+                    for (const problem of refused.problems) {
+                        const text = problem.text();
+                        letters += text.length();
+                    }
+                },
+            }
+        }
+        this.console.writeLine(`${letters} letters`);
+        List<Problem?> problems = [null, Problem.TooLong("name", 5), Problem.Missing("age"), null];
+        this.console.writeLine(problems.map((Problem? problem) => this.shown(problem)).join(", "));
+        this.console.writeLine(problems.map((Problem? problem) => `${this.isOther(problem)}`).join(", "));
+        this.console.writeLine(`${this.held(problems)} ${this.held(problems)}`);
+        problems[1] = null;
+        problems[0] = Problem.Missing("note");
+        this.console.writeLine(`${this.held(problems)}`);
+        this.console.writeLine(Day.cases().map((Day day) => day.name).join(", "));
+        this.console.writeLine(`${Size.cases().sumOf((Size size) => size.value)} ${Size.cases().count()}`);
+    }
+}
+SHARP
+cat > app/Day.sharp <<'SHARP'
+namespace App;
+
+internal enum Day
+{
+    case Monday;
+    case Friday;
+}
+SHARP
+cat > app/Form.sharp <<'SHARP'
+namespace App;
+
+internal class Form
+{
+    private List<Problem> problems = [];
+
+    public Form(
+        private int seed,
+    ) {}
+
+    internal Result<string, Refused> signup()
+    {
+        if (this.seed % 3 != 0) {
+            this.problems.add(Problem.TooLong("name", this.seed));
+        }
+        if (this.seed % 2 != 0) {
+            this.problems.add(Problem.Missing(`seat ${this.seed}`));
+        }
+
+        return this.problems.isEmpty() ? Result.Ok(`form ${this.seed}`) : Result.Err(new Refused(this.problems));
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Problem.sharp <<'SHARP'
+namespace App;
+
+internal enum Problem
+{
+    case Missing(string field);
+    case TooLong(string field, int most);
+
+    internal string text() => match (this) {
+        Problem.Missing(string field) => `${field} is missing`,
+        Problem.TooLong(string field, int most) => `${field} has more than ${most} letters`,
+    };
+}
+SHARP
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+internal class Refused : Error
+{
+    internal string message => `${this.problems.count()} problems`;
+
+    public Refused(
+        internal List<Problem> problems { get; },
+    ) {}
+}
+SHARP
+cat > app/Size.sharp <<'SHARP'
+namespace App;
+
+internal enum Size : int
+{
+    case Small = 1;
+    case Large = 9;
+}
+SHARP
+"$sharp" debug native "$project/cases-or-null" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/cases-or-null" > cases-or-null.out
+diff - cases-or-null.out <<'OUTPUT'
+2920 letters
+none, name 5, missing, none
+true, true, false, true
+42 42
+29
+Monday, Friday
+10 2
+OUTPUT
+echo "A native build lists an enum's cases, and tests a value that may be null for one."
 }
 
 text_parse() {

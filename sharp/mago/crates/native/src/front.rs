@@ -5693,6 +5693,23 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(Some(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(value))), Box::new(found))))
     }
 
+    /// The cases of the enum that `object` names, in the order it declares them. None for what names no enum, and for
+    /// one whose cases hold data.
+    fn every_case(&self, body: &Body<'_>, object: &Expression<'_>) -> Option<mir::Expression> {
+        let Expression::ConstantAccess(name) = object else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        let template = body.tables.templates.get(&class).filter(|template| template.kind == Kind::Enum)?;
+        let class = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?;
+        let cases = (0..template.cases.len()).map(|index| mir::Expression::Case(class.id, index)).collect();
+
+        Some(mir::Expression::List(mir::Element::Counted, cases))
+    }
+
     /// The class and the declaration of the case `case` of the enum with data `class`, a lowercase name.
     /// The case of the enum `class` that `case` names, with the type arguments of the value `of` gives.
     fn data_case<'tables>(
@@ -10154,6 +10171,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     None if union && !self.may_be_null(body, test.value) => {
                         (self.expression(body, test.value)?, self.type_of(body, test.value)?)
                     }
+                    None if union && self.tests_case(body, test.value, test.pattern) => {
+                        return self.case_or_null(body, test.value, test.pattern);
+                    }
                     // An object is tested as a value of any type, which holds its class.
                     None if self.tests_class(test.pattern)
                         && self.type_of(body, test.value)? == Type::Object
@@ -10911,6 +10931,53 @@ impl<'program, 'check> Front<'program, 'check> {
         };
 
         self.checked.names().resolve(name).is_some()
+    }
+
+    /// Whether the pattern asks for a case of the enum with data that the value may be.
+    fn tests_case(&self, body: &Body<'_>, value: &Expression<'_>, pattern: &Pattern<'_>) -> bool {
+        match pattern {
+            Pattern::Parenthesized(inner) => self.tests_case(body, value, inner.pattern),
+            Pattern::Not(not) => self.tests_case(body, value, not.pattern),
+            Pattern::Type(TypePattern { hint, properties: None, .. }) => {
+                self.class_of(body, value).is_some_and(|instance| self.names_case_of(hint, &Concrete::Object(instance)))
+            }
+            Pattern::Value(Expression::Access(Access::Property(access))) => {
+                self.case_named(body, value, access).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// `value is Enum.Case(…)`, for a `value` that may be null, which is no case.
+    fn case_or_null(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'_>,
+        pattern: &Pattern<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let (mut is_negated, mut inner) = (false, pattern);
+        loop {
+            inner = match inner {
+                Pattern::Parenthesized(inner) => inner.pattern,
+                Pattern::Not(not) => {
+                    is_negated = !is_negated;
+
+                    not.pattern
+                }
+                _ => break,
+            };
+        }
+        let held = body.temporary(self.type_of(body, value)?);
+        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+        let is_there = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
+        let is_case = self.pattern(body, held, value, inner)?;
+        let mut found = mir::Expression::And(Box::new(is_there), Box::new(is_case));
+        if is_negated {
+            found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
+        }
+
+        Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
     }
 
     /// Whether `value is List<string>` asks for what a native function gives, or else null.
@@ -12138,6 +12205,13 @@ impl<'program, 'check> Front<'program, 'check> {
             && let Some(found) = self.backed_case(body, expression, object, name.value, arguments)?
         {
             return Ok(found);
+        }
+        if name.value == b"cases"
+            && arguments.arguments.is_empty()
+            && let Some(object) = object
+            && let Some(cases) = self.every_case(body, object)
+        {
+            return Ok(cases);
         }
         if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
