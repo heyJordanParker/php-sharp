@@ -451,7 +451,7 @@ impl Objects {
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let header = header(kind, content.len());
         let id = object_id(&header, content);
-        if self.holds(id)? {
+        if self.holds(id, &Mutex::default())? {
             return Ok(id);
         }
         let path = self.path(id);
@@ -465,12 +465,17 @@ impl Objects {
         Ok(id)
     }
 
-    /// Whether a pack of the store or a loose file holds the object `id`, whose file it then marks as written now, as
-    /// Git freshens an object a write finds, so a collection that started before spares it.
-    fn holds(&self, id: ObjectId) -> io::Result<bool> {
+    /// Whether a pack of the store or a loose file holds the object `id`, whose file it then marks as found now, as Git
+    /// freshens an object a write finds, so a collection that started before spares it. A pack `freshened` names is
+    /// marked already, as Git marks each pack once.
+    fn holds(&self, id: ObjectId, freshened: &Mutex<HashSet<PathBuf>>) -> io::Result<bool> {
         for pack in self.packs()?.iter() {
-            if pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok() && freshen(&pack.paths[0])? {
-                return Ok(true);
+            if pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok() {
+                let pack = &pack.paths[0];
+                let mut freshened = freshened.lock().unwrap_or_else(PoisonError::into_inner);
+                if freshened.contains(pack) || (freshen(pack)? && freshened.insert(pack.clone())) {
+                    return Ok(true);
+                }
             }
         }
 
@@ -636,7 +641,7 @@ impl Objects {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(TEMPORARY_PREFIX) {
-                deleted += usize::from(delete_written_before(&path, before)?);
+                deleted += usize::from(delete_unused_since(&path, before)?);
                 continue;
             }
             if name.len() != 2 || !entry.file_type().map_err(at(Operation::WalkFolder, &self.folder))?.is_dir() {
@@ -649,7 +654,7 @@ impl Objects {
                 if id.is_some_and(|id| reached.contains(&id)) {
                     kept = true;
                     loose += 1;
-                } else if delete_written_before(&object.path(), before)? {
+                } else if delete_unused_since(&object.path(), before)? {
                     deleted += 1;
                 } else {
                     kept = true;
@@ -685,7 +690,7 @@ impl Objects {
         let mut deleted = self.sweep(&HashSet::new(), before)?.0;
         for path in old {
             if path != pack_path && path != index_path {
-                deleted += usize::from(delete_written_before(&path, before)?);
+                deleted += usize::from(delete_unused_since(&path, before)?);
             }
         }
 
@@ -755,12 +760,13 @@ impl Objects {
     }
 }
 
-/// Deletes the file at `path` unless it was written at `before` or later. Gives whether it deleted it: a file that is
-/// gone already, as another collection leaves it, is not one.
-fn delete_written_before(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
+/// Deletes the file at `path` unless it was written, or found by a write, at `before` or later. Gives whether it deleted
+/// it: a file that is gone already, as another collection leaves it, is not one.
+fn delete_unused_since(path: &Path, before: Option<SystemTime>) -> io::Result<bool> {
     if let Some(before) = before {
-        match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-            Ok(written) if written >= before => return Ok(false),
+        let used = fs::metadata(path).and_then(|metadata| Ok(metadata.modified()?.max(metadata.accessed()?)));
+        match used {
+            Ok(used) if used >= before => return Ok(false),
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(at(Operation::ReadFile, path)(error)),
@@ -779,21 +785,29 @@ fn remove_unless_gone(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Marks the file at `path` as written now, by the clock of its filesystem. Gives whether it was there.
+/// Marks the file at `path` as found now, by setting its access time alone to now by the clock of its filesystem, so a
+/// collection that started before spares it and no reader sees it written. Gives whether it was there.
 fn freshen(path: &Path) -> io::Result<bool> {
     #[cfg(unix)]
     let freshened = {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-        // SAFETY: `name` is a NUL-terminated path, and a null `times` asks for the time now.
-        if unsafe { libc::utimes(name.as_ptr(), std::ptr::null()) } == 0 {
+        let times = [
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        ];
+        // SAFETY: `name` is a NUL-terminated path, and `times` holds the two times `utimensat` reads.
+        if unsafe { libc::utimensat(libc::AT_FDCWD, name.as_ptr(), times.as_ptr(), 0) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
         }
     };
     #[cfg(not(unix))]
-    let freshened = fs::File::options().write(true).open(path).and_then(|file| file.set_modified(SystemTime::now()));
+    let freshened = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_times(fs::FileTimes::new().set_accessed(SystemTime::now())));
     match freshened {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -825,6 +839,8 @@ pub struct Batch<'objects> {
     path: PathBuf,
     /// The pack being written, or none once a write to it failed.
     pack: Mutex<Option<BatchPack>>,
+    /// The store's packs the batch's writes found an object in, each marked as found already.
+    freshened: Mutex<HashSet<PathBuf>>,
 }
 
 /// The pack a [`Batch`] writes: its file, its length so far, and the offset of each object's entry in it, by ID.
@@ -853,6 +869,7 @@ impl Objects {
             objects: self,
             path,
             pack: Mutex::new(Some(BatchPack { file, length: to_u64(header.len()), entries: BTreeMap::new() })),
+            freshened: Mutex::default(),
         })
     }
 }
@@ -881,7 +898,7 @@ impl Batch<'_> {
     /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let id = object_id(&header(kind, content.len()), content);
-        if self.objects.holds(id)? {
+        if self.objects.holds(id, &self.freshened)? {
             return Ok(id);
         }
         let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1142,7 +1159,8 @@ mod tests {
     }
 
     fn written(path: &Path, at: SystemTime) {
-        fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+        let times = fs::FileTimes::new().set_accessed(at).set_modified(at);
+        fs::File::options().write(true).open(path).unwrap().set_times(times).unwrap();
     }
 
     /// A store over Git's `gc.auto`, so a collection deletes and repacks, with every file written a day ago.
