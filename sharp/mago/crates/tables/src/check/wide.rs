@@ -127,7 +127,8 @@ impl Checker<'_> {
     /// Whether the engine, plain PHP or a framework reaches `class` with no use the sources show.
     fn reached_by_name(&mut self, class: u32) -> bool {
         let attributes = self.declarations.classes[class as usize].attributes.clone();
-        let members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
+        let mut members = Vec::new();
+        members.extend(self.declarations.classes[class as usize].members.values().copied());
         let main = self.tables.names.intern(b"main");
 
         self.parents(class).into_iter().any(|above| self.class_has(above, b"DynamicallyAccessed"))
@@ -142,7 +143,7 @@ impl Checker<'_> {
 
     /// Whether one of `attributes` marks what a framework reaches: `[Export]`, or an attribute whose class is marked
     /// `[DynamicallyAccessed]`.
-    pub(super) fn marked(&mut self, attributes: &[At]) -> bool {
+    fn marked(&mut self, attributes: &[At]) -> bool {
         attributes.iter().any(|&one| {
             let Some(named) = self.child(one, NodeKind::Identifier) else {
                 return false;

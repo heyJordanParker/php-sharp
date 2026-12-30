@@ -162,10 +162,12 @@ impl Plain for Packages {
 
     fn project_words(&self) -> mago_hash::HashSet<Vec<u8>> {
         let mut found = Vec::new();
-        // An unreadable folder writes no name.
-        let _ = find(&self.1, "php", &mut found);
+        for folder in ["app", "tests"] {
+            // A folder a project doesn't have writes no name.
+            let _ = find(&self.1.join(folder), "php", &mut found);
+        }
         let mut words = mago_hash::HashSet::default();
-        for path in found.iter().filter(|path| !path.components().any(|part| part.as_os_str() == "vendor")) {
+        for path in &found {
             let contents = std::fs::read(path).unwrap_or_default();
             let written = contents.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
             words.extend(written.map(<[u8]>::to_ascii_lowercase));
