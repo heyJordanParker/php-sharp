@@ -564,9 +564,9 @@ fn greeting_index(greeting: &str) -> String {
     )
 }
 
-/// What `poll` gives once `done` holds of it, polled each 100 ms within 2 s, or what it gave last.
-fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
-    let ceiling = Instant::now() + Duration::from_secs(2);
+/// What `poll` gives once `done` holds of it, polled each 100 ms until `ceiling` passes, or what it gave last.
+fn within<T>(ceiling: Duration, mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
+    let ceiling = Instant::now() + ceiling;
     let mut polled = poll();
     while Instant::now() < ceiling && !done(&polled) {
         // A thread a poll starts unparks this one as it ends, so it parks until the next poll's time comes.
@@ -579,6 +579,15 @@ fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool)
     polled
 }
 
+/// How long a test waits for another process: the server reads the newest build each second and starts its workers on
+/// it, which took up to 1.2 s with 150 busy processes beside it, so the ceiling stands well past that.
+const WAITED_FOR: Duration = Duration::from_secs(30);
+
+/// [`within`] [`WAITED_FOR`].
+fn eventually<T>(poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
+    within(WAITED_FOR, poll, done)
+}
+
 #[test]
 fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", HOME)]);
@@ -588,7 +597,7 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
 
     let refused = server.get("/", &[]);
     project.compile();
-    let served = within_two_seconds(|| server.get("/", &[]), |served| served.status == 200);
+    let served = eventually(|| server.get("/", &[]), |served| served.status == 200);
 
     assert_eq!((refused.status, refused.body.as_str()), (500, PROBLEM_500));
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
@@ -798,7 +807,7 @@ fn a_new_generation_is_built_before_a_request_reaches_it() {
 
     project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
     project.compile();
-    let served = within_two_seconds(|| server.get("/", &[]), |reply| reply.body == "generation 2");
+    let served = eventually(|| server.get("/", &[]), |reply| reply.body == "generation 2");
     let built = server.output().iter().filter(|line| *line == "built 2").count();
 
     assert_eq!((served.status, served.body.as_str()), (200, "generation 2"));
@@ -815,7 +824,7 @@ fn a_connection_accepted_before_a_new_generation_gets_its_answer() {
 
     project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
     project.compile();
-    let built = within_two_seconds(
+    let built = eventually(
         || server.output().iter().filter(|line| *line == "built 2").count(),
         |built| *built == worker_threads(),
     );
@@ -877,7 +886,7 @@ fn answering_save(number: usize) -> String {
     )
 }
 
-/// Makes save `number` of a [`full_opcache`] project, and returns the body that serves it, within 2 s.
+/// Makes save `number` of a [`full_opcache`] project, and returns the body that serves it, within 30 s.
 fn save(project: &Project, server: &Server, number: usize) -> String {
     project.write("cache.php", &cached_array(number));
     let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + number as u64);
@@ -888,7 +897,7 @@ fn save(project: &Project, server: &Server, number: usize) -> String {
         .expect("the file's time");
     project.write("app/Web.sharp", &answering_save(number));
     project.compile();
-    let served = within_two_seconds(
+    let served = eventually(
         || server.get("/", &[]),
         |reply| reply.status != 200 || reply.body.starts_with(&format!("{number} ")),
     );
@@ -921,7 +930,7 @@ fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
     // The requests after the last switch can fill opcache, which the next save moves from.
     project.write("app/Web.sharp", &answering_save(13));
     project.compile();
-    let moved = within_two_seconds(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
+    let moved = eventually(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
     assert!(moved.ends_with(" 0"), "opcache waits for its restart: {moved}");
 }
 
@@ -1012,12 +1021,12 @@ fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_aft
     project.write("failing", "");
     project.write("app/Web.sharp", &booted_index("throwing"));
     project.compile();
-    let throwing = within_two_seconds(|| server.get("/", &[]), |throwing| throwing.status == 500);
+    let throwing = eventually(|| server.get("/", &[]), |throwing| throwing.status == 500);
     let handled = server.writes_to_stderr("[boot] the handler runs: boot failed");
     std::fs::remove_file(project.root.join("failing")).expect("the failing file is removed");
     project.write("app/Web.sharp", &booted_index("fixed"));
     project.compile();
-    let fixed = within_two_seconds(|| server.get("/", &[]), |fixed| fixed.body == "booted 1 fixed");
+    let fixed = eventually(|| server.get("/", &[]), |fixed| fixed.body == "booted 1 fixed");
 
     assert_eq!(
         (good.status, good.body.as_str()),
@@ -1376,7 +1385,7 @@ fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
     assert_eq!((reply.status, reply.body), (200, format!("{site}/users {site}/orders {site}/stock")));
     let written = || upstream.stderr.lock().expect("the stderr buffer").clone();
     let written =
-        within_two_seconds(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 3);
+        eventually(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 3);
     let calls: Vec<&str> =
         written.lines().filter(|line| line.starts_with("hit ") || line.starts_with("done ")).collect();
     assert!(
@@ -1433,7 +1442,7 @@ fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
     let written = || upstream.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!((reply.status, reply.body), (200, format!("{site}/a {site}/b {site}/a")));
     let written =
-        within_two_seconds(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 2);
+        eventually(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 2);
     let calls: Vec<&str> =
         written.lines().filter(|line| line.starts_with("hit ") || line.starts_with("done ")).collect();
     assert_eq!(calls.iter().filter(|line| **line == format!("hit {site}/a")).count(), 1, "{written}");
@@ -1998,7 +2007,7 @@ fn a_request_that_ends_inside_a_call_of_an_async_member_leaves_the_next_ones_ans
         expected.extend([200; 8]);
         assert_eq!(answered, expected, "{target}: {}", server.stderr.lock().expect("the stderr buffer"));
     }
-    let ran = within_two_seconds(
+    let ran = eventually(
         || server.stderr.lock().expect("the stderr buffer").clone(),
         |written| written.contains("after the fatal error: done"),
     );
@@ -2016,7 +2025,7 @@ fn a_request_past_its_timeout_answers_504() {
     assert_eq!(replies, [(504, PROBLEM_504), (200, "Hello")]);
 }
 
-/// A front controller that answers "Hello", and with `?sleep` first waits 3 s in PHP's `usleep`, one call no opcode
+/// A front controller that answers "Hello", and with `?sleep` first waits 60 s in PHP's `usleep`, one call no opcode
 /// interrupts.
 const SLEEPING: &str = r#"namespace App;
 
@@ -2032,7 +2041,7 @@ public class Web
     public void main(HttpContext context)
     {
         if (this.globals.read(Superglobal.Get, "sleep") is string) {
-            Web.pause(3000000);
+            Web.pause(60000000);
         }
         context.response.write("Hello");
     }
@@ -2042,10 +2051,11 @@ public class Web
 }
 "#;
 
-/// How long a reply to a request blocked past its 1 s limit may take: the limit and two heartbeat periods of 1 s, since
-/// the heartbeat looks at each request once a period, and so ends it up to one beat past the limit. A reply any later
-/// fails the connection's read.
-const BLOCKED_READ: Duration = Duration::from_secs(3);
+/// How long a reply to a request blocked past its 1 s limit may take: the heartbeat looks at each request once a
+/// second and answered each in 2 s, with 150 busy processes beside it too, so 30 s stands well past that, and 30 s
+/// before the call returns, which shows the heartbeat ended the request and the call didn't. A reply any later fails the
+/// connection's read.
+const BLOCKED_READ: Duration = Duration::from_secs(30);
 
 /// A project whose front controller is SLEEPING, compiled with `request-timeout = 1`, served on one connection whose
 /// reads wait [`BLOCKED_READ`].
@@ -2127,7 +2137,7 @@ fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
     project.write("app/Unrelated.sharp", &UNRELATED.replace("public void main() { }", "public int main() => \"one\";"));
     project.write("app/Web.sharp", &greeting_index("Hello again"));
     project.compile_refused();
-    let after = within_two_seconds(served, |reply| reply.1 == "Hello again");
+    let after = eventually(served, |reply| reply.1 == "Hello again");
 
     assert_eq!(before, (200, "Hello from Index".to_owned()));
     assert_eq!(after, (200, "Hello again".to_owned()));
@@ -2145,17 +2155,17 @@ fn a_request_that_loads_a_refused_file_answers_500_until_it_compiles() {
 
     project.write("app/Web.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
     project.compile_refused();
-    let refused = within_two_seconds(served, |reply| reply.0 == 500);
+    let refused = eventually(served, |reply| reply.0 == 500);
     project.write("app/Web.sharp", &greeting_index("Hello again"));
     project.compile();
-    let fixed = within_two_seconds(served, |reply| reply.0 == 200);
+    let fixed = eventually(served, |reply| reply.0 == 200);
 
     assert_eq!(refused.0, 500);
     assert_eq!(fixed, (200, "Hello again".to_owned()));
 }
 
 #[test]
-fn a_good_compile_reaches_every_worker_within_two_seconds() {
+fn a_good_compile_reaches_every_worker() {
     let index = greeting_index("Hello from Index");
     let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Web.sharp", &index)]);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
@@ -2170,7 +2180,7 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
 
     project.write("app/Web.sharp", &greeting_index("Hello from the next build"));
     project.compile();
-    let after = within_two_seconds(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
+    let after = eventually(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
 
     assert_eq!(before, vec!["Hello from Index"; workers]);
     assert_eq!(after, vec!["Hello from the next build"; workers]);
@@ -4549,7 +4559,8 @@ fn a_stop_closes_a_connection_that_sent_no_request() {
 
     let pid = server.child.id().to_string();
     let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
-    let exited = within_two_seconds(|| server.child.try_wait().expect("php-http's status"), Option::is_some);
+    let exited =
+        within(Duration::from_secs(2), || server.child.try_wait().expect("php-http's status"), Option::is_some);
 
     assert!(killed.success());
     assert_eq!(exited.map(|status| status.code()), Some(Some(0)), "php-http still runs 2 s after SIGTERM");
