@@ -110,6 +110,15 @@ public class Counted
 
     public string watts(Lit|Unlit lamp) => lamp.watts; // expect: invalid-return-statement
 
+    public string bound(Lit|Unlit|null lamp, bool on)
+    {
+        if (on && lamp is Lit lit) {
+            return lit.watts; // expect: invalid-return-statement
+        }
+
+        return "";
+    }
+
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
 }
 

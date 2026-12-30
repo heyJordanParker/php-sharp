@@ -994,9 +994,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Gives each local the type it had in `from`. A name a condition bound since then keeps its own.
     fn restore(&mut self, from: &Locals) {
         let count = self.locals.len();
+        let bound = self.now.types.split_off(from.types.len().min(self.now.types.len()));
         self.now.types.clone_from(&from.types);
+        self.now.types.extend(bound);
         self.now.types.resize(count, ANY);
         self.now.ranges.clone_from(&from.ranges);
         self.now.ranges.resize(count, ranges::ALL);
