@@ -482,7 +482,11 @@ pub fn plain_raw(declared: &[Declared], names: &[Vec<u8>]) -> Vec<super::Special
             continue;
         };
         let instance = Instance { class: template.key.clone(), arguments };
-        found.push(super::Specialization(super::Use::Class(instance.clone())));
+        // A class with static members is compiled when plain PHP names it, as a generic one is.
+        let statics = !template.statics.is_empty() || template.methods.iter().any(|method| method.is_static);
+        if !template.type_parameters.is_empty() || statics {
+            found.push(super::Specialization(super::Use::Class(instance.clone())));
+        }
         for method in template.methods.iter().filter(|method| !method.type_parameters.is_empty()) {
             if let Some(bounds) = raw_bounds(&method.bounds) {
                 let used = super::Use::Method(instance.clone(), method.name.clone(), bounds);
