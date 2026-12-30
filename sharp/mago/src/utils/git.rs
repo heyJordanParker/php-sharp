@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::Write as _;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -154,6 +155,76 @@ where
     run_git("add", cmd.current_dir(workspace))?;
 
     Ok(())
+}
+
+/// The lines of a workspace that differ from what its branch left, each path relative to it, lines counted from 1.
+pub type ChangedLines = HashMap<PathBuf, Vec<Range<u32>>>;
+
+/// The lines under `workspace` that differ from the commit where the branch left origin's default branch, or from the
+/// last commit where the repository has no such branch. Changes not committed count, and so does every line of a file
+/// git doesn't track yet. `None` where every line counts: outside a repository, and in one with no commit.
+///
+/// # Errors
+///
+/// Returns [`Error::RunningGit`] when git can't start, and [`Error::GitFailed`] with git's reason when it fails.
+pub fn changed_lines(workspace: &Path) -> Result<Option<ChangedLines>, Error> {
+    let Some(head) = commit(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])? else {
+        return Ok(None);
+    };
+    let base = commit(workspace, &["merge-base", "HEAD", "refs/remotes/origin/HEAD"])?.unwrap_or(head);
+
+    let diff = run_git(
+        "diff",
+        Command::new("git")
+            .args(["-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--relative"])
+            .args(["--src-prefix=a/", "--dst-prefix=b/", &base, "--"])
+            .current_dir(workspace),
+    )?;
+    let mut changed = ChangedLines::default();
+    let mut file = None;
+    let mut header = false;
+    for line in String::from_utf8_lossy(&diff.stdout).lines() {
+        // A removed or added line that starts with `++` reads as a file's header, so only a header's lines name one.
+        if line.starts_with("diff --git ") {
+            header = true;
+            file = None;
+        } else if header && let Some(path) = line.strip_prefix("+++ b/") {
+            file = Some(PathBuf::from(path.trim_end_matches('\t')));
+        } else if let Some(lines) = line.strip_prefix("@@ ") {
+            header = false;
+            if let (Some(file), Some(lines)) = (&file, added_lines(lines)) {
+                changed.entry(file.clone()).or_default().push(lines);
+            }
+        }
+    }
+
+    let untracked = run_git(
+        "ls-files",
+        Command::new("git").args(["ls-files", "--others", "--exclude-standard", "-z"]).current_dir(workspace),
+    )?;
+    for path in untracked.stdout.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
+        changed.insert(PathBuf::from(String::from_utf8_lossy(path).into_owned()), vec![1..u32::MAX]);
+    }
+
+    Ok(Some(changed))
+}
+
+/// The commit `arguments` name, or `None` when git answers that there is none, or `workspace` is in no repository.
+fn commit(workspace: &Path, arguments: &[&str]) -> Result<Option<String>, Error> {
+    let output = process::output(Command::new("git").args(arguments).current_dir(workspace))
+        .map_err(|source| Error::RunningGit { command: "rev-parse", source })?;
+
+    Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
+}
+
+/// The lines a hunk's header, from its ranges on, says the new file has in place of the old ones: `-4,0 +5,2 @@` says
+/// lines 5 and 6. `None` for a hunk that only removes lines.
+fn added_lines(header: &str) -> Option<Range<u32>> {
+    let range = header.split(' ').find_map(|part| part.strip_prefix('+'))?;
+    let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+    let (start, count): (u32, u32) = (start.parse().ok()?, count.parse().ok()?);
+
+    (count > 0).then(|| start..start + count)
 }
 
 /// What git's last commit holds under a workspace, each path relative to it.
@@ -454,6 +525,45 @@ mod tests {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 
         String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn a_branch_changes_the_lines_that_differ_from_where_it_left_the_default_branch() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let write = |name: &str, contents: &str| std::fs::write(root.join(name), contents).unwrap();
+        write("app/Refund.sharp", "one\ntwo\nthree\nfour\n");
+        write("app/Old.sharp", "one\ntwo\n");
+        assert_eq!(changed_lines(&root).unwrap(), None);
+
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["add", "."]);
+        assert_eq!(changed_lines(&root).unwrap(), None);
+        git(&root, &["commit", "--quiet", "-m", "first"]);
+        assert_eq!(changed_lines(&root).unwrap(), Some(ChangedLines::default()));
+
+        git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        write("app/Refund.sharp", "one\nsecond\nthree\nfour\n");
+        git(&root, &["commit", "--quiet", "-am", "on the branch"]);
+        // Not committed: a line added, a line removed, and a file git doesn't track.
+        write("app/Refund.sharp", "one\nsecond\nthree\nfour\n++ five\n");
+        write("app/Old.sharp", "one\n");
+        write("app/New.sharp", "one\n");
+
+        let changed = changed_lines(&root).unwrap().unwrap();
+
+        assert_eq!(
+            changed,
+            ChangedLines::from_iter([
+                (PathBuf::from("app/Refund.sharp"), vec![2..3, 5..6]),
+                (PathBuf::from("app/New.sharp"), vec![1..u32::MAX]),
+            ])
+        );
+        // Without the remote, only what the last commit lacks.
+        git(&root, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+        assert_eq!(changed_lines(&root).unwrap().unwrap()[&PathBuf::from("app/Refund.sharp")], vec![5..6]);
     }
 
     /// Git holds a file of the last commit that has no change since, and neither an untracked file, a staged one, one

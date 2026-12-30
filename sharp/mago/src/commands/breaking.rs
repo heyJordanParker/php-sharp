@@ -1,6 +1,7 @@
-//! The breaks `sharp test --break` runs: those of the analyzer that the type checker takes.
+//! The breaks `sharp test --break` runs: those of the analyzer, of a changed statement, that the type checker takes.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use mago_analyzer::breaks::Break;
@@ -10,6 +11,19 @@ use crate::commands::edit::Change;
 use crate::commands::edit::Project;
 use crate::config::Configuration;
 use crate::error::Error;
+
+/// Those of `breaks`, each a break of `file`, whose statement stands on one of the `changed` lines.
+#[cfg_attr(not(test), expect(dead_code, reason = "`--break` enters the parser with its laws"))]
+pub(crate) fn on_changed_lines(file: &File, changed: &[Range<u32>], breaks: Vec<Break>) -> Vec<Break> {
+    breaks
+        .into_iter()
+        .filter(|broken| {
+            let first = file.line_number(broken.statement.start.offset) + 1;
+            let last = file.line_number(broken.statement.end.offset.saturating_sub(1)) + 1;
+            changed.iter().any(|lines| lines.start <= last && first < lines.end)
+        })
+        .collect()
+}
 
 /// Those of `breaks`, each a break of `file`, that `project` still builds with. The project is left as it was read.
 ///
@@ -71,6 +85,20 @@ public class Till
     }
 }
 ";
+
+    #[test]
+    fn a_break_is_of_a_statement_on_a_changed_line() {
+        let file = File::ephemeral(Cow::Borrowed(b"app/Till.sharp"), Cow::Borrowed(TILL.as_bytes()));
+        let arena = LocalArena::new();
+        let all = breaks(parse_file(&arena, &file), file.contents(), &|_, _| false);
+        let asked = u32::try_from(TILL.lines().position(|line| line.contains("return asked;")).unwrap()).unwrap() + 1;
+
+        let kept = on_changed_lines(&file, &[asked..asked + 1], all);
+
+        // The `return`, and the `if` around it, whose statement holds the line.
+        let kept: Vec<String> = kept.into_iter().map(|broken| broken.from).collect();
+        assert_eq!(kept, ["asked > paid", "asked > paid", "asked > paid", "return asked;"]);
+    }
 
     #[test]
     fn a_break_the_type_checker_refuses_is_dropped() {
