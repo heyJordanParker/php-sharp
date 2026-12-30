@@ -420,6 +420,81 @@ echo Printing::run(10), PHP_EOL;
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same calls of ext/intl's calendars, time zones and date formatters.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_dates_through_icu() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Dates
+{
+    private static function zone(string $name): IntlTimeZone
+    {
+        return IntlTimeZone::createTimeZone($name);
+    }
+
+    private static function calendar(IntlTimeZone $zone): IntlCalendar
+    {
+        return new IntlGregorianCalendar($zone, 'en_US_POSIX');
+    }
+
+    private static function formatter(string $pattern, string $zone): IntlDateFormatter
+    {
+        return new IntlDateFormatter('en_US_POSIX', IntlDateFormatter::FULL,
+            IntlDateFormatter::FULL, self::zone($zone), IntlDateFormatter::GREGORIAN, $pattern);
+    }
+
+    public static function run(int $turns): int
+    {
+        $paris = self::zone('Europe/Paris');
+        echo $paris->getID(), ' ', self::zone('GMT+0530')->getID(), ' ',
+            self::zone('Nowhere/City')->getID(), ' ', $paris->getRawOffset(), PHP_EOL;
+        $paris->getOffset(1_700_000_000_000.0, false, $raw, $saving);
+        echo $raw, ' ', $saving, PHP_EOL;
+        $paris->getOffset(1_719_792_000_000, true, $_, $summer);
+        echo $summer, ' ', (int) $paris->useDaylightTime(), PHP_EOL;
+        $calendar = self::calendar($paris);
+        $calendar->clear();
+        $calendar->setDateTime(2024, 2, 31, 2, 30, 0);
+        $calendar->set(IntlCalendar::FIELD_EXTENDED_YEAR, 2024);
+        echo (int) ($calendar->getTime() / 1000), ' ', $calendar->get(IntlCalendar::FIELD_HOUR_OF_DAY), PHP_EOL;
+        $calendar->setSkippedWallTimeOption(IntlCalendar::WALLTIME_NEXT_VALID);
+        $calendar->clear();
+        $calendar->setDateTime(2024, 2, 31, 2, 30, 0);
+        echo (int) ($calendar->getTime() / 1000), ' ', (int) ($calendar instanceof IntlCalendar), PHP_EOL;
+        $calendar->setTime(-86_400_000 * 700_000);
+        echo $calendar->get(IntlCalendar::FIELD_EXTENDED_YEAR), ' ',
+            $calendar->get(IntlCalendar::FIELD_JULIAN_DAY), PHP_EOL;
+        $formatter = self::formatter("uuuu-MM-dd'T'HH:mm:ssxxx", 'GMT+05:00');
+        echo $formatter->format(1_700_000_000), ' ', $formatter->format($calendar), PHP_EOL;
+        $reader = self::formatter('uuuu-MM-dd HH:mm:ss.SSS', 'UTC');
+        $read = $reader->getCalendarObject();
+        $read->clear();
+        $reader->setCalendar($read);
+        echo (int) (false === $reader->parseToCalendar('not a date')), ' ';
+        $reader->parseToCalendar('2023-11-14 22:13:20.500');
+        echo (int) $reader->getCalendarObject()->getTime(), PHP_EOL;
+        $at = new DateTimeImmutable('2024-07-01 00:00:00 UTC');
+        echo (new DateTimeZone('Europe/Paris'))->getOffset($at), ' ', INTL_ICU_VERSION[0], ' ',
+            IntlTimeZone::getIanaID('US/Eastern'), PHP_EOL;
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Dates.php", source)], b"Dates", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "Europe/Paris GMT+05:30 Etc/Unknown 3600000\n3600000 0\n3600000 1\n1711848600 3\n1711846800 1\n53 1740588\n2023-11-15T03:13:20+05:00 0053-06-21T05:00:00+05:00\n1 1700000000500\n7200 7 America/New_York\n0\n0\n"
+    );
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {

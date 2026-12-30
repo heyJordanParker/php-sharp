@@ -9,6 +9,7 @@ use super::given;
 use super::int;
 use super::writers::Writer;
 use super::written;
+use crate::classes::locale;
 use crate::grapheme;
 use crate::grapheme::Counted;
 use crate::grapheme::Search;
@@ -40,6 +41,7 @@ pub(super) const INTL: &[(&str, Function)] = &[
     ("grapheme_stristr(string $haystack, string $needle, bool $beforeNeedle=, path $locale=)", |a| {
         strstr(a, "grapheme_stristr", true)
     }),
+    ("locale_get_default()", |_| Ok(Mixed::String(Text::new(locale::default_locale())))),
     ("grapheme_strlen(string $string)", |a| {
         let icu = here("grapheme_strlen")?;
         let length = grapheme::strlen(icu, &bytes(at(a, 0)));
