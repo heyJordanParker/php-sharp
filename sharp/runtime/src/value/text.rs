@@ -3,6 +3,8 @@
 //! A short one is one piece of memory. A long one keeps its bytes in a buffer, which a program that adds to it in a loop
 //! fills up in place. A part of another one points into that one, which it holds.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the operations on one new object are safe for one reason")]
+
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::hash::BuildHasher;
@@ -197,6 +199,7 @@ impl Text {
     ///
     /// `write` writes each of the `length` bytes from the place it is given.
     #[inline]
+    #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
     pub(crate) unsafe fn written(length: usize, write: impl FnOnce(*mut u8)) -> Self {
         if length > WHOLE_MOST {
             let mut bytes = Vec::with_capacity(length);

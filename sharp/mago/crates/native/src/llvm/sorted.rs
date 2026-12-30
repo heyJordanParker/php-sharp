@@ -38,13 +38,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let signature = integer.fn_type(&[pointer.into(); 3], false);
         let asks = self.module.add_function("order", signature, Some(Linkage::Internal));
         let after = self.current()?;
-        let [entry, threw, keeps, drops, equal, gives] =
-            ["entry", "threw", "keeps", "drops", "equal", "gives"].map(|name| self.context.append_basic_block(asks, name));
+        let [entry, threw, keeps, drops, equal, gives] = ["entry", "threw", "keeps", "drops", "equal", "gives"]
+            .map(|name| self.context.append_basic_block(asks, name));
         let missing = || Failure::new("an order takes two values");
         self.builder.position_at_end(entry);
-        let given = asks.get_nth_param(0).ok_or_else(missing)?.into_pointer_value();
+        let order_by = asks.get_nth_param(0).ok_or_else(missing)?.into_pointer_value();
         let mut passed: Vec<BasicMetadataValueEnum<'context>> =
-            vec![self.builder.build_load(by.get_type(), given, "")?.into()];
+            vec![self.builder.build_load(by.get_type(), order_by, "")?.into()];
         for place in [1, 2] {
             let value = asks.get_nth_param(place).ok_or_else(missing)?.into_pointer_value();
             passed.push(self.builder.build_load(value_type(self.context, element), value, "")?.into());
@@ -60,7 +60,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_return(Some(&said))?;
         // The sort goes on after a throw, and the first one is the program's.
         self.builder.position_at_end(threw);
-        let slot = self.builder.build_struct_gep(held, given, 1, "")?;
+        let slot = self.builder.build_struct_gep(held, order_by, 1, "")?;
         let before = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
         let first = self.builder.build_is_null(before, "")?;
         self.builder.build_conditional_branch(first, keeps, drops)?;
@@ -76,9 +76,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
         let kind = ["words", "bytes", "references", "mixed"][element.element() as usize];
         let name = format!("sharp_list_sorted_with_{kind}");
-        let sort = self.module.get_function(&name).unwrap_or_else(|| {
-            self.module.add_function(&name, pointer.fn_type(&[pointer.into(); 3], false), None)
-        });
+        let sort = self
+            .module
+            .get_function(&name)
+            .unwrap_or_else(|| self.module.add_function(&name, pointer.fn_type(&[pointer.into(); 3], false), None));
         let asks = asks.as_global_value().as_pointer_value();
         let sorted = self.called(sort, &[list.into(), context.into(), asks.into()])?;
         self.keep(sorted);

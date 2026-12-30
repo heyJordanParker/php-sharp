@@ -168,8 +168,10 @@ pub extern "C" fn sharp_request_host() -> Text {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_status(code: i64) {
+pub extern "C" fn sharp_response_status(code: i64) -> bool {
     HEAD.with_borrow_mut(|head| head.status = code);
+
+    true
 }
 
 /// Adds a header. A `content-type` takes the place of the one before it, and a `location` makes a status that is no
@@ -182,7 +184,7 @@ pub extern "C" fn sharp_response_status(code: i64) {
 pub unsafe extern "C" fn sharp_response_header(
     name: std::mem::ManuallyDrop<Text>,
     value: std::mem::ManuallyDrop<Text>,
-) {
+) -> bool {
     HEAD.with_borrow_mut(|head| {
         if name.eq_ignore_ascii_case(b"content-type") {
             let mut kept = Vec::new();
@@ -200,29 +202,37 @@ pub unsafe extern "C" fn sharp_response_header(
             head.headers.extend_from_slice(part);
         }
     });
+
+    true
 }
 
 /// # Safety
 ///
 /// `data` is a `string` compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_response_bytes(data: std::mem::ManuallyDrop<Text>) {
+pub unsafe extern "C" fn sharp_response_bytes(data: std::mem::ManuallyDrop<Text>) -> bool {
     console::write(|output| std::io::Write::write_all(output, &data));
+
+    true
 }
 
 /// Sends what the response holds so far, and the head with the first of it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_flush() {
+pub extern "C" fn sharp_response_flush() -> bool {
     send(sharp_server::flush);
+
+    true
 }
 
 /// Ends the response, whose request runs on, as PHP's `fastcgi_finish_request` does.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_finish() {
+pub extern "C" fn sharp_response_finish() -> bool {
     send(|status, headers, body| {
         sharp_server::finish(status, headers, body);
         false
     });
+
+    true
 }
 
 fn send(send: impl FnOnce(i32, &[u8], &[u8]) -> bool) {

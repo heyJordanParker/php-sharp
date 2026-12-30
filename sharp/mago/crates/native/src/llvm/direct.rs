@@ -57,7 +57,7 @@ impl Direct {
         // Code outside the program's own calls gives these functions what they take.
         let named = program.classes.iter().flat_map(|class| {
             let others = class.inherited.iter().map(|(_, function)| *function);
-            let keyed = class.keyed.into_iter().flat_map(|(equal, hash)| [equal, hash]);
+            let keyed = class.keyed.into_iter().flat_map(<[FunctionId; 2]>::from);
 
             class.methods.iter().flatten().copied().chain(others).chain(keyed).chain(class.writes)
         });

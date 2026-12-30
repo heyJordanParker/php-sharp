@@ -69,7 +69,7 @@ public:
   }
 
   // The conditions of branches out of the loop that never leave it, each with the value it then has.
-  SmallVector<std::pair<BranchInst *, bool>> passed;
+  SmallVector<std::pair<CondBrInst *, bool>> passed;
   // What an unsigned comparison has to say before the loop: the first is below the second.
   SmallVector<std::pair<const SCEV *, const SCEV *>> below;
   // The numbers from outside the loop that have to be small.
@@ -81,8 +81,8 @@ public:
 
   void look() {
     for (BasicBlock *block : loop.blocks()) {
-      auto *branch = dyn_cast<BranchInst>(block->getTerminator());
-      if (!branch || !branch->isConditional() || block == counted)
+      auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
+      if (!branch || block == counted)
         continue;
       bool leaves[] = {!loop.contains(branch->getSuccessor(0)), !loop.contains(branch->getSuccessor(1))};
       if (leaves[0] == leaves[1])
@@ -295,7 +295,7 @@ private:
   Found tested(Value *next) {
     if (counted != loop.getLoopLatch())
       return std::nullopt;
-    auto *branch = cast<BranchInst>(counted->getTerminator());
+    auto *branch = cast<CondBrInst>(counted->getTerminator());
     auto *compare = dyn_cast<ICmpInst>(branch->getCondition());
     if (!compare)
       return std::nullopt;
@@ -585,8 +585,8 @@ BasicBlock *countedExit(Loop &loop, ScalarEvolution &evolution) {
   loop.getExitingBlocks(exiting);
   BasicBlock *latch = loop.getLoopLatch(), *found = nullptr;
   for (BasicBlock *block : exiting) {
-    auto *branch = dyn_cast<BranchInst>(block->getTerminator());
-    if (!branch || !branch->isConditional())
+    auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
+    if (!branch)
       continue;
     BasicBlock *out = branch->getSuccessor(loop.contains(branch->getSuccessor(0)) ? 1 : 0);
     if (isCold(out) || isa<SCEVCouldNotCompute>(evolution.getExitCount(&loop, block)))
@@ -597,8 +597,7 @@ BasicBlock *countedExit(Loop &loop, ScalarEvolution &evolution) {
   }
   if (found)
     return found;
-  auto *branch = latch ? dyn_cast<BranchInst>(latch->getTerminator()) : nullptr;
-  return branch && branch->isConditional() ? latch : nullptr;
+  return latch && isa<CondBrInst>(latch->getTerminator()) ? latch : nullptr;
 }
 
 constexpr char Done[] = "sharp.loop.checked";
@@ -728,7 +727,7 @@ void split(Loop &loop, Function &function, bool &touched, DominatorTree &dominat
     return found == copies.end() ? value : cast<Value>(found->second);
   };
   for (auto [branch, stays] : best->passed)
-    cast<BranchInst>(in(branch))->setCondition(ConstantInt::getBool(branch->getContext(), stays));
+    cast<CondBrInst>(in(branch))->setCondition(ConstantInt::getBool(branch->getContext(), stays));
   simplify(loop, *best, in);
   // The loop as written runs seldom, so it stays short.
   addStringMetadataToLoop(&loop, "llvm.loop.vectorize.enable", 0);

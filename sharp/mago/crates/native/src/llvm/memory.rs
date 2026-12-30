@@ -66,7 +66,10 @@ impl<'context> Memory<'context> {
     }
 
     /// Says that `value`, just read from memory, is of this.
-    pub(super) fn read<V: BasicValue<'context>>(self, context: &'context Context, value: V) -> Result<V, Failure> {
+    pub(super) fn read<V>(self, context: &'context Context, value: V) -> Result<V, Failure>
+    where
+        V: BasicValue<'context>,
+    {
         if let Some(load) = value.as_instruction_value() {
             self.tag(context, load)?;
         }

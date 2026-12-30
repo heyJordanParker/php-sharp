@@ -78,7 +78,8 @@ impl Tables {
     /// The function that sorts a list of numbers or texts by themselves, for a `sortedBy` whose function gives back what it
     /// takes.
     pub(super) fn sort_values(&self, name: &[u8], element: Type, key: &mir::Expression) -> Option<mir::FunctionId> {
-        if !matches!(name, b"sortedBy" | b"sortedByDescending") || self.answer_of(key)? != mir::Expression::Local(FIRST) {
+        if !matches!(name, b"sortedBy" | b"sortedByDescending") || self.answer_of(key)? != mir::Expression::Local(FIRST)
+        {
             return None;
         }
         let list = || mir::Expression::Local(mir::Local(0));

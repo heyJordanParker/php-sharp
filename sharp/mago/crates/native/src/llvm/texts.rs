@@ -24,7 +24,9 @@ struct Parts<'context> {
 impl<'context, 'body> Writer<'context, '_, 'body> {
     pub(super) fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
         let mut leaves = Vec::new();
-        parts.iter().for_each(|part| flatten(part, &mut leaves));
+        for part in parts {
+            flatten(part, &mut leaves);
+        }
         let parts = self.parts(&leaves)?;
         let joined = self.called(self.runtime.join, &[parts.array.into(), parts.count])?;
         for value in parts.owned {
@@ -93,7 +95,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 /// The parts of a `string` put together, those of a part that is put together itself among them.
 fn flatten<'body>(part: &'body Expression, leaves: &mut Vec<&'body Expression>) {
     match part {
-        Expression::At(_, inner) if matches!(**inner, Expression::Join(_) | Expression::At(..) | Expression::Local(_)) => {
+        Expression::At(_, inner)
+            if matches!(**inner, Expression::Join(_) | Expression::At(..) | Expression::Local(_)) =>
+        {
             flatten(inner, leaves);
         }
         Expression::Join(parts) => parts.iter().for_each(|part| flatten(part, leaves)),

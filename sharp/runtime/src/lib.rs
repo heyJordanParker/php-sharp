@@ -72,6 +72,7 @@ pub mod runs;
 pub mod reflection {
     pub use crate::classes::reflection_attribute::declare_attribute;
 }
+pub mod ordered;
 pub mod resource;
 pub mod routing;
 pub mod scan;
@@ -79,7 +80,6 @@ pub mod secret;
 pub mod shared;
 pub mod signal;
 pub mod socket;
-pub mod ordered;
 pub mod sort;
 pub mod spread;
 pub mod statics;

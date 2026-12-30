@@ -451,7 +451,7 @@ fn emit<'context>(
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]));
-        let written = Writer { lender, id, ..writer(*value) };
+        let written = Writer { id, lender, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;
@@ -741,7 +741,8 @@ fn emit<'context>(
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
             let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
-            let writer = Writer { shared: true, lender, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            let writer =
+                Writer { shared: true, lender, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -1374,7 +1375,17 @@ impl<'context, 'module> Counting<'context, 'module> {
 
         let (take, give) = numbers(context, module, shared)?;
 
-        Ok(Self { context, module, retain, release, release_plain, free: runtime.free, forget: runtime.cycle_forget, take, give })
+        Ok(Self {
+            context,
+            module,
+            retain,
+            release,
+            release_plain,
+            free: runtime.free,
+            forget: runtime.cycle_forget,
+            take,
+            give,
+        })
     }
 
     /// What releases a value of the type.
@@ -2386,10 +2397,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Where the source writes an assignment whose value nothing reads, the local, which holds its value, and what it is
     /// given.
-    fn assigned(
-        &self,
-        mut expression: &'body Expression,
-    ) -> Option<(Option<&'body Site>, Local, &'body Expression)> {
+    fn assigned(&self, mut expression: &'body Expression) -> Option<(Option<&'body Site>, Local, &'body Expression)> {
         let mut site = self.site;
         while let Expression::At(at, inner) = expression {
             site = Some(at);

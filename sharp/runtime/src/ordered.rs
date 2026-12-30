@@ -5,6 +5,8 @@
 //! branch, as Rust's own sort does, because a processor guesses every second branch of a sort wrong. Rust's own ends the
 //! process for an order that contradicts itself, such as one of `float`s with a `NaN`, and this one gives some order.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the operations of a step of a sort are safe for one reason")]
+
 use std::ffi::c_void;
 use std::hint::select_unpredictable;
 use std::mem::ManuallyDrop;
@@ -64,8 +66,11 @@ const CHUNK: usize = FEW << 10;
 /// Whether the values are in order, once they are turned around where each belongs after the next.
 #[inline(always)]
 fn is_run<T>(values: &mut [T], after: &impl Fn(&T, &T) -> bool) -> bool {
-    let falls = after(&values[0], &values[1]);
-    if values.windows(2).skip(1).any(|pair| after(&pair[0], &pair[1]) != falls) {
+    let [first, second, ..] = values else {
+        return true;
+    };
+    let falls = after(first, second);
+    if values.array_windows().skip(1).any(|[one, next]| after(one, next) != falls) {
         return false;
     }
     if falls {
@@ -225,21 +230,25 @@ pub(crate) trait Ranked: Copy {
 
 impl Ranked for i64 {
     fn rank(self) -> u64 {
-        self.cast_unsigned() ^ 1 << 63
+        self.cast_unsigned() ^ (1 << 63)
     }
 }
 
 impl Ranked for f64 {
+    #[expect(clippy::float_arithmetic, reason = "it gives both zeros one sign")]
     fn rank(self) -> u64 {
         // Both zeros are equal.
         let bits = (self + 0.0).to_bits();
 
-        if bits >> 63 == 1 { !bits } else { bits | 1 << 63 }
+        if bits >> 63 == 1 { !bits } else { bits | (1 << 63) }
     }
 }
 
 /// The places of `keys` in the order of the keys, or the last one first where `descending` is set.
-pub(crate) fn ranked<K: Ranked>(keys: &[K], descending: bool) -> Vec<(u64, u64)> {
+pub(crate) fn ranked<K>(keys: &[K], descending: bool) -> Vec<(u64, u64)>
+where
+    K: Ranked,
+{
     let turned = if descending { u64::MAX } else { 0 };
 
     by_rank(keys.len(), |at| (keys[at].rank() ^ turned, at as u64))
@@ -247,7 +256,7 @@ pub(crate) fn ranked<K: Ranked>(keys: &[K], descending: bool) -> Vec<(u64, u64)>
 
 /// The values, each an `int` itself, in their order.
 fn sorted_ints(values: &[i64], descending: bool) -> Vec<i64> {
-    let turned = if descending { u64::MAX } else { 0 } ^ 1 << 63;
+    let turned = if descending { u64::MAX } else { 0 } ^ (1 << 63);
     let ranks = by_rank(values.len(), |at| values[at].cast_unsigned() ^ turned);
 
     ranks.into_iter().map(|rank| (rank ^ turned).cast_signed()).collect()
@@ -282,7 +291,10 @@ const SHORT_DIGIT: u32 = 8;
 ///
 /// Many entries first go to their part of the result by the highest bits, and then each part is sorted alone. So a part
 /// stays close to the processor, and the sort takes little more room than what it gives.
-fn by_rank<E: Entry>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E> {
+fn by_rank<E>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E>
+where
+    E: Entry,
+{
     let first = if count == 0 { 0 } else { entry(0).rank() };
     let (mut differ, mut before, mut sorted) = (0, first, true);
     for at in 0..count {
@@ -301,7 +313,7 @@ fn by_rank<E: Entry>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E> {
     }
     let shift = (u64::BITS - differ.leading_zeros()).saturating_sub(DIGIT);
     let place = |entry: E| (entry.rank() >> shift) as usize & ((1 << DIGIT) - 1);
-    let mut ends = vec![0_usize; 1 << DIGIT];
+    let mut ends = vec![0usize; 1 << DIGIT];
     for at in 0..count {
         ends[place(entry(at))] += 1;
     }
@@ -328,7 +340,10 @@ fn by_rank<E: Entry>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E> {
 }
 
 /// Sorts the entries in place, a round for each digit their ranks differ in, the lowest first.
-fn sort_close<E: Entry>(entries: &mut [E], spare: &mut Vec<E>) {
+fn sort_close<E>(entries: &mut [E], spare: &mut Vec<E>)
+where
+    E: Entry,
+{
     if entries.len() < MANY {
         entries.sort_by_key(|entry| entry.rank());
         return;
@@ -347,7 +362,7 @@ fn sort_close<E: Entry>(entries: &mut [E], spare: &mut Vec<E>) {
     let (mut shift, mut turned) = (differ.trailing_zeros(), false);
     while shift < u64::BITS && differ >> shift != 0 {
         let place = |entry: E| (entry.rank() >> shift) as usize & ((1 << digit) - 1);
-        let mut ends = [0_usize; 1 << DIGIT];
+        let mut ends = [0usize; 1 << DIGIT];
         for entry in from.iter() {
             ends[place(*entry)] += 1;
         }
@@ -383,7 +398,7 @@ pub(crate) fn words_by_ints(values: &[i64], keys: &[i64], descending: bool) -> V
 /// Whether the difference of each two of the `int`s is an `int`, too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_ints_are_near(values: ManuallyDrop<List<i64>>) -> bool {
-    let (least, most) = values.iter().fold((0_i64, 0_i64), |(least, most), &value| (least.min(value), most.max(value)));
+    let (least, most) = values.iter().fold((0i64, 0i64), |(least, most), &value| (least.min(value), most.max(value)));
 
     most.checked_sub(least).is_some()
 }

@@ -1273,12 +1273,7 @@ pub const KEYED: Layout = Layout {
 
 pub const ENTRY: Layout = Layout {
     name: "Map's entry",
-    offsets: &[
-        offset_of!(Entry, value),
-        offset_of!(Entry, word),
-        offset_of!(Entry, mark),
-        offset_of!(Entry, next),
-    ],
+    offsets: &[offset_of!(Entry, value), offset_of!(Entry, word), offset_of!(Entry, mark), offset_of!(Entry, next)],
     size: Some(size_of::<Entry>()),
 };
 

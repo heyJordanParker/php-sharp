@@ -228,7 +228,12 @@ impl NativeCommand {
         };
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &self.runtime, &object)
+            mago_native::llvm::write_web_object(
+                &program,
+                &serde_json::to_vec(&configuration.server)?,
+                &self.runtime,
+                &object,
+            )
         } else {
             mago_native::llvm::write_object(&program, &self.runtime, &object)
         };

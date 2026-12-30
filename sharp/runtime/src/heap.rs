@@ -5,6 +5,8 @@
 //! the other threads as a whole. Large memory is mapped by itself, so growing it moves no bytes, and mimalloc holds what
 //! is between.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one piece are safe for one reason")]
+
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::cell::Cell;
@@ -159,6 +161,7 @@ fn take(size: usize) -> *mut u8 {
 ///
 /// Nothing reads or writes the piece after this.
 #[inline(always)]
+#[expect(clippy::cast_ptr_alignment, reason = "a piece starts at a multiple of 8")]
 unsafe fn give(piece: *mut u8, size: usize) {
     let index = bin_of(size);
     BINS.with(|bins| {
@@ -246,7 +249,8 @@ fn run_of(size: usize) -> *mut u8 {
     if area.left < size {
         // Untouched memory costs nothing, so each area is twice the one before it, and few are mapped.
         area.size = (area.size * 2).min(256 * 1024 * 1024);
-        area.start = map(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
+        area.start =
+            map(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
         area.left = area.size;
     }
     let run = area.start;

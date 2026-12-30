@@ -199,7 +199,7 @@ pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[
         return written;
     }
     // How often each is named, less how often what names it only reads the list.
-    let mut kept = vec![0_isize; written.len()];
+    let mut kept = vec![0isize; written.len()];
     let mut look = |node: Node<'_>| {
         let at = |local: &Local| written.iter().position(|found| found == local);
         match node {
@@ -292,9 +292,8 @@ pub(super) fn growth(condition: &Expression, body: &[Statement], step: &[Stateme
     each_in(body, &mut |node| {
         whole &= !matches!(
             node,
-            Node::Statement(
-                Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) | Statement::Goto(_)
-            ) | Node::Expression(Expression::Leave(..))
+            Node::Statement(Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) | Statement::Goto(_))
+                | Node::Expression(Expression::Leave(..))
         );
         changed_by(node, &mut |local| changed.push((local, matches!(node, Node::Statement(Statement::Append(..))))));
     });
@@ -314,8 +313,8 @@ fn uses(function: &Function) -> Vec<Use> {
     let mut entered = 0;
     // The expression that is a statement of its own, which has worked out its values once it changes a local.
     let mut alone: Option<*const Expression> = None;
-    for used in &mut uses[..function.parameters] {
-        used.within = Some(Loops::new());
+    for found in &mut uses[..function.parameters] {
+        found.within = Some(Loops::new());
     }
     each_in(&function.body, &mut |node| {
         match node {
@@ -336,11 +335,11 @@ fn uses(function: &Function) -> Vec<Use> {
             _ => {}
         }
         let mut read = |local: Local| {
-            let used = &mut uses[local.0];
-            let shared = used.within.as_ref().map_or(loops.len(), |within| {
+            let found = &mut uses[local.0];
+            let shared = found.within.as_ref().map_or(loops.len(), |within| {
                 within.iter().zip(&loops).take_while(|(one, other)| one == other).count()
             });
-            used.within = Some(loops[..shared].to_vec());
+            found.within = Some(loops[..shared].to_vec());
         };
         match node {
             Node::Expression(Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _)) => {
@@ -351,10 +350,10 @@ fn uses(function: &Function) -> Vec<Use> {
         let nested = matches!(node, Node::Expression(expression) if alone != Some(std::ptr::from_ref(expression)));
         let set = matches!(node, Node::Statement(Statement::Set(..)));
         changed_by(node, &mut |local| {
-            let used = &mut uses[local.0];
-            used.sets += usize::from(set);
-            used.changes |= !set;
-            used.nested |= nested;
+            let found = &mut uses[local.0];
+            found.sets += usize::from(set);
+            found.changes |= !set;
+            found.nested |= nested;
         });
     });
 
@@ -410,7 +409,11 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
         let (writes, called) = (&mut found[id], &mut calls[id]);
         each_in(&function.body, &mut |node| {
             let place = match node {
-                Node::Expression(Expression::Call(function, _) | Expression::Parallel(function, ..) | Expression::Sorted(function, ..)) => {
+                Node::Expression(
+                    Expression::Call(function, _)
+                    | Expression::Parallel(function, ..)
+                    | Expression::Sorted(function, ..),
+                ) => {
                     called.insert(function.0);
                     None
                 }

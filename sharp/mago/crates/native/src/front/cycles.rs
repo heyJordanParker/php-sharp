@@ -67,7 +67,7 @@ fn reach_of(kind: Type) -> Reach {
 /// Whether each class can reach itself. `reaches` gives what each field of the first classes can hold, and the types of
 /// their fields say it for the rest.
 pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: &[Function]) -> Vec<bool> {
-    let changed = Changed::of(classes, functions);
+    let written = Changed::of(classes, functions);
     // The classes, then any class of the program, then any object.
     let (program, any) = (classes.len(), classes.len() + 1);
     let mut edges: Vec<Vec<(usize, bool)>> = classes
@@ -78,7 +78,7 @@ pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: 
             let mut edges = Vec::new();
             for (field, kind) in layout.fields.iter().enumerate() {
                 let reach = own.and_then(|own| own.get(field).cloned()).unwrap_or_else(|| reach_of(*kind));
-                let changes = changed.field(class, field);
+                let changes = written.field(class, field);
                 edges.extend(reach.classes.iter().map(|&to| (to, changes)));
                 edges.extend(reach.program.then_some((program, changes)));
                 edges.extend(reach.any.then_some((any, changes)));
@@ -96,13 +96,13 @@ pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: 
     edges.push((0..classes.len()).map(|class| (class, false)).collect());
     edges.push((0..=classes.len()).map(|class| (class, true)).collect());
 
-    let reached: Vec<Vec<bool>> = (0..edges.len()).map(|from| from_one(&edges, from)).collect();
+    let gets_to: Vec<Vec<bool>> = (0..edges.len()).map(|from| from_one(&edges, from)).collect();
     // Two nodes that reach each other are on a cycle, and one of its edges has to be written last.
     let closes: Vec<usize> = (0..edges.len())
-        .filter(|&from| edges[from].iter().any(|&(to, changes)| changes && reached[to][from]))
+        .filter(|&from| edges[from].iter().any(|&(to, changes)| changes && gets_to[to][from]))
         .collect();
 
-    (0..classes.len()).map(|class| closes.iter().any(|&on| reached[class][on] && reached[on][class])).collect()
+    (0..classes.len()).map(|class| closes.iter().any(|&on| gets_to[class][on] && gets_to[on][class])).collect()
 }
 
 /// The nodes a run along the edges gets to, `from` itself among them.
@@ -175,7 +175,9 @@ impl Changed {
                     Node::Expression(Expression::SetField(object, class, field, _)) if !own(object) => {
                         fields.insert((class.0, *field));
                     }
-                    Node::Expression(Expression::Initialize(object, class, values)) if !own(object) && !is_new(object) => {
+                    Node::Expression(Expression::Initialize(object, class, values))
+                        if !own(object) && !is_new(object) =>
+                    {
                         fields.extend(values.iter().map(|(field, _)| (class.0, *field)));
                     }
                     _ => {

@@ -8,15 +8,15 @@ use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStringExt;
 use std::sync::OnceLock;
 
-use crate::ordered::Ranked;
-use crate::ordered::ranked;
-use crate::ordered::words_by_ints;
 use crate::base64;
 use crate::bcmath;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
+use crate::ordered::Ranked;
+use crate::ordered::ranked;
+use crate::ordered::words_by_ints;
 use crate::process;
 use crate::string;
 use crate::url;
@@ -1270,7 +1270,11 @@ where
 }
 
 /// `values` in the order of `keys`, one key each, which are numbers. Values of equal keys keep their order.
-fn ranked_by<T: Clone, K: Ranked>(values: &[T], keys: &[K], descending: bool) -> Vec<T> {
+fn ranked_by<T, K>(values: &[T], keys: &[K], descending: bool) -> Vec<T>
+where
+    T: Clone,
+    K: Ranked,
+{
     ranked(keys, descending).into_iter().map(|(_, at)| values[at as usize].clone()).collect()
 }
 

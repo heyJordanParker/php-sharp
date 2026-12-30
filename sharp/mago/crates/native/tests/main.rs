@@ -158,7 +158,8 @@ class Driver
     let (classes, mut functions) = mago_native::php::lower(&sources, b"Driver", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "2340\n");
     assert!(output.status.success());
@@ -230,7 +231,8 @@ class Ledger
     let (classes, mut functions) = mago_native::php::lower(&[("Ledger.php", &source[..])], b"Ledger", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "20500\n");
     assert!(output.status.success());
@@ -295,7 +297,8 @@ class Mixer
     let (classes, mut functions) = mago_native::php::lower(&[("Mixer.php", &source[..])], b"Mixer", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "none,small 4,large 42,small 3.5,equal,5150,2575,3.5,4\n");
     assert!(output.status.success());
@@ -353,7 +356,8 @@ class Pair
     let (classes, mut functions) = mago_native::php::lower(&[("Words.php", &source[..])], b"Words", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -399,7 +403,8 @@ class Calls
     let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let lines = "#0 Calls.php(13): Calls::traced('ABCDEFGHIJKLMNO...')\n\
@@ -443,7 +448,8 @@ class Calls
     let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -495,7 +501,8 @@ class Calls
     let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -573,7 +580,8 @@ class Shapes
     let (classes, mut functions) = mago_native::php::lower(&[("Shapes.php", &source[..])], b"Shapes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "square16/48 line1/3\n");
@@ -664,7 +672,8 @@ class Zoo
     let (classes, mut functions) = mago_native::php::lower(&[("Zoo.php", &source[..])], b"Zoo", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let expected = "rex the dog 4 woof none 2,bo the puppy 4 woof none 7,al the fish 0 none\n";
@@ -785,7 +794,8 @@ class Printing
     let (classes, mut functions) = mago_native::php::lower(&[("Printing.php", &source[..])], b"Printing", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999fullmm Number\n");
@@ -854,7 +864,8 @@ class Numbers
     let (classes, mut functions) = mago_native::php::lower(&[("Numbers.php", &source[..])], b"Numbers", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "1 2 1 2 3 4 5 6 7 7\n");
@@ -938,7 +949,8 @@ class Steps
     let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", &source[..])], b"App\\Steps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1033,7 +1045,8 @@ class Maps
     let (classes, mut functions) = mago_native::php::lower(&[("Maps.php", &source[..])], b"App\\Maps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1137,7 +1150,8 @@ class Mirrors
         mago_native::php::lower(&[("Mirrors.php", &source[..])], b"App\\Mirrors", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1236,7 +1250,8 @@ class Methods
         mago_native::php::lower(&[("Methods.php", &source[..])], b"App\\Methods", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1344,7 +1359,8 @@ class Uses
     let (classes, mut functions) = mago_native::php::lower(&sources, b"App\\Uses", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1415,7 +1431,8 @@ namespace App {
         mago_native::php::lower(&[("Functions.php", &source[..])], b"App\\Functions", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1487,7 +1504,8 @@ namespace App {
         mago_native::php::lower(&[("Properties.php", &source[..])], b"App\\Properties", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1550,7 +1568,8 @@ namespace App {
     let (classes, mut functions) = mago_native::php::lower(&[("Lists.php", &source[..])], b"App\\Lists", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1625,7 +1644,8 @@ namespace App {
         mago_native::php::lower(&[("Members.php", &source[..])], b"App\\Members", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1728,7 +1748,8 @@ namespace App {
     let (classes, mut functions) = mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1818,7 +1839,8 @@ namespace App {
         mago_native::php::lower(&[("Storage.php", &source[..])], b"App\\Storage", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1920,7 +1942,8 @@ namespace App {
         mago_native::php::lower(&[("Extending.php", &source[..])], b"App\\Extending", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2004,7 +2027,8 @@ class Slots
     let (classes, mut functions) = mago_native::php::lower(&[("Slots.php", &source[..])], b"App\\Slots", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2090,7 +2114,8 @@ class Heaps
     let (classes, mut functions) = mago_native::php::lower(&[("Heaps.php", &source[..])], b"App\\Heaps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2176,7 +2201,8 @@ class Walks
     let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2233,7 +2259,8 @@ class Trees
     let (classes, mut functions) = mago_native::php::lower(&[("Trees.php", &source[..])], b"App\\Trees", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2306,7 +2333,8 @@ class Filters
         mago_native::php::lower(&[("Filters.php", &source[..])], b"App\\Filters", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2389,7 +2417,8 @@ class Takes
     let (classes, mut functions) = mago_native::php::lower(&[("Takes.php", &source[..])], b"App\\Takes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2480,7 +2509,8 @@ class Orders
     let (classes, mut functions) = mago_native::php::lower(&[("Orders.php", &source[..])], b"App\\Orders", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2583,7 +2613,8 @@ class Files
         mago_native::php::lower(&[("Files.php", source.as_bytes())], b"App\\Files", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     let real = std::fs::canonicalize(&root)?;
     std::fs::remove_dir_all(&root)?;
 
@@ -2654,7 +2685,8 @@ class Joins
     let (classes, mut functions) = mago_native::php::lower(&[("Joins.php", &source[..])], b"App\\Joins", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2707,7 +2739,8 @@ class Named
     let (classes, mut functions) = mago_native::php::lower(&[("Named.php", &source[..])], b"App\\Named", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2764,7 +2797,8 @@ class Guard
     let (classes, mut functions) = mago_native::php::lower(&[("Guard.php", &source[..])], b"Guard", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "2;.odd 7;.zero;.\n");
@@ -2859,7 +2893,8 @@ class Item
     )?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "Lib\\Attributes\\Tag0\n");
 
@@ -2923,7 +2958,8 @@ class Counter
     let (classes, mut functions) = mago_native::php::lower(&[("Counter.php", &source[..])], b"Counter", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "7 3000 40 turns 3\nCounter\n");
@@ -2979,7 +3015,8 @@ class Picker
     let (classes, mut functions) = mago_native::php::lower(&[("Picker.php", &source[..])], b"Picker", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "Large large 1 2\n");
@@ -3018,7 +3055,8 @@ class Text
     let (classes, mut functions) = mago_native::php::lower(&[("Text.php", source)], b"Text", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let expected = concat!(
@@ -3070,7 +3108,8 @@ class Kept
     let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "2,4,6,8|2,3|3,4 any not all\n");
@@ -3142,7 +3181,8 @@ class Basket
     let (classes, mut functions) = mago_native::php::lower(&files, b"Basket", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "n2000+apple n\n");
@@ -3192,7 +3232,8 @@ class Basket
     let (classes, mut functions) = mago_native::php::lower(&[("Basket.php", &source[..])], b"Basket", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "apples 5\n");
@@ -3403,7 +3444,8 @@ class Account
     let (classes, mut functions) = mago_native::php::lower(&[("Account.php", &source[..])], b"Account", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "181\n");
     assert!(output.status.success());
@@ -3436,7 +3478,8 @@ class Swap
     let (classes, mut functions) = mago_native::php::lower(&[("Swap.php", &source[..])], b"Swap", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "4447\n");
     assert!(output.status.success());
@@ -3527,7 +3570,8 @@ class Tally
     let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", &source[..])], b"Tally", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "104014\n");
     assert!(output.status.success());
@@ -3598,7 +3642,8 @@ class Levels
     let (classes, mut functions) = mago_native::php::lower(&[("Levels.php", &source[..])], b"Levels", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -3697,7 +3742,8 @@ class Names
     let (classes, mut functions) = mago_native::php::lower(&[("Names.php", &source[..])], b"Names", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "first1#7 second2#999 grand shown hidden1#999 shown\n");
@@ -3783,7 +3829,8 @@ class Versions
     let (classes, mut functions) = mago_native::php::lower(&[("Versions.php", &source[..])], b"Versions", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -3820,7 +3867,8 @@ class Reads
     let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", &source[..])], b"Reads", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "mm\n");
@@ -3868,7 +3916,8 @@ class Printers
     let (classes, mut functions) = mago_native::php::lower(&[("Printers.php", &source[..])], b"Printers", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "s2d3d2d3\n");
@@ -3913,7 +3962,8 @@ final class Dates
     let (classes, mut functions) = mago_native::php::lower(&[("Dates.php", &source[..])], b"App\\Dates", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -3988,7 +4038,8 @@ final class Statics
         mago_native::php::lower(&[("Statics.php", &source[..])], b"App\\Statics", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4038,7 +4089,8 @@ final class Shop extends \App\Days\Week
     let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Shop", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "7\n");
@@ -4102,7 +4154,8 @@ final class Periods
         mago_native::php::lower(&[("Periods.php", &source[..])], b"App\\Periods", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4155,7 +4208,8 @@ final class Days
     let (classes, mut functions) = mago_native::php::lower(&[("Days.php", &source[..])], b"App\\Days", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "05 EET 06 05 07 07 05 Europe/Sofia (unknown)\n");
@@ -4200,7 +4254,8 @@ final class Heads
     let (classes, mut functions) = mago_native::php::lower(&[("Heads.php", &source[..])], b"App\\Heads", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "01-30,01-31,02-01,a1b2a1b2\n");
@@ -4245,7 +4300,8 @@ final class Stamps
     let (classes, mut functions) = mago_native::php::lower(&[("Stamps.php", &source[..])], b"App\\Stamps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, include_str!("text/stamps.out"));
@@ -4275,7 +4331,8 @@ final class Places
     let (classes, mut functions) = mago_native::php::lower(&[("Places.php", &source[..])], b"App\\Places", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "en_US_POSIX en_US_POSIX\n");
@@ -4340,7 +4397,8 @@ final class Absent
     let (classes, mut functions) = mago_native::php::lower(&[("Absent.php", &source[..])], b"App\\Absent", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4397,7 +4455,8 @@ final class Tally
     let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", &source[..])], b"App\\Tally", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "1234 12 77 xxx.xxx.. 4 121 121\n");
@@ -4454,7 +4513,8 @@ final class Spreads
         mago_native::php::lower(&[("Spreads.php", &source[..])], b"App\\Spreads", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
     assert_eq!(
@@ -4516,7 +4576,8 @@ final class Walks
     let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "aA,bB,dD,eE, aA,bB,cC,dD, AD a=A;d=D; AZ\n");
@@ -4577,7 +4638,8 @@ final class Restores
         mago_native::php::lower(&[("Restores.php", &source[..])], b"App\\Restores", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4635,7 +4697,8 @@ final class Unwritten
         mago_native::php::lower(&[("Unwritten.php", &source[..])], b"App\\Unwritten", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4710,7 +4773,8 @@ final class Bare
     let (classes, mut functions) = mago_native::php::lower(&[("Bare.php", &source[..])], b"App\\Bare", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4768,7 +4832,8 @@ final class Encodes
         mago_native::php::lower(&[("Encodes.php", &source[..])], b"App\\Encodes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4838,7 +4903,8 @@ print_r([Rank::Low, Side::Right, Status::Sent]);
     let (classes, mut functions) = mago_native::php::lower(&[("Cases.php", &source[..])], b"App\\Cases", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -4945,7 +5011,8 @@ $seen .= ' ' . $sealed->at . $sealed->mine;
     let (classes, mut functions) = mago_native::php::lower(&[("Stores.php", &source[..])], b"App\\Stores", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -5046,7 +5113,8 @@ final class Ends
     let (classes, mut functions) = mago_native::php::lower(&[("Ends.php", &source[..])], b"App\\Ends", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -5101,7 +5169,8 @@ final class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (
@@ -5218,7 +5287,8 @@ final class Raises
     let (classes, mut functions) = mago_native::php::lower(&[("Raises.php", &source[..])], b"App\\Raises", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     let printed = String::from_utf8(output.stdout)?;
 
     assert_eq!(printed.lines().next(), Some(" caught set made caught return caught property caught list caught cycle"));

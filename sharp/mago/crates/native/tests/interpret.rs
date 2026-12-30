@@ -1230,7 +1230,14 @@ fn a_constant_is_declared_and_read_by_its_bare_name() -> Result<(), Box<dyn std:
     ];
     functions.insert(0, main);
 
-    let output = compiled(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output = compiled(&Program {
+        classes,
+        functions,
+        main: FunctionId(0),
+        worker: None,
+        facts: Vec::new(),
+        acyclic: false,
+    })?;
 
     assert_eq!(output, "8 ada ada4 1ada1 Undefined constant \"MISSING\"\n");
 
@@ -3865,7 +3872,14 @@ class Made
         match mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"start", 1) {
             Ok((classes, mut functions)) => {
                 functions.insert(0, printing(call));
-                let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+                let program = Program {
+                    classes,
+                    functions,
+                    main: FunctionId(0),
+                    worker: None,
+                    facts: Vec::new(),
+                    acyclic: false,
+                };
                 panic!("compiled, and ran: {:?}", compiled(&program));
             }
             Err(refused) => assert!(refused.construct.contains("before every property is set"), "{refused:?}"),
@@ -5330,7 +5344,14 @@ class Made
     ];
     functions.insert(0, main);
 
-    let output = compiled(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
+    let output = compiled(&Program {
+        classes,
+        functions,
+        main: FunctionId(0),
+        worker: None,
+        facts: Vec::new(),
+        acyclic: false,
+    })?;
 
     assert_eq!(
         output,
@@ -8348,8 +8369,8 @@ class Made
         "known-networks": [], "forward-limit": 1, "certificate": null}"#;
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
-    mago_native::llvm::write_web_object(&program, settings, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
+    mago_native::llvm::write_web_object(&program, settings, &archive, &object)?;
     // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
     mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
@@ -8560,7 +8581,8 @@ class Made
         ];
         let (classes, mut functions) = mago_native::php::lower(&sources, b"Made", b"run", 1)?;
         functions.insert(0, main);
-        let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+        let program =
+            Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
         assert_eq!(compiled(&program)?, format!("none, {which} a!, yes, Mapper Mapper Mapper::names Mapper\n"));
     }
 
@@ -14453,8 +14475,14 @@ class Queue
 ";
     let (own, mut own_functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 1)?;
     own_functions.insert(0, printing(Expression::Int(0)));
-    let program =
-        Program { classes: own, functions: own_functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+    let program = Program {
+        classes: own,
+        functions: own_functions,
+        main: FunctionId(0),
+        worker: None,
+        facts: Vec::new(),
+        acyclic: false,
+    };
     let (classes, functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 0)?;
     let at = program.functions.len();
     let mut joined = mago_native::package::join(program, classes, functions, &[], &[]);

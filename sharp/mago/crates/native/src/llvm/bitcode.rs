@@ -22,8 +22,9 @@ unsafe extern "C" {
     fn sharp_optimize(machine: LLVMTargetMachineRef, program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
 }
 
-/// Splits the bitcode of a runtime into `object`, which holds all of it, and `inlined`, which holds what programs take
-/// in. A program finds the second beside the runtime's archive, under the archive's name with `.bc`.
+/// Splits the bitcode of a runtime into `object`, which holds all of it, and `inlined`, which holds what programs inline.
+///
+/// A program finds the second beside the runtime's archive, under the archive's name with `.bc`.
 ///
 /// # Errors
 ///

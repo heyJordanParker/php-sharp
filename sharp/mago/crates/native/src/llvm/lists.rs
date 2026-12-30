@@ -195,7 +195,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Gives each list a loop adds to on every turn the room for all of it, so it neither moves nor keeps room it never
     /// fills.
-    pub(super) fn make_room(&mut self, growth: &borrow::Growth) -> Result<(), Failure> {
+    pub(super) fn make_room(&self, growth: &borrow::Growth) -> Result<(), Failure> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let index = self.load(growth.index.0)?.into_int_value();
@@ -222,10 +222,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let count = self.builder.build_int_mul(turns, integer.const_int(*times, false), "")?;
             let name = format!("sharp_list_expect_{}", NAMES[element as usize]);
             let signature = self.context.void_type().fn_type(&[pointer.into(), integer.into()], false);
-            let function = self
-                .module
-                .get_function(&name)
-                .unwrap_or_else(|| self.module.add_function(&name, signature, None));
+            let function =
+                self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None));
             let held = self.load(list.0)?;
             self.builder.build_call(function, &[held.into(), count.into()], "")?;
         }
@@ -284,12 +282,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .module
             .get_function(&name)
             .unwrap_or_else(|| self.module.add_function(&name, pointer.fn_type(&[pointer.into()], false), None));
-        let moved = self.called(function, &[list.into()])?;
-        self.builder.build_store(slot, moved)?;
+        let own = self.called(function, &[list.into()])?;
+        self.builder.build_store(slot, own)?;
         self.builder.build_unconditional_branch(goes_on)?;
         self.builder.position_at_end(goes_on);
         let held = self.builder.build_phi(pointer, "")?;
-        held.add_incoming(&[(&list, before), (&moved, moves)]);
+        held.add_incoming(&[(&list, before), (&own, moves)]);
 
         Ok(held.as_basic_value().into_pointer_value())
     }

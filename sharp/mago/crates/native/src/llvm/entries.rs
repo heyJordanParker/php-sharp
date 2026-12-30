@@ -202,7 +202,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The runtime takes the value in two words.
         let words = match value {
             None => [nothing, nothing],
-            Some(BasicValueEnum::PointerValue(object)) => [self.builder.build_ptr_to_int(object, integer, "")?, nothing],
+            Some(BasicValueEnum::PointerValue(object)) => {
+                [self.builder.build_ptr_to_int(object, integer, "")?, nothing]
+            }
             Some(BasicValueEnum::FloatValue(number)) => {
                 [self.builder.build_bit_cast(number, integer, "")?.into_int_value(), nothing]
             }
@@ -219,7 +221,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     .into_iter()
                     .collect::<Result<Vec<_>, _>>()?
                     .try_into()
-                    .map(|[first, second]: [BasicValueEnum<'context>; 2]| [first.into_int_value(), second.into_int_value()])
+                    .map(|[first, second]: [BasicValueEnum<'context>; 2]| {
+                        [first.into_int_value(), second.into_int_value()]
+                    })
                     .map_err(|_| Failure::new("a value has other than two words"))?
             }
         };
