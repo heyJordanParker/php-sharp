@@ -857,8 +857,10 @@ pub(super) const CURL: &[(&str, Function)] = &[
     }),
     ("curl_version()", |_| {
         let curl = library("curl_version")?;
-        // SAFETY: libcurl gives its own facts, whatever version of the struct is asked, for as long as the program runs.
-        let found = unsafe { (curl.version_info)(0).as_ref() };
+        // SAFETY: libcurl takes any version of the struct that is asked for.
+        let facts = unsafe { (curl.version_info)(0) };
+        // SAFETY: libcurl holds its facts for as long as the program runs.
+        let found = unsafe { facts.as_ref() };
 
         Ok(found.map_or(Mixed::Bool(false), version))
     }),

@@ -32,6 +32,7 @@ pub(crate) struct Curl {
 
 /// The `curl_version_info_data` of curl.h, up to the fields PHP's `curl_version` gives.
 #[repr(C)]
+#[expect(clippy::struct_field_names, reason = "curl.h names the fields")]
 pub(crate) struct Version {
     pub age: c_int,
     pub version: *const c_char,
