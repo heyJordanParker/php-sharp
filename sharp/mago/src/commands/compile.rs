@@ -305,10 +305,9 @@ pub(crate) fn objects(compiled_folder: &Path) -> Objects {
     Objects::at(compiled_folder.join(sharp::OBJECTS))
 }
 
-/// Each tree a ref of the `.sharp` folder `compiled_folder` names that its store `objects` holds: each generation, the
-/// generation and analysis of each run in [`RUNS`], and the folder's own [`ANALYSIS`]. A ref an earlier release
-/// left may name a tree the store never held.
-fn roots_of(objects: &Objects, compiled_folder: &Path) -> Vec<ObjectId> {
+/// Each tree a ref of the `.sharp` folder `compiled_folder` names: each generation, the generation and analysis of each
+/// run in [`RUNS`], and the folder's own [`ANALYSIS`].
+fn roots_of(compiled_folder: &Path) -> Vec<ObjectId> {
     let generations = std::fs::read_dir(compiled_folder.join(unit::GENERATIONS)).into_iter().flatten().flatten();
     let mut roots: Vec<ObjectId> = generations.filter_map(|entry| read_ref(&entry.path())).collect();
     let (named, replaced) = runs_of(compiled_folder);
@@ -316,7 +315,6 @@ fn roots_of(objects: &Objects, compiled_folder: &Path) -> Vec<ObjectId> {
         roots.extend([GENERATION, ANALYSIS].iter().filter_map(|name| read_ref(&run.join(name))));
     }
     roots.extend(read_ref(&compiled_folder.join(ANALYSIS)));
-    roots.retain(|root| objects.read_tree(*root).is_ok());
 
     roots
 }
@@ -324,7 +322,7 @@ fn roots_of(objects: &Objects, compiled_folder: &Path) -> Vec<ObjectId> {
 /// Deletes each object of the store of `compiled_folder` that no ref of the folder reaches, as [`Objects::collect`] does.
 fn collect(objects: &Objects, compiled_folder: &Path) -> std::io::Result<()> {
     let moment = objects.moment()?;
-    objects.collect(&roots_of(objects, compiled_folder), moment)?;
+    objects.collect(&roots_of(compiled_folder), moment)?;
 
     Ok(())
 }
@@ -337,7 +335,6 @@ fn start_run(compiled_folder: &Path, ref_folder: &Path) -> Option<Live> {
     let mut base: Vec<ObjectId> =
         [ANALYSIS, GENERATION].iter().filter_map(|name| read_ref(&ref_folder.join(name))).collect();
     base.extend(read_ref(&unit::newest_generation(compiled_folder)));
-    base.retain(|tree| objects.read_tree(*tree).is_ok());
     run.base(&base).ok()?;
 
     Some(run)
