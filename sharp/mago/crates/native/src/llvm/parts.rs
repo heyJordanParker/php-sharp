@@ -47,7 +47,7 @@ pub(super) fn compile(
     object: &Path,
 ) -> Result<(Vec<PathBuf>, Vec<trace::Written>), String> {
     // A count of the program's size, not of the machine's processors, so a program compiles the same on each.
-    let count = instructions(module).div_ceil(part_size()).clamp(1, MOST);
+    let count = instructions(module).div_ceil(PART).clamp(1, MOST);
     if count == 1 {
         let functions = written(module, machine, object)?;
 
@@ -113,8 +113,4 @@ fn instructions(module: &Module<'_>) -> usize {
         .flat_map(|function| function.get_basic_blocks())
         .map(|block| block.get_instructions().count())
         .sum()
-}
-
-fn part_size() -> usize {
-    std::env::var("SHARP_PART").ok().and_then(|size| size.parse().ok()).unwrap_or(PART)
 }
