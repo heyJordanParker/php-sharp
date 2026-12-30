@@ -59,18 +59,38 @@ impl Checker<'_> {
     fn bodiless(&self, member: u32) -> bool {
         let declared = &self.declarations.members[member as usize];
 
+        if !self.sharp(declared.class) {
+            return declared.sort == Sort::Method && self.of_interface(member);
+        }
+
         declared.sort == Sort::Method
-            && self.sharp(declared.class)
             && self
                 .child(declared.at, NodeKind::MethodBody)
                 .is_some_and(|body| self.child(body, NodeKind::MethodAbstractBody).is_some())
     }
 
+    /// Whether `member` is a property a subclass gives its value.
+    fn unfilled(&self, member: u32) -> bool {
+        let declared = &self.declarations.members[member as usize];
+        if declared.sort != Sort::Property || declared.field || !self.sharp(declared.class) {
+            return false;
+        }
+
+        self.declares(member, b"abstract")
+            || self.of_interface(member)
+                && self.member_rows(declared.at, NodeKind::ComputedProperty).next().is_none()
+                && self.member_rows(declared.at, NodeKind::PropertyHookConcreteBody).next().is_none()
+                && self.member_rows(declared.at, NodeKind::PropertyHookConcreteExpressionBody).next().is_none()
+    }
+
     /// Whether no subclass replaces `member`: a PHP# member is closed unless it says otherwise.
     fn closed(&self, member: u32) -> bool {
         let declared = &self.declarations.members[member as usize];
-        if !self.sharp(declared.class) || self.of_interface(member) {
+        if self.of_interface(member) {
             return false;
+        }
+        if !self.sharp(declared.class) {
+            return self.outside_closed(member);
         }
         if declared.sort == Sort::Constant {
             return self.declares(member, b"final");
@@ -90,7 +110,7 @@ impl Checker<'_> {
             0
         } else if declared.internal {
             1
-        } else if self.declares(member, b"protected") {
+        } else if self.declares(member, b"protected") || self.outside_protected(member) {
             2
         } else {
             3
@@ -231,26 +251,45 @@ impl Checker<'_> {
             return;
         }
         let above = self.ancestors(class);
-        let mut owed: Vec<Name> = Vec::new();
+        let mut methods: Vec<Name> = Vec::new();
+        let mut properties: Vec<Name> = Vec::new();
         for &one in &above {
+            if !self.sharp(one) {
+                methods.extend(self.outside_owed(one));
+                continue;
+            }
             for (&name, &member) in &self.declarations.classes[one as usize].members {
                 if self.bodiless(member) {
-                    owed.push(name);
+                    methods.push(name);
+                } else if self.unfilled(member) {
+                    properties.push(name);
                 }
             }
         }
-        let missing = owed.into_iter().any(|name| {
-            !std::iter::once(class).chain(above.iter().copied()).any(|one| {
-                let held = self.declarations.classes[one as usize].members.get(&name).copied();
-                match held {
-                    Some(member) => !self.bodiless(member),
-                    None => !self.sharp(one) && self.outside_member(one, name).is_some(),
-                }
-            })
-        });
-        if missing {
-            let named = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
-            self.found("unimplemented-abstract-method", named);
+        methods.sort_unstable();
+        methods.dedup();
+        properties.sort_unstable();
+        properties.dedup();
+        let named = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
+        let all: Vec<u32> = std::iter::once(class).chain(above).collect();
+        for name in methods {
+            let filled = all.iter().any(|&one| match self.declarations.classes[one as usize].members.get(&name) {
+                _ if !self.sharp(one) => self.outside_concrete(one, name),
+                Some(&member) => !self.bodiless(member),
+                None => false,
+            });
+            if !filled {
+                self.found("unimplemented-abstract-method", named);
+            }
+        }
+        for name in properties {
+            let filled = all.iter().any(|&one| {
+                let held = self.declarations.classes[one as usize].members.get(&name);
+                held.is_some_and(|&member| !self.unfilled(member))
+            });
+            if !filled {
+                self.found("unimplemented-abstract-property-hook", named);
+            }
         }
     }
 }

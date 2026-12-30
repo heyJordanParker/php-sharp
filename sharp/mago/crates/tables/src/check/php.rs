@@ -119,6 +119,66 @@ impl Checker<'_> {
             .is_some_and(|one| one.all_parent_interfaces.contains(&word("traversable")))
     }
 
+    /// The method `called` of the prelude's class `class`, inherited ones too.
+    fn outside_method(&self, class: u32, called: Name) -> Option<&FunctionLikeMetadata> {
+        let owner = *self.outside.get(&class)?;
+
+        self.prelude.get_declaring_method(owner, word(self.tables.names.text(called)))
+    }
+
+    /// Whether the plain PHP member `member` is written `final`.
+    pub(super) fn outside_closed(&self, member: u32) -> bool {
+        let declared = &self.declarations.members[member as usize];
+        let Some(owner) = self.outside.get(&declared.class).and_then(|&one| self.prelude.get_class_like(one)) else {
+            return false;
+        };
+        let called = word(self.tables.names.text(declared.name));
+        match declared.sort {
+            Sort::Method => self
+                .outside_method(declared.class, declared.name)
+                .and_then(|method| method.method_metadata.as_ref())
+                .is_some_and(|method| method.is_final),
+            Sort::Constant => owner.constants.get(&called).is_some_and(|constant| constant.flags.is_final()),
+            _ => false,
+        }
+    }
+
+    /// Whether the plain PHP member `member` is written `protected`.
+    pub(super) fn outside_protected(&self, member: u32) -> bool {
+        let declared = &self.declarations.members[member as usize];
+        declared.sort == Sort::Method
+            && self
+                .outside_method(declared.class, declared.name)
+                .and_then(|method| method.method_metadata.as_ref())
+                .is_some_and(|method| method.visibility == Visibility::Protected)
+    }
+
+    /// Whether the prelude's class `class` has a body for the method `called`.
+    pub(super) fn outside_concrete(&self, class: u32, called: Name) -> bool {
+        self.declarations.classes[class as usize].kind != NodeKind::Interface
+            && self
+                .outside_method(class, called)
+                .and_then(|method| method.method_metadata.as_ref())
+                .is_some_and(|method| !method.is_abstract)
+    }
+
+    /// The methods the prelude's class `class` leaves with no body.
+    pub(super) fn outside_owed(&mut self, class: u32) -> Vec<Name> {
+        let Some(found) = self.outside.get(&class).and_then(|&one| self.prelude.get_class_like(one)) else {
+            return Vec::new();
+        };
+        let interface = self.declarations.classes[class as usize].kind == NodeKind::Interface;
+        let owed: Vec<Vec<u8>> = found
+            .declaring_method_ids
+            .keys()
+            .filter_map(|&name| self.prelude.get_declaring_method(found.name, name))
+            .filter(|method| interface || method.method_metadata.as_ref().is_some_and(|method| method.is_abstract))
+            .map(|method| method.original_name.as_bytes().to_vec())
+            .collect();
+
+        owed.into_iter().map(|name| self.tables.names.intern(&name)).collect()
+    }
+
     /// Whether the prelude's class answers members it does not declare.
     pub(super) fn outside_is_open(&self, class: u32) -> bool {
         self.outside.get(&class).is_some_and(|&one| {
