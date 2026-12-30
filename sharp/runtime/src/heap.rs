@@ -2,7 +2,7 @@
 //!
 //! Whoever frees memory says its size, so a small piece has no header, and freeing one looks nothing up. Each thread
 //! keeps the free pieces of a size in a list of its own, as tcmalloc's thread caches do. A list that grows long goes to
-//! the other threads as a whole. Large memory is mapped by itself, so growing it moves no bytes, and what is between
+//! the other threads as a whole. The pieces are cut from [`chunks`], which another size takes once all are free. Large memory is mapped by itself, so growing it moves no bytes, and what is between
 //! takes whole [`pages`].
 
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one piece are safe for one reason")]
@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+mod chunks;
 mod pages;
 
 /// The largest piece the lists hold.
@@ -37,9 +38,6 @@ const LEAST: usize = size_of::<Free>();
 
 /// The bytes a thread keeps free of one size before it hands them on.
 const KEPT: usize = 256 * 1024;
-
-/// The most bytes a thread takes at once to cut into pieces of one size.
-const RUN: usize = 64 * 1024;
 
 /// From this size on, memory is mapped by itself.
 const MAPPED: usize = 512 * 1024;
@@ -106,16 +104,6 @@ struct Handed(*const Free);
 
 // SAFETY: a list that was handed on is no thread's until one takes it.
 unsafe impl Send for Handed {}
-
-/// The part of the program's last area that is in no run yet.
-static AREA: Mutex<Area> = Mutex::new(Area { start: 0, left: 0, size: 512 * 1024 });
-
-struct Area {
-    start: usize,
-    left: usize,
-    /// The bytes of the area before it.
-    size: usize,
-}
 
 /// Which list holds pieces for `size` bytes.
 #[inline(always)]
@@ -197,16 +185,20 @@ unsafe fn give(piece: *mut u8, size: usize) {
 #[cold]
 #[inline(never)]
 fn hand_on(bin: &Bin, index: usize) {
-    let first = bin.free.replace(&raw const END);
+    let first = bin.free.get();
     // SAFETY: a list's piece is free, and `END` is never written.
     let second = unsafe { (*first).next };
-    // One piece alone has no second to hold what came before it, so it stays unused.
+    // One piece alone has no second to hold what came before it, so it stays in the list.
     if second.is_null() || std::ptr::eq(second, &raw const END) {
         return;
     }
+    bin.free.set(&raw const END);
     let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: the piece is free, and in this thread's list alone.
-    unsafe { (*second.cast_mut()).count = handed.0 as usize };
+    // SAFETY: the pieces are free, and in this thread's list alone.
+    unsafe {
+        chunks::LISTED.fetch_add((*first).count * size_of_bin(index), Ordering::Relaxed);
+        (*second.cast_mut()).count = handed.0 as usize;
+    }
     handed.0 = first;
 }
 
@@ -224,6 +216,7 @@ fn take_handed(bin: &Bin, index: usize) -> Option<*mut u8> {
         handed.0 = (*second).count as *const Free;
         (*second).count = count - 1;
     }
+    chunks::LISTED.fetch_sub(count * size_of_bin(index), Ordering::Relaxed);
     bin.free.set(second);
 
     Some(first.cast_mut().cast())
@@ -243,12 +236,18 @@ fn cut(index: usize) -> *mut u8 {
             let _ = LEAVES.try_with(|_| ());
             // A size few objects have takes little, so a small program stays small.
             let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };
-            let run = bin.run.get().clamp(least, RUN);
+            let run = bin.run.get().clamp(least, chunks::CHUNK);
             bin.run.set(run * 2);
-            // A run holds as many whole pieces as fit, so none of it stays unused.
-            let run = (run / size * size).next_multiple_of(16);
-            bin.uncut.set(run_of(run));
-            bin.left.set(run);
+            let (start, left) = if run >= chunks::CHUNK / 2 {
+                chunks::chunk_of(size)
+            } else {
+                // A run holds as many whole pieces as fit, so none of it stays unused.
+                let run = (run / size * size).next_multiple_of(16);
+
+                (chunks::run_of(run), run)
+            };
+            bin.uncut.set(start);
+            bin.left.set(left);
         }
         let piece = bin.uncut.get();
         // SAFETY: the run has `size` bytes left.
@@ -257,24 +256,6 @@ fn cut(index: usize) -> *mut u8 {
 
         piece
     })
-}
-
-/// `size` bytes that start at a multiple of 16.
-fn run_of(size: usize) -> *mut u8 {
-    count(signed(size));
-    let mut area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
-    if area.left < size {
-        // Untouched memory costs nothing, so each area is twice the one before it, and few are mapped.
-        area.size = (area.size * 2).min(256 * 1024 * 1024);
-        area.start =
-            area_of(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
-        area.left = area.size;
-    }
-    let run = area.start;
-    area.start += size;
-    area.left -= size;
-
-    run as *mut u8
 }
 
 /// The last large memory that was given back, up to [`SPARED`] bytes, which the next large memory takes. So a program
