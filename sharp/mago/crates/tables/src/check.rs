@@ -170,22 +170,28 @@ impl Checker<'_> {
 
     /// The class `called` names in the file of the row `at`: as resolved, as imported there, or of `Sharp`.
     fn class_named(&mut self, called: Name, at: At) -> Option<u32> {
-        if let Some(&class) = self.declarations.by_name.get(&called) {
+        let short = self.short_name(called);
+        // What the file imports under a name comes before a class of no namespace with that name.
+        if short == called
+            && let Some(full) = self.declarations.imports.get(&(at.file, short))
+        {
+            return self.declarations.by_name.get(full).copied();
+        }
+        if let Some(&class) = self.declarations.by_name.get(&called)
+            && short != called
+        {
             return Some(class);
         }
-        let short = self.short_name(called);
         if let Some(full) = self.declarations.imports.get(&(at.file, short)) {
             return self.declarations.by_name.get(full).copied();
         }
         if self.declarations.imports.iter().any(|(&(file, _), &full)| file == at.file && full == called) {
-            return None;
+            return self.declarations.by_name.get(&called).copied();
         }
         let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
         let prelude = self.tables.names.intern(&prelude);
-        if let Some(&class) = self.declarations.by_name.get(&prelude) {
-            return Some(class);
-        }
-        self.declarations.by_name.get(&short).copied()
+
+        self.declarations.by_name.get(&prelude).or_else(|| self.declarations.by_name.get(&short)).copied()
     }
 
     /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
@@ -442,6 +448,13 @@ impl Checker<'_> {
         }
         match (from, to) {
             (Shape::Int, Shape::Float) => true,
+            (Shape::Function, Shape::Class) => self.is_named(wanted, &[b"Closure"]),
+            (Shape::Class, Shape::Text) => self.is_named(value, &[b"Sharp\\Bytes"]),
+            (Shape::Class, Shape::Iterable)
+                if self.is_named(value, &[b"Traversable", b"Iterator", b"IteratorAggregate"]) =>
+            {
+                true
+            }
             (Shape::Class, Shape::Object) => true,
             (Shape::Class, Shape::Class | Shape::Iterable) => {
                 if from == to && self.types.all[value as usize].key == self.types.all[wanted as usize].key {
@@ -470,6 +483,13 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the class of `of` is one of `names`.
+    fn is_named(&self, of: TypeId, names: &[&[u8]]) -> bool {
+        let class = self.types.all[of as usize].key;
+
+        names.contains(&self.text(self.declarations.classes[class as usize].name))
     }
 
     /// Learns the type arguments of a call from one value.
@@ -1237,6 +1257,12 @@ impl Checker<'_> {
                         let held = self.types.argument(of, 1);
 
                         self.types.unite(held, NULL)
+                    }
+                    Shape::Tuple if self.kind(parts[1]) == NodeKind::LiteralInteger => {
+                        let number =
+                            std::str::from_utf8(self.text(self.name(parts[1]))).ok().and_then(|n| n.parse().ok());
+
+                        number.map_or(ANY, |number| self.types.argument(of, number))
                     }
                     _ => {
                         self.value(parts[1], ANY);

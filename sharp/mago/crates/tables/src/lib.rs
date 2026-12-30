@@ -154,6 +154,7 @@ impl<'arena> Reader<'_, 'arena> {
             Node::FunctionLikeParameter(parameter) if parameter.ellipsis.is_some() => self.tables.names.intern(b"..."),
             Node::Modifier(modifier) => self.source(modifier),
             Node::Literal(literal) => self.source(literal),
+            Node::LiteralInteger(integer) => self.source(integer),
             Node::BinaryOperator(operator) => self.source(operator),
             Node::UnaryPrefixOperator(operator) => self.source(operator),
             Node::UnaryPostfixOperator(operator) => self.source(operator),

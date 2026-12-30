@@ -139,7 +139,7 @@ impl Declarations {
                     self.walk(tables, one, namespace);
                 }
                 NodeKind::Use => self.import(tables, one),
-                NodeKind::Function => {
+                NodeKind::Function if namespace == 0 => {
                     let member = self.method(tables, one, 0);
                     self.functions.entry(self.members[member as usize].name).or_insert(member);
                 }
