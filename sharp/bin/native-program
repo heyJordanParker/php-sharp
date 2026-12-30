@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6788,6 +6788,178 @@ diff - captured-counters.out <<'OUTPUT'
 6, 6, 6
 OUTPUT
 echo "A native build gives each lambda the counter of its turn, and a local as it changes."
+}
+
+changed_entries() {
+# An entry of a map that code reads, changes and writes back, in a native build.
+cd "$project"
+"$sharp" new console changed-entries-app
+cd changed-entries-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string named(string name) => name;
+
+    public void main()
+    {
+        const shelves = new Shelves("north", "south", "lamp");
+        const before = shelves.held;
+        const north = shelves.held.get(this.named("north")) ?? [:];
+        this.console.writeLine(`${shelves.take("north", "lamp", 2)} ${shelves.take("east", "lamp", 2)} ${shelves.take("south", "lamp", 9)}`);
+        this.console.writeLine(shelves.shown());
+        this.console.writeLine(`${north[this.named("lamp")] ?? 0} ${(before.get(this.named("south")) ?? [:]).count()}`);
+        for (const amount of [4, -4]) {
+            try {
+                shelves.put("north", "clock", amount);
+                shelves.put("nowhere", "clock", amount);
+            } catch (InvalidOperationException problem) {
+                this.console.writeLine(problem.getMessage());
+            }
+            try {
+                shelves.fill("west", "chair", amount);
+            } catch (InvalidOperationException problem) {
+                this.console.writeLine(problem.getMessage());
+            }
+            this.console.writeLine(shelves.shown());
+        }
+        const held = shelves.held;
+        for (let turn = 0; turn < 3; turn++) {
+            shelves.fill("west", "chair", turn);
+        }
+        this.console.writeLine(`${(held.get(this.named("west")) ?? [:])[this.named("chair")] ?? 0} ${(shelves.held.get(this.named("west")) ?? [:])[this.named("chair")] ?? 0}`);
+        for (const day of [5, 0, 10]) {
+            try {
+                this.console.writeLine(shelves.visit("north", day));
+            } catch (DivideByZeroException problem) {
+                this.console.writeLine("no day 0");
+            }
+        }
+        Map<string, Map<string, int>> full = [:];
+        full[this.named("a")] = [:];
+        let largest = full.get(this.named("a")) ?? [:];
+        largest[this.named("x")] = Int.MAX;
+        full[this.named("a")] = largest;
+        try {
+            let inner = full.get(this.named("a")) ?? [:];
+            inner[this.named("x")] = (inner[this.named("x")] ?? 0) + 1;
+            full[this.named("a")] = inner;
+        } catch (OverflowException problem) {
+            this.console.writeLine(`${(full.get(this.named("a")) ?? [:]).count()} kept`);
+        }
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Shelves.sharp <<'SHARP'
+namespace App;
+
+internal class Shelves
+{
+    internal Map<string, Map<string, int>> held { get; private set; } = [:];
+
+    private Map<string, List<int>> visits = [:];
+
+    public Shelves(string first, string second, string item)
+    {
+        Map<string, int> items = [:];
+        items[item] = 5;
+        items[`${item} foot`] = 1;
+        this.held[first] = items;
+        this.held[second] = items;
+        this.visits[first] = [1, 2];
+    }
+
+    internal int take(string shelf, string item, int amount)
+    {
+        let items = this.held.get(shelf);
+        if (items == null) {
+            return -1;
+        }
+        const before = items[item] ?? 0;
+        if (before <= amount) {
+            items.remove(item);
+        } else {
+            items[item] = before - amount;
+        }
+        this.held[shelf] = items;
+
+        return before;
+    }
+
+    private int checked(int amount)
+    {
+        if (amount < 0) {
+            throw new InvalidOperationException(`${amount} is below 0`);
+        }
+
+        return amount;
+    }
+
+    internal void put(string shelf, string item, int amount)
+    {
+        let items = this.held.get(shelf);
+        if (items != null) {
+            items[`old ${item}`] = 1;
+            items[item] = this.checked(amount);
+            this.held[shelf] = items;
+        }
+    }
+
+    internal void fill(string shelf, string item, int amount)
+    {
+        let items = this.held.get(shelf) ?? [:];
+        const held = this.checked(amount);
+        items[item] = (items[item] ?? 0) + held;
+        this.held[shelf] = items;
+    }
+
+    internal string visit(string shelf, int day)
+    {
+        let days = this.visits.get(shelf) ?? [];
+        const count = 100 / day + days.count();
+        days.add(count);
+        this.visits[shelf] = days;
+
+        return days.map((int one) => `${one}`).join(",");
+    }
+
+    internal string shown() =>
+        this.held.keys().map((string shelf) => `${shelf}: ${this.items(this.held.get(shelf) ?? [:])}`).join("; ");
+
+    private string items(Map<string, int> items) =>
+        items.keys().map((string item) => `${item} ${items[item] ?? 0}`).join(", ");
+}
+SHARP
+"$sharp" debug native "$project/changed-entries" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/changed-entries" > changed-entries.out
+diff - changed-entries.out <<'OUTPUT'
+5 -1 5
+north: lamp 3, lamp foot 1; south: lamp foot 1
+5 2
+north: lamp 3, lamp foot 1, old clock 1, clock 4; south: lamp foot 1; west: chair 4
+-4 is below 0
+-4 is below 0
+north: lamp 3, lamp foot 1, old clock 1, clock 4; south: lamp foot 1; west: chair 4
+4 7
+1,2,22
+no day 0
+1,2,22,13
+1 kept
+OUTPUT
+echo "A native build keeps an entry whose change throws, and changes no other holder's."
 }
 
 text_parse() {

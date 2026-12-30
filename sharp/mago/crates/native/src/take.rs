@@ -2,8 +2,10 @@
 //! between changes it where it is and copies nothing.
 //!
 //! `let held = lists[key] ?? []; held.add(item); lists[key] = held;` reads a list the map holds too, so adding to it
-//! would copy it. Nothing looks at the entry before the write, so the read takes the list and leaves null.
+//! would copy it. Nothing looks at the entry before the write, so the read takes the list and leaves null. Where what
+//! runs before the change can throw, the map keeps the list until right before the change.
 
+use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
@@ -11,12 +13,13 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::mir::Unary;
 use crate::walk::Child;
 use crate::walk::Node;
+use crate::walk::blocks;
 use crate::walk::children;
 use crate::walk::each;
 use crate::walk::each_in;
-use crate::walk::parts;
 
 /// Takes what each function of the program reads and writes back.
 pub(crate) fn take(program: &mut Program) {
@@ -28,7 +31,8 @@ pub(crate) fn take(program: &mut Program) {
                 uses[local.0] += 1;
             }
         });
-        block(&mut function.body, &uses, &calm, false);
+        let mut taker = Taker { uses, calm: &calm, locals: &mut function.locals };
+        taker.block(&mut function.body, false);
     }
 }
 
@@ -50,24 +54,177 @@ fn only_writes_fields(function: &Function) -> bool {
     calm
 }
 
-/// `uses` is how often each local is named, `calm` which constructors [`only_writes_fields`], and `caught` says whether a `try` of the function can take what the
-/// statements throw.
-fn block(statements: &mut [Statement], uses: &[usize], calm: &[bool], caught: bool) {
-    for at in 0..statements.len() {
-        let (before, after) = statements.split_at_mut(at + 1);
-        if let Some(Statement::Set(local, value)) = before.last_mut()
-            && let Some(found) = read(value, uses)
-            && is_written_back(after, *local, &found, (calm, caught))
-        {
-            put(value, &found);
-        }
-        let caught = caught || matches!(&statements[at], Statement::Try { .. });
-        parts(&mut statements[at], &mut |child| {
-            if let Child::Statements(statements) = child {
-                block(statements, uses, calm, caught);
+struct Taker<'function> {
+    /// How often each local is named.
+    uses: Vec<usize>,
+    /// Which functions [`only_writes_fields`].
+    calm: &'function [bool],
+    locals: &'function mut Vec<Type>,
+}
+
+impl Taker<'_> {
+    /// `caught` says whether a `try` of the function can take what the statements throw.
+    fn block(&mut self, statements: &mut Vec<Statement>, caught: bool) {
+        let mut at = 0;
+        while at < statements.len() {
+            if let Statement::Set(local, value) = &statements[at]
+                && let Some(found) = read(value, &self.uses)
+            {
+                let local = *local;
+                self.reach(statements, at, local, &found, caught);
             }
-        });
+            let caught = caught || matches!(&statements[at], Statement::Try { .. });
+            blocks(&mut statements[at], &mut |statements| self.block(statements, caught));
+            at += 1;
+        }
     }
+
+    /// Takes what the statement at `at` reads into the local, there or right before what changes it, where the
+    /// statements after it write it back.
+    fn reach(&mut self, statements: &mut Vec<Statement>, at: usize, local: Local, read: &Read, caught: bool) {
+        let Some(names) = names_of(local, read) else {
+            return;
+        };
+        // The program's code can write a field that the key is read from, too.
+        let is_own = matches!(read.place, Place::Local(_)) && !names.reads_field;
+        let (before, after) = statements.split_at_mut(at + 1);
+        let Some(Statement::Set(_, value)) = before.last_mut() else {
+            return;
+        };
+        let Some(back) = written_back(after, local, read, &names) else {
+            // `if (held != null) { …; map[key] = held; }` writes back all that the read can take.
+            if let Some(Statement::If { condition, then, .. }) = after.iter_mut().find(|one| !is_line(one))
+                && is_there(condition, local)
+                && let Some(back) = written_back(then, local, read, &names)
+            {
+                if back > 0 && (is_own && !caught || !may_throw(&then[..back], self.calm, is_own)) {
+                    put(value, read);
+                } else {
+                    self.release(then, back, value, local, read, is_own);
+                }
+            }
+
+            return;
+        };
+        if back > 0 && (is_own && !caught || !may_throw(&after[..back], self.calm, is_own)) {
+            return put(value, read);
+        }
+        let mut rest = statements.split_off(at + 1);
+        if let Some(Statement::Set(_, value)) = statements.last_mut() {
+            self.release(&mut rest, back, value, local, read, is_own);
+        }
+        statements.append(&mut rest);
+    }
+
+    /// Has the place let go of what `value` read into the local, right before the first of the statements up to `back`
+    /// that changes it, where nothing from there on can throw.
+    fn release(
+        &mut self,
+        statements: &mut Vec<Statement>,
+        back: usize,
+        value: &mut Expression,
+        local: Local,
+        read: &Read,
+        is_own: bool,
+    ) {
+        let known = self.locals.len();
+        let mut until = statements[..back].to_vec();
+        if !self.let_go(&mut until, local, read, is_own) {
+            self.locals.truncate(known);
+            return;
+        }
+        statements.splice(..back, until);
+        if let (Some(held), Expression::Conditional(_, _, given)) = (read.held, bare_mut(value)) {
+            **given = Expression::Replace(held, Box::new(Expression::Null(read.of)));
+        }
+    }
+
+    fn let_go(&mut self, statements: &mut Vec<Statement>, local: Local, read: &Read, is_own: bool) -> bool {
+        let Some(first) = statements.iter().position(|statement| changes(std::slice::from_ref(statement), local))
+        else {
+            return true;
+        };
+        if may_throw(&statements[first + 1..], self.calm, is_own) {
+            return false;
+        }
+        let mut before = Vec::new();
+        match &mut statements[first] {
+            Statement::If { condition, then, otherwise } if !changes_in(condition, local) => {
+                return self.let_go(then, local, read, is_own) && self.let_go(otherwise, local, read, is_own);
+            }
+            Statement::Evaluate(put) => {
+                if let Expression::Put(_, _, Some(value), _) = bare_mut(put)
+                    && let Some(kind) = number(value)
+                {
+                    self.locals.push(kind);
+                    let worked = Local(self.locals.len() - 1);
+                    let value = std::mem::replace(&mut **value, Expression::Local(worked));
+                    before.push(Statement::Set(worked, value));
+                }
+            }
+            _ => {}
+        }
+        if may_throw(&statements[first..=first], self.calm, is_own) {
+            return false;
+        }
+        let taken = Expression::Take(Box::new(read.place.clone()), Box::new(read.key.clone()), read.kind, read.of);
+        before.push(Statement::Evaluate(taken));
+        statements.splice(first..first, before);
+
+        true
+    }
+}
+
+/// The type of the number that the expression works out from others.
+fn number(value: &Expression) -> Option<Type> {
+    match bare(value) {
+        Expression::Binary(operator, kind @ (Type::Int | Type::Float), ..) if !is_comparison(*operator) => Some(*kind),
+        _ => None,
+    }
+}
+
+const fn is_comparison(operator: Binary) -> bool {
+    matches!(
+        operator,
+        Binary::Equal
+            | Binary::NotEqual
+            | Binary::Less
+            | Binary::LessOrEqual
+            | Binary::Greater
+            | Binary::GreaterOrEqual
+    )
+}
+
+const fn is_line(statement: &Statement) -> bool {
+    matches!(statement, Statement::Line(_))
+}
+
+/// Whether the condition is that the local holds something.
+fn is_there(condition: &Expression, local: Local) -> bool {
+    matches!(bare(condition), Expression::Unary(Unary::Not, missing) if is_missing(missing, local))
+}
+
+fn is_missing(condition: &Expression, local: Local) -> bool {
+    matches!(bare(condition), Expression::IsNull(held) if *bare(held) == Expression::Local(local))
+}
+
+/// Whether the statements change the list, the map or the text that the local holds.
+fn changes(statements: &[Statement], local: Local) -> bool {
+    let mut changes = false;
+    each_in(statements, &mut |node| {
+        changes |= node.changes().is_some_and(|place| is_same_root(place, &Place::Local(local)))
+    });
+
+    changes
+}
+
+fn changes_in(expression: &Expression, local: Local) -> bool {
+    let mut changes = false;
+    each(expression, &mut |node| {
+        changes |= node.changes().is_some_and(|place| is_same_root(place, &Place::Local(local)))
+    });
+
+    changes
 }
 
 /// A read of an entry or an element, by the place that holds what it is in.
@@ -117,24 +274,39 @@ fn read(value: &Expression, uses: &[usize]) -> Option<Read> {
     (copies && is_plain(key)).then(|| Read { place, key: stripped(key), kind, of, held })
 }
 
-/// Whether the statements write what the local holds back to the place of the read, and nothing before that looks at
-/// the place or changes what says where it is.
-fn is_written_back(statements: &[Statement], local: Local, read: &Read, (calm, caught): (&[bool], bool)) -> bool {
-    let (mut names, mut reads_field) = (vec![], false);
+/// What the key of a read is worked out from.
+struct Names {
+    locals: Vec<Local>,
+    reads_field: bool,
+}
+
+fn names_of(local: Local, read: &Read) -> Option<Names> {
+    let mut names = Names { locals: vec![], reads_field: false };
     each(&read.key, &mut |node| match node {
-        Node::Expression(Expression::Local(name)) => names.push(*name),
-        Node::Expression(Expression::Field(..)) => reads_field = true,
+        Node::Expression(Expression::Local(name)) => names.locals.push(*name),
+        Node::Expression(Expression::Field(..)) => names.reads_field = true,
         _ => {}
     });
-    if names.contains(&local) || read.place == Place::Local(local) {
-        return false;
-    }
-    // The program's code can write a field that the key is read from, too.
-    let is_own = matches!(read.place, Place::Local(_)) && !reads_field;
+
+    (!names.locals.contains(&local) && read.place != Place::Local(local)).then_some(names)
+}
+
+/// Which of the statements writes what the local holds back to the place of the read, where nothing before it looks at
+/// the place or changes what says where it is. A throw before it would leave the place empty, which nobody sees where
+/// the function's own local is the place.
+fn written_back(statements: &[Statement], local: Local, read: &Read, names: &Names) -> Option<usize> {
+    let names = &names.locals;
     for (at, statement) in statements.iter().enumerate() {
         if writes_back(statement, local, read) {
-            // A throw would leave the place empty, which nobody sees where the function's own local is the place.
-            return at > 0 && (is_own && !caught || !may_throw(&statements[..at], calm, is_own));
+            return Some(at);
+        }
+        // Where the read found nothing, it took nothing.
+        if let Statement::If { condition, then, otherwise } = statement
+            && otherwise.is_empty()
+            && is_missing(condition, local)
+            && matches!(then.last(), Some(Statement::Return(_) | Statement::Throw(_)))
+        {
+            continue;
         }
         let mut stays = true;
         each_in(std::slice::from_ref(statement), &mut |node| {
@@ -164,11 +336,11 @@ fn is_written_back(statements: &[Statement], local: Local, read: &Read, (calm, c
             };
         });
         if !stays {
-            return false;
+            return None;
         }
     }
 
-    false
+    None
 }
 
 fn is_local(place: &Place, local: Local) -> bool {
@@ -221,35 +393,38 @@ fn may_throw(statements: &[Statement], calm: &[bool], is_own: bool) -> bool {
 
 /// Whether the expression itself, once its parts are worked out, throws nothing and runs none of the program's code.
 fn is_calm(expression: &Expression) -> bool {
-    matches!(
-        expression,
-        Expression::Int(_)
-            | Expression::Float(_)
-            | Expression::Bool(_)
-            | Expression::Text(_)
-            | Expression::Join(_)
-            | Expression::IntToText(_)
-            | Expression::Local(_)
-            | Expression::Assign(..)
-            | Expression::Then(..)
-            | Expression::Allocate(_)
-            | Expression::And(..)
-            | Expression::Or(..)
-            | Expression::Conditional(..)
-            | Expression::List(..)
-            | Expression::Null(_)
-            | Expression::Some(_)
-            | Expression::IsNull(_)
-            | Expression::Unwrap(_)
-            | Expression::Count(_)
-            | Expression::TextLength(_)
-            | Expression::Size(_)
-            | Expression::Field(..)
-            | Expression::At(..)
-            | Expression::IntToFloat(_)
-            | Expression::Lookup(_, _, Type::Int | Type::Text, _)
-            | Expression::Put(_, _, _, Type::Int | Type::Text)
-    )
+    matches!(expression, Expression::Binary(operator, Type::Int | Type::Float | Type::Bool, ..) if is_comparison(*operator))
+        || matches!(
+            expression,
+            Expression::Int(_)
+                | Expression::Float(_)
+                | Expression::Bool(_)
+                | Expression::Text(_)
+                | Expression::Join(_)
+                | Expression::IntToText(_)
+                | Expression::Local(_)
+                | Expression::Assign(..)
+                | Expression::Then(..)
+                | Expression::Allocate(_)
+                | Expression::And(..)
+                | Expression::Or(..)
+                | Expression::Conditional(..)
+                | Expression::List(..)
+                | Expression::Null(_)
+                | Expression::Some(_)
+                | Expression::IsNull(_)
+                | Expression::Unwrap(_)
+                | Expression::Count(_)
+                | Expression::TextLength(_)
+                | Expression::Size(_)
+                | Expression::Field(..)
+                | Expression::At(..)
+                | Expression::IntToFloat(_)
+                | Expression::Lookup(_, _, Type::Int | Type::Text, _)
+                | Expression::Unary(Unary::Not, _)
+                | Expression::Put(_, _, _, Type::Int | Type::Text)
+                | Expression::Remove(_, _, Type::Int | Type::Text)
+        )
 }
 
 /// Whether the key gives the same each time it is worked out, and does nothing else.
