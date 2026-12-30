@@ -100,6 +100,14 @@ impl Checker<'_> {
         found.all_parent_classes.contains(&wanted) || found.all_parent_interfaces.contains(&wanted)
     }
 
+    /// Whether the prelude's class `class` can be thrown.
+    pub(super) fn outside_throws(&self, class: u32) -> bool {
+        self.outside
+            .get(&class)
+            .and_then(|&one| self.prelude.get_class_like(one))
+            .is_some_and(|one| one.all_parent_interfaces.contains(&word("throwable")))
+    }
+
     /// Whether the prelude's class can be looped over.
     pub(super) fn outside_iterates(&self, class: u32) -> bool {
         self.outside
