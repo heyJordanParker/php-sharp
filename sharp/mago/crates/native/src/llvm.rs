@@ -3557,9 +3557,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let value = match argument {
                         Expression::Local(local) if lent => self.load(local.0)?,
                         argument => {
-                            let value = self.value(argument)?;
-                            self.keep(value);
-                            held.push(value);
+                            let (value, lent) = self.lend(argument)?;
+                            if !lent {
+                                self.keep(value);
+                                held.push(value);
+                            }
                             value
                         }
                     };

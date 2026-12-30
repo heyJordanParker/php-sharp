@@ -1,0 +1,164 @@
+//! What a function that orders a list says, where it is short enough to read.
+//!
+//! `(a, b) => b.age - a.age` orders by one number of each value. A radix sort of those numbers asks nothing of the
+//! program, so it runs once for each value and not for each two.
+
+use super::Tables;
+use super::sorting;
+use crate::mir;
+use crate::mir::Type;
+
+/// The parameters of a lambda, after the lambda itself.
+const FIRST: mir::Local = mir::Local(1);
+const SECOND: mir::Local = mir::Local(2);
+
+/// Where the function that sorts by a key holds the value whose key it works out, after its two parameters.
+const VALUE: mir::Local = mir::Local(2);
+
+/// The number that orders the values of a list.
+struct Key {
+    /// What it is of the value in [`VALUE`].
+    of: mir::Expression,
+    kind: Type,
+    descending: bool,
+    /// Whether the order subtracts two of them, which throws where they are too far apart.
+    subtracts: bool,
+}
+
+impl Tables {
+    /// The function that sorts a list of `element` as [`Self::merge_sort`]'s does, by a key where `order` compares one.
+    pub(super) fn sort_with(&self, element: Type, kind: Type, order: &mir::Expression) -> mir::FunctionId {
+        let merge = self.merge_sort(element, kind);
+        let Some(key) = self.key_of(order) else {
+            return merge;
+        };
+        let Some(symbol) = sorting(element, key.kind) else {
+            return merge;
+        };
+        let [list, by, keys, index] = [0, 1, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let whole = Type::List(element.element());
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let sorted = mir::Expression::Runtime(
+            symbol,
+            whole,
+            vec![*read(list), *read(keys), mir::Expression::Bool(key.descending)],
+        );
+        let sorted = mir::Statement::Return(Some(sorted));
+        let itself = key.of == mir::Expression::Local(VALUE) && key.kind == element;
+        let near = mir::Expression::Runtime("sharp_ints_are_near", Type::Bool, vec![*read(keys)]);
+        let gathers = vec![
+            mir::Statement::Set(keys, mir::Expression::List(key.kind.element(), Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                body: vec![
+                    mir::Statement::Set(VALUE, mir::Expression::Index(read(list), read(index), element)),
+                    mir::Statement::Append(mir::Place::Local(keys), key.of),
+                ],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+        ];
+        let mut body = if itself { vec![mir::Statement::Set(keys, *read(list))] } else { gathers };
+        if key.subtracts {
+            let merged = mir::Expression::Call(merge, vec![*read(list), *read(by)]);
+            body.push(mir::Statement::If { condition: near, then: vec![sorted], otherwise: Vec::new() });
+            body.push(mir::Statement::Return(Some(merged)));
+        } else {
+            body.push(sorted);
+        }
+        let locals = vec![whole, kind, element, Type::List(key.kind.element()), Type::Int];
+
+        self.written("sortedWith", 2, locals, whole, body)
+    }
+
+    /// The function that sorts a list of numbers or texts by themselves, for a `sortedBy` whose function gives back what it
+    /// takes.
+    pub(super) fn sort_values(&self, name: &[u8], element: Type, key: &mir::Expression) -> Option<mir::FunctionId> {
+        if !matches!(name, b"sortedBy" | b"sortedByDescending") || self.answer_of(key)? != mir::Expression::Local(FIRST) {
+            return None;
+        }
+        let list = || mir::Expression::Local(mir::Local(0));
+        let whole = Type::List(element.element());
+        let descending = mir::Expression::Bool(name == b"sortedByDescending");
+        let sorted = mir::Expression::Runtime(sorting(element, element)?, whole, vec![list(), list(), descending]);
+
+        Some(self.written("sortedBy", 1, vec![whole], whole, vec![mir::Statement::Return(Some(sorted))]))
+    }
+
+    fn key_of(&self, order: &mir::Expression) -> Option<Key> {
+        let answer = self.answer_of(order)?;
+        let mir::Expression::Binary(operator, kind, left, right) = answer else {
+            return None;
+        };
+        let subtracts = match (operator, kind) {
+            (mir::Binary::Subtract, Type::Int) => true,
+            (mir::Binary::Compare, Type::Int | Type::Float | Type::Text) => false,
+            _ => return None,
+        };
+        let descending = reads_one(&left, SECOND);
+        let (mut one, mut other) = if descending { (*right, *left) } else { (*left, *right) };
+        if !reads_one(&one, FIRST) || !reads_one(&other, SECOND) {
+            return None;
+        }
+        for key in [&mut one, &mut other] {
+            read_value(key);
+        }
+
+        (one == other).then_some(Key { of: one, kind, descending, subtracts })
+    }
+
+    /// What a call of the lambda that `value` makes gives, where giving it is all the lambda does.
+    pub(super) fn answer_of(&self, value: &mir::Expression) -> Option<mir::Expression> {
+        let mut made = value;
+        let class = loop {
+            match made {
+                mir::Expression::At(_, inner) | mir::Expression::Initialize(inner, ..) => made = inner,
+                mir::Expression::Allocate(class) => break *class,
+                _ => return None,
+            }
+        };
+        let added = self.added.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let class = added.classes.get(class.0.checked_sub(self.layouts.len())?)?;
+        let function = class.methods.first().copied().flatten()?;
+        let function = added.functions.get(function.0.checked_sub(self.first_added_function)?)?.as_ref()?;
+        let mut answer = None;
+        for statement in &function.body {
+            match statement {
+                mir::Statement::Line(_) | mir::Statement::Shown(_) | mir::Statement::Instance => {}
+                mir::Statement::Return(Some(value)) if answer.is_none() => answer = Some(value.clone()),
+                _ => return None,
+            }
+        }
+        let mut answer = answer?;
+        while let mir::Expression::At(_, inner) = answer {
+            answer = *inner;
+        }
+
+        Some(answer)
+    }
+}
+
+/// Whether the expression is a field of the value in the local, of one of its fields, or the value itself.
+fn reads_one(expression: &mir::Expression, local: mir::Local) -> bool {
+    match expression {
+        mir::Expression::Local(read) => *read == local,
+        mir::Expression::Field(object, ..) | mir::Expression::At(_, object) => reads_one(object, local),
+        _ => false,
+    }
+}
+
+/// Has what [`reads_one`] takes read the value in [`VALUE`], and takes out where the source writes it.
+fn read_value(expression: &mut mir::Expression) {
+    while let mir::Expression::At(_, inner) = expression {
+        *expression = std::mem::replace(inner, mir::Expression::Pause);
+    }
+    match expression {
+        mir::Expression::Local(read) => *read = VALUE,
+        mir::Expression::Field(object, ..) => read_value(object),
+        _ => {}
+    }
+}

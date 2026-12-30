@@ -238,27 +238,19 @@ impl Ranked for f64 {
     }
 }
 
-/// The bits of a key one round of the radix sort looks at.
-const DIGIT: u32 = 11;
-const DIGITS: usize = 1 << DIGIT;
-
-/// The fewest values a radix sort is faster for.
-const MANY: usize = 256;
-
 /// The places of `keys` in the order of the keys, or the last one first where `descending` is set.
 pub(crate) fn ranked<K: Ranked>(keys: &[K], descending: bool) -> Vec<(u64, u64)> {
     let turned = if descending { u64::MAX } else { 0 };
-    let ranks = keys.iter().zip(0..).map(|(key, at)| (key.rank() ^ turned, at)).collect();
 
-    by_rank(ranks)
+    by_rank(keys.len(), |at| (keys[at].rank() ^ turned, at as u64))
 }
 
 /// The values, each an `int` itself, in their order.
 fn sorted_ints(values: &[i64], descending: bool) -> Vec<i64> {
     let turned = if descending { u64::MAX } else { 0 } ^ 1 << 63;
-    let ranks: Vec<u64> = values.iter().map(|value| value.cast_unsigned() ^ turned).collect();
+    let ranks = by_rank(values.len(), |at| values[at].cast_unsigned() ^ turned);
 
-    by_rank(ranks).into_iter().map(|rank| (rank ^ turned).cast_signed()).collect()
+    ranks.into_iter().map(|rank| (rank ^ turned).cast_signed()).collect()
 }
 
 /// What a radix sort moves: a rank, with what it is of or alone.
@@ -278,52 +270,122 @@ impl Entry for (u64, u64) {
     }
 }
 
-/// The entries in the order of their ranks.
-fn by_rank<E: Entry>(mut entries: Vec<E>) -> Vec<E> {
-    if entries.is_sorted_by_key(|entry| entry.rank()) {
-        return entries;
+/// The fewest entries a radix sort is faster for, and the most that a processor holds close.
+const MANY: usize = 256;
+const CLOSE: usize = 1 << 15;
+
+/// The bits of a rank that a round over many entries looks at, and one over few.
+const DIGIT: u32 = 11;
+const SHORT_DIGIT: u32 = 8;
+
+/// The `count` entries `entry` gives, in the order of their ranks. Entries of one rank keep their order.
+///
+/// Many entries first go to their part of the result by the highest bits, and then each part is sorted alone. So a part
+/// stays close to the processor, and the sort takes little more room than what it gives.
+fn by_rank<E: Entry>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E> {
+    let first = if count == 0 { 0 } else { entry(0).rank() };
+    let (mut differ, mut before, mut sorted) = (0, first, true);
+    for at in 0..count {
+        let rank = entry(at).rank();
+        differ |= rank ^ first;
+        sorted &= before <= rank;
+        before = rank;
     }
-    if entries.len() < MANY {
-        entries.sort_by_key(|entry| entry.rank());
+    if sorted || count <= CLOSE {
+        let mut entries: Vec<E> = (0..count).map(entry).collect();
+        if !sorted {
+            sort_close(&mut entries, &mut Vec::new());
+        }
 
         return entries;
     }
-    // Only the bits the ranks differ in say anything about their order.
-    let first = entries[0].rank();
-    let differ = entries.iter().fold(0, |differ, entry| differ | entry.rank() ^ first);
-    let mut spare = vec![E::default(); entries.len()];
-    let mut shift = differ.trailing_zeros();
-    while shift < 64 && differ >> shift != 0 {
-        let digit = |entry: E| (entry.rank() >> shift) as usize & (DIGITS - 1);
-        let mut places = [0_usize; DIGITS];
-        for entry in &entries {
-            places[digit(*entry)] += 1;
+    let shift = (u64::BITS - differ.leading_zeros()).saturating_sub(DIGIT);
+    let place = |entry: E| (entry.rank() >> shift) as usize & ((1 << DIGIT) - 1);
+    let mut ends = vec![0_usize; 1 << DIGIT];
+    for at in 0..count {
+        ends[place(entry(at))] += 1;
+    }
+    let mut next = 0;
+    for end in &mut ends {
+        next += std::mem::replace(end, next);
+    }
+    let mut entries = vec![E::default(); count];
+    for at in 0..count {
+        let entry = entry(at);
+        let end = &mut ends[place(entry)];
+        entries[*end] = entry;
+        *end += 1;
+    }
+    let (mut start, mut spare) = (0, Vec::new());
+    for end in ends {
+        if shift > 0 {
+            sort_close(&mut entries[start..end], &mut spare);
         }
-        let mut next = 0;
-        for place in &mut places {
-            next += std::mem::replace(place, next);
-        }
-        for entry in &entries {
-            let place = &mut places[digit(*entry)];
-            spare[*place] = *entry;
-            *place += 1;
-        }
-        std::mem::swap(&mut entries, &mut spare);
-        shift += DIGIT;
+        start = end;
     }
 
     entries
 }
 
+/// Sorts the entries in place, a round for each digit their ranks differ in, the lowest first.
+fn sort_close<E: Entry>(entries: &mut [E], spare: &mut Vec<E>) {
+    if entries.len() < MANY {
+        entries.sort_by_key(|entry| entry.rank());
+        return;
+    }
+    let digit = if entries.len() < 1 << 13 { SHORT_DIGIT } else { DIGIT };
+    let first = entries[0].rank();
+    let differ = entries.iter().fold(0, |differ, entry| differ | entry.rank() ^ first);
+    if differ == 0 {
+        return;
+    }
+    if spare.len() < entries.len() {
+        spare.resize(entries.len(), E::default());
+    }
+    let length = entries.len();
+    let (mut from, mut to) = (&mut *entries, &mut spare[..length]);
+    let (mut shift, mut turned) = (differ.trailing_zeros(), false);
+    while shift < u64::BITS && differ >> shift != 0 {
+        let place = |entry: E| (entry.rank() >> shift) as usize & ((1 << digit) - 1);
+        let mut ends = [0_usize; 1 << DIGIT];
+        for entry in from.iter() {
+            ends[place(*entry)] += 1;
+        }
+        let mut next = 0;
+        for end in &mut ends[..1 << digit] {
+            next += std::mem::replace(end, next);
+        }
+        for entry in from.iter() {
+            let end = &mut ends[place(*entry)];
+            to[*end] = *entry;
+            *end += 1;
+        }
+        std::mem::swap(&mut from, &mut to);
+        turned = !turned;
+        shift += digit;
+    }
+    if turned {
+        to.copy_from_slice(from);
+    }
+}
+
 /// The `int`s of `values` in the order of `keys`, one each.
 pub(crate) fn words_by_ints(values: &[i64], keys: &[i64], descending: bool) -> Vec<i64> {
-    if values == keys {
+    if ptr::eq(values, keys) || values == keys {
         return sorted_ints(values, descending);
     }
     let turned = if descending { u64::MAX } else { 0 };
-    let entries = keys.iter().zip(values).map(|(key, value)| (key.rank() ^ turned, value.cast_unsigned())).collect();
+    let entries = by_rank(keys.len(), |at| (keys[at].rank() ^ turned, values[at].cast_unsigned()));
 
-    by_rank::<(u64, u64)>(entries).into_iter().map(|(_, value)| value.cast_signed()).collect()
+    entries.into_iter().map(|(_, value)| value.cast_signed()).collect()
+}
+
+/// Whether the difference of each two of the `int`s is an `int`, too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ints_are_near(values: ManuallyDrop<List<i64>>) -> bool {
+    let (least, most) = values.iter().fold((0_i64, 0_i64), |(least, most), &value| (least.min(value), most.max(value)));
+
+    most.checked_sub(least).is_some()
 }
 
 /// The functions that give a `List`'s values in the order of a function of the program. Compiled code takes in a copy for
@@ -402,11 +464,11 @@ mod tests {
 
     #[test]
     fn a_radix_sort_orders_as_a_comparison_does() {
-        for most in [2, 1 << 12, u64::MAX] {
-            let values: Vec<(u64, u64)> = numbers(5000, most).into_iter().zip(0..).collect();
+        for (count, most) in [(5000, 2), (5000, 1 << 12), (100_000, 3), (100_000, 1 << 20), (100_000, u64::MAX)] {
+            let values: Vec<(u64, u64)> = numbers(count, most).into_iter().zip(0..).collect();
             let mut expected = values.clone();
             expected.sort_by_key(|value| value.0);
-            assert_eq!(by_rank(values), expected);
+            assert_eq!(by_rank(count, |at| values[at]), expected);
         }
     }
 

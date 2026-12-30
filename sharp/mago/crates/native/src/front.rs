@@ -145,6 +145,7 @@ mod lists;
 mod members;
 mod methods;
 mod number;
+mod ordering;
 mod parse;
 mod plain;
 pub use plain::PlainChild;
@@ -13334,9 +13335,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 if taken.is_none() {
                     return self.refuse(expression, "A comparison of this type");
                 }
-                values.push(self.expression_as(body, argument, Some(kind))?);
+                let order = self.expression_as(body, argument, Some(kind))?;
+                let sort = body.tables.sort_with(element, kind, &order);
+                values.push(order);
 
-                return Ok(mir::Expression::Call(body.tables.merge_sort(element, kind), values));
+                return Ok(mir::Expression::Call(sort, values));
             }
             Some(argument) => {
                 let mut kind = self.type_of(body, argument)?;
@@ -13381,6 +13384,13 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             None => None,
         };
+        // What runs none of the function drops it.
+        if let ([source, order], Some((_, given))) = (values.as_slice(), argument)
+            && given == element
+            && let Some(sort) = body.tables.sort_values(name, element, order)
+        {
+            return Ok(mir::Expression::Call(sort, vec![source.clone()]));
+        }
         let walk = match argument {
             Some((kind, given)) if name == b"groupBy" => body.tables.group(element, kind, given),
             _ => body.tables.walk(name, element, argument, None),
