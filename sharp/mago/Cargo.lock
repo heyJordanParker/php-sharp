@@ -2817,6 +2817,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mago-tables"
+version = "0.0.0"
+dependencies = [
+ "mago-allocator",
+ "mago-database",
+ "mago-names",
+ "mago-span",
+ "mago-syntax",
+ "mimalloc",
+ "workspace-hack",
+]
+
+[[package]]
 name = "mago-text-edit"
 version = "0.0.0"
 dependencies = [

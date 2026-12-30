@@ -78,7 +78,7 @@ impl Tables {
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
         let resolved = NameResolver::new(arena).resolve(program);
-        let mut reader = Reader { tables: self, names: &resolved, text: &file.contents };
+        let mut reader = Reader { tables: self, names: &resolved, text: file.contents() };
         reader.node(Node::Program(program));
         self.files += 1;
     }
