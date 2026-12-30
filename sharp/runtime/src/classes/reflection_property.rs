@@ -35,6 +35,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"isStatic", is_static),
         (b"getAttributes", get_attributes),
         (b"getValue", get_value),
+        (b"setValue", set_value),
     ],
     statics: &[],
 };
@@ -130,6 +131,27 @@ unsafe extern "C" fn get_value(_: *const c_void, arguments: *const Words, count:
         }
 
         Words::new(names::property_value(object, &held.name).unwrap_or(Mixed::Null))
+    })
+}
+
+/// Writes the property whatever its visibility, as code of the class that declares it would.
+unsafe extern "C" fn set_value(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        let mut values = values.into_iter();
+        let target = values.next();
+        let Some(target @ Mixed::Object(object)) = &target else {
+            return refuse("ReflectionProperty::setValue(): Argument #1 ($objectOrValue) must be of type object", 0);
+        };
+        if !names::is_a(target, &held.declared_by) {
+            return refuse("Given object is not an instance of the class this property was declared in", 0);
+        }
+        let value = values.next().unwrap_or(Mixed::Null);
+        if names::write_field(object, &held.name, value, &held.declared_by).is_some() {
+            return refuse("A setValue() of this object's property is not answered yet", 0);
+        }
+
+        Words::new(Mixed::Null)
     })
 }
 

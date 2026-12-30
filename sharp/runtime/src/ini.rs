@@ -289,6 +289,9 @@ fn forget_kept(name: &str) {
     if name == "date.timezone" {
         crate::date::forget_setting_zone();
     }
+    if matches!(name, "pcre.backtrack_limit" | "pcre.recursion_limit") {
+        crate::pcre::set_limits();
+    }
 }
 
 /// PHP's `ini_get`, `None` where it returns false.
