@@ -1,6 +1,6 @@
 //! `BcMath.Number`, which `Decimal` and `BigInteger` work with. A number never changes, so compiled code holds it as
-//! its canonical text, and each member is a function of the runtime over that text. PHP's `RoundingMode`, which its
-//! `round` takes, is held as the `int` of its case.
+//! a `string` of the runtime that has its digits written once `value` is read, and each member is a function over that.
+//! PHP's `RoundingMode`, which its `round` takes, is held as the `int` of its case.
 
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
@@ -12,6 +12,7 @@ use super::Binding;
 use super::Body;
 use super::Front;
 use super::Unsupported;
+use crate::builtins::WRITTEN;
 use crate::mir;
 use crate::mir::Exception;
 use crate::mir::Type;
@@ -63,6 +64,9 @@ impl<'program> Front<'program, '_> {
         let [value] = self.number_arguments(expression, arguments)?[..] else {
             return self.refuse(expression, "A `new Number` of other than one value");
         };
+        if self.type_of(body, value)? == Type::Int {
+            return self.number_value(body, value);
+        }
         let value = self.number_value(body, value)?;
         let made = mir::Expression::Runtime("sharp_number_new", Type::Text, vec![value]);
         let message = "BcMath\\Number::__construct(): Argument #1 ($num) is not well-formed";
@@ -85,7 +89,7 @@ impl<'program> Front<'program, '_> {
         let omitted = mir::Expression::Int(-1);
 
         Ok(match (name, values.as_slice()) {
-            (b"value", []) if arguments.is_none() => number,
+            (b"value", []) if arguments.is_none() => call(WRITTEN, Type::Text, vec![number]),
             (b"scale", []) if arguments.is_none() => call("sharp_number_scale", Type::Int, vec![number]),
             (b"compare", [other]) => {
                 let other = self.number_value(body, other)?;
@@ -164,7 +168,7 @@ impl<'program> Front<'program, '_> {
         let read = self.expression(body, value)?;
 
         Ok(match kind {
-            Type::Int => mir::Expression::IntToText(Box::new(read)),
+            Type::Int => mir::Expression::Runtime("sharp_number_of_int", Type::Text, vec![read]),
             Type::Text => read,
             _ => return self.refuse(value, "A number of this type"),
         })

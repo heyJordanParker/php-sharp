@@ -14,7 +14,9 @@ use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
+use std::ptr::null_mut;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -27,6 +29,7 @@ use super::List;
 use super::Object;
 use super::Reference;
 use super::Table;
+use crate::decimal::Number;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
@@ -133,8 +136,27 @@ struct View {
     of: Text,
 }
 
+/// A `string` that holds a number in place of its bytes, which are none: whoever reads them asks for its digits first.
+/// Only a field of `Decimal` or `BigInteger` holds one, and the runtime's functions of numbers read one as it is.
+#[repr(C)]
+struct Numeric {
+    bytes: Bytes,
+    /// The number in digits, once somebody asked, or null.
+    digits: AtomicPtr<Header>,
+    number: Number,
+}
+
 impl Body for Buffered {}
 impl Body for View {}
+impl Body for Numeric {}
+
+impl Drop for Numeric {
+    fn drop(&mut self) {
+        if let Some(digits) = NonNull::new(*self.digits.get_mut()) {
+            drop(Text(Reference(digits)));
+        }
+    }
+}
 
 impl Drop for Buffered {
     fn drop(&mut self) {
@@ -143,11 +165,12 @@ impl Drop for Buffered {
     }
 }
 
-/// The tables of a `string` that ends in its bytes, of one with a buffer, and of a part of another. Each is one place,
-/// so its address says what an object is.
+/// The tables of a `string` that ends in its bytes, of one with a buffer, of a part of another and of a number. Each is
+/// one place, so its address says what an object is.
 static WHOLE: Table = table(free_whole);
 static BUFFERED: Table = table(Object::<Buffered>::free);
 static VIEW: Table = table(Object::<View>::free);
+static NUMERIC: Table = table(Object::<Numeric>::free);
 
 const fn table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
     Table { free, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: free }
@@ -405,6 +428,48 @@ impl Text {
                 }
             })
         }
+    }
+
+    /// The number, whose digits are written once [`Self::digits`] is asked for them.
+    pub(crate) fn of_number(number: Number) -> Self {
+        let bytes = Bytes { start: NonNull::dangling(), length: 0, hash: AtomicU64::new(0) };
+
+        Self(Reference::tabled(&NUMERIC, Numeric { bytes, digits: AtomicPtr::new(null_mut()), number }))
+    }
+
+    fn numeric(&self) -> Option<&Numeric> {
+        // SAFETY: only a text that holds a number has this table.
+        std::ptr::eq(self.0.header().table.get(), &raw const NUMERIC).then(|| unsafe { self.0.body() })
+    }
+
+    /// The number the text holds in place of its bytes.
+    #[inline]
+    pub(crate) fn number(&self) -> Option<&Number> {
+        self.numeric().map(|held| &held.number)
+    }
+
+    /// The text with its bytes: itself, but for one that holds a number.
+    pub(crate) fn digits(&self) -> Self {
+        let Some(held) = self.numeric() else {
+            return self.clone();
+        };
+        let mut digits = held.digits.load(Ordering::Acquire);
+        if digits.is_null() {
+            let written = ManuallyDrop::new(held.number.text());
+            let new = written.0.0.as_ptr();
+            match held.digits.compare_exchange(null_mut(), new, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => digits = new,
+                // Another thread wrote them meanwhile.
+                Err(other) => {
+                    digits = other;
+                    drop(ManuallyDrop::into_inner(written));
+                }
+            }
+        }
+        // SAFETY: the number holds its digits for as long as it lives.
+        let digits = ManuallyDrop::new(Self(Reference(unsafe { NonNull::new_unchecked(digits) })));
+
+        Self::clone(&digits)
     }
 
     /// `whole` in decimal, and where `scale` is not 0 a point and `rest` in as many digits.

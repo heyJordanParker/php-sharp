@@ -1,9 +1,12 @@
-//! Decimal numbers of few digits, which most are, worked out as one integer and where its point stands.
+//! Decimal numbers worked out as one integer and where its point stands.
 //!
-//! [`crate::bcmath`] works with any number of digits, and does so digit by digit. A price or a rate has few, so each
-//! function here answers for those that fit in an `i128`, and gives none for the rest.
+//! A price or a rate has few digits, so most fit in an `i128`. A [`Number`] of more is an integer of any size.
+//! [`crate::bcmath`] works with any number of digits too, digit by digit, and answers what neither does here.
 
 use std::cmp::Ordering;
+
+use num_bigint::BigInt;
+use num_bigint::Sign;
 
 use crate::math::RoundingMode;
 use crate::value::Text;
@@ -33,6 +36,110 @@ static UNITS: [u64; 20] = {
 pub(crate) struct Decimal {
     value: i128,
     scale: u32,
+}
+
+/// A number of any size.
+pub(crate) enum Number {
+    Few(Decimal),
+    /// The number `value / 10^scale` of more digits.
+    Many(BigInt, u32),
+}
+
+impl Number {
+    pub(crate) fn of(value: i64) -> Self {
+        Self::Few(Decimal { value: value.into(), scale: 0 })
+    }
+
+    /// The number of a canonical text.
+    pub(crate) fn read(text: &[u8]) -> Option<Self> {
+        if let Some(few) = Decimal::read(text) {
+            return Some(Self::Few(few));
+        }
+        let point = memchr::memchr(b'.', text);
+        let scale = point.map_or(0, |point| text.len() - point - 1);
+        let digits: Vec<u8> = text.iter().copied().filter(|byte| *byte != b'.').collect();
+
+        Some(Self::many(BigInt::parse_bytes(&digits, 10)?, u32::try_from(scale).ok()?))
+    }
+
+    /// The number, as one of few digits where it is.
+    fn many(value: BigInt, scale: u32) -> Self {
+        let few = i128::try_from(&value).ok().and_then(|value| Decimal::within(value, scale));
+
+        few.map_or(Self::Many(value, scale), Self::Few)
+    }
+
+    pub(crate) fn scale(&self) -> u32 {
+        match self {
+            Self::Few(few) => few.scale,
+            Self::Many(_, scale) => *scale,
+        }
+    }
+
+    fn value(&self) -> BigInt {
+        match self {
+            Self::Few(few) => BigInt::from(few.value),
+            Self::Many(value, _) => value.clone(),
+        }
+    }
+
+    /// Both as integers with as many decimals.
+    fn aligned(&self, other: &Self) -> (BigInt, BigInt, u32) {
+        let scale = self.scale().max(other.scale());
+        let raised = |number: &Self| match scale - number.scale() {
+            0 => number.value(),
+            missing => number.value() * BigInt::from(10).pow(missing),
+        };
+
+        (raised(self), raised(other), scale)
+    }
+
+    pub(crate) fn plus(&self, other: &Self) -> Self {
+        let (one, other, scale) = self.aligned(other);
+
+        Self::many(one + other, scale)
+    }
+
+    pub(crate) fn minus(&self, other: &Self) -> Self {
+        let (one, other, scale) = self.aligned(other);
+
+        Self::many(one - other, scale)
+    }
+
+    pub(crate) fn times(&self, other: &Self) -> Option<Self> {
+        let scale = self.scale().checked_add(other.scale())?;
+        let product = match (self, other) {
+            (Self::Many(many, _), Self::Few(few)) | (Self::Few(few), Self::Many(many, _)) => many * few.value,
+            (one, other) => one.value() * other.value(),
+        };
+
+        Some(Self::many(product, scale))
+    }
+
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        let (one, other, _) = self.aligned(other);
+
+        one.cmp(&other)
+    }
+
+    pub(crate) fn text(&self) -> Text {
+        let (value, scale) = match self {
+            Self::Few(few) => return few.text(),
+            Self::Many(value, scale) => (value, *scale as usize),
+        };
+        let digits = value.magnitude().to_string();
+        let mut written = Vec::with_capacity(digits.len() + 2);
+        if value.sign() == Sign::Minus {
+            written.push(b'-');
+        }
+        written.resize(written.len() + (scale + 1).saturating_sub(digits.len()), b'0');
+        written.extend_from_slice(digits.as_bytes());
+        if scale > 0 {
+            written.insert(written.len() - scale, b'.');
+        }
+
+        Text::new(written)
+    }
 }
 
 /// Whether the text is as bcmath writes a number: no sign but a `-`, and no zero before the digits.
@@ -162,7 +269,12 @@ impl Decimal {
     }
 
     pub(crate) fn times(self, other: Self) -> Option<Self> {
-        Self::within(self.value.checked_mul(other.value)?, self.scale + other.scale)
+        let product = match (i64::try_from(self.value), i64::try_from(other.value)) {
+            (Ok(one), Ok(other)) => i128::from(one) * i128::from(other),
+            _ => self.value.checked_mul(other.value)?,
+        };
+
+        Self::within(product, self.scale + other.scale)
     }
 
     /// The quotient with `scale` decimals, and none of those after them.

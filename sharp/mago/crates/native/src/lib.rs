@@ -19,6 +19,8 @@ mod given;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod mir;
+#[cfg(feature = "llvm")]
+mod numbers;
 pub mod package;
 #[cfg(feature = "llvm")]
 mod paused;

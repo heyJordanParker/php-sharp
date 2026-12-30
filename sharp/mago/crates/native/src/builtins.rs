@@ -22,6 +22,9 @@ impl Builtin {
     }
 }
 
+/// Gives the number a `string` holds as its digits.
+pub(crate) const WRITTEN: &str = "sharp_number_written";
+
 /// PHP's `abs` of an `int`, which gives an `int`. `Int.abs` throws before it reaches the smallest one.
 pub(crate) const INT_ABS: Builtin =
     Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };

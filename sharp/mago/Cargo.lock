@@ -4544,6 +4544,7 @@ dependencies = [
  "libc",
  "md-5 0.10.6",
  "memchr",
+ "num-bigint",
  "pcre2",
  "percent-encoding",
  "rand 0.9.5",

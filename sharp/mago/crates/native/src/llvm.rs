@@ -76,6 +76,7 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::numbers;
 use crate::paused;
 use crate::settled;
 use crate::take;
@@ -186,6 +187,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
+    numbers::hold(&mut program);
     settled::settle(&mut program);
     fuse::fuse(&mut program);
     given::give(&mut program);
