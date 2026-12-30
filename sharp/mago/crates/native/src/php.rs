@@ -1922,8 +1922,11 @@ impl<'program> Front<'program> {
 
     /// The check of a declared type that a value of any type runs, none where the type takes any value.
     fn check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
+        // A class a file declares is the one its name means, also where a built-in one has that name.
         let hint = hint.filter(|hint| match hint {
-            Hint::Identifier(name) if self.class_at(name).is_none_or(|class| self.unloadable(class).is_some()) => true,
+            Hint::Identifier(name) => {
+                is_closure(name.value()) || self.class_at(name).is_none_or(|class| self.unloadable(class).is_some())
+            }
             _ => is_checked(hint),
         })?;
 
