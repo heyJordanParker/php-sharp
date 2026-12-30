@@ -324,8 +324,7 @@ impl RunCommand {
         color_choice: ColorChoice,
     ) -> Result<ExitCode, Error> {
         let listen = self.urls.as_deref().map(listen_address).transpose();
-        let environment =
-            if self.no_build { Ok(Vec::new()) } else { read_environment_file(&root.join(".env")) };
+        let environment = if self.no_build { Ok(Vec::new()) } else { read_environment_file(&root.join(".env")) };
         let (listen, environment) = match (listen, environment) {
             (Ok(listen), Ok(environment)) => (listen, environment),
             (Err(message), _) | (_, Err(message)) => {
