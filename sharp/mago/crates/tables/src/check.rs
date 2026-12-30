@@ -564,7 +564,8 @@ impl Checker<'_> {
         for part in self.parts(at) {
             match self.kind(part) {
                 NodeKind::Method | NodeKind::Operator => self.method(class, part),
-                NodeKind::Property | NodeKind::ClassLikeConstant | NodeKind::Indexer => self.initial(class, part),
+                NodeKind::Property | NodeKind::ClassLikeConstant => self.initial(class, part),
+                NodeKind::Indexer => self.indexer(class, part),
                 _ => {}
             }
         }
@@ -618,6 +619,45 @@ impl Checker<'_> {
         }
     }
 
+    /// An indexer's accessors, which take its parameters, and `value` where one sets.
+    fn indexer(&mut self, class: u32, at: At) {
+        let held = self.child(at, NodeKind::Hint).map_or(ANY, |hint| self.hint(hint, class, u32::MAX));
+        for accessor in self.parts(at) {
+            if self.kind(accessor) != NodeKind::IndexerAccessor {
+                continue;
+            }
+            let Some(body) = self.child(accessor, NodeKind::MethodBody) else {
+                continue;
+            };
+            let Some(&inner) = self.parts(body).first() else {
+                continue;
+            };
+            if self.kind(inner) == NodeKind::MethodAbstractBody {
+                continue;
+            }
+            self.start(class, u32::MAX);
+            self.report.bodies += 1;
+            let sets =
+                self.child(accessor, NodeKind::LocalIdentifier).is_some_and(|one| self.text(self.name(one)) == b"set");
+            if let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) {
+                for parameter in self.parts(list) {
+                    let hint = self.child(parameter, NodeKind::Hint);
+                    let taken = hint.map_or(ANY, |hint| self.hint(hint, class, u32::MAX));
+                    if let Some(named) = self.child(parameter, NodeKind::DirectVariable) {
+                        let called = self.name(named);
+                        self.declare(called, taken, taken);
+                    }
+                }
+            }
+            if sets {
+                let value = self.tables.names.intern(b"value");
+                self.declare(value, held, held);
+            }
+            self.returns = if sets { VOID } else { held };
+            self.body(inner, at);
+        }
+    }
+
     fn method(&mut self, class: u32, at: At) {
         let Some(body) = self.child(at, NodeKind::MethodBody) else {
             return;
@@ -648,6 +688,11 @@ impl Checker<'_> {
         }
         let returns = self.value_of(member);
         self.returns = returns;
+        self.body(inner, at);
+    }
+
+    /// A method's body of either form, against what it returns.
+    fn body(&mut self, inner: At, at: At) {
         match self.kind(inner) {
             NodeKind::MethodExpressionBody => {
                 for part in self.parts(inner) {
