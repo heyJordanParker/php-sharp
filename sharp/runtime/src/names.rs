@@ -1798,12 +1798,15 @@ pub unsafe extern "C" fn sharp_arguments(
         let (false, Ok(mask), Some(value)) = (untyped, mask.parse::<u64>(), given.get_mut(first + place)) else {
             continue;
         };
-        match crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
+        let gathered = name.starts_with("...");
+        let read = crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask);
+        match read.and_then(|read| if gathered { of_named_class(read, written) } else { Ok(read) }) {
             Ok(read) => *value = read,
             Err(refused) => {
                 let was = type_name(&refused);
                 let position = place + 1;
-                let why = format!("{method}(): Argument #{position} ({name}) must be of type {written}, {was} given");
+                let shown = name.trim_start_matches('.');
+                let why = format!("{method}(): Argument #{position} ({shown}) must be of type {written}, {was} given");
                 assert!(raise(b"typeerror", &why), "{why}");
 
                 return usize::MAX;
@@ -1831,6 +1834,14 @@ pub unsafe extern "C" fn sharp_arguments(
     }
 
     holds.max(first)
+}
+
+/// The value, or the object of no class the written type names. A variadic parameter's function checks none itself.
+fn of_named_class(value: Mixed, written: &str) -> Result<Mixed, Mixed> {
+    let classes = written.strip_prefix('?').unwrap_or(written);
+    let any = classes.split('|').any(|one| matches!(one, "object" | "callable" | "iterable" | "mixed"));
+
+    if !any && is_of_another(&value, classes.as_bytes()) { Err(value) } else { Ok(value) }
 }
 
 /// A copy of the object with its properties, which `__clone` has not run on.

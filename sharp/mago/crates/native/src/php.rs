@@ -1196,6 +1196,14 @@ fn echoed(text: mir::Expression) -> mir::Statement {
     mir::Statement::Evaluate(mir::Expression::Given("sharp_echo", Type::Bool, vec![text]))
 }
 
+/// Whether the written type names a class that only the class the code is in tells.
+fn names_no_class(written: &[u8]) -> bool {
+    written.contains(&b'&')
+        || written
+            .split(|byte| *byte == b'|')
+            .any(|one| matches!(one.strip_prefix(b"?").unwrap_or(one), b"self" | b"static" | b"parent"))
+}
+
 /// Whether the statements within it may be left before they run, or as they run.
 fn may_not_run(statement: &Statement<'_>) -> bool {
     matches!(
@@ -1582,13 +1590,16 @@ impl<'program> Front<'program> {
                     _ => None,
                 };
                 let hint = parameter.hint.as_ref();
-                // A call by name passes each value as it is, so none passes a parameter by reference, and none checks the
-                // class of what it gathers into a variadic one.
-                if parameter.ampersand.is_some()
-                    || parameter.ellipsis.is_some() && hint.and_then(mask).is_some_and(|mask| mask & OBJECT != 0)
-                {
+                // The runtime checks the class of each object a variadic parameter gathers by the names it writes.
+                let written = match hint {
+                    Some(hint) if parameter.ellipsis.is_some() => self.property_type_written(hint),
+                    hint => hint.map_or_else(Vec::new, type_written),
+                };
+                // A call by name passes each value as it is, so none passes a parameter by reference. None gathers into
+                // a variadic one whose class no name tells.
+                let unnamed = parameter.ellipsis.is_some() && names_no_class(&written);
+                if parameter.ampersand.is_some() || unnamed {
                     let name = parameter.variable.name.to_vec();
-                    let written = hint.map_or_else(Vec::new, type_written);
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None, convert: None });
                 }
                 let mut name = parameter.variable.name.to_vec();
@@ -1603,14 +1614,7 @@ impl<'program> Front<'program> {
                     None => None,
                 };
 
-                Ok(mir::Taken {
-                    name,
-                    written: hint.map_or_else(Vec::new, type_written),
-                    mask: hint.and_then(mask),
-                    default,
-                    object,
-                    convert: None,
-                })
+                Ok(mir::Taken { name, written, mask: hint.and_then(mask), default, object, convert: None })
             })
             .collect()
     }
