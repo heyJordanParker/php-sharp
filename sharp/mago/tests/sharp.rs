@@ -2301,3 +2301,43 @@ fn move_refuses_an_import_a_file_takes_by_a_name_it_declares_and_changes_no_file
     assert_eq!(read("src/Legacy/Rules.php"), rules);
     assert!(!root.join("src/App/Shop/Behaviors").exists());
 }
+
+/// Spec section 5: a method with another's code is an error on the save that writes it and on each one after, and stops
+/// being one on the save that changes or removes either of the two.
+#[test]
+fn a_save_refuses_repeated_code_until_one_of_the_two_places_changes() {
+    let directory = workspace(&valid_report());
+    let root = directory.path();
+    std::fs::remove_dir_all(root.join("src")).unwrap();
+    write(
+        root,
+        "composer.json",
+        r#"{"name": "acme/shop", "type": "project", "autoload": {"classmap": ["src/", "app/"]}}"#,
+    );
+    let class = |name: &str, body: &str| {
+        format!(
+            "namespace App;\n\ninternal class {name}\n{{\n    internal string label(string name, int count) => {body};\n}}\n"
+        )
+    };
+    let copied = "`${name.trim().uppercase()} x${count}`";
+    let refused = |root: &Path| -> Vec<String> {
+        let output = run(root, "build", &["--reporting-format", "emacs"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        issues_in(&stdout, "app/Shop.sharp").into_iter().filter(|issue| issue.ends_with(" same-method")).collect()
+    };
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    write(root, "app/Orders.sharp", &class("Orders", copied));
+
+    assert_eq!(refused(root), Vec::<String>::new());
+    write(root, "app/Shop.sharp", &class("Shop", copied));
+    assert_eq!(refused(root), ["5:21 same-method"]);
+    write(root, "app/Shop.sharp", &format!("{}// edited\n", class("Shop", copied)));
+    assert_eq!(refused(root), ["5:21 same-method"]);
+    write(root, "app/Orders.sharp", &class("Orders", "`${name.trim().lowercase()} x${count}`"));
+    assert_eq!(refused(root), Vec::<String>::new());
+    write(root, "app/Orders.sharp", &class("Orders", copied));
+    assert_eq!(refused(root), ["5:21 same-method"]);
+    std::fs::remove_file(root.join("app/Orders.sharp")).unwrap();
+    assert_eq!(refused(root), Vec::<String>::new());
+}

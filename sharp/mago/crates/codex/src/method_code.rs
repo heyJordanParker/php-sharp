@@ -24,6 +24,7 @@ use mago_syntax::lexer::Lexer;
 use mago_syntax::settings::LexerSettings;
 use mago_syntax::token::TokenKind;
 use mago_syntax_core::input::Input;
+use mago_word::Word;
 
 /// A method of fewer tokens says less than the name of the method that would replace it.
 pub const SHORTEST_METHOD: u32 = 20;
@@ -33,6 +34,15 @@ pub const BLOCK: usize = 100;
 
 /// A block also covers at least this many lines.
 pub const BLOCK_LINES: i32 = 10;
+
+/// One method of a file, with its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MethodEntry {
+    pub class: Word,
+    pub method: Word,
+    pub code: MethodCode,
+}
 
 /// What one method's code is, without where it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
