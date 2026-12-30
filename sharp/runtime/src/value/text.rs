@@ -30,6 +30,7 @@ use super::Object;
 use super::Reference;
 use super::Table;
 use crate::decimal::Number;
+use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
@@ -689,6 +690,39 @@ impl Text {
         unsafe { self.0.body() }
     }
 
+    /// Whether the text ends in its bytes, is in one place alone, and its memory has room for `total` bytes of text.
+    #[inline(always)]
+    fn has_room(&self, total: usize) -> bool {
+        const BEFORE: usize = size_of::<Object<Bytes>>();
+
+        self.holders() == 1
+            && std::ptr::eq(self.0.header().table.get(), &raw const WHOLE)
+            && has_room(BEFORE + self.len(), BEFORE + total)
+    }
+
+    /// The text with as many bytes as `total` says, of which `write` writes those behind its own.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::has_room`] said so, and `write` writes each of the bytes from the place it is given.
+    #[inline]
+    unsafe fn lengthened(self, total: usize, write: impl FnOnce(*mut u8)) -> Self {
+        // SAFETY: the caller's contract above.
+        unsafe {
+            let held = &mut self.0.0.cast::<Object<Bytes>>().as_mut().body;
+            let start = held.start.as_ptr();
+            // What is left of the last word is zeros.
+            if total.next_multiple_of(8) > held.length.next_multiple_of(8) && !total.is_multiple_of(8) {
+                start.add(total & !7).cast::<u64>().write_unaligned(0);
+            }
+            write(start.add(held.length));
+            held.length = total;
+            held.hash = AtomicU64::new(0);
+        }
+
+        self
+    }
+
     /// This text and then `more` bytes that `write` writes, in the room behind its own where nobody else reads it.
     ///
     /// # Safety
@@ -697,6 +731,10 @@ impl Text {
     unsafe fn longer(self, more: usize, write: impl FnOnce(*mut u8)) -> Self {
         let length = self.len();
         let total = length + more;
+        if self.has_room(total) {
+            // SAFETY: nobody else holds the text, and its memory has room.
+            return unsafe { self.lengthened(total, write) };
+        }
         if self.holders() != 1 || total < GROWS {
             // SAFETY: `write` writes what follows the text's own bytes.
             return unsafe {
@@ -914,6 +952,11 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
 
                 return text;
             }
+        }
+        if text.has_room(text.len() + length) {
+            let total = text.len() + length;
+
+            return text.lengthened(total, |to| std::ptr::copy_nonoverlapping(start, to, length));
         }
         append_with_room(text, start, length)
     }

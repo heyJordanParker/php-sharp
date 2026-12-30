@@ -139,6 +139,12 @@ const fn size_of_bin(bin: usize) -> usize {
     }
 }
 
+/// Whether a piece of `size` bytes has room for `wanted`, and goes back to the same list with either size.
+#[inline]
+pub(crate) const fn has_room(size: usize, wanted: usize) -> bool {
+    wanted <= LARGEST && bin_of(size) == bin_of(wanted)
+}
+
 /// `size` bytes, at most [`LARGEST`], which hold anything. It gives no null: a program with no memory left ends.
 #[inline(always)]
 fn take(size: usize) -> *mut u8 {
