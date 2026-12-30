@@ -2986,7 +2986,8 @@ impl<'program> Front<'program> {
             (body.returns, body.checked) = (returns, None);
         }
         let written = [self.method_written(class, method).as_slice(), b"()"].concat();
-        self.enclosing = Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written, ..Enclosing::default() };
+        self.enclosing =
+            Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written, ..Enclosing::default() };
         let this = instance.then(|| body.this());
         self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {
@@ -4931,7 +4932,8 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
                 // Only a call of the variable passes the variables its parameters by reference take.
-                let by_reference = self.enclosing.closures.get(variable.name).is_some_and(|taken| taken.contains(&true));
+                let by_reference =
+                    self.enclosing.closures.get(variable.name).is_some_and(|taken| taken.contains(&true));
                 if by_reference && !std::mem::take(&mut self.enclosing.calling) {
                     return self.refuse(expression, lambda::BY_REFERENCE_VALUE);
                 }

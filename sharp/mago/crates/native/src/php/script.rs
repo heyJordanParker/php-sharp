@@ -1439,7 +1439,8 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         let written = [name, b"()".as_slice()].concat();
         self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written, ..Default::default() };
-        let parameters = self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
+        let parameters =
+            self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let mut written = function.body.statements.iter();
         let generator = written.any(|statement| super::generator::yields(Node::Statement(statement)));
         if !generator {

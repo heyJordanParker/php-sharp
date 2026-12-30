@@ -384,7 +384,9 @@ impl Front<'_> {
     pub(super) fn take_closure(&mut self, name: &[u8], value: &Expression<'_>) {
         self.enclosing.named = false;
         match value {
-            Expression::Closure(closure) if closure.parameter_list.parameters.iter().any(|one| one.ampersand.is_some()) => {
+            Expression::Closure(closure)
+                if closure.parameter_list.parameters.iter().any(|one| one.ampersand.is_some()) =>
+            {
                 let references = closure.parameter_list.parameters.iter().map(|one| one.ampersand.is_some()).collect();
                 self.enclosing.closures.insert(name.to_vec(), references);
                 self.enclosing.named = true;

@@ -84,11 +84,8 @@ impl Front<'_> {
             return self.refuse(argument, "A variable whose reference the call keeps");
         }
         // A text's function checks what it takes itself.
-        let element = if self.script || shared {
-            (Type::Mixed, None)
-        } else {
-            self.kind(parameter, parameter.hint.as_ref())?
-        };
+        let element =
+            if self.script || shared { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
 
         self.referenced_variable(body, variable.name, argument, element, told)
     }

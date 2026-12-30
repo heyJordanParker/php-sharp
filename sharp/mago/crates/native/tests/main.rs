@@ -3079,8 +3079,8 @@ class Kept
 }
 
 #[test]
-fn a_package_s_closure_that_takes_a_parameter_by_reference_writes_the_caller_s_variable() -> Result<(), Box<dyn std::error::Error>>
-{
+fn a_package_s_closure_that_takes_a_parameter_by_reference_writes_the_caller_s_variable()
+-> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
 class Kept
@@ -3110,7 +3110,7 @@ class Kept
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
-    assert!(output.status.success(), "{} {} {}", output.status, String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "a12\n");
 
     Ok(())
