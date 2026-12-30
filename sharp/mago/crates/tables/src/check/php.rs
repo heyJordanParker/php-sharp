@@ -19,6 +19,7 @@ use mago_word::word;
 use super::Checker;
 use super::Given;
 use crate::Name;
+use crate::declarations::Access;
 use crate::declarations::At;
 use crate::declarations::Class;
 use crate::declarations::Member;
@@ -63,6 +64,7 @@ impl Checker<'_> {
             found.template_types.keys().map(|one| (self.tables.names.intern(one.as_bytes()), None)).collect();
         self.declarations.classes.push(Class {
             attributes: Vec::new(),
+            internal: false,
             name: called,
             at: OUTSIDE,
             kind: match found.kind {
@@ -146,6 +148,10 @@ impl Checker<'_> {
             let number = self.declarations.members.len() as u32;
             self.declarations.members.push(Member {
                 attributes: Vec::new(),
+                internal: false,
+                set: Access::Open,
+                mutates: false,
+                open: false,
                 field: false,
                 class,
                 name: called,
@@ -202,6 +208,10 @@ impl Checker<'_> {
             .collect();
         self.declarations.members.push(Member {
             attributes: Vec::new(),
+            internal: false,
+            set: Access::Open,
+            mutates: false,
+            open: false,
             field: false,
             class,
             name: 0,

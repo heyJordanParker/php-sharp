@@ -37,6 +37,8 @@ pub struct Class {
     pub outer: u32,
     /// The row of each attribute written on it.
     pub attributes: Vec<At>,
+    /// Whether only its namespace and those below reach it.
+    pub internal: bool,
 }
 
 pub struct Parameter {
@@ -46,6 +48,14 @@ pub struct Parameter {
     pub variadic: bool,
 }
 
+/// Who reaches what is written `private`, `internal` or neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Open,
+    Private,
+    Internal,
+}
+
 pub struct Member {
     pub class: u32,
     pub name: Name,
@@ -53,6 +63,13 @@ pub struct Member {
     pub at: At,
     pub is_static: bool,
     pub private: bool,
+    pub internal: bool,
+    /// Who sets the property, when fewer than read it.
+    pub set: Access,
+    /// Whether it is an extension's method that changes the value it is called on.
+    pub mutates: bool,
+    /// Whether `public` or `protected` is written on it.
+    pub open: bool,
     pub is_async: bool,
     pub parameters: Vec<Parameter>,
     pub type_parameters: Vec<(Name, Option<At>)>,
@@ -81,6 +98,8 @@ pub struct Declarations {
     pub namespaces: HashMap<u32, Name>,
     /// What each file's short names are imported as.
     pub imports: HashMap<(u32, Name), Name>,
+    /// Each import's row, with the name it imports.
+    pub imported: Vec<(At, Name)>,
     /// The methods of extensions, by their name.
     pub extensions: HashMap<Name, Vec<u32>>,
 }
@@ -184,6 +203,7 @@ impl Declarations {
                 }
             };
             self.imports.insert((at.file, short), full);
+            self.imported.push((item, full));
         }
     }
 
@@ -200,6 +220,7 @@ impl Declarations {
             receiver: 0,
             outer: number,
             attributes: Vec::new(),
+            internal: false,
         });
         let short = child(tables, at, NodeKind::LocalIdentifier).map_or(0, |one| name(tables, one));
         let full = match namespace {
@@ -219,6 +240,7 @@ impl Declarations {
             receiver: 0,
             outer: number,
             attributes: Vec::new(),
+            internal: what != NodeKind::Extension && !modified(tables, at, b"public"),
         };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
@@ -245,6 +267,9 @@ impl Declarations {
                     let called = self.members[member as usize].name;
                     if what == NodeKind::Extension {
                         self.members[member as usize].extends = receiver;
+                        self.members[member as usize].mutates = child(tables, at, NodeKind::FunctionLikeParameterList)
+                            .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
+                            .is_some_and(|one| modified(tables, one, b"ref"));
                         self.extensions.entry(called).or_default().push(member);
                     } else {
                         class.members.insert(called, member);
@@ -302,6 +327,10 @@ impl Declarations {
             at,
             is_static: false,
             private: false,
+            internal: false,
+            set: Access::Open,
+            mutates: false,
+            open: false,
             is_async: false,
             parameters: Vec::new(),
             type_parameters: Vec::new(),
@@ -331,6 +360,11 @@ impl Declarations {
             }
         }
         member.taken = vec![None; member.parameters.len()];
+        let interface = tables.files[at.file as usize].len() > at.row as usize
+            && self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
+        if class != 0 && !interface {
+            member.private |= unwritten(tables, at);
+        }
 
         self.add(member)
     }
@@ -355,6 +389,7 @@ impl Declarations {
                     modifier(tables, part, &mut member);
                 }
             }
+            member.private |= unwritten(tables, one);
             found.push(member);
         }
 
@@ -407,9 +442,11 @@ impl Declarations {
                     let bare = text.strip_prefix(b"$").unwrap_or(text).to_vec();
                     named.push(tables.names.intern(&bare));
                 }
-                NodeKind::PropertyHookList
-                | NodeKind::PropertyHookConcreteExpressionBody
-                | NodeKind::FunctionLikeParameterList => break,
+                NodeKind::PropertyHookList => {
+                    shared.set = set_access(tables, one);
+                    break;
+                }
+                NodeKind::PropertyHookConcreteExpressionBody | NodeKind::FunctionLikeParameterList => break,
                 _ => {}
             }
         }
@@ -422,7 +459,9 @@ impl Declarations {
             .map(|called| {
                 let mut member = Self::blank(class, called, sort, at);
                 member.hint = shared.hint;
-                member.private = shared.private;
+                member.private = shared.private || (sort != Sort::Case && !shared.internal && !shared.open);
+                member.internal = shared.internal;
+                member.set = shared.set;
                 member.attributes.clone_from(&shared.attributes);
                 member.field = shared.field;
                 member.is_static = shared.is_static || sort != Sort::Property;
@@ -434,6 +473,35 @@ impl Declarations {
             })
             .collect()
     }
+}
+
+/// Whether a modifier of the row `of` is `word`.
+fn modified(tables: &Tables, of: At, word: &[u8]) -> bool {
+    children(tables, of)
+        .any(|one| kind(tables, one) == NodeKind::Modifier && tables.names.text(name(tables, one)) == word)
+}
+
+/// Whether the member at `of` is written with no access modifier, which makes it `private`.
+fn unwritten(tables: &Tables, of: At) -> bool {
+    let words: [&[u8]; 4] = [b"public", b"protected", b"internal", b"private"];
+
+    !words.iter().any(|word| modified(tables, of, word))
+}
+
+/// Who the hooks of `list` let set their property.
+fn set_access(tables: &Tables, list: At) -> Access {
+    for hook in children(tables, list) {
+        let writes = child(tables, hook, NodeKind::LocalIdentifier)
+            .is_some_and(|one| matches!(tables.names.text(name(tables, one)), b"set" | b"init"));
+        if writes && modified(tables, hook, b"private") {
+            return Access::Private;
+        }
+        if writes && modified(tables, hook, b"internal") {
+            return Access::Internal;
+        }
+    }
+
+    Access::Open
 }
 
 /// The name of the variable `of` declares, without the `$` PHP writes and PHP# does not.
@@ -470,6 +538,8 @@ fn modifier(tables: &Tables, at: At, member: &mut Member) {
     match tables.names.text(name(tables, at)) {
         b"static" => member.is_static = true,
         b"private" => member.private = true,
+        b"internal" => member.internal = true,
+        b"public" | b"protected" => member.open = true,
         b"async" => member.is_async = true,
         _ => {}
     }

@@ -2,10 +2,13 @@
 //!
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
+mod access;
 mod entity;
+mod locals;
 mod mcp;
 mod php;
 mod query;
+mod ranges;
 mod routes;
 mod shape;
 mod stored;
@@ -70,12 +73,16 @@ struct Atom {
 #[derive(Clone)]
 struct Locals {
     types: Vec<TypeId>,
+    /// The values each `int` local can hold, by the comparisons above.
+    ranges: Vec<ranges::Range>,
     dead: bool,
 }
 
 struct Local {
     name: Name,
     declared: TypeId,
+    /// Set for a `let` local.
+    kept: Option<locals::Kept>,
 }
 
 /// The substitution of the type parameters of one call.
@@ -94,6 +101,12 @@ struct Checker<'tables> {
     short: HashMap<Name, Name>,
     locals: Vec<Local>,
     now: Locals,
+    /// Each use of a private member.
+    uses: Vec<access::Use>,
+    /// How many lambdas are around the current row.
+    lambdas: u32,
+    /// The row of a call that is a statement of its own.
+    alone: Option<At>,
     /// What every condition above the current row is known to say.
     known: Vec<Atom>,
     breaks: Vec<Option<Locals>>,
@@ -131,7 +144,10 @@ pub fn check(tables: &mut Tables) -> Report {
         fits: HashMap::default(),
         short: HashMap::default(),
         locals: Vec::new(),
-        now: Locals { types: Vec::new(), dead: false },
+        now: Locals { types: Vec::new(), ranges: Vec::new(), dead: false },
+        uses: Vec::new(),
+        lambdas: 0,
+        alone: None,
         known: Vec::new(),
         breaks: Vec::new(),
         class: 0,
@@ -153,6 +169,8 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.family_keys();
+    checker.imports();
+    checker.unused_members();
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -686,6 +704,7 @@ impl Checker<'_> {
         self.member = member;
         self.locals.clear();
         self.now.types.clear();
+        self.now.ranges.clear();
         self.now.dead = false;
         self.known.clear();
         self.breaks.clear();
@@ -828,8 +847,9 @@ impl Checker<'_> {
     // ---- locals
 
     fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
-        self.locals.push(Local { name: called, declared });
+        self.locals.push(Local { name: called, declared, kept: None });
         self.now.types.push(now);
+        self.now.ranges.push(ranges::ALL);
     }
 
     fn local(&self, called: Name) -> Option<usize> {
@@ -838,8 +858,10 @@ impl Checker<'_> {
 
     /// Drops the locals declared since there were `count`.
     fn leave(&mut self, count: usize) {
+        self.lost(count);
         self.locals.truncate(count);
         self.now.types.truncate(count);
+        self.now.ranges.truncate(count);
     }
 
     fn merge(&mut self, other: &Locals) {
@@ -850,9 +872,14 @@ impl Checker<'_> {
             let count = self.now.types.len();
             self.now.types.clone_from(&other.types);
             self.now.types.resize(count, ANY);
+            self.now.ranges.clone_from(&other.ranges);
+            self.now.ranges.resize(count, ranges::ALL);
             self.now.dead = false;
 
             return;
+        }
+        for (mine, &theirs) in self.now.ranges.iter_mut().zip(&other.ranges) {
+            *mine = (mine.0.min(theirs.0), mine.1.max(theirs.1));
         }
         for (mine, &theirs) in self.now.types.iter_mut().zip(&other.types) {
             if *mine != theirs {
@@ -865,6 +892,8 @@ impl Checker<'_> {
         let count = self.locals.len();
         self.now.types.clone_from(&from.types);
         self.now.types.resize(count, ANY);
+        self.now.ranges.clone_from(&from.ranges);
+        self.now.ranges.resize(count, ranges::ALL);
         self.now.dead = from.dead;
     }
 
@@ -989,6 +1018,9 @@ impl Checker<'_> {
 
     /// Says when `condition` contradicts, or only repeats, what the conditions above it say.
     fn paradox(&mut self, condition: At) {
+        if self.decided(condition) {
+            return;
+        }
         let mut atoms = Vec::new();
         self.atoms(condition, true, &mut atoms);
         for atom in &atoms {
@@ -1046,11 +1078,13 @@ impl Checker<'_> {
             }
         }
         self.known.extend(atoms);
+        self.narrow(condition, yes);
     }
 
     /// Forgets what was known of a local once it is assigned.
     fn assigned(&mut self, local: usize) {
         self.known.retain(|atom| atom.local as usize != local);
+        self.now.ranges[local] = ranges::ALL;
     }
 
     fn condition(&mut self, at: At) {
@@ -1080,6 +1114,7 @@ impl Checker<'_> {
             }
             NodeKind::ExpressionStatement => {
                 for one in parts {
+                    self.alone = Some(one);
                     self.value(one, ANY);
                 }
             }
@@ -1176,13 +1211,14 @@ impl Checker<'_> {
 
     fn declaration(&mut self, parts: &[At]) {
         let mut wanted = None;
+        let mut fixed = false;
         let mut target = None;
         let mut value = None;
         for &part in parts {
             match self.kind(part) {
                 NodeKind::Hint => wanted = Some(self.hint(part, self.class, self.member)),
                 NodeKind::LocalTarget => target = Some(part),
-                NodeKind::Modifier => {}
+                NodeKind::Modifier => fixed = true,
                 _ => value = Some(part),
             }
         }
@@ -1207,6 +1243,9 @@ impl Checker<'_> {
         } else {
             let called = self.name(named);
             self.declare(called, declared, if value.is_some() { got } else { declared });
+            if !fixed && let Some(local) = self.locals.last_mut() {
+                local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
+            }
         }
     }
 
@@ -1410,6 +1449,8 @@ impl Checker<'_> {
                 let full = parts.first().map_or(0, |&one| self.name(one));
                 let short = self.short_name(full);
                 if let Some(local) = self.local(short) {
+                    self.set_read(local, true);
+
                     return self.now.types[local];
                 }
                 if self.text(short) == b"this" {
@@ -1509,6 +1550,9 @@ impl Checker<'_> {
             }
             NodeKind::UnaryPostfix => {
                 let value = parts.first().map_or(ANY, |&one| self.value(one, ANY));
+                if let Some(local) = parts.first().and_then(|&one| self.read(one)) {
+                    self.assigned(local);
+                }
                 if !matches!(value, INT | FLOAT | ANY) {
                     self.found("invalid-operand", at);
                 }
@@ -1601,6 +1645,7 @@ impl Checker<'_> {
             return ANY;
         };
         let operator = self.text(self.name(operator)).to_vec();
+        let indexed = self.indexed(target).map(|local| (local, self.was_read(local)));
         let (wanted, local) = match self.read(target) {
             Some(local) => (self.locals[local].declared, Some(local)),
             None => {
@@ -1611,6 +1656,12 @@ impl Checker<'_> {
                 (wanted, None)
             }
         };
+        if let Some((local, read)) = indexed {
+            if operator == b"=" {
+                self.set_read(local, read);
+                self.changed(local, target);
+            }
+        }
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
@@ -1630,6 +1681,11 @@ impl Checker<'_> {
                 self.now.types[local] = if self.fits(got, wanted) { got } else { wanted };
             }
             self.assigned(local);
+            if operator == b"=" {
+                self.changed(local, target);
+            } else {
+                self.set_read(local, true);
+            }
         }
 
         got
@@ -1825,6 +1881,9 @@ impl Checker<'_> {
         let class = self.types.all[of as usize].key;
         let member = self.declarations.classes[class as usize].members.get(&called).copied();
         if let Some(member) = member.or_else(|| self.outside_member(class, called)) {
+            if self.declarations.members[member as usize].private {
+                self.uses.push(access::Use { member, from: self.member, write: false });
+            }
             let mut given = Given::new();
             self.own(of, &mut given);
 
@@ -1931,9 +1990,15 @@ impl Checker<'_> {
         let sort = self.declarations.members[member as usize].sort;
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
-        } else if self.declarations.members[member as usize].private && !self.shares(owner) && sort != Sort::Constant {
-            let code = if self.writing == Some(at) { "invalid-property-write" } else { "invalid-property-read" };
-            self.found(code, at);
+        } else {
+            let writes = self.writing == Some(at);
+            let code = if writes { "invalid-property-write" } else { "invalid-property-read" };
+            self.reach(member, writes, at, code);
+            if writes && self.declarations.members[member as usize].private {
+                if let Some(used) = self.uses.last_mut() {
+                    used.write = true;
+                }
+            }
         }
         let mut value = self.value_of(member);
         if self.declarations.members[member as usize].sort == Sort::Method {
@@ -2051,6 +2116,8 @@ impl Checker<'_> {
             return self.native_call(after, self.child(at, NodeKind::ArgumentList), at);
         }
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
+        let alone = self.alone == Some(at);
+        let receiver = self.indexed(before).or_else(|| self.read(before)).map(|local| (local, self.was_read(local)));
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
@@ -2082,13 +2149,18 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
+        if let Some((local, read)) = receiver
+            && alone
+            && self.declarations.members[member as usize].mutates
+        {
+            self.set_read(local, read);
+            self.changed(local, before);
+        }
         self.query_call(of, before, called, arguments);
         self.route_call(of, called, arguments);
         let owner = &self.declarations.members[member as usize];
-        let (private, class, sort) = (owner.private, owner.class, owner.sort);
-        if private && !self.shares(class) {
-            self.found("invalid-method-access", at);
-        }
+        let sort = owner.sort;
+        self.reach(member, false, at, "invalid-method-access");
         if sort != Sort::Method && sort != Sort::Case {
             let value = self.value_of(member);
             let value = self.apply(value, &given);
@@ -2264,6 +2336,7 @@ impl Checker<'_> {
     fn lambda(&mut self, parts: &[At], wanted: TypeId) -> TypeId {
         let count = self.locals.len();
         let before = self.now.clone();
+        self.lambdas += 1;
         let wanted = self.types.without(wanted, NULL);
         let typed = self.types.shape(wanted) == Shape::Function;
         let mut taken = vec![ANY];
@@ -2298,6 +2371,7 @@ impl Checker<'_> {
                 taken[0] = self.value(body, returns);
             }
         }
+        self.lambdas -= 1;
         self.leave(count);
         self.restore(&before);
 

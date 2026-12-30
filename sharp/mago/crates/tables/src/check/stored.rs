@@ -182,9 +182,11 @@ impl Checker<'_> {
                 self.value(value, ANY);
                 continue;
             };
-            let owner = self.declarations.members[member as usize].class;
-            if self.declarations.members[member as usize].private && !self.shares(owner) {
-                self.found("invalid-property-write", written);
+            self.reach(member, true, written, "invalid-property-write");
+            if self.declarations.members[member as usize].private {
+                if let Some(used) = self.uses.last_mut() {
+                    used.write = true;
+                }
             }
             let held = self.value_of(member);
             let held = self.apply(held, &own);

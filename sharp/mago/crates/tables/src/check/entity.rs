@@ -99,7 +99,7 @@ impl Checker<'_> {
     }
 
     /// The class that names the table of `class`: itself, or the family's class above it.
-    fn table_of(&mut self, class: u32) -> Option<u32> {
+    pub(super) fn table_of(&mut self, class: u32) -> Option<u32> {
         if self.class_has(class, b"Table") {
             return Some(class);
         }
