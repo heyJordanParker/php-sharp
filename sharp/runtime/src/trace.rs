@@ -99,7 +99,13 @@ unsafe extern "C" {
     fn _Unwind_Backtrace(each: unsafe extern "C" fn(*mut Context, *mut c_void) -> c_int, passed: *mut c_void) -> c_int;
     fn _Unwind_GetIP(context: *mut Context) -> usize;
     fn _Unwind_FindEnclosingFunction(address: *mut c_void) -> *mut c_void;
+    /// The program's own `main`.
+    #[link_name = "main"]
+    fn program_main();
 }
+
+/// `_URC_END_OF_STACK`, which ends a walk.
+const END_OF_STACK: c_int = 5;
 
 /// Calls `work` from a frame a walk of the stack finds a run of the interpreter by.
 #[inline(never)]
@@ -113,9 +119,15 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     // SAFETY: `passed` is the list `levels` gives.
     let returns = unsafe { &mut *passed.cast::<Vec<usize>>() };
     // SAFETY: `context` is the frame the unwinder is at.
-    returns.push(unsafe { _Unwind_GetIP(context) });
+    let address = unsafe { _Unwind_GetIP(context) };
+    returns.push(address);
+    // Past `main` stands only the process's start, which has no unwind table, so the unwinder would read every table of
+    // the program to look for one.
+    // SAFETY: the unwinder answers for any address, with null for one of no function.
+    let function =
+        unsafe { _Unwind_FindEnclosingFunction(std::ptr::without_provenance_mut(address.saturating_sub(1))) };
 
-    0
+    if function.addr() == program_main as *const () as usize { END_OF_STACK } else { 0 }
 }
 
 /// The functions of the program the thread is in, the innermost first, with `None` where a run of the interpreter
