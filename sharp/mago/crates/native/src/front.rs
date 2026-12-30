@@ -1073,6 +1073,8 @@ struct Statics {
     constructor: Option<mir::FunctionId>,
     /// Each static's place, after the ready flag, [`STARTED`] and [`FAILURE`].
     fields: HashMap<Vec<u8>, (usize, Type)>,
+    /// The function that reads each static of a simple type for plain PHP, by the name of the static.
+    reads: Vec<(Vec<u8>, mir::FunctionId)>,
 }
 
 /// The field of a class's statics that says their first use has begun. The field before it says their first values
@@ -2154,7 +2156,18 @@ impl Tables {
                     signatures: Vec::new(),
                     uses: Vec::new(),
                 });
-                info.statics = Some(Statics { class, function, constructor, fields });
+                let mut reads = Vec::new();
+                let mut simple: Vec<_> = fields.iter().collect();
+                simple.sort_by_key(|(_, (index, _))| *index);
+                for (name, (_, kind)) in simple {
+                    if matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Object) {
+                        let read = mir::FunctionId(next);
+                        next += 1;
+                        layout.inherited.push(([b"static$".as_slice(), name].concat(), read));
+                        reads.push((name.clone(), read));
+                    }
+                }
+                info.statics = Some(Statics { class, function, constructor, fields, reads });
             }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
@@ -4258,31 +4271,28 @@ pub fn lower(
             if let Some(statics) = &info.statics {
                 functions.extend(front.statics(tables, class, instance, info, statics)?);
                 // Plain PHP reads a static property by a function of its own name, as `static$name`.
-                eprintln!("DBG7 {:?}", statics.fields);
-                let mut fields: Vec<_> = statics.fields.iter().filter(|(_, (index, _))| *index > FAILURE).collect();
-                fields.sort_by_key(|(_, (index, _))| *index);
-                for (name, (index, kind)) in fields {
-                    if !matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Object) {
+                for (name, read) in &statics.reads {
+                    let Some((index, kind)) = statics.fields.get(name).copied() else {
                         continue;
-                    }
+                    };
                     let held = mir::Expression::Field(
                         Box::new(mir::Expression::Call(statics.function, Vec::new())),
                         statics.class,
-                        *index,
+                        index,
                     );
-                    let value = if *kind == Type::Mixed { held } else { mir::Expression::Boxed(*kind, Box::new(held)) };
-                    let function = mir::Function {
-                        name: [class.name.value, b"::static$", name.as_slice()].concat(),
-                        parameters: 0,
-                        locals: Vec::new(),
-                        returns: Some(Type::Mixed),
-                        asynchronous: false,
-                        yields: None,
-                        body: vec![mir::Statement::Return(Some(value))],
-                    };
-                    eprintln!("DBG6 {}", String::from_utf8_lossy(&function.name));
-                    let number = tables.number_function();
-                    tables.write_function(number, function);
+                    let value = if kind == Type::Mixed { held } else { mir::Expression::Boxed(kind, Box::new(held)) };
+                    functions.push((
+                        *read,
+                        mir::Function {
+                            name: [class.name.value, b"::static$", name.as_slice()].concat(),
+                            parameters: 0,
+                            locals: Vec::new(),
+                            returns: Some(Type::Mixed),
+                            asynchronous: false,
+                            yields: None,
+                            body: vec![mir::Statement::Return(Some(value))],
+                        },
+                    ));
                 }
             }
             functions.extend(front.initials(tables, class, instance, info)?);
