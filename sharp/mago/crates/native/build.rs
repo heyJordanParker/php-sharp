@@ -1,9 +1,10 @@
-//! With the `llvm` feature, compiles src/lld.cpp and links the lld libraries of the LLVM sharp/llvm/build installs,
+//! With the `llvm` feature, compiles src/lld.cpp and src/split.cpp and links the lld libraries of the LLVM sharp/llvm/build installs,
 //! which `LLVM_SYS_231_PREFIX` names. llvm-sys links LLVM's own.
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/lld.cpp");
+    println!("cargo::rerun-if-changed=src/split.cpp");
     println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     #[cfg(feature = "llvm")]
     lld();
@@ -22,6 +23,7 @@ fn lld() {
         .flag("-fno-rtti")
         .include(prefix.join("include"))
         .file("src/lld.cpp")
+        .file("src/split.cpp")
         .compile("sharp-lld");
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
     for library in ["lldELF", "lldMachO", "lldCommon"] {

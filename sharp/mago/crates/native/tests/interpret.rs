@@ -449,11 +449,11 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
 
-    mago_native::llvm::write_object(program, &object)?;
+    let objects = mago_native::llvm::write_object(program, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
     // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
-    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
+    mago_native::link::link(&objects, &archive, &libraries, &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -2346,8 +2346,8 @@ class Made
     let folder = tempfile::tempdir()?;
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
-    mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
+    let objects = mago_native::llvm::write_web_object(&program, settings, &object)?;
+    mago_native::link::link(&objects, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -8252,8 +8252,8 @@ class Made
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
-    mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
+    let objects = mago_native::llvm::write_web_object(&program, settings, &object)?;
+    mago_native::link::link(&objects, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -8394,11 +8394,11 @@ class Made
         "known-networks": [], "forward-limit": 1, "certificate": null}"#;
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
-    mago_native::llvm::write_web_object(&program, settings, &object)?;
+    let objects = mago_native::llvm::write_web_object(&program, settings, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
     // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
-    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
+    mago_native::link::link(&objects, &archive, &libraries, &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);

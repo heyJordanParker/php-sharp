@@ -68,20 +68,21 @@ impl Library {
     }
 }
 
-/// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
+/// Links `objects` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
 /// # Errors
 ///
 /// Returns a message when a path holds a zero byte or lld refuses the link, whose own messages go to standard error.
 pub fn link(
-    object: &Path,
+    objects: &[PathBuf],
     runtime: &Path,
     libraries: &[Library],
     system: &System,
     executable: &Path,
 ) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
+    let objects: Vec<String> = objects.iter().map(|object| text(object)).collect();
     let mut tables = Vec::new();
     let mut called = Vec::new();
     for library in libraries {
@@ -103,7 +104,9 @@ pub fn link(
                 .into_iter()
                 .map(str::to_owned)
                 .chain(["-syslibroot".to_owned(), text(sdk), "-dead_strip".to_owned()])
-                .chain(["-o".to_owned(), text(executable), text(object), text(runtime)])
+                .chain(["-o".to_owned(), text(executable)])
+                .chain(objects)
+                .chain([text(runtime)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
@@ -111,7 +114,7 @@ pub fn link(
             .into_iter()
             .map(str::to_owned)
             .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
-            .chain([text(object)])
+            .chain(objects)
             .chain(tables)
             .chain([text(runtime), "--start-group".to_owned()])
             .chain(called)

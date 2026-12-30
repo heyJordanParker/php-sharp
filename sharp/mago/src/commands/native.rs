@@ -243,8 +243,9 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
-        let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+        let linked = written.and_then(|objects| {
+            mago_native::link::link(&objects, &self.runtime, &libraries, &system, &self.executable)
+        });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }

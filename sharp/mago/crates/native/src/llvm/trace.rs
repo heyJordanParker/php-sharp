@@ -70,8 +70,8 @@ impl<'context> Traces<'context> {
             "",
             "",
         );
-        let pointer = module.get_context().ptr_type(AddressSpace::default());
-        module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
+        // Declared alone: the table's own module defines it, once the code is written.
+        module.add_global(module.get_context().ptr_type(AddressSpace::default()), None, TABLE);
 
         Self { builder, unit, listed: RefCell::default() }
     }
@@ -111,20 +111,13 @@ impl<'context> Traces<'context> {
         self.builder.finalize();
     }
 
-    /// Writes the table of the code in `object`, the module's own, into `module`.
+    /// Writes the table of the functions, which the program's objects hold, into `module`, one of its own.
     pub(super) fn write(
         &self,
         context: &'context Context,
         module: &Module<'context>,
-        object: &[u8],
+        functions_written: &[Written],
     ) -> Result<(), String> {
-        let parsed = object::File::parse(object).map_err(|error| error.to_string())?;
-        let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
-        let sections = gimli::DwarfSections::load(|id: gimli::SectionId| -> Result<Vec<u8>, String> {
-            // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
-            parsed.section_by_name(id.name()).map_or_else(|| Ok(Vec::new()), |section| relocated(&parsed, &section))
-        })?;
-        let code = Code::read(&parsed, &sections, endian)?;
         let integer = context.i64_type();
         let pointer = context.ptr_type(AddressSpace::default());
         let number = |value: u64| integer.const_int(value, false);
@@ -138,28 +131,26 @@ impl<'context> Traces<'context> {
         let mut sites: Vec<StructValue<'context>> = Vec::new();
         let mut kept: HashMap<(String, u32, u64), u64> = HashMap::default();
         let mut functions: Vec<StructValue<'context>> = Vec::new();
-        for (name, start, length) in &code.functions {
-            let Some(declared) = module.get_function(name) else {
-                continue;
-            };
+        let kind = context.void_type().fn_type(&[], false);
+        for Written { name, length, lines } in functions_written {
             let mut rows: Vec<StructValue<'context>> = Vec::new();
             let mut last = None;
-            for (offset, levels) in code.rows(*start, *length)? {
+            for (offset, levels) in lines {
                 // The outermost first, as each inner site names the one around it.
                 let mut outer = 0;
-                for (function, line) in levels.into_iter().rev() {
+                for (function, line) in levels.iter().rev() {
                     let held = self.listed.borrow();
-                    let Some(listed) = held.get(&function) else {
+                    let Some(listed) = held.get(function) else {
                         continue;
                     };
-                    outer = *kept.entry((function.clone(), line, outer)).or_insert_with(|| {
+                    outer = *kept.entry((function.clone(), *line, outer)).or_insert_with(|| {
                         let (name, file) = (listed.name.as_slice(), listed.file.as_bytes());
                         let held = [
                             text(name).into(),
                             number(name.len() as u64).into(),
                             text(file).into(),
                             number(file.len() as u64).into(),
-                            number(line.into()).into(),
+                            number((*line).into()).into(),
                             number(listed.instance.into()).into(),
                             number(outer).into(),
                         ];
@@ -169,19 +160,22 @@ impl<'context> Traces<'context> {
                 }
                 if last != Some(outer) {
                     last = Some(outer);
-                    let held = [number(offset).into(), number(outer).into()];
+                    let held = [number(*offset).into(), number(outer).into()];
                     rows.push(context.const_struct(&held, false));
                 }
             }
             if rows.is_empty() {
                 continue;
             }
+            let declared = module.get_function(name).unwrap_or_else(|| module.add_function(name, kind, None));
             let (rows, count) = array(context, module, &rows);
             let start = declared.as_global_value().as_pointer_value();
             let held = [start.into(), number(*length).into(), rows.into(), number(count).into()];
             functions.push(context.const_struct(&held, false));
         }
         if functions.is_empty() {
+            module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
+
             return Ok(());
         }
         let (functions, count) = array(context, module, &functions);
@@ -190,8 +184,7 @@ impl<'context> Traces<'context> {
         let held = [functions.into(), number(count).into(), sites.into(), number(sites_count).into()];
         let table = context.const_struct(&held, false);
         let table = private(module, table.get_type().into(), &table);
-        let global = module.get_global(TABLE).ok_or("the module holds no place for its table")?;
-        global.set_initializer(&table.as_pointer_value());
+        module.add_global(pointer, None, TABLE).set_initializer(&table.as_pointer_value());
 
         Ok(())
     }
@@ -221,6 +214,31 @@ fn array<'context>(
     let held = first.get_type().const_array(values);
 
     (private(module, held.get_type().into(), &held).as_pointer_value(), values.len() as u64)
+}
+
+/// A function of the code in an object, and what its debug information says of each place in it.
+pub(super) struct Written {
+    name: String,
+    length: u64,
+    lines: Rows,
+}
+
+/// The functions of the code in `object`, as LLVM wrote it.
+pub(super) fn read(object: &[u8]) -> Result<Vec<Written>, String> {
+    let parsed = object::File::parse(object).map_err(|error| error.to_string())?;
+    let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
+    let sections = gimli::DwarfSections::load(|id: gimli::SectionId| -> Result<Vec<u8>, String> {
+        // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
+        parsed.section_by_name(id.name()).map_or_else(|| Ok(Vec::new()), |section| relocated(&parsed, &section))
+    })?;
+    let code = Code::read(&parsed, &sections, endian)?;
+
+    code.functions
+        .iter()
+        .map(|(name, start, length)| {
+            Ok(Written { name: name.clone(), length: *length, lines: code.rows(*start, *length)? })
+        })
+        .collect()
 }
 
 /// Where code starts, and the functions and lines it is of.

@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::path::PathBuf;
 
 use inkwell::AddressSpace;
 use inkwell::AtomicOrdering;
@@ -22,7 +23,6 @@ use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::CodeModel;
 use inkwell::targets::FileType;
 use inkwell::targets::InitializationConfig;
@@ -78,6 +78,7 @@ mod goto;
 mod keys;
 mod layouts;
 mod parse;
+mod parts;
 mod trace;
 mod web;
 
@@ -105,21 +106,23 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
-/// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
+/// Writes `program` to the objects it gives, optimized at `-O2`: `object`, and beside it one for each further part of a
+/// large program and one for the table its traces are read from. The first's `main` calls the program's and returns its
+/// exit code.
 ///
 /// # Errors
 ///
-/// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
+/// Returns LLVM's message when it refuses the module or can't write a file.
+pub fn write_object(program: &Program, object: &Path) -> Result<Vec<PathBuf>, String> {
     write(program, None, object)
 }
 
-/// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
+/// Writes the objects of a web program, which serves with `settings`, the bytes of its `server.json`.
 ///
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
+pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<Vec<PathBuf>, String> {
     write(program, Some(settings), object)
 }
 
@@ -143,7 +146,7 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
+fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<Vec<PathBuf>, String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -155,13 +158,16 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
-    let passes = PassBuilderOptions::create();
-    module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
-    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
-    let written =
-        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
-    traces.write(&context, &module, written.as_slice())?;
-    machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
+    let (mut objects, functions) = parts::compile(&module, &machine, object)?;
+    let table = context.create_module("table");
+    table.set_triple(&triple);
+    table.set_data_layout(&machine.get_target_data().get_data_layout());
+    traces.write(&context, &table, &functions)?;
+    let last = parts::path(object, objects.len());
+    machine.write_to_file(&table, FileType::Object, &last).map_err(|message| message.to_string())?;
+    objects.push(last);
+
+    Ok(objects)
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
