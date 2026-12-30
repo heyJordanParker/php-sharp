@@ -54,6 +54,7 @@ impl Checker<'_> {
     pub(super) fn one_of(&mut self, coalesce: At) {
         let mut operands = vec![coalesce];
         let mut group = Vec::new();
+        let mut thrown = false;
         while let Some(one) = operands.pop() {
             let parts = self.parts(one);
             match self.kind(one) {
@@ -66,10 +67,11 @@ impl Checker<'_> {
                     };
                     group.push(local);
                 }
+                NodeKind::Throw => thrown = true,
                 _ => return,
             }
         }
-        if group.len() > 1 {
+        if thrown && group.len() > 1 {
             self.either.push(group);
         }
     }

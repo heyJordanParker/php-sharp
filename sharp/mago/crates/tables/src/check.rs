@@ -1731,9 +1731,7 @@ impl Checker<'_> {
                 self.quiet = None;
                 let left = self.types.without(left, NULL);
                 let right = self.value(second, if wanted == ANY { left } else { wanted });
-                if self.kind(second) == NodeKind::Throw {
-                    self.one_of(first);
-                }
+                self.one_of(at);
 
                 self.types.unite(left, right)
             }
