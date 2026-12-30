@@ -140,7 +140,7 @@ pub extern "C" fn sharp_request_headers() -> Keyed {
             } else {
                 Text::copied(field.value.bytes())
             };
-            headers.push((Text::lowercase(name), value));
+            headers.push((Text::changed(name, u8::to_ascii_lowercase), value));
         }
 
         headers

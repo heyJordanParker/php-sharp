@@ -902,7 +902,8 @@ impl Text {
     }
 
     /// A text of each byte changed by `change`.
-    pub(crate) fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
+    #[must_use]
+    pub fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
         // SAFETY: the copy writes each of the bytes.
         unsafe {
             Self::inline(bytes.len(), |room| {
