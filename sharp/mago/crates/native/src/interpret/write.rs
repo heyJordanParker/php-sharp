@@ -2,6 +2,8 @@
 
 use std::cell::OnceCell;
 
+use sharp_runtime::compiled;
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::statics;
@@ -41,12 +43,15 @@ pub(super) type Scope = Vec<(Text, Register)>;
 
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
+    let mut literals = Vec::new();
     let mut scopes = Vec::new();
     // A class the program compiled may close an object that the text lets go of.
     let destructs = program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct"))
         || names::any_destructor();
-    let functions =
-        program.functions.iter().map(|function| code(program, function, destructs, &mut texts, &mut scopes));
+    let functions = program
+        .functions
+        .iter()
+        .map(|function| code(program, function, destructs, &mut texts, &mut literals, &mut scopes));
     let mut functions: Vec<Code> = functions.collect::<Result<_, _>>()?;
     if let Some(main) = functions.get_mut(program.main.0) {
         main.listed.clear();
@@ -68,6 +73,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
         methods,
         cases,
         texts,
+        literals,
         caught: Vec::new(),
         scopes,
     })
@@ -144,6 +150,7 @@ type Goto = (usize, Vec<u8>, usize, Within);
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
+    literals: &'program mut Vec<Mixed>,
     scopes: &'program mut Vec<Scope>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
@@ -224,12 +231,14 @@ fn code(
     function: &Function,
     destructs: bool,
     texts: &mut Vec<Text>,
+    literals: &mut Vec<Mixed>,
     scopes: &mut Vec<Scope>,
 ) -> Result<Code, String> {
     let (locals, next) = slots(function)?;
     let mut writer = Writer {
         program,
         texts,
+        literals,
         scopes,
         locals,
         destructs,
@@ -325,6 +334,43 @@ const fn is_comparison(operator: Binary) -> bool {
 }
 
 /// The constant an immediate operand holds.
+/// The value of an expression that is the same each time it runs.
+fn literal(expression: &Expression) -> Option<Mixed> {
+    match expression {
+        Expression::Int(value) => Some(Mixed::Int(*value)),
+        Expression::Float(value) => Some(Mixed::Float(*value)),
+        Expression::Bool(value) => Some(Mixed::Bool(*value)),
+        Expression::Text(text) => Some(Mixed::String(Text::new(text.clone()))),
+        Expression::Null(Type::Mixed) => Some(Mixed::Null),
+        Expression::ArrayOf(items) => literal_array(items),
+        Expression::Boxed(_, inner)
+        | Expression::At(_, inner)
+        | Expression::Called(_, inner)
+        | Expression::Gave(_, inner) => literal(inner),
+        _ => None,
+    }
+}
+
+/// The array of the items, where each is a literal under a literal `int` or `string` key, or none.
+fn literal_array(items: &[Item]) -> Option<Mixed> {
+    let mut array = Array::new();
+    for item in items {
+        match item {
+            Item::Next(value) => array.push(literal(value)?),
+            Item::At(key, value) => {
+                let key = literal(key)?;
+                if !matches!(key, Mixed::Int(_) | Mixed::String(_)) {
+                    return None;
+                }
+                array.insert(compiled::key(&key), literal(value)?);
+            }
+            Item::Spread(_) => return None,
+        }
+    }
+
+    Some(Mixed::Array(array))
+}
+
 fn immediate(expression: &Expression) -> Option<i32> {
     match expression {
         Expression::Int(value) => i32::try_from(*value).ok(),
@@ -1784,6 +1830,11 @@ impl Writer<'_> {
                 let from = self.operand(value)?;
                 let (told, classes) = (self.text(told), self.text(classes));
                 self.instructions.push(Instruction::Check { mask: types, to, from, told, classes });
+            }
+            Expression::ArrayOf(items) if !items.is_empty() && literal_array(items).is_some() => {
+                let literal = self.literals.len() as u32;
+                self.literals.extend(literal_array(items));
+                self.instructions.push(Instruction::Literal { to, literal });
             }
             Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.
