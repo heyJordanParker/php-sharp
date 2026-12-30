@@ -339,3 +339,16 @@ pub(super) fn late(
         })
         .collect()
 }
+
+/// The value of the constant `name` that `Self` has, where `Self` is the class `class`: its own or the nearest one above.
+pub(super) fn late_constant(
+    templates: &mago_hash::HashMap<Vec<u8>, Declared>,
+    class: &[u8],
+    name: &[u8],
+) -> Option<mir::Expression> {
+    let found = super::inheritance::lineage(templates, class)
+        .into_iter()
+        .find_map(|declared| declared.reflected_constants.iter().find(|constant| constant.name == name))?;
+
+    scalar(&found.value.as_ref()?.1)
+}

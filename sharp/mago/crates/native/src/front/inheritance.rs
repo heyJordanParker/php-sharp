@@ -266,6 +266,16 @@ impl<'program> Front<'program, '_> {
 
             return Some(Instance { class: named.class, arguments });
         }
+        // `Self` is the class a late method runs for, else the class it is written in.
+        if let Expression::Self_(keyword) = expression {
+            let enclosing = || self.enclosing(keyword.span.start.offset);
+
+            return self
+                .late_self
+                .borrow()
+                .clone()
+                .or_else(|| Some(Instance { class: enclosing()?, arguments: Vec::new() }));
+        }
         let Expression::ConstantAccess(name) = expression else {
             return None;
         };

@@ -10408,7 +10408,17 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     return Ok(value);
                 }
-                if let ClassLikeMemberSelector::Identifier(name) = &access.property {
+                let on_self = matches!(access.object, Expression::Self_(_));
+                if on_self
+                    && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(named) = self.named_class(body, access.object)
+                    && let Some(value) = constants::late_constant(&body.tables.templates, &named.class, name.value)
+                {
+                    return Ok(value);
+                }
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && !on_self
+                {
                     if self.names_mode(access.object) {
                         return self.rounding_mode(expression, name.value);
                     }
@@ -10416,10 +10426,12 @@ impl<'program, 'check> Front<'program, 'check> {
                         return self.number_member(body, expression, access.object, name.value, None);
                     }
                 }
-                if let Some(value) = self.computed(body, expression, access.object, &access.property, None)? {
+                if !on_self
+                    && let Some(value) = self.computed(body, expression, access.object, &access.property, None)?
+                {
                     return Ok(value);
                 }
-                if let Some(value) = self.contains_value(body, access)? {
+                if !on_self && let Some(value) = self.contains_value(body, access)? {
                     return Ok(value);
                 }
                 if let ClassLikeMemberSelector::Identifier(name) = &access.property
