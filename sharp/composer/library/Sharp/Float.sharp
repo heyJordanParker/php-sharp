@@ -2,11 +2,11 @@ namespace Sharp;
 
 public static class Float
 {
-    public static Result<float, ParseError> parse(string text)
+    public static Result<float, ParseError> parse(string text) =>
+        Float.read(text) is float number ? Result.Ok(number) : Float.refused(text);
+
+    private static Result<float, ParseError> refused(string text)
     {
-        if (Float.read(text) is float number) {
-            return Result.Ok(number);
-        }
         let problem = `Float.parse: "${text}" is not a float`;
         if (Float.isNumber(text)) {
             problem = `Float.parse: "${text}" is out of range for a float`;

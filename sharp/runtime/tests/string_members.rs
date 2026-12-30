@@ -1,15 +1,19 @@
 //! Each function `Sharp.Text.StringMembers` calls through `global.` answers 70,000 random inputs, text that is not
 //! valid UTF-8 among them, as PHP 8.5 does. `string_members.php` makes the same inputs and prints each table row.
 
+use std::mem::ManuallyDrop;
+
 use sha2::Digest;
 use sha2::Sha256;
 use sharp_runtime::array;
+use sharp_runtime::builtin::sharp_text_is_each;
 use sharp_runtime::csv;
 use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::pcre;
 use sharp_runtime::string;
+use sharp_runtime::value::Text;
 
 const CASES: usize = 70_000;
 
@@ -368,4 +372,23 @@ fn every_function_the_string_methods_call_answers_as_php_does() {
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// The letter tests answer each byte, and each fragment beside another, as the pattern of the class does.
+#[test]
+fn a_letter_test_answers_as_its_pattern() {
+    let classes = [r"\p{L}", r"\p{Nd}", r"\p{L}\p{Nd}", r"\p{Lu}", r"\p{Ll}", r"\p{Z}\t\n\x{0B}\f\r\x{1C}-\x{1F}"];
+    let bytes: Vec<Vec<u8>> = (0..=127).map(|byte| vec![byte]).collect();
+    let pairs = FRAGMENTS.iter().flat_map(|one| FRAGMENTS.iter().map(|other| [*one, *other].concat()));
+    let texts: Vec<Vec<u8>> = bytes.into_iter().chain(pairs).collect();
+    for class in classes {
+        let pattern = format!(r"/\A[{class}]+\z/u");
+        for text in &texts {
+            let expected = pcre::preg_match(pattern.as_bytes(), text, &mut |_| {}).ok().map(|found| found.is_some());
+            let [read, class] = [text.as_slice(), class.as_bytes()].map(|held| ManuallyDrop::new(Text::copied(held)));
+            let found = sharp_text_is_each(read, class);
+
+            assert_eq!(found.there.then_some(found.value == 1), expected, "{pattern} of {text:?}");
+        }
+    }
 }

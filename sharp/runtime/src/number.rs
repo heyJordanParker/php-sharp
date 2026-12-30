@@ -223,6 +223,37 @@ pub(crate) fn whole(text: &[u8], radix: u32) -> Option<i64> {
     if negative { Some(negated) } else { negated.checked_neg() }
 }
 
+/// The `float` a text of digits writes, with or without a point and an exponent, after a sign or none. None for any
+/// other text, and for a number past the ends of a `float`.
+pub(crate) fn decimal(text: &[u8]) -> Option<f64> {
+    let digits = |text: &[u8]| text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let unsigned = text.strip_prefix(b"-").or_else(|| text.strip_prefix(b"+")).unwrap_or(text);
+    let whole = digits(unsigned);
+    let mut rest = &unsigned[whole..];
+    if let Some(part) = rest.strip_prefix(b".") {
+        let length = digits(part);
+        if length == 0 {
+            return None;
+        }
+        rest = &part[length..];
+    } else if whole == 0 {
+        return None;
+    }
+    if let [b'e' | b'E', power @ ..] = rest {
+        let power = power.strip_prefix(b"-").or_else(|| power.strip_prefix(b"+")).unwrap_or(power);
+        let length = digits(power);
+        if length == 0 {
+            return None;
+        }
+        rest = &power[length..];
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+
+    std::str::from_utf8(text).ok()?.parse().ok().filter(|number: &f64| number.is_finite())
+}
+
 /// PHP's `intval` of a string.
 ///
 /// In base 10 it reads the leading number of the text, a float such as `1e3` among them. Another base reads digits of that base, as C's `strtoll` does, and base 0 takes the base from a `0x`, `0b` or `0`

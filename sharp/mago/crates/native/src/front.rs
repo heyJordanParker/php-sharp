@@ -7812,6 +7812,8 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
             (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
             (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
+            (b"Float", b"read") => Some(("sharp_float_read", Type::MaybeFloat)),
+            (b"StringMembers", b"matches") => Some(("sharp_text_is_each", Type::MaybeInt)),
             _ => None,
         };
         let native = zone.or(digits).or(query.map(|returns| ("sharp_parse_query", returns)));

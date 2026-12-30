@@ -193,6 +193,49 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
 }
 
+/// Whether the text has characters and each is of the class, as a pattern writes it: 1 or 0, or null for a text that
+/// is not UTF-8.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_is_each(text: ManuallyDrop<Text>, class: ManuallyDrop<Text>) -> MaybeInt {
+    let of_ascii: Option<fn(&u8) -> bool> = match &class[..] {
+        br"\p{L}" => Some(u8::is_ascii_alphabetic),
+        br"\p{Nd}" => Some(u8::is_ascii_digit),
+        br"\p{L}\p{Nd}" => Some(u8::is_ascii_alphanumeric),
+        br"\p{Lu}" => Some(u8::is_ascii_uppercase),
+        br"\p{Ll}" => Some(u8::is_ascii_lowercase),
+        br"\p{Z}\t\n\x{0B}\f\r\x{1C}-\x{1F}" => Some(|byte| matches!(byte, 9..=13 | 28..=32)),
+        _ => None,
+    };
+    if let Some(of_ascii) = of_ascii
+        && text.is_ascii()
+    {
+        let each = !text.is_empty() && text.iter().all(of_ascii);
+
+        return MaybeInt { value: i64::from(each), there: true };
+    }
+    let pattern = [br"/\A[", &class[..], br"]+\z/u"].concat();
+    let found = crate::pcre::preg_match(&pattern, &text, &mut |_| {}).map(|found| found.is_some());
+
+    MaybeInt { value: found.as_ref().map_or(0, |found| i64::from(*found)), there: found.is_ok() }
+}
+
+/// A `float` or null, as compiled code returns one.
+#[repr(C)]
+#[derive(Debug)]
+pub struct MaybeFloat {
+    pub value: f64,
+    pub there: bool,
+}
+
+/// The `float` that digits with or without a point and an exponent write, after a `+` or a `-` or none. Null for any
+/// other text and for a number past the ends of a `float`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> MaybeFloat {
+    let found = number::decimal(&text);
+
+    MaybeFloat { value: found.unwrap_or_default(), there: found.is_some() }
+}
+
 /// The `int` with zeros before it, one for each digit it has fewer than `width`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
@@ -862,6 +905,12 @@ mod text {
     /// PHP's `mb_chr`, or null where it gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_chr(code: i64, encoding: Taken) -> Option<Text> {
+        if let Ok(byte) = u8::try_from(code)
+            && byte.is_ascii()
+            && encoding[..] == *b"UTF-8"
+        {
+            return Some(Text::of_byte(byte));
+        }
         quietly(|warn| mbstring::mb_chr(code, Some(&encoding), warn)).ok().flatten().map(Text::new)
     }
 
@@ -895,6 +944,9 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
+        if let ([byte], Ok(times @ 0..=1024)) = (&text[..], usize::try_from(times)) {
+            return Text::filled(*byte, times);
+        }
         Text::new(string::str_repeat(&text, times).unwrap_or_default())
     }
 

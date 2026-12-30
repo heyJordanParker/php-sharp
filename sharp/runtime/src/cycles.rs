@@ -125,7 +125,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
         // One that looked at much and freed little waits until the program let go of much more, so all of them together
         // take no more time than the program does.
         let next = if gc_collect_cycles() < TOO_FEW {
-            (threshold + THRESHOLD_STEP).max(SEEN.get() / 2).min(THRESHOLD_MOST)
+            (threshold + THRESHOLD_STEP).max(SEEN.get()).min(THRESHOLD_MOST)
         } else {
             threshold.saturating_sub(THRESHOLD_STEP).max(THRESHOLD_LEAST)
         };

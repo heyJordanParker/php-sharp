@@ -9,9 +9,12 @@ public static class Int
     public static Result<int, ParseError> parse(string text, int radix = 10)
     {
         Int.checkRadix(radix, "Int.parse");
-        if (Int.read(text, radix) is int number) {
-            return Result.Ok(number);
-        }
+
+        return Int.read(text, radix) is int number ? Result.Ok(number) : Int.refused(text, radix);
+    }
+
+    private static Result<int, ParseError> refused(string text, int radix)
+    {
         const base = radix == 10 ? "" : ` in base ${radix}`;
         let problem = `Int.parse: "${text}" is not an int${base}`;
         if (Int.digits(text, radix) is string) {

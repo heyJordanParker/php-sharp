@@ -1,6 +1,7 @@
 use std::mem::ManuallyDrop;
 
 use sharp_runtime::Scalar;
+use sharp_runtime::builtin::sharp_float_read;
 use sharp_runtime::builtin::sharp_int_padded;
 use sharp_runtime::builtin::sharp_int_read;
 use sharp_runtime::number::intval;
@@ -136,4 +137,20 @@ fn an_int_is_read_from_its_digits_alone_and_padded_with_zeros() {
         assert_eq!(*sharp_int_padded(value, width), *expected.as_bytes());
     }
     assert_eq!(sharp_int_padded(1, 100).len(), 100);
+}
+
+#[test]
+fn a_float_is_read_from_digits_alone() {
+    let read = |text: &str| {
+        let found = sharp_float_read(ManuallyDrop::new(Text::copied(text.as_bytes())));
+
+        found.there.then_some(found.value)
+    };
+
+    for (text, value) in [("0", 0.0), ("1.5", 1.5), ("-.5", -0.5), ("+12e3", 12000.0), ("1.25E-2", 0.0125)] {
+        assert_eq!(read(text), Some(value), "{text}");
+    }
+    for text in ["", "-", ".", "1.", "1e", "1e+", " 1", "1 ", "1.5x", "inf", "NaN", "1e400", "0x1", "1_000"] {
+        assert_eq!(read(text), None, "{text}");
+    }
 }

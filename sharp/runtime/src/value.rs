@@ -948,6 +948,15 @@ impl Text {
         }
     }
 
+    /// A text of the byte, `length` times.
+    pub(crate) fn filled(byte: u8, length: usize) -> Self {
+        // SAFETY: the room takes the bytes.
+        let write = |room: *mut u8| unsafe { room.write_bytes(byte, length) };
+
+        // SAFETY: each of the bytes is written.
+        unsafe { Self::inline(length, write) }
+    }
+
     /// A text of each byte changed by `change`.
     #[must_use]
     pub fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
@@ -1077,6 +1086,15 @@ impl Text {
         }
     }
 
+    /// Whether a short text of no other holder takes the same memory with this many bytes.
+    #[inline]
+    fn has_room_to(&self, length: usize) -> bool {
+        length <= UNKEPT
+            && length <= self.len().next_multiple_of(WORD)
+            && self.holders() == 1
+            && std::ptr::eq(self.0.header().table.get(), &raw const INLINE)
+    }
+
     /// Adds the bytes `write` writes at the end, `more` in number. No other holder sees the change.
     ///
     /// # Safety
@@ -1085,11 +1103,23 @@ impl Text {
     unsafe fn append(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
         let length = self.len() + more;
         if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
+            if self.has_room_to(length) {
+                // SAFETY: the text has its own bytes, and room for the rest.
+                let object = unsafe { self.0.0.cast::<Object<Bytes>>().as_mut() };
+                // SAFETY: as above.
+                write(unsafe { object.body.start.add(object.body.length) }.as_ptr());
+                object.body.length = length;
+                return;
+            }
             if length <= VIEWED {
                 let held: &[u8] = self;
                 let both = |room: *mut u8| {
-                    // SAFETY: the room takes the held bytes and `more` after them.
-                    unsafe { room.copy_from_nonoverlapping(held.as_ptr(), held.len()) };
+                    for from in (0..held.len()).step_by(WORD) {
+                        // SAFETY: the room takes the held bytes and goes on to a whole word.
+                        let at = unsafe { room.add(from) };
+                        // SAFETY: as above.
+                        unsafe { at.cast::<[u8; WORD]>().write(word_bytes(word_of(held, from))) };
+                    }
                     // SAFETY: as above.
                     write(unsafe { room.add(held.len()) });
                 };
