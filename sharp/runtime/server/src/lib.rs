@@ -817,7 +817,7 @@ struct Peer {
 /// the connection and of its requests goes through.
 struct Transport {
     stream: TcpStream,
-    tls: Option<Mutex<ServerConnection>>,
+    tls: Option<Box<Mutex<ServerConnection>>>,
 }
 
 /// A tokio socket as `std::io` reads and writes it, each without waiting: `WouldBlock` when it isn't ready.
@@ -1482,6 +1482,15 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
     }
 }
 
+/// The room a read of a connection has.
+const READ: usize = 16 * 1024;
+
+thread_local! {
+    /// The buffers of the connections the thread serves that wait for a request, which the next one to read takes. A
+    /// connection that waits holds none, so many of them take little memory.
+    static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Reads what the transport holds into `buffer`, once it holds anything: 0 when the peer closed it. Over TLS, it reads
 /// records into the session, writes what the session answers, as the handshake's messages, and gives its plaintext; a
 /// peer that sends no TLS, or breaks it, gets the session's alert and an `InvalidData` error.
@@ -1497,13 +1506,24 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
                 read
             }
             None => {
-                buffer.reserve(16 * 1024);
+                if buffer.capacity() == 0 {
+                    *buffer = BUFFERS.with_borrow_mut(Vec::pop).unwrap_or_default();
+                }
+                buffer.reserve(READ);
                 stream.try_read_buf(buffer)
             }
         };
         match read {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             read => return read,
+        }
+        if buffer.is_empty() && buffer.capacity() <= 2 * READ {
+            let given = std::mem::take(buffer);
+            BUFFERS.with_borrow_mut(|buffers| {
+                if buffers.len() < 4 {
+                    buffers.push(given);
+                }
+            });
         }
         let Some(session) = &transport.tls else {
             stream.readable().await?;
@@ -1576,10 +1596,22 @@ async fn write_all(transport: &Transport, bytes: &[u8]) -> std::io::Result<()> {
     let rate = &settings().min_response_data_rate;
     if let Some(session) = &transport.tls {
         lock(session).writer().write_all(bytes)?;
-        return write_session(&transport.stream, session, Some(rate)).await;
+        return Box::pin(write_session(&transport.stream, session, Some(rate))).await;
+    }
+    let mut left = bytes;
+    // The socket mostly takes a response at once, which needs no timer.
+    while !left.is_empty() {
+        match transport.stream.try_write(left) {
+            Ok(written) => left = &left[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => return Err(error),
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
     }
     let deadline = rate.deadline(tokio::time::Instant::now(), bytes.len());
-    match tokio::time::timeout_at(deadline, write_each(&transport.stream, bytes)).await {
+    match Box::pin(tokio::time::timeout_at(deadline, write_each(&transport.stream, left))).await {
         Ok(written) => written,
         Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
     }
@@ -1998,6 +2030,30 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
     }
 }
 
+/// The transport of a connection once its TLS handshake is done, or none for one that ended, as an HTTP/2 connection has
+/// that was served here.
+async fn secured(
+    stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    peer: &Peer,
+    generation: &Arc<Generation>,
+) -> std::io::Result<Option<Transport>> {
+    let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
+    let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+        return Ok(None);
+    };
+    let accepted = accepted?;
+    if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
+        return http2(accepted, peer, generation).await.map(|()| None);
+    }
+    let (stream, mut session) = accepted.into_inner();
+    // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the connection
+    // writes them.
+    session.set_buffer_limit(None);
+
+    Ok(Some(Transport { stream, tls: Some(Box::new(Mutex::new(session))) }))
+}
+
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
@@ -2013,25 +2069,15 @@ async fn connection(
     peer: &Peer,
     generation: &Arc<Generation>,
 ) -> std::io::Result<()> {
+    // What only a TLS connection waits for has memory of its own, so a plain one, which mostly waits, holds little.
     let transport = match tls {
-        Some(config) => {
-            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
-                return Ok(());
-            };
-            let accepted = accepted?;
-            if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
-                return http2(accepted, peer, generation).await;
-            }
-            let (stream, mut session) = accepted.into_inner();
-            // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
-            // connection writes them.
-            session.set_buffer_limit(None);
-            Transport { stream, tls: Some(Mutex::new(session)) }
-        }
+        Some(config) => match Box::pin(secured(stream, config, peer, generation)).await? {
+            Some(transport) => transport,
+            None => return Ok(()),
+        },
         None => Transport { stream, tls: None },
     };
-    let mut buffer = Vec::with_capacity(16 * 1024);
+    let mut buffer = Vec::new();
     let mut head = Head {
         method: 0..0,
         target: 0..0,
