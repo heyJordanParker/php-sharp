@@ -715,6 +715,13 @@ pub enum Expression {
     SetElement(Box<Place>, Box<Expression>, Box<Expression>),
     /// The element of the list at the index as a `T?` of the type, null for an index the list does not have.
     Find(Box<Expression>, Box<Expression>, Type),
+    /// Moves the place in the local to the first entry of the `Map` or the `Set` at it or after it, and gives whether
+    /// there is one.
+    NextEntry(Box<Expression>, Local),
+    /// The key of the entry at the place the local holds, which [`Expression::NextEntry`] found.
+    EntryKey(Box<Expression>, Local, Type),
+    /// The value of the entry at the place, as [`Expression::EntryKey`] gives its key.
+    EntryValue(Box<Expression>, Local, Type),
     /// Null, as a value of the type.
     Null(Type),
     /// The value, which is not null, as a `T?` that is not counted.

@@ -3196,6 +3196,78 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(value.unwrap_or(new))
     }
 
+    /// Moves the local to the first entry at the place it holds or after it, and gives whether there is one.
+    fn next_entry(
+        &mut self,
+        table: &'body Expression,
+        place: Local,
+    ) -> Result<IntValue<'context>, Failure> {
+        const GONE: u64 = u32::MAX as u64 - 1;
+
+        let integer = self.context.i64_type();
+        let (entries, count) = self.entries(table)?;
+        let first = self.load(place.0)?.into_int_value();
+        let before = self.current()?;
+        let (looks, reads, passes, done) =
+            (self.block("looks"), self.block("reads"), self.block("passes"), self.block("done"));
+        self.builder.build_unconditional_branch(looks)?;
+        self.builder.position_at_end(looks);
+        let at = self.builder.build_phi(integer, "")?;
+        let here = at.as_basic_value().into_int_value();
+        let there = self.builder.build_int_compare(IntPredicate::ULT, here, count, "")?;
+        self.builder.build_conditional_branch(there, reads, done)?;
+        self.builder.position_at_end(reads);
+        let layout = layouts::entry(self.context);
+        // SAFETY: the place is one the table has.
+        let entry = unsafe { self.builder.build_in_bounds_gep(layout, entries, &[here], "")? };
+        let next = self.builder.build_struct_gep(layout, entry, 3, "")?;
+        let half = self.context.i32_type();
+        let next = self.builder.build_load(half, next, "")?.into_int_value();
+        let gone = self.builder.build_int_compare(IntPredicate::EQ, next, half.const_int(GONE, false), "")?;
+        self.expect_not(gone, passes, done)?;
+        self.builder.position_at_end(passes);
+        let after = self.builder.build_int_nuw_add(here, integer.const_int(1, false), "")?;
+        self.builder.build_unconditional_branch(looks)?;
+        at.add_incoming(&[(&first, before), (&after, passes)]);
+        self.builder.position_at_end(done);
+        self.builder.build_store(self.locals[place.0], here)?;
+
+        Ok(there)
+    }
+
+    /// The key, or the value, of the entry at the place the local holds, which the table goes on holding.
+    fn entry_part(
+        &mut self,
+        table: &'body Expression,
+        place: Local,
+        kind: Type,
+        is_key: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (entries, _) = self.entries(table)?;
+        let at = self.load(place.0)?.into_int_value();
+        let layout = layouts::entry(self.context);
+        // SAFETY: the place is one the table has.
+        let entry = unsafe { self.builder.build_in_bounds_gep(layout, entries, &[at], "")? };
+        let slot = self.builder.build_struct_gep(layout, entry, u32::from(is_key), "")?;
+
+        Ok(self.builder.build_load(value_type(self.context, kind), slot, "")?)
+    }
+
+    /// Where the entries of a table that a local of the loop holds are, and how many places they take.
+    fn entries(
+        &mut self,
+        table: &'body Expression,
+    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+        let table = self.borrowed(table)?.into_pointer_value();
+        let layout = layouts::keyed(self.context);
+        let start = self.builder.build_struct_gep(layout, table, 3, "")?;
+        let start = self.builder.build_load(self.context.ptr_type(AddressSpace::default()), start, "")?;
+        let count = self.builder.build_struct_gep(layout, table, 4, "")?;
+        let count = self.builder.build_load(self.context.i64_type(), count, "")?;
+
+        Ok((start.into_pointer_value(), count.into_int_value()))
+    }
+
     fn remove(
         &mut self,
         place: &'body Place,
@@ -3855,6 +3927,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.let_go(table, lent)?;
                 length.into()
             }
+            Expression::NextEntry(table, place) => self.next_entry(table, *place)?.into(),
+            Expression::EntryKey(table, place, kind) => {
+                let key = self.entry_part(table, *place, *kind, true)?;
+                self.retain(key)?;
+                key
+            }
+            Expression::EntryValue(table, place, kind) => {
+                let value = self.entry_part(table, *place, *kind, false)?;
+                self.retain(value)?;
+                value
+            }
             Expression::Keys(table, kind) => {
                 let (table, lent) = self.lend_beside(table, &[], false)?;
                 let keys = if *kind == Type::Mixed {
@@ -4464,6 +4547,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 phi.as_basic_value()
             }
+            Expression::EntryKey(table, place, kind) => self.entry_part(table, *place, *kind, true)?,
+            Expression::EntryValue(table, place, kind) => self.entry_part(table, *place, *kind, false)?,
             // A text the source writes, the statics of a class and null have no count to take.
             _ => self.value(expression)?,
         })

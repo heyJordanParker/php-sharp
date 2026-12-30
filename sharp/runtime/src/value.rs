@@ -1652,6 +1652,17 @@ pub(crate) struct Entry {
 
 const _: () = assert!(size_of::<Entry>() == 32, "an entry is as large as PHP's");
 
+pub const ENTRY: Layout = Layout {
+    name: "Map's entry",
+    offsets: &[
+        offset_of!(Entry, value),
+        offset_of!(Entry, word),
+        offset_of!(Entry, mark),
+        offset_of!(Entry, next),
+    ],
+    size: Some(size_of::<Entry>()),
+};
+
 /// The bit of an entry's mark that says its key is a `string`.
 const TEXT_KEY: u32 = 1 << 31;
 
@@ -1806,6 +1817,8 @@ struct Entries {
     counted: bool,
     /// Whether each slot holds a PHP value of any type, whose own tag says whether it is counted.
     mixed: bool,
+    /// Whether every bit of a hash picks its chain, as [`chain_of`] says.
+    mixes: bool,
     /// The key PHP's `$array[] =` takes next.
     next: i64,
     /// The place in `listed` PHP's internal pointer stands at or before, or all of them once it passed the last.
@@ -1818,17 +1831,27 @@ pub const KEYED: Layout = Layout {
         offset_of!(Object<Entries>, header.holders),
         offset_of!(Object<Entries>, header.table),
         offset_of!(Object<Entries>, body.length),
+        offset_of!(Object<Entries>, body.listed.start),
+        offset_of!(Object<Entries>, body.listed.length),
     ],
     size: None,
 };
 
-/// The chain of `chains`, none or a power of two of them past one, that a hash is in: the top bits of its product with
-/// 2^64 divided by the golden ratio, which every bit of the hash reaches. It is Fibonacci hashing, as the Linux kernel's
-/// `hash_64` does it.
+/// The chain of `chains`, none or a power of two of them past one, that a hash is in. Its low bits say which, as PHP's
+/// do, so the numbers most keys are, one after another, each have a chain of their own, side by side. Where keys end
+/// alike the table `mixes`: it takes the top bits of the hash's product with 2^64 divided by the golden ratio, which
+/// every bit of the hash reaches. It is Fibonacci hashing, as the Linux kernel's `hash_64` does it.
 #[inline]
-fn chain_of(hash: u64, chains: usize) -> usize {
-    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+fn chain_of(hash: u64, chains: usize, mixes: bool) -> usize {
+    if mixes {
+        return hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize;
+    }
+
+    hash as usize & chains.wrapping_sub(1)
 }
+
+/// The steps along one chain from which a table mixes its keys' hashes.
+const LONGEST: usize = 16;
 
 impl Entries {
     /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
@@ -1844,27 +1867,38 @@ impl Entries {
     /// The chain a hash is in, when the table has any.
     #[inline]
     fn chain(&self, hash: u64) -> usize {
-        chain_of(hash, self.heads.len())
+        chain_of(hash, self.heads.len(), self.mixes)
     }
 
     #[inline]
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
-        let mut place = *self.heads.get(self.chain(hash))?;
+        self.look(hash, key).0
+    }
+
+    /// The place of the key, and how many entries of other keys stand before it in its chain.
+    #[inline]
+    fn look(&self, hash: u64, key: &Key) -> (Option<usize>, usize) {
+        let mut steps = 0;
+        let Some(&(mut place)) = self.heads.get(self.chain(hash)) else {
+            return (None, steps);
+        };
         while place != END {
             let entry = &self.listed[place as usize];
             if entry.is(hash, key) {
-                return Some(place as usize);
+                return (Some(place as usize), steps);
             }
             place = entry.next;
+            steps += 1;
         }
 
-        None
+        (None, steps)
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
-        if let Some(place) = self.place(hash, &key) {
+        let (found, steps) = self.look(hash, &key);
+        if let Some(place) = found {
             if crate::mixed::written_through(self.listed[place].value, value) {
                 return false;
             }
@@ -1880,6 +1914,9 @@ impl Entries {
         }
         if self.listed.len() == self.heads.len() {
             self.make_room();
+        } else if steps >= LONGEST && !self.mixes {
+            self.mixes = true;
+            self.chain_again();
         }
         let chain = self.chain(hash);
         let place = self.listed.len();
@@ -1903,11 +1940,16 @@ impl Entries {
             self.heads.resize(room, END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
+        self.chain_again();
+    }
+
+    /// Puts each entry in the chain its hash picks now.
+    fn chain_again(&mut self) {
         self.heads.fill(END);
-        let chains = self.heads.len();
+        let (chains, mixes) = (self.heads.len(), self.mixes);
         for (place, entry) in self.listed.iter_mut().enumerate() {
             if !entry.is_gone() {
-                let head = &mut self.heads[chain_of(entry.chained(), chains)];
+                let head = &mut self.heads[chain_of(entry.chained(), chains, mixes)];
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -1989,6 +2031,7 @@ impl Clone for Entries {
             heads: self.heads.clone(),
             counted: self.counted,
             mixed: self.mixed,
+            mixes: self.mixes,
             next: self.next,
         }
     }
@@ -2477,6 +2520,7 @@ impl Keyed {
             heads: Vec::new(),
             counted,
             mixed: false,
+            mixes: false,
             next: i64::MIN,
             cursor: 0,
         }))

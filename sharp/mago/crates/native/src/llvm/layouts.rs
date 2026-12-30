@@ -23,13 +23,14 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     let (_, machine) = super::machine()?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
-    let objects: [(&'static str, BasicTypeEnum<'_>); 10] = [
+    let objects: [(&'static str, BasicTypeEnum<'_>); 11] = [
         ("header", header(&context).into()),
         ("table", table(&context).into()),
         ("handles", handles(&context).into()),
         ("string", string(&context).into()),
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
+        ("Map's entry", entry(&context).into()),
         ("Map value's slot", slot(&context)),
         ("Any", any(&context).into()),
         ("exception's text", text(&context).into()),
@@ -108,11 +109,21 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
     context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()], false)
 }
 
-/// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries.
+/// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries, where they are, and how many
+/// places they take, those of the removed ones among them.
 pub(super) fn keyed(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), context.ptr_type(AddressSpace::default()).into(), integer.into()], false)
+    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()], false)
+}
+
+/// An entry of a `Map` or a `Set`: its value's slot, the word of its key, what the word is, and the entry after it in
+/// its chain.
+pub(super) fn entry(context: &Context) -> StructType<'_> {
+    let half = context.i32_type();
+
+    context.struct_type(&[slot(context), context.i64_type().into(), half.into(), half.into()], false)
 }
 
 /// The bytes compiled code writes a value of a `Map` in.

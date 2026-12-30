@@ -8638,6 +8638,29 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
+        if let Some((key, value)) = table.filter(|(key, _)| *key != Type::Mixed) {
+            body.scopes.push(HashMap::default());
+            // The loop holds the table, so a write in it goes to a copy.
+            let text = key == Type::Text;
+            let values = value.map_or(mir::Element::Word, Type::element);
+            let map = body.temporary(Type::Table { text, values });
+            written.push(mir::Statement::Set(map, self.expression(body, each.expression)?));
+            let place = body.temporary(Type::Int);
+            let mut values = vec![(key, mir::Expression::EntryKey(read(map), place, key))];
+            values.extend(value.map(|value| (value, mir::Expression::EntryValue(read(map), place, value))));
+            let mut turn = Vec::new();
+            self.bind(body, each, values, &mut turn)?;
+            turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
+            body.scopes.pop();
+            written.push(mir::Statement::Set(place, mir::Expression::Int(0)));
+            let next =
+                mir::Expression::Binary(mir::Binary::Add, Type::Int, read(place), Box::new(mir::Expression::Int(1)));
+            let step = vec![mir::Statement::Set(place, next)];
+            let condition = mir::Expression::NextEntry(read(map), place);
+            written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
+
+            return Ok(());
+        }
         body.scopes.push(HashMap::default());
         let mut before = Vec::new();
         // A `Map` that holds null gives no `List` of its values, so each is read by its key.

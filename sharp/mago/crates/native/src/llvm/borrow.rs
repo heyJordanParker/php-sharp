@@ -116,6 +116,7 @@ impl<'program> Lender<'program> {
             Expression::Index(list, index, _) => {
                 self.keeps(list, &|local| holds(local) && (self.stays(local) || !writes(index, local)))
             }
+            Expression::EntryKey(table, ..) | Expression::EntryValue(table, ..) => self.keeps(table, holds),
             Expression::Assign(local, _) => self.stays(*local),
             Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, holds),
             Expression::Conditional(_, then, otherwise) => self.keeps(then, holds) && self.keeps(otherwise, holds),
@@ -288,6 +289,7 @@ pub(super) fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
             found(*local);
         }
         Node::Expression(Expression::TypedJson(_, _, read)) => found(*read),
+        Node::Expression(Expression::NextEntry(_, place)) => found(*place),
         Node::Expression(Expression::Parsed(_, _, read, problems)) => {
             found(*read);
             found(*problems);
@@ -377,7 +379,11 @@ impl Uses {
             }
             let mut name = |local: Local| uses.spans[local.0].get_or_insert((place, place)).1 = place;
             if let Node::Expression(
-                Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _),
+                Expression::Local(local)
+                | Expression::Valid(local)
+                | Expression::Current(local, _)
+                | Expression::EntryKey(_, local, _)
+                | Expression::EntryValue(_, local, _),
             ) = node
             {
                 name(*local);
@@ -905,6 +911,9 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
         | Expression::Keys(value, _)
+        | Expression::NextEntry(value, _)
+        | Expression::EntryKey(value, ..)
+        | Expression::EntryValue(value, ..)
         | Expression::Values(value, _)
         | Expression::Count(value)
         | Expression::At(_, value)
