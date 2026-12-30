@@ -97,6 +97,8 @@ public class Counted
 
     public bool shelved(Shelf shelf) => shelf[0]; // expect: invalid-return-statement
 
+    public string largest() => global.PHP_INT_MAX; // expect: invalid-return-statement
+
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
 }
 

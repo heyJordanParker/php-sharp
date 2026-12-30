@@ -19,6 +19,7 @@ use mago_hash::HashMap;
 use std::collections::BTreeMap;
 
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::ttype::union::TUnion;
 use mago_syntax::cst::NodeKind;
 use mago_word::Word;
 
@@ -97,6 +98,8 @@ struct Checker<'tables> {
     prelude: &'tables CodebaseMetadata,
     /// The classes taken from the prelude, by their name there.
     outside: HashMap<u32, Word>,
+    /// The prelude's constants, decoded when code first reads one.
+    constants: Option<HashMap<Word, TUnion>>,
     /// What a parameter left out of a call stands for.
     defaults: HashMap<(u32, u32), TypeId>,
     tables: &'tables mut Tables,
@@ -147,6 +150,7 @@ pub fn check(tables: &mut Tables) -> Report {
     let mut checker = Checker {
         prelude: &prelude,
         outside: HashMap::default(),
+        constants: None,
         defaults: HashMap::default(),
         tables,
         declarations,
@@ -2142,7 +2146,9 @@ impl Checker<'_> {
             return ANY;
         };
         if self.global(before) {
-            return self.unknown("a global constant");
+            let called = self.name(after);
+
+            return self.outside_constant(called).unwrap_or_else(|| self.unknown("a constant nothing declares"));
         }
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);

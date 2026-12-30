@@ -259,6 +259,23 @@ impl Checker<'_> {
         number
     }
 
+    /// The type of the constant `called` that no class holds, as the prelude declares it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the constants this binary embeds do not decode.
+    pub(super) fn outside_constant(&mut self, called: Name) -> Option<TypeId> {
+        let constants = self.constants.get_or_insert_with(|| {
+            let all: Vec<(Word, TUnion)> = mago_codex::metadata::decode_part(mago_prelude::ENCODED_CONSTANTS)
+                .expect("the embedded constants decode");
+
+            all.into_iter().collect()
+        });
+        let value = constants.get(&word(self.tables.names.text(called)))?.clone();
+
+        Some(self.union(&value, Scope { class: 0, member: u32::MAX }))
+    }
+
     fn union(&mut self, of: &TUnion, scope: Scope) -> TypeId {
         of.types.iter().fold(NEVER, |all, one| {
             let one = self.atom(one, scope);

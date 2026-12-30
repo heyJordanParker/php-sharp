@@ -45,6 +45,10 @@ pub const ENCODED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin
 #[allow(clippy::large_include_file)]
 pub const ENCODED_ENTRIES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude-entries.bin"));
 
+/// Each constant no class holds that [`ENCODED`]'s codebase has, with its type, as a codebase part.
+#[allow(clippy::large_include_file)]
+pub const ENCODED_CONSTANTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude-constants.bin"));
+
 impl Prelude {
     /// Decodes a prelude from a byte slice.
     ///
