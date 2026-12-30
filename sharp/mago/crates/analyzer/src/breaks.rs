@@ -79,9 +79,10 @@ impl Break {
     }
 }
 
-/// `source` with every one of `breaks`, of which the one `picked` names is made while the program runs: a method with a
-/// break runs its body with the break when `picked`, an expression, gives the break's number, and as written otherwise.
-/// The breaks of one body stand next to each other in `breaks`, as [`breaks`] lists them.
+/// `source` with every one of `breaks`, each made only when `picked` gives its number.
+///
+/// A method with a break runs its body with the break when `picked`, an expression, gives the break's number, and as
+/// written otherwise. The breaks of one body stand next to each other in `breaks`, as [`breaks`] lists them.
 #[must_use]
 pub fn together(source: &[u8], breaks: &[(usize, &Break)], picked: &str) -> Vec<u8> {
     let mut built = source.to_vec();
