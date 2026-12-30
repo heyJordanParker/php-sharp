@@ -110,7 +110,7 @@ struct Checker<'tables> {
     prelude: CodebaseMetadata,
     plain: &'tables dyn load::Plain,
     /// The plain PHP classes looked for.
-    tried: HashSet<Vec<u8>>,
+    tried: mago_hash::HashSet<Vec<u8>>,
     functions_loaded: bool,
     /// The classes taken from the prelude, by their name there.
     outside: HashMap<u32, Word>,
@@ -176,7 +176,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     let mut checker = Checker {
         prelude,
         plain,
-        tried: HashSet::default(),
+        tried: mago_hash::HashSet::default(),
         functions_loaded: false,
         outside: HashMap::default(),
         tuples: Vec::new(),

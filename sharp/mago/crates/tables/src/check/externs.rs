@@ -37,8 +37,11 @@ impl Checker<'_> {
         let mut declared = HashSet::default();
         let mut namespaces: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         for (_, at) in lines {
-            if let Some(name) = self.child(at, NodeKind::ExternNamespaced) {
-                self.extern_namespace(at, name, &mut namespaces);
+            // `extern namespace` alone names two things: the namespace and what it is given for.
+            let named: Vec<At> =
+                self.parts(at).into_iter().filter(|&part| self.kind(part) == NodeKind::Identifier).collect();
+            if let [target, name] = named[..] {
+                self.extern_namespace(at, target, name, &mut namespaces);
                 continue;
             }
             let Some(line) = self.line(at) else {
@@ -162,12 +165,7 @@ impl Checker<'_> {
 
     /// `extern namespace` names a library's class or function of PHP's root namespace, and gives its folder a
     /// namespace, which no other line gives another folder.
-    fn extern_namespace(&mut self, at: At, namespaced: At, given: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-        let (Some(target), Some(name)) =
-            (self.child(at, NodeKind::Identifier), self.child(namespaced, NodeKind::Identifier))
-        else {
-            return;
-        };
+    fn extern_namespace(&mut self, at: At, target: At, name: At, given: &mut Vec<(Vec<u8>, Vec<u8>)>) {
         let namespace = self.text(self.name(target)).to_vec();
         // The name is written as the library declares it, whatever the file's namespace makes of it.
         let name = self.text(self.name(name)).to_vec();

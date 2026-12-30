@@ -54,7 +54,7 @@ impl Checker<'_> {
             }
             read.extend(found);
         }
-        self.take(read);
+        self.take_in(read);
     }
 
     /// Takes in the functions Composer loads on each request, once.
@@ -66,10 +66,10 @@ impl Checker<'_> {
         for file in self.plain.functions() {
             read.extend(scan(&file));
         }
-        self.take(read);
+        self.take_in(read);
     }
 
-    fn take(&mut self, read: CodebaseMetadata) {
+    fn take_in(&mut self, read: CodebaseMetadata) {
         if read.class_likes.is_empty() && read.function_likes.is_empty() && read.constants.is_empty() {
             return;
         }
