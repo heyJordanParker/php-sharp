@@ -20,8 +20,6 @@ public struct BigInteger : string
             ? global.bccomp(a, b, scale)
             : throw new ArgumentException(`BigInteger: ${a} and ${b} are not numbers`);
 
-    private static BigInteger from(Number number) => new BigInteger(number.value);
-
     public string value => this.digits;
 
     public static Result<BigInteger, ParseError> parse(string text) =>
@@ -31,25 +29,25 @@ public struct BigInteger : string
 
     private static BigInteger? read(string text) =>
         global.preg_match("/\\A[+-]?[0-9]+\\z/", text) == 1 && global.is_numeric(text)
-            ? BigInteger.from(new Number(text))
+            ? new BigInteger(new Number(text).value)
             : null;
 
-    public static BigInteger of(int value) => BigInteger.from(new Number(value));
+    public static BigInteger of(int value) => new BigInteger(new Number(value).value);
 
     public static BigInteger operator +(BigInteger a, BigInteger b) =>
-        BigInteger.from(BigInteger.numberOf(a.digits).add(BigInteger.numberOf(b.digits)));
+        new BigInteger(BigInteger.numberOf(a.digits).add(BigInteger.numberOf(b.digits)).value);
 
     public static BigInteger operator -(BigInteger a, BigInteger b) =>
-        BigInteger.from(BigInteger.numberOf(a.digits).sub(BigInteger.numberOf(b.digits)));
+        new BigInteger(BigInteger.numberOf(a.digits).sub(BigInteger.numberOf(b.digits)).value);
 
     public static BigInteger operator *(BigInteger a, BigInteger b) =>
-        BigInteger.from(BigInteger.numberOf(a.digits).mul(BigInteger.numberOf(b.digits)));
+        new BigInteger(BigInteger.numberOf(a.digits).mul(BigInteger.numberOf(b.digits)).value);
 
     public static BigInteger operator /(BigInteger a, BigInteger b) =>
-        BigInteger.from(BigInteger.numberOf(a.digits).div(BigInteger.numberOf(b.digits), 0));
+        new BigInteger(BigInteger.numberOf(a.digits).div(BigInteger.numberOf(b.digits), 0).value);
 
     public static BigInteger operator %(BigInteger a, BigInteger b) =>
-        BigInteger.from(BigInteger.numberOf(a.digits).mod(BigInteger.numberOf(b.digits), 0));
+        new BigInteger(BigInteger.numberOf(a.digits).mod(BigInteger.numberOf(b.digits), 0).value);
 
     public static int operator <=>(BigInteger a, BigInteger b) =>
         a.digits == b.digits ? 0 : BigInteger.compared(a.digits, b.digits, 0);
@@ -63,7 +61,7 @@ public struct BigInteger : string
             ? throw new OverflowException(
                 `BigInteger.pow: ${exponent} is a negative exponent, and an integer raised to it is no integer`,
             )
-            : BigInteger.from(this.number.pow(exponent));
+            : new BigInteger(this.number.pow(exponent).value);
 
     public string toString(int radix = 10)
     {

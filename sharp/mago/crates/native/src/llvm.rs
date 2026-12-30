@@ -76,6 +76,7 @@ mod borrow;
 mod choose;
 mod coroutine;
 mod cycles;
+mod decimal;
 mod declared;
 mod facts;
 mod goto;
@@ -84,6 +85,7 @@ mod known;
 mod layouts;
 mod letters;
 mod loops;
+mod made;
 mod parse;
 mod ready;
 mod trace;
@@ -4735,8 +4737,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         given.iter().map(|argument| argument.get_type().into()).collect();
                     let signature = value_type(self.context, *returns).fn_type(&parameters, false);
-                    self.module.add_function(symbol, signature, None)
+                    let function = self.module.add_function(symbol, signature, None);
+                    self.describe_number(symbol, function);
+
+                    function
                 });
+                if symbol.starts_with("sharp_decimal_") {
+                    let answer = self.of_numbers(symbol, &arguments, |writer| {
+                        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(arguments.len());
+                        for &argument in &arguments {
+                            passed.push(if is_mixed(argument) {
+                                writer.array(argument.get_type(), &[argument])?.into()
+                            } else {
+                                argument.into()
+                            });
+                        }
+                        let call = writer.builder.build_call(function, &passed, "")?;
+
+                        call.try_as_basic_value().basic().ok_or(Failure::new("a number's function gives nothing"))
+                    })?;
+                    for argument in held {
+                        self.release(argument)?;
+                    }
+                    return Ok(Some(answer));
+                }
                 let passed: Vec<BasicMetadataValueEnum<'context>> = given.iter().copied().map(Into::into).collect();
                 let call = self.builder.build_call(function, &passed, "")?;
                 for argument in held {
@@ -5824,6 +5848,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         constructor: usize,
         arguments: &'body [Expression],
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(made) = self.made_here(class, constructor, arguments)? {
+            return Ok(made);
+        }
         let object = self.allocate(class)?;
         if self.declared[class.0].exception.is_some() {
             self.describe(object, Exception::tag_of(class), &self.declared[class.0].name)?;

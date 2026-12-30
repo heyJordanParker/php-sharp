@@ -19,8 +19,6 @@ public struct Decimal : string
             ? global.bccomp(a, b, scale)
             : throw new ArgumentException(`Decimal: ${a} and ${b} are not numbers`);
 
-    private static Decimal from(Number number) => new Decimal(number.value);
-
     private static string trimmed(string text) =>
         global.str_contains(text, ".") ? global.rtrim(global.rtrim(text, "0"), ".") : text;
 
@@ -33,21 +31,21 @@ public struct Decimal : string
 
     private static Decimal? read(string text) =>
         global.preg_match("/\\A[+-]?[0-9]+(?:\\.[0-9]+)?\\z/", text) == 1 && global.is_numeric(text)
-            ? Decimal.from(new Number(text))
+            ? new Decimal(new Number(text).value)
             : null;
 
-    public static Decimal of(int value) => Decimal.from(new Number(value));
+    public static Decimal of(int value) => new Decimal(new Number(value).value);
 
     public int scale => this.number.scale;
 
     public static Decimal operator +(Decimal a, Decimal b) =>
-        Decimal.from(Decimal.numberOf(a.text).add(Decimal.numberOf(b.text)));
+        new Decimal(Decimal.numberOf(a.text).add(Decimal.numberOf(b.text)).value);
 
     public static Decimal operator -(Decimal a, Decimal b) =>
-        Decimal.from(Decimal.numberOf(a.text).sub(Decimal.numberOf(b.text)));
+        new Decimal(Decimal.numberOf(a.text).sub(Decimal.numberOf(b.text)).value);
 
     public static Decimal operator *(Decimal a, Decimal b) =>
-        Decimal.from(Decimal.numberOf(a.text).mul(Decimal.numberOf(b.text)));
+        new Decimal(Decimal.numberOf(a.text).mul(Decimal.numberOf(b.text)).value);
 
     public static int operator <=>(Decimal a, Decimal b) =>
         Decimal.trimmed(a.text) == Decimal.trimmed(b.text)
@@ -72,7 +70,7 @@ public struct Decimal : string
         const last = new Number(10).pow(-(scale + 2), scale + 2);
         const decided = exact ? quotient : negative ? quotient.sub(last) : quotient.add(last);
 
-        return Decimal.from(decided.round(scale, Decimal.phpMode(mode)));
+        return new Decimal(decided.round(scale, Decimal.phpMode(mode)).value);
     }
 
     public Decimal round(int scale, RoundingMode mode = RoundingMode.HalfEven)
@@ -81,7 +79,7 @@ public struct Decimal : string
             throw new ArgumentException(`Decimal.round takes a scale of 0 or more, and ${scale} is not one.`);
         }
 
-        return Decimal.from(this.number.round(scale, Decimal.phpMode(mode)));
+        return new Decimal(this.number.round(scale, Decimal.phpMode(mode)).value);
     }
 
     public string toString() => this.number.value;

@@ -1928,7 +1928,9 @@ impl Tables {
                 signatures: Vec::new(),
                 uses: Vec::new(),
             };
-            holds.push(held.clone());
+            // A number leads to no object, though a word of it may be the address of its digits.
+            let of_number = number::STRUCTS.contains(&instance.class.as_slice());
+            holds.push(if of_number { Vec::new() } else { held.clone() });
             if template.kind == Kind::Struct {
                 // A `lazy` property's value is one `==` leaves out: it follows from the other fields, and only one
                 // of two equal values may have read it.
