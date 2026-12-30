@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Point> points = [];
+        let x = 17;
+        for (let i = 0; i < 2000; i++) {
+            x = x * 48271 % 2147483647;
+            points.add(new Point((x % 1000) / 10.0, (x / 1000 % 1000) / 10.0));
+        }
+        List<Point> centres = [points[0], points[1], points[2], points[3], points[4]];
+        for (let round = 0; round < 20; round++) {
+            List<Point> sums = [];
+            List<int> counts = [];
+            for (let i = 0; i < centres.count(); i++) {
+                sums.add(new Point(0.0, 0.0));
+                counts.add(0);
+            }
+            for (const point of points) {
+                let nearest = 0;
+                let least = point.distance(centres[0]);
+                for (let i = 1; i < centres.count(); i++) {
+                    const distance = point.distance(centres[i]);
+                    if (distance < least) {
+                        least = distance;
+                        nearest = i;
+                    }
+                }
+                sums[nearest] = sums[nearest] + point;
+                counts[nearest] = counts[nearest] + 1;
+            }
+            for (let i = 0; i < centres.count(); i++) {
+                centres[i] = counts[i] == 0 ? centres[i] : sums[i].scaled(1.0 / counts[i]);
+            }
+        }
+        const total = centres.sumOf((centre) => centre.x + centre.y);
+        this.console.writeLine(total.format(6, ".", ""));
+
+        return ExitCode.success;
+    }
+}

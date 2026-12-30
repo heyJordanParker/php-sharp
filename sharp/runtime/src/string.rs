@@ -442,6 +442,9 @@ fn replaced(
     replacement: &[u8],
     total: &mut usize,
 ) -> Option<Vec<u8>> {
+    if replacement.len() <= length {
+        return shortened(text, found, length, replacement, total);
+    }
     let count = found.clone().count();
     *total += count;
     if count == 0 {
@@ -456,6 +459,36 @@ fn replaced(
         start = at + length;
     }
     put(rest, &text[start..]);
+
+    Some(replaced)
+}
+
+/// [`replaced`] where the text gets no longer, so the places are looked for once.
+fn shortened(
+    text: &[u8],
+    found: impl Iterator<Item = usize>,
+    length: usize,
+    replacement: &[u8],
+    total: &mut usize,
+) -> Option<Vec<u8>> {
+    let mut replaced = Vec::new();
+    let mut start = 0;
+    let mut count = 0;
+    for at in found {
+        if count == 0 {
+            replaced.reserve_exact(text.len());
+        }
+        replaced.extend_from_slice(&text[start..at]);
+        replaced.extend_from_slice(replacement);
+        start = at + length;
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    *total += count;
+    replaced.extend_from_slice(&text[start..]);
+    replaced.shrink_to_fit();
 
     Some(replaced)
 }

@@ -626,6 +626,32 @@ fn is_one(part: &Expression) -> bool {
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The byte of the text at the place, which moves to the next one.
+    pub(super) fn next_byte(
+        &mut self,
+        place: &'body Place,
+        text: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let Place::Local(local) = place else {
+            return Err(Failure::new("a walk over a text whose place is no local"));
+        };
+        let integer = self.context.i64_type();
+        let byte = self.context.i8_type();
+        let (text, lent) = self.lend_beside(text, &[], false)?;
+        let [start, length] = self.held_text(text.into_pointer_value())?;
+        let at = self.load(local.0)?.into_int_value();
+        // SAFETY: the loop goes on while the place is one of the text's.
+        let start = unsafe { self.builder.build_in_bounds_gep(byte, start.into_pointer_value(), &[at], "")? };
+        let read = self.builder.build_load(byte, start, "")?.into_int_value();
+        let next = self.builder.build_int_nsw_add(at, integer.const_int(1, false), "")?;
+        let ends = self.builder.build_int_compare(IntPredicate::EQ, next, length.into_int_value(), "")?;
+        let next = self.builder.build_select(ends, integer.const_all_ones(), next, "")?;
+        self.store(self.locals[local.0], next)?;
+        self.let_go(text, lent)?;
+
+        Ok(self.builder.build_int_z_extend(read, integer, "")?.into())
+    }
+
     /// The next character of the text at the place, which one of one byte is read as where it lies.
     pub(super) fn next_letter(
         &mut self,

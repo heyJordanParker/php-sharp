@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Claim> claims = [];
+        for (let i = 0; i < 100; i++) {
+            claims.add(i % 3 == 0 ? new Open(i % 2 == 0) : new Basic(i * 7));
+        }
+        Map<State, int> states = [:];
+        let x = 3;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            State state = State.Filed;
+            const amount = x % 700;
+            while (true) {
+                const next = match (state) {
+                    State.Filed => amount > 0 ? State.Checked : State.Refused,
+                    State.Checked => claims[x % 100].covers(amount) ? State.Paid : State.Refused,
+                    State.Paid => state,
+                    State.Refused => state,
+                };
+                if (next == state) {
+                    break;
+                }
+                state = next;
+            }
+            states[state] = (states[state] ?? 0) + 1;
+        }
+        this.console.writeLine(`${states[State.Paid] ?? 0} ${states[State.Refused] ?? 0} ${states.count()}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,12 +1,66 @@
 //! ext/standard's CSV: `file.c`'s `php_fgetcsv` and `php_fputcsv`.
 
 use memchr::memchr;
+use memchr::memchr2;
+
+use crate::value::Text;
 
 /// PHP's `str_getcsv`: the fields of one record, `escape` being `None` for PHP's `""`. An empty record is one field
 /// that is `None`, as PHP answers `[null]`.
 #[must_use]
 pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<Option<Vec<u8>>> {
     record(text.to_vec(), delimiter, enclosure, escape, &mut || None)
+}
+
+/// [`str_getcsv`] with no escape, of a line whose cells each start with their text or their enclosure and end with it, as
+/// programs write them. None for any other text.
+#[must_use]
+pub fn plain(line: &[u8], delimiter: u8, enclosure: u8) -> Option<Vec<Text>> {
+    if line.is_empty() || delimiter == enclosure || memchr2(b'\r', b'\n', line).is_some() {
+        return None;
+    }
+    let mut cells = Vec::with_capacity(4);
+    let mut rest = line;
+    loop {
+        let after = match rest {
+            [first, held @ ..] if *first == enclosure => {
+                let mut end = memchr(enclosure, held)?;
+                let mut doubled = 0;
+                while held.get(end + 1) == Some(&enclosure) {
+                    doubled += 1;
+                    end += 2 + memchr(enclosure, &held[end + 2..])?;
+                }
+                cells.push(if doubled == 0 {
+                    Text::copied(&held[..end])
+                } else {
+                    let mut cell = Vec::with_capacity(end);
+                    let mut is_second = false;
+                    for &byte in &held[..end] {
+                        is_second = byte == enclosure && !is_second;
+                        if !is_second {
+                            cell.push(byte);
+                        }
+                    }
+
+                    Text::copied(&cell)
+                });
+
+                &held[end + 1..]
+            }
+            [first, ..] if space(*first) => return None,
+            _ => {
+                let end = memchr(delimiter, rest).unwrap_or(rest.len());
+                cells.push(Text::copied(&rest[..end]));
+
+                &rest[end..]
+            }
+        };
+        match after {
+            [] => return Some(cells),
+            [next, more @ ..] if *next == delimiter => rest = more,
+            _ => return None,
+        }
+    }
 }
 
 /// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field

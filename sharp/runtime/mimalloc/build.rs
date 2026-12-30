@@ -114,6 +114,9 @@ fn main() {
         }
     }
 
+    // PHP#: no program looks for `MIMALLOC_` variables as it starts, which took most of a short one's instructions.
+    build.define("MI_NO_GETENV", None);
+
     build.compile("mimalloc");
 
     // on armv6 we need to link with libatomic

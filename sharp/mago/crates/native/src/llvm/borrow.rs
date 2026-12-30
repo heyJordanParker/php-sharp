@@ -568,8 +568,9 @@ pub(super) fn reads(expression: &Expression, place: &Place) -> bool {
     }
 }
 
-/// Whether `value` is a number worked out from what the table holds at `key`, and from nothing that changes either.
-pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, kind: Type) -> bool {
+/// Whether `value` is a number worked out from what the table holds at `key`, and from nothing that changes either. Where
+/// looking for an object as a key can throw, as `keys_throw` says, one is never such a key.
+pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind, keys_throw): (Type, bool)) -> bool {
     let key = without_site(key);
     let holder = match table {
         Place::Local(local) => *local,
@@ -584,7 +585,7 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, kind:
         Expression::Int(_) | Expression::Text(_) => true,
         _ => false,
     };
-    if !stays || !matches!(kind, Type::Int | Type::Text) {
+    if !stays || !(matches!(kind, Type::Int | Type::Text) || kind == Type::Object && !keys_throw) {
         return false;
     }
     let (mut found, mut plain) = (0, true);

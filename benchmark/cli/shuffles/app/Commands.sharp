@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> cards = [];
+        for (let i = 0; i < 52; i++) {
+            cards.add(i);
+        }
+        let x = 23;
+        let sum = 0;
+        for (let round = 0; round < 20000; round++) {
+            for (let i = cards.count() - 1; i > 0; i--) {
+                x = x * 48271 % 2147483647;
+                const j = x % (i + 1);
+                const held = cards[i];
+                cards[i] = cards[j];
+                cards[j] = held;
+            }
+            const hand = cards.slice(0, 5);
+            const suits = hand.map((card) => card / 13).toSet();
+            const ranks = hand.map((card) => card % 13).toSet();
+            sum += suits.count() == 1 ? 100 : 5 - ranks.count();
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

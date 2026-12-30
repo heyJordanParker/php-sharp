@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Player> players = [];
+        let x = 11;
+        for (let i = 0; i < 30000; i++) {
+            x = x * 48271 % 2147483647;
+            players.add(new Player(`p${x % 100000}`, `team ${x % 40}`, x % 500, x % 3 == 0 ? null : x % 1000));
+        }
+        const ordered = players.sortedWith((a, b) => {
+            if (a.points != b.points) {
+                return b.points <=> a.points;
+            }
+
+            return a.name.compareTo(b.name);
+        });
+        let sum = 0;
+        for (let i = 0; i < ordered.count(); i++) {
+            sum = (sum * 31 + ordered[i].points * i + (ordered[i].rank ?? 7)) % 1000000007;
+        }
+        const teams = players.groupBy((player) => player.team);
+        let best = "";
+        let most = -1;
+        for (const [team, members] of teams) {
+            const total = members.sumOf((player) => player.points);
+            if (total > most) {
+                most = total;
+                best = team;
+            }
+        }
+        const byName = players.associateBy((player) => player.name);
+        this.console.writeLine(`${sum} ${best} ${most} ${byName.count()} ${ordered[0].name}`);
+
+        return ExitCode.success;
+    }
+}

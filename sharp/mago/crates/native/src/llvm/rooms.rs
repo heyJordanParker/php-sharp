@@ -5,6 +5,7 @@
 //! room is a guess that nothing rests on: a list grows past it, and room without elements stays unwritten.
 
 use super::borrow::Node;
+use super::borrow::each;
 use super::borrow::each_in;
 use super::borrow::is_quiet;
 use super::borrow::without_site;
@@ -73,14 +74,16 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
             }
         }
     }
-    let mut moved = Vec::new();
+    let mut moved: Vec<(usize, Vec<Statement>)> = Vec::new();
     for (list, times) in filled {
         let made = statements[..at].iter().rposition(|statement| !passes(statement, list, tries));
-        if let Some(made) = made
-            && let Statement::Set(held, value) = &statements[made]
+        let Some(made) = made else {
+            continue;
+        };
+        if let Statement::Set(held, value) = &statements[made]
             && *held == list
-            && let Expression::List(element, empty) = without_site(value)
-            && empty.is_empty()
+            && let Expression::List(element, first) = without_site(value)
+            && (first.is_empty() || (!tries && stay(first, &statements[made + 1..at])))
         {
             let symbol = match element {
                 Element::Word => "sharp_list_counted_words",
@@ -88,8 +91,17 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
                 Element::Counted => "sharp_list_counted_references",
                 Element::Mixed => "sharp_list_counted_mixed",
             };
-            let given = vec![bound.clone(), Expression::Local(counter), Expression::Int(times)];
-            moved.push((made, Statement::Set(list, Expression::Runtime(symbol, Type::List(*element), given))));
+            // What the source adds right after the loop, or to begin with, needs room as well.
+            let after = statements[at + 1..].iter().map_while(|statement| match statement {
+                Statement::Append(Place::Local(held), _) => Some(usize::from(*held == list)),
+                Statement::Line(_) => Some(0),
+                _ => None,
+            });
+            let more = i64::try_from(first.len() + after.sum::<usize>()).unwrap_or(0);
+            let given = vec![bound.clone(), Expression::Local(counter), Expression::Int(times), Expression::Int(more)];
+            let mut set = vec![Statement::Set(list, Expression::Runtime(symbol, Type::List(*element), given))];
+            set.extend(first.iter().map(|value| Statement::Append(Place::Local(list), value.clone())));
+            moved.push((made, set));
         }
     }
     moved.sort_unstable_by_key(|(made, _)| *made);
@@ -98,10 +110,48 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
         statements.remove(*made);
         place -= 1;
     }
-    let count = moved.len();
-    statements.splice(place..place, moved.into_iter().map(|(_, set)| set));
+    let count = moved.iter().map(|(_, set)| set.len()).sum::<usize>();
+    statements.splice(place..place, moved.into_iter().flat_map(|(_, set)| set));
 
     place + count
+}
+
+/// Whether the values are the same once the statements ran, which only set locals.
+fn stay(values: &[Expression], between: &[Statement]) -> bool {
+    let is_read = |value: &Expression| {
+        let mut reads = true;
+        each(value, &mut |node| {
+            reads &= !matches!(node, Node::Expression(expression) if !matches!(
+                expression,
+                Expression::Int(_)
+                    | Expression::Float(_)
+                    | Expression::Bool(_)
+                    | Expression::Text(_)
+                    | Expression::Local(_)
+                    | Expression::At(..)
+                    | Expression::Index(..)
+            ));
+        });
+
+        reads
+    };
+    let keeps = |statement: &Statement| match statement {
+        Statement::Line(_) => true,
+        Statement::Set(local, value) => is_quiet(value) && !values.iter().any(|read| names(read, *local)),
+        _ => false,
+    };
+
+    values.iter().all(is_read) && between.iter().all(keeps)
+}
+
+/// Whether the expression reads the local.
+fn names(expression: &Expression, local: Local) -> bool {
+    let mut named = false;
+    each(expression, &mut |node| {
+        named |= matches!(node, Node::Expression(Expression::Local(read)) if *read == local);
+    });
+
+    named
 }
 
 /// The local a loop counts up by one, and the bound it stays below.

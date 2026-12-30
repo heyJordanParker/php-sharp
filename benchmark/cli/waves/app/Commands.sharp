@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0.0;
+        for (let i = 0; i < 300000; i++) {
+            const at = i * 0.001;
+            sum += Math.sin(at) * Math.cos(at * 0.5) + Math.sqrt(at) - (at / 3.0).floor();
+            sum += (at > 5.0 ? at : 5.0) - (at < 7.0 ? at : 7.0) + (at - 100.0).abs() * 0.001;
+        }
+        let text = 0;
+        for (let i = 0; i < 40000; i++) {
+            text += (i * 1.37).format(2).length() + i.format().length() + i.toHex().length();
+            text += (i * 0.77).round(1) > 100.0 ? 1 : 0;
+        }
+        this.console.writeLine(`${sum.format(5, ".", "")} ${text}`);
+
+        return ExitCode.success;
+    }
+}

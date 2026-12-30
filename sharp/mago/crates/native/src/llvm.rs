@@ -83,9 +83,11 @@ mod facts;
 mod flows;
 mod goto;
 mod grouped;
+mod joined;
 mod keys;
 mod known;
 mod lanes;
+mod last;
 mod lasting;
 mod layouts;
 mod letters;
@@ -93,9 +95,11 @@ mod loops;
 mod made;
 mod moves;
 mod parse;
+mod parted;
 mod ready;
 mod rooms;
 mod sources;
+mod spelled;
 mod trace;
 mod unused;
 mod web;
@@ -447,6 +451,10 @@ fn emit<'context>(
         sources::with_sources,
         grouped::with_grouped,
         lanes::with_lanes,
+        spelled::with_spelled,
+        last::with_last,
+        joined::with_joined,
+        parted::with_parted,
         rooms::with_rooms,
         flows::with_stored,
         letters::with_letters,
@@ -3444,7 +3452,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         if let Some(value) = value
-            && borrow::updates(place, key, value, kind)
+            && borrow::updates(place, key, value, (kind, self.keys_throw))
         {
             return self.update(place, key, value, kind);
         }
@@ -5067,6 +5075,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.crossed_when(self.builder.build_int_compare(IntPredicate::EQ, tag, null, "")?)?;
                 }
                 return Ok(result);
+            }
+            Expression::Mutate("sharp_text_next_byte", place, arguments, _) => {
+                let [text] = arguments.as_slice() else {
+                    return Err(Failure::new("a walk over other than one text"));
+                };
+                self.next_byte(place, text)?
             }
             Expression::Mutate(symbol, place, arguments, _) if *symbol == letters::NEXT => {
                 let [text] = arguments.as_slice() else {

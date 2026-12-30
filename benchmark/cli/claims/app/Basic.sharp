@@ -1,0 +1,10 @@
+namespace App;
+
+internal final class Basic : Claim
+{
+    internal Basic(
+        private int most,
+    ) {}
+
+    public int? limit() => this.most;
+}

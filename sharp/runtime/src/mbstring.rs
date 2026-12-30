@@ -934,14 +934,9 @@ pub fn mb_str_split(
     Ok(parts)
 }
 
-thread_local! {
-    /// A `string` of each byte, which every part of one byte shares, as PHP interns them.
-    static BYTES: [Text; 256] = std::array::from_fn(|byte| Text::new(vec![byte as u8]));
-}
-
 fn part_of(bytes: &[u8]) -> Mixed {
     match bytes {
-        &[byte] => Mixed::String(BYTES.with(|held| held[usize::from(byte)].clone())),
+        &[byte] => Mixed::String(Text::of_byte(byte)),
         bytes => Mixed::text(bytes),
     }
 }

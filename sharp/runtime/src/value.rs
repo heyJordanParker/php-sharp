@@ -735,34 +735,27 @@ unsafe fn copy_to(room: *mut u8, bytes: &[u8]) {
         unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
         return;
     }
-    let mut at = 0;
-    let (words, mut rest) = bytes.as_chunks::<WORD>();
-    for word in words {
-        // SAFETY: as above.
-        let place = unsafe { room.add(at) };
-        // SAFETY: as above.
-        unsafe { place.cast::<[u8; WORD]>().write(*word) };
-        at += WORD;
-    }
-    macro_rules! part {
+    // The first and the last bytes, which may lie over each other.
+    macro_rules! ends {
         ($length:literal) => {
-            if let Some((part, after)) = rest.split_first_chunk::<$length>() {
+            if let (Some(first), Some(last)) = (bytes.first_chunk::<$length>(), bytes.last_chunk::<$length>()) {
                 // SAFETY: as above.
-                let place = unsafe { room.add(at) };
+                unsafe { room.cast::<[u8; $length]>().write(*first) };
                 // SAFETY: as above.
-                unsafe { place.cast::<[u8; $length]>().write(*part) };
-                at += $length;
-                rest = after;
+                let place = unsafe { room.add(bytes.len() - $length) };
+                // SAFETY: as above.
+                unsafe { place.cast::<[u8; $length]>().write(*last) };
+                return;
             }
         };
     }
-    part!(4);
-    part!(2);
-    if let Some(&last) = rest.first() {
+    ends!(16);
+    ends!(8);
+    ends!(4);
+    ends!(2);
+    if let Some(&only) = bytes.first() {
         // SAFETY: as above.
-        let place = unsafe { room.add(at) };
-        // SAFETY: as above.
-        unsafe { place.write(last) };
+        unsafe { room.write(only) };
     }
 }
 
@@ -818,24 +811,10 @@ impl Chars for Text {
             }
             return std::str::from_utf8(self).ok();
         };
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
-            // SAFETY: the mark is set below, on these bytes, which never change.
+        match self.checked(kept) {
+            // SAFETY: the mark says so of these bytes, which never change.
             UTF8_VALID | ASCII => Some(unsafe { std::str::from_utf8_unchecked(self) }),
-            UTF8_INVALID => None,
-            _ => {
-                let bytes: &[u8] = self;
-                let (checked, found) = if bytes.is_ascii() {
-                    // SAFETY: ASCII is UTF-8.
-                    (Some(unsafe { std::str::from_utf8_unchecked(bytes) }), ASCII)
-                } else {
-                    let checked = std::str::from_utf8(bytes).ok();
-
-                    (checked, if checked.is_some() { UTF8_VALID } else { UTF8_INVALID })
-                };
-                kept.fetch_or(found, Ordering::Relaxed);
-
-                checked
-            }
+            _ => None,
         }
     }
 }
@@ -938,8 +917,14 @@ unsafe extern "C" fn free_view(object: NonNull<Header>) {
 }
 
 thread_local! {
-    /// The text of each byte, once code reads it.
-    static BYTES: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
+    /// The text of each byte, once code reads it. A thread that reads none takes no memory for them.
+    static BYTES: OnceCell<Box<[OnceCell<Text>; 256]>> = const { OnceCell::new() };
+}
+
+/// What `read` makes of the thread's texts of each byte.
+#[inline]
+fn with_bytes<T>(read: impl FnOnce(&[OnceCell<Text>; 256]) -> T) -> T {
+    BYTES.with(|made| read(made.get_or_init(|| Box::new([const { OnceCell::new() }; 256]))))
 }
 
 /// A text at most this long is copied where it could have kept the bytes it is made of.
@@ -981,6 +966,13 @@ impl Text {
         unsafe { Self::inline(bytes.len(), copy) }
     }
 
+    /// The text itself, or a copy of a short one that has room for more.
+    pub(crate) fn fitted(&self) -> Self {
+        let is_grown = std::ptr::eq(self.0.header().table.get(), &raw const GROWN);
+
+        if is_grown && self.len() <= COPIED { Self::copied(self) } else { self.clone() }
+    }
+
     /// A text of the first `length` bytes of `rest`. More bytes mostly follow them, so a short one is read as a word.
     #[inline]
     pub(crate) fn cut(rest: &[u8], length: usize) -> Self {
@@ -1008,7 +1000,7 @@ impl Text {
 
     /// A text of each byte changed by `change`.
     #[must_use]
-    pub fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
+    pub fn changed(bytes: &[u8], mut change: impl FnMut(&u8) -> u8) -> Self {
         let write = |room: *mut u8| {
             // SAFETY: the room takes the bytes, and no byte needs a drop, so it can hold any.
             let room = unsafe { std::slice::from_raw_parts_mut(room.cast::<MaybeUninit<u8>>(), bytes.len()) };
@@ -1202,14 +1194,14 @@ impl Text {
     /// `ZSTR_CHAR`.
     pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
         // The thread's table is found once for them all.
-        BYTES.with(|made| {
+        with_bytes(|made| {
             bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())).collect()
         })
     }
 
     /// The text of each byte, one after another.
     pub(crate) fn list_of_bytes(bytes: &[u8]) -> List<Self> {
-        BYTES.with(|made| {
+        with_bytes(|made| {
             let texts = bytes.iter().map(|&byte| made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone());
 
             List::beside(bytes.len(), texts)
@@ -1219,7 +1211,7 @@ impl Text {
     /// The one text the thread has for the byte.
     #[inline]
     pub(crate) fn of_byte(byte: u8) -> Self {
-        BYTES.with(|made| made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())
+        with_bytes(|made| made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone())
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -1290,10 +1282,26 @@ impl Text {
 
             return (first | last) & (u64::MAX / 255 * 0x80) == 0;
         };
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
-            0 => self.utf8().is_some_and(str::is_ascii),
-            found => found == ASCII,
+
+        self.checked(kept) == ASCII
+    }
+
+    /// What the bytes are, [`UTF8_VALID`], [`UTF8_INVALID`] or [`ASCII`], which is looked for once.
+    #[inline]
+    fn checked(&self, kept: &AtomicU64) -> u64 {
+        let word = kept.load(Ordering::Relaxed);
+        if word & UTF8_CHECKED != 0 {
+            return word & UTF8_CHECKED;
         }
+        let found = match &**self {
+            bytes if bytes.is_ascii() => ASCII,
+            bytes if std::str::from_utf8(bytes).is_ok() => UTF8_VALID,
+            _ => UTF8_INVALID,
+        };
+        // A plain write, as the one of the hash.
+        kept.store(kept.load(Ordering::Relaxed) | found, Ordering::Relaxed);
+
+        found
     }
 
     /// Where the text keeps its hash and whether it is UTF-8. A short one keeps neither, as both take no longer to work
@@ -1900,6 +1908,19 @@ impl<T: Element> List<T> {
         Self(Reference(object.cast()), PhantomData)
     }
 
+    /// Has the list hold none of its elements any more, and drops none.
+    ///
+    /// # Safety
+    ///
+    /// Something else holds each of them now, and no other holder of the list reads it.
+    pub(crate) unsafe fn gave_all(&self) {
+        let object = self.0.0.cast::<Object<Elements<T>>>().as_ptr();
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        let length = unsafe { &raw mut (*object).body.length };
+        // SAFETY: as above, and the caller's contract.
+        unsafe { length.write(0) };
+    }
+
     /// Writes the elements of `part` over this list's own from `at` on, which no other thread reads or writes now.
     pub(crate) fn place(&self, at: usize, part: &[T])
     where
@@ -2118,10 +2139,11 @@ macro_rules! rooms {
             List::new(if count >= MANY { Vec::with_capacity(count) } else { Vec::new() })
         }
 
-        /// A `List` of no element, before a loop that counts `from` up to `to` and adds `times` elements in each turn.
+        /// A `List` of no element, before a loop that counts `from` up to `to` and adds `times` elements in each turn,
+        /// with room for `more` around it.
         #[unsafe(no_mangle)]
-        pub extern "C" fn $counted(to: i64, from: i64, times: i64) -> List<$element> {
-            let count = to.saturating_sub(from).clamp(0, MOST_COUNTED).saturating_mul(times);
+        pub extern "C" fn $counted(to: i64, from: i64, times: i64, more: i64) -> List<$element> {
+            let count = to.saturating_sub(from).clamp(0, MOST_COUNTED).saturating_mul(times).saturating_add(more);
 
             List::new(Vec::with_capacity(usize::try_from(count).unwrap_or(0)))
         }
@@ -2539,7 +2561,9 @@ impl Entry {
                         || matches!(&*self.key(), Key::Text(held) if held.same(text)))
             }
             Key::Object(object) => {
-                self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
+                self.mark == hash as u32
+                    && (self.word == object.0.as_ptr() as u64
+                        || matches!(&*self.key(), Key::Object(held) if held.same_key(object)))
             }
         }
     }
@@ -3512,6 +3536,23 @@ impl Keyed {
         }))
     }
 
+    /// The `Set` of at most `count` elements.
+    fn of_elements(count: usize, elements: impl Iterator<Item = Key>) -> Self {
+        let mut set = Self::new(false);
+        let entries = set.own();
+        entries.listed.drop_slots();
+        if count > 0 {
+            let room = count.min(ELEMENTS_AHEAD).next_power_of_two().max(LEAST);
+            entries.heads = vec![END; room];
+            entries.listed.reserve(room);
+        }
+        for element in elements {
+            entries.put(element, UNUSED);
+        }
+
+        set
+    }
+
     /// A table whose slots hold PHP values of any type, as `mixed` writes them.
     pub(crate) fn of_mixed() -> Self {
         let mut table = Self::new(false);
@@ -3974,6 +4015,20 @@ pub extern "C" fn sharp_table_take_word(table: &mut Keyed, key: i64) -> Option<R
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_take_text(table: &mut Keyed, key: ManuallyDrop<Text>) -> Option<Reference> {
     take(table, &text_key(key))
+}
+
+/// The most elements a `Set` has room for before it is known how many of a `List`'s are the same.
+const ELEMENTS_AHEAD: usize = 64;
+
+/// The `Set` of a `List`'s elements.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_of_words(elements: ManuallyDrop<List<i64>>) -> Keyed {
+    Keyed::of_elements(elements.len(), elements.iter().map(|&element| Key::Word(element)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_of_texts(elements: ManuallyDrop<List<Text>>) -> Keyed {
+    Keyed::of_elements(elements.len(), elements.iter().map(|element| Key::Text(element.clone())))
 }
 
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.

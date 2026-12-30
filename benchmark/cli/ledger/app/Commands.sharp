@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, int> balances = [:];
+        let x = 41;
+        for (let i = 0; i < 120000; i++) {
+            x = x * 48271 % 2147483647;
+            const name = `account ${x % 5000}`;
+            balances[name] = (balances[name] ?? 0) + x % 201 - 100;
+            if (x % 97 == 0) {
+                balances.remove(`account ${x / 97 % 5000}`);
+            }
+        }
+        const rich = balances.filter((balance) => balance > 200);
+        const poor = balances.filter((balance) => balance < -200);
+        const total = balances.values().sumOf((value) => value);
+        const names = rich.keys().sortedBy((name) => name);
+        let sum = 0;
+        for (const name of names) {
+            sum = (sum * 31 + (rich[name] ?? 0) + name.length()) % 1000000007;
+        }
+        const groups = balances.groupBy((balance) => balance.abs() / 50);
+        this.console.writeLine(`${balances.count()} ${rich.count()} ${poor.count()} ${total} ${sum} ${groups.count()}`);
+
+        return ExitCode.success;
+    }
+}

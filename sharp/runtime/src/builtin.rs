@@ -634,19 +634,16 @@ mod text {
     }
 
     /// The position PHP gives, or -1 where it gives `false`.
-    macro_rules! positions {
-        ($($symbol:ident $function:ident,)*) => { $(
-            #[unsafe(no_mangle)]
-            pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
-                let found = quietly(|warn| mbstring::$function(&text[..], &needle, offset, Some(&encoding), warn));
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_strrpos(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
+        if let ([byte], 0) = (&**needle, offset)
+            && is_plain(&text, &encoding)
+        {
+            return memchr::memrchr(*byte, &text).map_or(-1, |at| at as i64);
+        }
+        let found = quietly(|warn| mbstring::mb_strrpos(&text[..], &needle, offset, Some(&encoding), warn));
 
-                found.ok().flatten().unwrap_or(-1)
-            }
-        )* };
-    }
-
-    positions! {
-        sharp_mb_strrpos mb_strrpos,
+        found.ok().flatten().unwrap_or(-1)
     }
 
     #[unsafe(no_mangle)]
@@ -684,15 +681,6 @@ mod text {
         sharp_mb_rtrim mb_rtrim false true,
     }
 
-    macro_rules! cased {
-        ($($symbol:ident $function:ident,)*) => { $(
-            #[unsafe(no_mangle)]
-            pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
-                Text::new(quietly(|warn| mbstring::$function(&text[..], Some(&encoding), warn)).unwrap_or_default())
-            }
-        )* };
-    }
-
     /// The change of each byte of an ASCII text, or none for another text.
     fn cased_bytes(text: &[u8], encoding: &[u8], change: impl Fn(&u8) -> u8) -> Option<Text> {
         (text.is_ascii() && encoding.eq_ignore_ascii_case(b"UTF-8")).then(|| Text::changed(text, change))
@@ -712,9 +700,25 @@ mod text {
         })
     }
 
+    /// The text with its first character changed, by the change of each byte where it is ASCII.
+    macro_rules! cased {
+        ($($symbol:ident $function:ident $change:ident,)*) => { $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
+                if let [first, rest @ ..] = &**text
+                    && is_plain(&text, &encoding)
+                {
+                    return Text::of_parts([&[first.$change()][..], rest].into_iter());
+                }
+
+                Text::new(quietly(|warn| mbstring::$function(&text[..], Some(&encoding), warn)).unwrap_or_default())
+            }
+        )* };
+    }
+
     cased! {
-        sharp_mb_ucfirst mb_ucfirst,
-        sharp_mb_lcfirst mb_lcfirst,
+        sharp_mb_ucfirst mb_ucfirst to_ascii_uppercase,
+        sharp_mb_lcfirst mb_lcfirst to_ascii_lowercase,
     }
 
     #[unsafe(no_mangle)]
@@ -736,13 +740,17 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_split(text: Taken, length: i64, encoding: Taken) -> List<Text> {
+        split(&text, length, &encoding)
+    }
+
+    fn split(text: &Text, length: i64, encoding: &[u8]) -> List<Text> {
         if length == 1
             && encoding.eq_ignore_ascii_case(b"UTF-8")
-            && let Some(characters) = crate::value::Chars::utf8(&*text)
+            && let Some(characters) = crate::value::Chars::utf8(text)
         {
-            return each_character(&text, characters);
+            return each_character(text, characters);
         }
-        let parts = quietly(|warn| mbstring::mb_str_split(&text, length, Some(&encoding), warn));
+        let parts = quietly(|warn| mbstring::mb_str_split(text, length, Some(encoding), warn));
         let parts = parts.ok().into_iter().flat_map(|parts| {
             parts
                 .iter()
@@ -773,6 +781,50 @@ mod text {
         made.shrink_to_fit();
 
         List::new(made)
+    }
+
+    /// The characters of the text, last first.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_reversed(text: Taken) -> Text {
+        if text.is_ascii() {
+            let mut place = text.len();
+
+            return Text::changed(&text, |_| {
+                place -= 1;
+
+                text[place]
+            });
+        }
+        let characters = split(&text, 1, b"UTF-8");
+
+        Text::of_parts(characters.iter().rev().map(|character| &**character))
+    }
+
+    /// The characters of the text in their order.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_sorted(text: Taken, descending: bool) -> Text {
+        if text.is_ascii() {
+            let mut few = [0; 32];
+            let mut more = Vec::new();
+            let sorted = if let Some(few) = few.get_mut(..text.len()) {
+                few.copy_from_slice(&text);
+                few
+            } else {
+                more.extend_from_slice(&text);
+                &mut more
+            };
+            sorted.sort_unstable();
+            if descending {
+                sorted.reverse();
+            }
+
+            return Text::copied(sorted);
+        }
+        let characters = split(&text, 1, b"UTF-8");
+        let sorted =
+            super::sorted_by_texts(super::Source { values: &characters, is_last: false }, &characters, descending);
+
+        Text::of_parts(sorted.iter().map(|character| &**character))
     }
 
     /// Where a walk over the characters of the text starts, or below 0 for one that has none.
@@ -1172,6 +1224,9 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
+        if **format == *b"C*" {
+            return Text::new(values.iter().map(|&value| value as u8).collect());
+        }
         let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();
 
         Text::new(quietly(|warn| pack::pack(&format, &values, warn)).unwrap_or_default())
@@ -1251,6 +1306,23 @@ mod text {
         texts(string::explode(&separator, &text, limit).unwrap_or_default())
     }
 
+    /// The text once nothing more goes to its end, with no room it does not use where it is short.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_fitted(text: Taken) -> Text {
+        text.fitted()
+    }
+
+    /// How many parts the text has when it is cut at each `delimiter`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_parts(text: Taken, delimiter: Taken) -> i64 {
+        let found = match **delimiter {
+            [byte] => memchr::memchr_iter(byte, &text).count(),
+            _ => memchr::memmem::find_iter(&text, &**delimiter).count(),
+        };
+
+        found as i64 + 1
+    }
+
     /// The part at `place` of the text cut at each `delimiter`, or null where it has none there.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_part(text: Taken, delimiter: Taken, place: i64) -> Option<Text> {
@@ -1318,7 +1390,18 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_replace(search: Taken, replace: Taken, subject: Taken) -> Text {
-        Text::new(string::str_replace(&[&search], &[&replace], &subject))
+        let ([from], replace) = (&**search, &**replace) else {
+            return Text::new(string::str_replace(&[&search], &[&replace], &subject));
+        };
+        if memchr::memchr(*from, &subject).is_none() {
+            return Text::clone(&subject);
+        }
+        if let [to] = replace {
+            return Text::changed(&subject, |byte| if byte == from { *to } else { *byte });
+        }
+        let parts = subject.split(|byte| byte == from).enumerate();
+
+        Text::of_parts(parts.flat_map(|(place, part)| [if place == 0 { &[] } else { replace }, part]))
     }
 
     /// The text from the first of `characters` on, or null where PHP gives `false`.
@@ -1469,6 +1552,11 @@ mod text {
         let first = |text: &[u8]| text.first().copied();
         let delimiter = first(&delimiter).unwrap_or(b',');
         let enclosure = first(&enclosure).unwrap_or(b'"');
+        if escape.is_empty()
+            && let Some(cells) = csv::plain(&text, delimiter, enclosure)
+        {
+            return List::new(cells);
+        }
         let fields = csv::str_getcsv(&text, delimiter, enclosure, first(&escape));
 
         List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
@@ -1636,43 +1724,63 @@ pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: M
     values.iter().any(|held| **held == **value)
 }
 
+/// A `List` whose values a new one takes in another order.
+#[derive(Clone, Copy)]
+struct Source<'list, T> {
+    values: &'list List<T>,
+    /// Whether no code reads the `List` after this. Its values then go over to the new one where no other holder reads
+    /// them, so no value gets a holder or loses one.
+    is_last: bool,
+}
+
+/// The value of each place, one after another. No place is given twice.
+fn placed<T>(from: Source<'_, T>, places: impl ExactSizeIterator<Item = usize>) -> List<T>
+where
+    T: Element + Clone,
+{
+    let values = from.values;
+    if from.is_last && values.holders() == 1 && places.len() == values.len() {
+        // SAFETY: the list has a value at each place, and gives each away once, as it is empty right after.
+        let moved = List::beside(places.len(), places.map(|place| unsafe { std::ptr::read(&raw const values[place]) }));
+        // SAFETY: the new list holds each of the values, and no other holder reads this one.
+        unsafe { values.gave_all() };
+
+        return moved;
+    }
+
+    List::beside(places.len(), places.map(|place| values[place].clone()))
+}
+
 /// The functions that give a `List`'s values in a new `List`, last first.
 macro_rules! list_reversed {
-    ($($symbol:ident $element:ty,)*) => { $(
+    ($($symbol:ident $element:ty, $is_last:literal;)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>) -> List<$element> {
-            List::beside(values.len(), values.iter().rev().cloned())
+            placed(Source { values: &values, is_last: $is_last }, (0..values.len()).rev())
         }
     )* };
 }
 
 list_reversed! {
-    sharp_list_reversed_words i64,
-    sharp_list_reversed_bytes bool,
-    sharp_list_reversed_references Reference,
+    sharp_list_reversed_words i64, false;
+    sharp_list_reversed_bytes bool, false;
+    sharp_list_reversed_references Reference, false;
+    sharp_list_reversed_last_references Reference, true;
 }
 
 /// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.
-fn sorted_by<T, K>(values: &[T], keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> List<T>
+fn sorted_by<T, K>(values: Source<'_, T>, keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> List<T>
 where
     T: Element + Clone,
 {
-    let mut pairs: Vec<(&K, &T)> = keys.iter().zip(values).collect();
-    pairs.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
+    let mut order: Vec<(&K, usize)> = keys.iter().zip(0..).collect();
+    order.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
 
-    List::beside(pairs.len(), pairs.into_iter().map(|(_, value)| value.clone()))
-}
-
-/// The value of each place, one after another.
-fn placed<T>(values: &[T], places: impl ExactSizeIterator<Item = usize>) -> List<T>
-where
-    T: Element + Clone,
-{
-    List::beside(places.len(), places.map(|place| values[place].clone()))
+    placed(values, order.into_iter().map(|(_, place)| place))
 }
 
 /// The values in the order of `int` keys, one key each. Values of equal keys keep their order.
-fn sorted_by_ints<T>(values: &[T], keys: &[i64], descending: bool) -> List<T>
+fn sorted_by_ints<T>(values: Source<'_, T>, keys: &[i64], descending: bool) -> List<T>
 where
     T: Element + Clone,
 {
@@ -1680,7 +1788,7 @@ where
 }
 
 /// As [`sorted_by_ints`], for `float` keys.
-fn sorted_by_floats<T>(values: &[T], keys: &[f64], descending: bool) -> List<T>
+fn sorted_by_floats<T>(values: Source<'_, T>, keys: &[f64], descending: bool) -> List<T>
 where
     T: Element + Clone,
 {
@@ -1699,7 +1807,7 @@ where
 }
 
 /// The first `count` values in the order of the key each place has.
-fn in_order<T>(values: &[T], count: usize, key: impl Fn(usize) -> i64, descending: bool) -> List<T>
+fn in_order<T>(values: Source<'_, T>, count: usize, key: impl Fn(usize) -> i64, descending: bool) -> List<T>
 where
     T: Element + Clone,
 {
@@ -1777,7 +1885,7 @@ fn by_digits(count: usize, digits: usize, key: impl Fn(usize) -> u64) -> Vec<u32
 
 /// As [`sorted_by_ints`], for `string` keys, which compares the eight bytes after what all of them begin with before
 /// it reads any text.
-fn sorted_by_texts<T>(values: &[T], keys: &[Text], descending: bool) -> List<T>
+fn sorted_by_texts<T>(values: Source<'_, T>, keys: &[Text], descending: bool) -> List<T>
 where
     T: Element + Clone,
 {
@@ -1818,16 +1926,34 @@ where
     placed(values, order.into_iter().map(|(_, place)| place))
 }
 
+/// The numbers of a `List` in their order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_sorted_ints(values: ManuallyDrop<List<i64>>, descending: bool) -> List<i64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    if descending {
+        sorted.reverse();
+    }
+
+    List::new(sorted)
+}
+
+/// The texts of a `List` in their order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_sorted_texts(values: ManuallyDrop<List<Text>>, descending: bool) -> List<Text> {
+    sorted_by_texts(Source { values: &values, is_last: false }, &values, descending)
+}
+
 /// The functions that give a `List`'s values in the order of the keys beside them.
 macro_rules! list_sorted {
-    ($($symbol:ident $element:ty, $key:ty, $sorted:expr;)*) => { $(
+    ($($symbol:ident $element:ty, $key:ty, $sorted:expr, $is_last:literal;)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(
             values: ManuallyDrop<List<$element>>,
             keys: ManuallyDrop<List<$key>>,
             descending: bool,
         ) -> List<$element> {
-            $sorted(&values, &keys, descending)
+            $sorted(Source { values: &values, is_last: $is_last }, &keys, descending)
         }
     )* };
 }
@@ -1853,7 +1979,7 @@ fn nullable(left: &Held, right: &Held) -> Ordering {
     }
 }
 
-fn sorted_by_nullables<T>(values: &[T], keys: &[Held], descending: bool) -> List<T>
+fn sorted_by_nullables<T>(values: Source<'_, T>, keys: &[Held], descending: bool) -> List<T>
 where
     T: Element + Clone,
 {
@@ -1861,22 +1987,30 @@ where
 }
 
 list_sorted! {
-    sharp_list_sorted_words_by_nullables i64, Held, sorted_by_nullables;
-    sharp_list_sorted_bytes_by_nullables bool, Held, sorted_by_nullables;
-    sharp_list_sorted_references_by_nullables Reference, Held, sorted_by_nullables;
-    sharp_list_sorted_mixed_by_nullables Held, Held, sorted_by_nullables;
-    sharp_list_sorted_mixed_by_ints Held, i64, sorted_by_ints;
-    sharp_list_sorted_mixed_by_floats Held, f64, sorted_by_floats;
-    sharp_list_sorted_mixed_by_texts Held, Text, sorted_by_texts;
-    sharp_list_sorted_words_by_ints i64, i64, sorted_by_ints;
-    sharp_list_sorted_bytes_by_ints bool, i64, sorted_by_ints;
-    sharp_list_sorted_references_by_ints Reference, i64, sorted_by_ints;
-    sharp_list_sorted_words_by_floats i64, f64, sorted_by_floats;
-    sharp_list_sorted_bytes_by_floats bool, f64, sorted_by_floats;
-    sharp_list_sorted_references_by_floats Reference, f64, sorted_by_floats;
-    sharp_list_sorted_words_by_texts i64, Text, sorted_by_texts;
-    sharp_list_sorted_bytes_by_texts bool, Text, sorted_by_texts;
-    sharp_list_sorted_references_by_texts Reference, Text, sorted_by_texts;
+    sharp_list_sorted_words_by_nullables i64, Held, sorted_by_nullables, false;
+    sharp_list_sorted_bytes_by_nullables bool, Held, sorted_by_nullables, false;
+    sharp_list_sorted_references_by_nullables Reference, Held, sorted_by_nullables, false;
+    sharp_list_sorted_last_references_by_nullables Reference, Held, sorted_by_nullables, true;
+    sharp_list_sorted_mixed_by_nullables Held, Held, sorted_by_nullables, false;
+    sharp_list_sorted_last_mixed_by_nullables Held, Held, sorted_by_nullables, true;
+    sharp_list_sorted_mixed_by_ints Held, i64, sorted_by_ints, false;
+    sharp_list_sorted_last_mixed_by_ints Held, i64, sorted_by_ints, true;
+    sharp_list_sorted_mixed_by_floats Held, f64, sorted_by_floats, false;
+    sharp_list_sorted_last_mixed_by_floats Held, f64, sorted_by_floats, true;
+    sharp_list_sorted_mixed_by_texts Held, Text, sorted_by_texts, false;
+    sharp_list_sorted_last_mixed_by_texts Held, Text, sorted_by_texts, true;
+    sharp_list_sorted_words_by_ints i64, i64, sorted_by_ints, false;
+    sharp_list_sorted_bytes_by_ints bool, i64, sorted_by_ints, false;
+    sharp_list_sorted_references_by_ints Reference, i64, sorted_by_ints, false;
+    sharp_list_sorted_last_references_by_ints Reference, i64, sorted_by_ints, true;
+    sharp_list_sorted_words_by_floats i64, f64, sorted_by_floats, false;
+    sharp_list_sorted_bytes_by_floats bool, f64, sorted_by_floats, false;
+    sharp_list_sorted_references_by_floats Reference, f64, sorted_by_floats, false;
+    sharp_list_sorted_last_references_by_floats Reference, f64, sorted_by_floats, true;
+    sharp_list_sorted_words_by_texts i64, Text, sorted_by_texts, false;
+    sharp_list_sorted_bytes_by_texts bool, Text, sorted_by_texts, false;
+    sharp_list_sorted_references_by_texts Reference, Text, sorted_by_texts, false;
+    sharp_list_sorted_last_references_by_texts Reference, Text, sorted_by_texts, true;
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.
@@ -1942,6 +2076,35 @@ list_runs! {
     i64: sharp_list_set_words sharp_list_slice_words sharp_list_chunk_words,
     bool: sharp_list_set_bytes sharp_list_slice_bytes sharp_list_chunk_bytes,
     Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
+}
+
+/// The functions that cut one run of a `List`'s values at a place, and move the place to the next run, or below 0 after
+/// the last one. The compiled code asks for a run only where there is one.
+macro_rules! list_next_runs {
+    ($($element:ty: $chunk:ident $window:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $chunk(place: &mut i64, values: ManuallyDrop<List<$element>>, size: usize) -> List<$element> {
+            let rest = &values[*place as usize..];
+            let run = &rest[..size.min(rest.len())];
+            *place = if run.len() == rest.len() { -1 } else { *place + run.len() as i64 };
+
+            List::beside(run.len(), run.iter().cloned())
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $window(place: &mut i64, values: ManuallyDrop<List<$element>>, size: usize) -> List<$element> {
+            let rest = &values[*place as usize..];
+            *place = if size == rest.len() { -1 } else { *place + 1 };
+
+            List::beside(size, rest[..size].iter().cloned())
+        }
+    )* };
+}
+
+list_next_runs! {
+    i64: sharp_list_next_chunk_words sharp_list_next_window_words,
+    bool: sharp_list_next_chunk_bytes sharp_list_next_window_bytes,
+    Reference: sharp_list_next_chunk_references sharp_list_next_window_references,
 }
 
 /// The numbers of the list, each once, in the order they first stand in it.

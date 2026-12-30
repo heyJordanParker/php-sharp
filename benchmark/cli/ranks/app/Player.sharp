@@ -1,0 +1,11 @@
+namespace App;
+
+internal final class Player
+{
+    internal Player(
+        internal string name { get; },
+        internal string team { get; },
+        internal int points { get; },
+        internal int? rank { get; },
+    ) {}
+}

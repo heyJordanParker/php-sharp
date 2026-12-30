@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8035,6 +8035,602 @@ diff - queues.out <<'OUTPUT'
 847272 990539 109794 283266 619488 100609 850533 875961 817581 802424 210452 357587 604678 921937 336359 624926 957389 577167 691603 413384 847658 746901 126972 92086 792140 282226 350634 217817 527539 435491 282707 468887 518327 881648 938153 832056 667265 176138 980002 1900134 119010
 OUTPUT
 echo "The native program's queues came as expected."
+}
+
+# Lists of parts that become one text, and the parts of a split text that code reads.
+joined_parts() {
+cd "$project"
+"$sharp" new console joinedparts-app
+cd joinedparts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string joined(int count, string between)
+    {
+        List<string> parts = [];
+        for (let i = 0; i < count; i++) {
+            if (i % 4 == 3) {
+                parts.add("");
+                continue;
+            }
+            parts.add(`p${i}`);
+        }
+
+        return parts.join(", ") + between + `${parts.count()}`;
+    }
+
+    private static string bare(int count)
+    {
+        List<string> parts = ["<", ">"];
+        for (let i = 0; i < count; i++) {
+            parts.add(i % 2 == 0 ? "a" : "é");
+        }
+        const once = parts.join("");
+        parts.add("end");
+
+        return once + parts.join("");
+    }
+
+    private static string again()
+    {
+        let all = "";
+        for (let i = 0; i < 4; i++) {
+            List<string> parts = [`${i}`];
+            while (parts.count() < i + 1) {
+                parts.add(`${parts.count()}`);
+            }
+            all += parts.join("-") + ";";
+        }
+        List<string> none = [];
+        all += none.join("x");
+        List<string> blank = [""];
+        blank.add("");
+        all += blank.join("|") + `${blank.isEmpty()}`;
+
+        return all;
+    }
+
+    private static string two(List<string> given)
+    {
+        List<string> parts = [];
+        for (const one of given) {
+            parts.add(one);
+        }
+
+        return parts.join(",") + parts.join("/");
+    }
+
+    private static string checked(string text)
+    {
+        List<string> parts = [];
+        try {
+            parts.add("first");
+            parts.add(`${Int.parse(text).unwrap()}`);
+            parts.add("last");
+        } catch (InvalidOperationException _) {
+            parts.add("failed");
+        }
+
+        return parts.join("+");
+    }
+
+    private static string cells(string line)
+    {
+        const cells = line.split(",");
+        if (cells.count() < 3) {
+            return `short ${cells.count()} ${cells[0]}`;
+        }
+        let sum = 0;
+        for (let i = 0; i < 3; i++) {
+            sum += cells[2].length();
+        }
+
+        return `${cells[2]} ${cells[0]} ${sum} ${cells[2]}`;
+    }
+
+    private static string missing(string line)
+    {
+        const cells = line.split("::");
+
+        return cells[1];
+    }
+
+    private static string every(string line)
+    {
+        const cells = line.split(",");
+
+        return cells.last() + cells[0];
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(`${Commands.joined(9, "!")} [${Commands.joined(0, "")}] [${Commands.joined(4, "")}]`);
+        this.console.writeLine(`${Commands.bare(5)} ${Commands.bare(0)}`);
+        this.console.writeLine(Commands.again());
+        this.console.writeLine(Commands.two(["a", "b"]));
+        this.console.writeLine(`${Commands.checked("7")} ${Commands.checked("x")}`);
+        this.console.writeLine(`${Commands.cells("a,b,c,d")} ${Commands.cells("a,b")} ${Commands.cells("")}`);
+        this.console.writeLine(`${Commands.missing("a::b::c")} ${Commands.every("x,y,z")}`);
+        try {
+            this.console.writeLine(Commands.missing("alone"));
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/joinedparts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/joinedparts" > joinedparts.out
+diff - joinedparts.out <<'OUTPUT'
+p0, p1, p2, , p4, p5, p6, , p8!9 [0] [p0, p1, p2, 4]
+<>aéaéa<>aéaéaend <><>end
+0;1-1;2-1-2;3-1-2-3;|false
+a,ba/b
+first+7+last first+failed
+c a 3 c short 2 a short 1 
+b zx
+Undefined array key 1
+OUTPUT
+echo "The native program's parts came as expected."
+}
+
+# Lists a loop fills, sets made of lists, and the changes of a plain text.
+filled_lists() {
+cd "$project"
+"$sharp" new console filledlists-app
+cd filledlists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string rows(List<List<float>> now, int size)
+    {
+        let shown = "";
+        for (let row = 0; row < size; row++) {
+            List<float> line = [now[row][0], 7.5];
+            for (let column = 1; column < size - 1; column++) {
+                line.add(now[row][column] * 2.0);
+            }
+            line.add(now[row][size - 1]);
+            line.add(1.0);
+            shown += `${line.count()}:${line.sumOf((value) => value)} `;
+        }
+
+        return shown;
+    }
+
+    private static int moved(List<int> given)
+    {
+        let first = 5;
+        List<int> held = [first, given[1]];
+        first = 9;
+        for (let i = first; i < 12; i++) {
+            held.add(first + i);
+        }
+
+        return held.fold(0, (sum, value) => sum * 100 + value);
+    }
+
+    private static string names(int count)
+    {
+        List<string> all = ["zero"];
+        for (let i = 1; i < count; i++) {
+            all.add(`n${i}`);
+        }
+        all[0] = all[0] + "!";
+
+        return `${all.count()} ${all.last()} ${all[0]}`;
+    }
+
+    private static string cased(string text) =>
+        `${text.capitalized()} ${text.decapitalized()} ${text.lastIndexOf("a") ?? -1} ${text.replace("a", "o")} ${text.replace("a", "")} ${text.replace("a", "--")} ${text.replace("", "x")}`;
+
+    public ExitCode main()
+    {
+        this.console.writeLine(Commands.rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]], 3));
+        this.console.writeLine(`${Commands.moved([1, 2])} ${Commands.names(1)} ${Commands.names(4)}`);
+        for (const text of ["banana", "élan a", "", "A", "ß a", "aaa"]) {
+            this.console.writeLine(Commands.cased(text));
+        }
+        const words = ["b", "a", "b", "c", "a"].toSet();
+        const List<int> none = [];
+        List<int> many = [];
+        for (let i = 0; i < 300; i++) {
+            many.add(i * i % 97);
+        }
+        const squares = many.toSet();
+        this.console.writeLine(`${words.toList().join("")} ${none.toSet().count()} ${squares.count()} ${squares.toList().sumOf((value) => value)}`);
+        for (const line of ["a,b", "\"x,y\",\"say \"\"hi\"\"\",", ",", "one"]) {
+            this.console.writeLine(line.parseCsv().unwrap().join("|"));
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/filledlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/filledlists" > filledlists.out
+diff - filledlists.out <<'OUTPUT'
+5:16.5 5:28.5 5:40.5 
+502181920 1 zero! zero! 4 n3 zero!
+Banana banana 5 bonono bnn b--n--n-- xbxaxnxaxnxax
+Élan a élan a 5 élon o éln  él--n -- xéxlxaxnx xax
+  -1    x
+A a -1 A A A xAx
+Ss a ß a 2 ß o ß  ß -- xßx xax
+Aaa aaa 2 ooo  ------ xaxaxax
+bac 0 49 2328
+a|b
+x,y|say "hi"|
+|
+one
+OUTPUT
+echo "The native program's lists and texts came as expected."
+}
+
+# Loops over the bytes of a value and over the runs of a list, which make one run at a time.
+cut_lists() {
+cd "$project"
+"$sharp" new console cutlists-app
+cd cutlists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Bytes;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string runs(List<int> numbers, int size)
+    {
+        let shown = "";
+        for (const run of numbers.chunked(size)) {
+            if (run.count() == 1) {
+                continue;
+            }
+            shown += `[${run.map((one) => `${one}`).join(",")}]`;
+        }
+        for (const run of numbers.windowed(size)) {
+            if (run[0] == 4) {
+                break;
+            }
+            shown += `<${run.sumOf((one) => one)}>`;
+        }
+        const sums = numbers.windowed(size).map((run) => run.sumOf((one) => one));
+        const texts = numbers.chunked(size).map((run) => run.map((one) => `${one}`).join("+"));
+        const lists = numbers.chunked(size).map((run) => run.reversed());
+
+        return `${shown} ${sums.map((one) => `${one}`).join(",")} ${texts.join(" ")} ${lists.count()}`;
+    }
+
+    private static string words(List<string> words)
+    {
+        let shown = "";
+        for (const pair of words.windowed(2)) {
+            shown += pair.join("-") + " ";
+        }
+        for (const pair of words.chunked(2)) {
+            shown += pair.join("=") + " ";
+        }
+
+        return shown + words.chunked(3).map((run) => run[0]).join("/");
+    }
+
+    private static int summed(Bytes bytes)
+    {
+        let sum = 0;
+        for (const byte of bytes.toList()) {
+            if (byte == 0) {
+                continue;
+            }
+            sum = sum * 3 + byte;
+        }
+        for (const byte of bytes.slice(0, bytes.length() / 2).toList()) {
+            sum += byte;
+        }
+
+        return sum;
+    }
+
+    private static string growing()
+    {
+        List<int> numbers = [1, 2, 3, 4];
+        for (const run of numbers.chunked(2)) {
+            numbers.add(run[0] * 10);
+        }
+
+        return numbers.map((one) => `${one}`).join(",");
+    }
+
+    private static string refused(int size)
+    {
+        try {
+            for (const run of [1, 2].chunked(size)) {
+                return `${run.count()}`;
+            }
+        } catch (ArgumentException error) {
+            return error.getMessage();
+        }
+
+        return "none";
+    }
+
+    private static string refusedMap(int size)
+    {
+        try {
+            return `${[1, 2].windowed(size).map((run) => run.count()).count()}`;
+        } catch (ArgumentException error) {
+            return error.getMessage();
+        }
+    }
+
+    public ExitCode main()
+    {
+        for (const size of [1, 2, 3, 7, 9]) {
+            this.console.writeLine(Commands.runs([1, 2, 3, 4, 5, 6, 7], size));
+        }
+        this.console.writeLine(Commands.runs([], 2));
+        this.console.writeLine(Commands.words(["one", "two", "three", "four", "five"]));
+        this.console.writeLine(Commands.words([]));
+        this.console.writeLine(`${Commands.summed([1, 2, 0, 255, 128, 9].toBytes())} ${Commands.summed([0].toBytes())}`);
+        List<int> none = [];
+        this.console.writeLine(`${Commands.summed(none.toBytes())} ${Commands.growing()}`);
+        this.console.writeLine(`${Commands.refused(0)} ${Commands.refused(-1)} ${Commands.refused(5)} ${Commands.refusedMap(0)} ${Commands.refusedMap(3)}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/cutlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/cutlists" > cutlists.out
+diff - cutlists.out <<'OUTPUT'
+<1><2><3> 1,2,3,4,5,6,7 1 2 3 4 5 6 7 7
+[1,2][3,4][5,6]<3><5><7> 3,5,7,9,11,13 1+2 3+4 5+6 7 4
+[1,2,3][4,5,6]<6><9><12> 6,9,12,15,18 1+2+3 4+5+6 7 3
+[1,2,3,4,5,6,7]<28> 28 1+2+3+4+5+6+7 1
+[1,2,3,4,5,6,7]  1+2+3+4+5+6+7 1
+   0
+one-two two-three three-four four-five one=two three=four five one/four
+
+2826 0
+0 1,2,3,4,10,30
+`chunked` takes a size of 1 or more, and it is smaller. `chunked` takes a size of 1 or more, and it is smaller. 2 `windowed` takes a size of 1 or more, and it is smaller. 0
+OUTPUT
+echo "The native program's runs came as expected."
+}
+
+# Lists put in another order that no code reads again, and ones that the program still holds.
+taken_lists() {
+cd "$project"
+"$sharp" new console takenlists-app
+cd takenlists-app
+cat > app/Row.sharp <<'SHARP'
+namespace App;
+
+internal struct Row
+{
+    public int rank { get; init; }
+    public string name { get; init; }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private List<Row> kept = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<Row> rows(int count)
+    {
+        List<Row> rows = [];
+        for (let i = 0; i < count; i++) {
+            rows.add(new Row { rank: i * 7 % 5, name: `r${i * 3 % 10}` });
+        }
+
+        return rows;
+    }
+
+    private List<Row> held() => this.kept;
+
+    private static string shown(List<Row> rows) => rows.map((row) => `${row.rank}${row.name}`).join(" ");
+
+    public ExitCode main()
+    {
+        for (const count of [0, 1, 6, 300]) {
+            this.kept = Commands.rows(count);
+            const ranked = Commands.rows(count).sortedBy((row) => row.rank);
+            const named = Commands.rows(count).filter((row) => row.rank > 1).sortedByDescending((row) => row.name);
+            const back = Commands.rows(count).reversed();
+            const mine = this.held().sortedBy((row) => row.rank);
+            const mineBack = this.held().reversed();
+            const again = this.held().sortedBy((row) => row.rank > 2 ? null : row.name);
+            const halves = Commands.rows(count).sortedBy((row) => row.rank * 0.5);
+            this.console.writeLine(`${Commands.shown(ranked.slice(0, count > 9 ? 9 : count))} | ${Commands.shown(named.slice(0, named.count() > 9 ? 9 : named.count()))}`);
+            this.console.writeLine(`${Commands.shown(back) == Commands.shown(mineBack)} ${Commands.shown(ranked) == Commands.shown(mine)} ${Commands.shown(halves) == Commands.shown(mine)} ${again.count()} ${this.kept.count()} ${Commands.shown(this.kept) == Commands.shown(Commands.rows(count))}`);
+        }
+        const words = ["pear", "fig", "apple"];
+        const lengths = words.map((word) => `${word}!`).sortedBy((word) => word.length()).reversed();
+        this.console.writeLine(`${lengths.join(",")} ${words.join(",")} ${["b", "a"].reversed().join("")}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/takenlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/takenlists" > takenlists.out
+diff - takenlists.out <<'OUTPUT'
+ | 
+true true true 0 0 true
+0r0 | 
+true true true 1 1 true
+0r0 0r5 1r9 2r3 3r2 4r6 | 4r6 2r3 3r2
+true true true 6 6 true
+0r0 0r5 0r0 0r5 0r0 0r5 0r0 0r5 0r0 | 2r8 2r8 2r8 2r8 2r8 2r8 2r8 2r8 2r8
+true true true 300 300 true
+apple!,pear!,fig! pear,fig,apple ab
+OUTPUT
+echo "The native program's lists came in their order."
+}
+
+# Lists sorted by their own values or by a comparison, characters in another order, and counts under a case.
+ordered_values() {
+cd "$project"
+"$sharp" new console orderedvalues-app
+cd orderedvalues-app
+cat > app/Kind.sharp <<'SHARP'
+namespace App;
+
+internal enum Kind
+{
+    case Small;
+    case Large;
+    case Other;
+}
+SHARP
+cat > app/Row.sharp <<'SHARP'
+namespace App;
+
+internal struct Row
+{
+    public int rank { get; init; }
+    public string name { get; init; }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string turned(string text) =>
+        `${text.characters().reversed().join("")}|${text.characters().sortedBy((letter) => letter).join("")}|${text.characters().sortedByDescending(letter => letter).join("")}|${text.characters().reversed().join("-")}`;
+
+    private static string sorted(List<int> numbers, List<string> names)
+    {
+        const up = numbers.sortedBy((number) => number);
+        const down = numbers.sortedByDescending((number) => number);
+        const first = names.sortedBy((name) => name);
+        const last = names.sortedByDescending((name) => name);
+
+        return `${up.map((one) => `${one}`).join(",")} ${down.map((one) => `${one}`).join(",")} ${first.join(",")} ${last.join(",")} ${names.join(",")}`;
+    }
+
+    private static string ranked(int count)
+    {
+        List<Row> rows = [];
+        let x = 7;
+        for (let i = 0; i < count; i++) {
+            x = x * 48271 % 2147483647;
+            rows.add(new Row { rank: x % 4, name: `r${i}` });
+        }
+        const sorted = rows.sortedWith((a, b) => a.rank - b.rank);
+        const names = rows.map((row) => row.name).sortedWith((a, b) => b <=> a);
+
+        return `${sorted.map((row) => `${row.rank}${row.name}`).join(" ")} / ${names.join(" ")} / ${rows.count()}`;
+    }
+
+    private static string counted(int count)
+    {
+        Map<Kind, int> kinds = [:];
+        Map<Kind, string> texts = [:];
+        for (let i = 0; i < count; i++) {
+            const kind = i % 5 == 0 ? Kind.Large : i % 7 == 0 ? Kind.Other : Kind.Small;
+            kinds[kind] = (kinds[kind] ?? 0) + i;
+            texts[kind] = (texts[kind] ?? "") + `${i % 10}`;
+        }
+        const before = kinds;
+        kinds[Kind.Large] = (kinds[Kind.Large] ?? 0) + 1;
+
+        return `${kinds[Kind.Small] ?? -1} ${kinds[Kind.Large] ?? -1} ${before[Kind.Large] ?? -1} ${kinds[Kind.Other] ?? -1} ${texts[Kind.Large] ?? ""}`;
+    }
+
+    private static int wandering(int from)
+    {
+        let steps = 0;
+        let n = from;
+        while (n != 1) {
+            n = n % 2 == 0 ? n / 2 : 3 * n + 1;
+            steps++;
+        }
+
+        return steps;
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["banana", "", "z", "héllo wörld", "the quick brown fox jumps over the lazy dog, twice"]) {
+            this.console.writeLine(Commands.turned(text));
+        }
+        this.console.writeLine(Commands.sorted([5, -3, 9, 0, 5, -100], ["pear", "apple", "fig", "élan", "", "apple"]));
+        this.console.writeLine(Commands.sorted([], []));
+        for (const count of [0, 1, 2, 9]) {
+            this.console.writeLine(Commands.ranked(count));
+        }
+        this.console.writeLine(`${Commands.counted(0)} ${Commands.counted(40)}`);
+        this.console.writeLine(`${Commands.wandering(27)} ${Commands.wandering(1)}`);
+        const letters = "a,b;c".replace(",", ";").replace(";c", "").replace("a;", "longer");
+        this.console.writeLine(`${letters} ${"abcabc".replace("bc", "x")} ${"abab".replace("ab", "ab")} ${"xyz".replace("bc", "x")}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/orderedvalues" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/orderedvalues" > orderedvalues.out
+diff - orderedvalues.out <<'OUTPUT'
+ananab|aaabnn|nnbaaa|a-n-a-n-a-b
+|||
+z|z|z|z
+dlröw olléh| dhlllorwéö|öéwrolllhd |d-l-r-ö-w- -o-l-l-é-h
+eciwt ,god yzal eht revo spmuj xof nworb kciuq eht|         ,abccdeeeefghhiijklmnoooopqrrstttuuvwwxyz|zyxwwvuutttsrrqpoooonmlkjiihhgfeeeedccba,         |e-c-i-w-t- -,-g-o-d- -y-z-a-l- -e-h-t- -r-e-v-o- -s-p-m-u-j- -x-o-f- -n-w-o-r-b- -k-c-i-u-q- -e-h-t
+-100,-3,0,5,5,9 9,5,5,0,-3,-100 ,apple,apple,fig,pear,élan élan,pear,fig,apple,apple, pear,apple,fig,élan,,apple
+    
+ /  / 0
+1r0 / r0 / 1
+1r0 2r1 / r1 r0 / 2
+1r0 1r3 1r4 1r7 2r1 2r2 2r5 2r6 2r8 / r8 r7 r6 r5 r4 r3 r2 r1 r0 / 9
+-1 1 -1 -1  570 141 140 70 05050505
+111 0
+longerb axax abab xyz
+OUTPUT
+echo "The native program's sorted values came as expected."
 }
 
 # A value only a field nothing reads would hold is worked out where that does something, and JSON, a comparison and an interface read theirs.

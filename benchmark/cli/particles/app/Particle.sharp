@@ -1,0 +1,33 @@
+namespace App;
+
+internal final class Particle
+{
+    private float x;
+    private float y;
+    private float vx;
+    private float vy;
+
+    internal Particle(float x, float y, float vx, float vy)
+    {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+    }
+
+    internal void step(float by)
+    {
+        this.vy -= 9.81 * by;
+        this.x += this.vx * by;
+        this.y += this.vy * by;
+        if (this.y < 0.0) {
+            this.y = -this.y;
+            this.vy = -this.vy * 0.9;
+        }
+        if (this.x < 0.0 || this.x > 100.0) {
+            this.vx = -this.vx;
+        }
+    }
+
+    internal float energy() => 0.5 * (this.vx * this.vx + this.vy * this.vy) + 9.81 * this.y;
+}

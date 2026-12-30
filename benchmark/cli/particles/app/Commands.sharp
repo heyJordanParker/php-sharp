@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Particle> particles = [];
+        let x = 29;
+        for (let i = 0; i < 2000; i++) {
+            x = x * 48271 % 2147483647;
+            particles.add(new Particle((x % 1000) / 10.0, (x / 1000 % 1000) / 10.0, (x % 21) - 10.0, (x % 11) - 5.0));
+        }
+        for (let step = 0; step < 1000; step++) {
+            for (const particle of particles) {
+                particle.step(0.01);
+            }
+        }
+        const energy = particles.sumOf((particle) => particle.energy());
+        this.console.writeLine(energy.format(4, ".", ""));
+
+        return ExitCode.success;
+    }
+}

@@ -87,7 +87,7 @@ impl Twister {
 }
 
 thread_local! {
-    static TWISTER: RefCell<Option<Twister>> = const { RefCell::new(None) };
+    static TWISTER: RefCell<Option<Box<Twister>>> = const { RefCell::new(None) };
 }
 
 #[allow(clippy::little_endian_bytes, reason = "random bytes have no order")]
@@ -99,7 +99,8 @@ fn random_seed() -> u32 {
 }
 
 fn twisted<Drawn>(draw: impl FnOnce(&mut Twister) -> Drawn) -> Drawn {
-    TWISTER.with_borrow_mut(|twister| draw(twister.get_or_insert_with(|| Twister::seeded(random_seed(), false))))
+    TWISTER
+        .with_borrow_mut(|twister| draw(twister.get_or_insert_with(|| Box::new(Twister::seeded(random_seed(), false)))))
 }
 
 /// PHP's `mt_srand`, where `mode` 1 is `MT_RAND_PHP`.
@@ -109,7 +110,7 @@ pub fn mt_srand(seed: Option<i64>, mode: i64, warn: &mut Warn<'_>) {
         warn(&format!("{DEPRECATION}The MT_RAND_PHP variant of Mt19937 is deprecated"));
     }
     let seed = seed.map_or_else(random_seed, |seed| seed as u32);
-    TWISTER.set(Some(Twister::seeded(seed, legacy)));
+    TWISTER.set(Some(Box::new(Twister::seeded(seed, legacy))));
 }
 
 /// PHP's `mt_rand` with no argument.

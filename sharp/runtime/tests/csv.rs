@@ -1,8 +1,13 @@
+use sharp_runtime::csv::plain;
 use sharp_runtime::csv::str_getcsv;
 
-/// Each field, joined by `|`, a `null` field as `null`.
+/// Each field, joined by `|`, a `null` field as `null`. A record cut the short way has the same.
 fn fields(record: &str) -> String {
     let fields = str_getcsv(record.as_bytes(), b',', b'"', None);
+    if let Some(cells) = plain(record.as_bytes(), b',', b'"') {
+        let cells: Vec<Option<Vec<u8>>> = cells.iter().map(|cell| Some(cell.to_vec())).collect();
+        assert_eq!(cells, fields, "{record}");
+    }
     let shown: Vec<String> = fields
         .into_iter()
         .map(|field| field.map_or_else(|| "null".to_owned(), |field| String::from_utf8_lossy(&field).into_owned()))
@@ -45,4 +50,14 @@ fn str_getcsv_reads_the_escape_and_enclosure_it_is_given() {
     assert_eq!(escaped, [Some(b"a\\\"b".to_vec()), Some(b"c".to_vec())]);
     let quoted = str_getcsv(b"a;'b;c'", b';', b'\'', None);
     assert_eq!(quoted, [Some(b"a".to_vec()), Some(b"b;c".to_vec())]);
+}
+
+#[test]
+fn every_short_record_has_the_same_fields_when_it_is_cut_the_short_way() {
+    let letters = ['a', ',', '"', ' ', '\u{e9}', '\n'];
+    for number in 0..letters.len().pow(6) {
+        let record: String = (0..6).map(|place| letters[number / letters.len().pow(place) % letters.len()]).collect();
+        fields(&record);
+        fields(record.trim_end());
+    }
 }

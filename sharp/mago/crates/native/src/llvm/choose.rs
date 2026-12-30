@@ -181,10 +181,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::At(_, expression) => self.cost_of(expression),
             Expression::Binary(operator, Type::Int, first, second) => {
                 let (one, two) = (self.cost_of(first)?, self.cost_of(second)?);
-                let by = match strip(second) {
-                    Expression::Int(by) => Some(*by),
-                    _ => None,
-                };
+                let by = numbered(*operator, first, second).map(|(_, by)| by);
                 let checked = match operator {
                     Binary::Add | Binary::Subtract => !self.proven.is_exact(expression),
                     // A product by a number the source writes takes few steps.
@@ -242,19 +239,30 @@ fn line_of(expression: &Expression) -> Option<(&Expression, i64, i64)> {
     let Expression::Binary(operator, Type::Int, first, second) = strip(expression) else {
         return None;
     };
-    let Expression::Int(number) = strip(second) else {
-        return None;
-    };
+    let (value, number) = numbered(*operator, first, second)?;
     match operator {
-        Binary::Multiply if *number > 1 => Some((first, *number, 0)),
+        Binary::Multiply if number > 1 => Some((value, number, 0)),
         Binary::Add | Binary::Subtract => {
-            let (value, times, 0) = line_of(first)? else {
+            let (value, times, 0) = line_of(value)? else {
                 return None;
             };
-            let more = if *operator == Binary::Add { *number } else { number.checked_neg()? };
+            let more = if *operator == Binary::Add { number } else { number.checked_neg()? };
 
             Some((value, times, more))
         }
+        _ => None,
+    }
+}
+
+/// The number the source writes on the right of the operator, or on either side of a sum or a product, and the other side.
+fn numbered<'body>(
+    operator: Binary,
+    first: &'body Expression,
+    second: &'body Expression,
+) -> Option<(&'body Expression, i64)> {
+    match (strip(first), strip(second)) {
+        (_, Expression::Int(number)) => Some((first, *number)),
+        (Expression::Int(number), _) if matches!(operator, Binary::Add | Binary::Multiply) => Some((second, *number)),
         _ => None,
     }
 }

@@ -81,13 +81,14 @@ impl Decimal {
     }
 
     fn of(digits: BigInt, scale: usize) -> Self {
-        let few = i64::try_from(&digits).ok().zip(u32::try_from(scale).ok());
+        if let (Ok(digits), Ok(scale)) = (i64::try_from(&digits), u32::try_from(scale))
+            && let Some(few) = Self::few(digits, scale)
+        {
+            return few;
+        }
+        let object = ManuallyDrop::new(Reference::new(Large { digits, scale }));
 
-        few.and_then(|(digits, scale)| Self::few(digits, scale)).unwrap_or_else(|| {
-            let object = ManuallyDrop::new(Reference::new(Large { digits, scale }));
-
-            Self { word: object.object_pointer().expose_provenance().get() as u64, tag: LARGE }
-        })
+        Self { word: object.object_pointer().expose_provenance().get() as u64, tag: LARGE }
     }
 
     #[inline]
@@ -128,6 +129,13 @@ impl Decimal {
             if let Some(sum) = sum {
                 return sum;
             }
+        }
+        if let (Read::Large(first), Read::Large(second)) = (self.read(), other.read())
+            && first.scale == second.scale
+        {
+            let (first, second, scale) = (&first.digits, &second.digits, first.scale);
+
+            return Self::of(if negated { first - second } else { first + second }, scale);
         }
         let (first, second, scale) = self.aligned(other);
         let sum = if negated { &*first - &*second } else { &*first + &*second };

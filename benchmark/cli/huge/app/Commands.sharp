@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let a = BigInteger.of(0);
+        let b = BigInteger.of(1);
+        for (let i = 0; i < 20000; i++) {
+            const next = a + b;
+            a = b;
+            b = next;
+        }
+        const digits = a.toString();
+        const power = BigInteger.of(3).pow(5000) % BigInteger.parse("1000000000000000003").unwrap();
+        this.console.writeLine(`${digits.length()} ${digits.substring(0, 20)} ${power.toString()}`);
+
+        return ExitCode.success;
+    }
+}

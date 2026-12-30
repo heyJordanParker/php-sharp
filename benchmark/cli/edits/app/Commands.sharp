@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> held = [];
+        let x = 13;
+        for (let i = 0; i < 6000; i++) {
+            x = x * 48271 % 2147483647;
+            const value = x % 100000;
+            const place = held.partitionPoint((one) => one < value);
+            held.insert(place, value);
+        }
+        let sum = 0;
+        for (let i = 0; i < 3000; i++) {
+            x = x * 48271 % 2147483647;
+            const place = held.binarySearch((one) => one <=> x % 100000);
+            if (place != null) {
+                sum += held.removeAt(place);
+            }
+            sum += held.indexOfFirst((one) => one > x % 2000) ?? 0;
+        }
+        held.removeAll((value) => value % 3 == 0);
+        const every = held.all((value) => value % 3 != 0);
+        const some = held.any((value) => value == 77);
+        this.console.writeLine(`${held.count()} ${sum} ${every} ${some} ${held.reversed()[0]}`);
+
+        return ExitCode.success;
+    }
+}
